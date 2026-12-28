@@ -1,0 +1,1077 @@
+namespace rtc
+
+priv const TT_REALM: str = "example.org"
+priv const TT_USER: str = "user"
+priv const TT_PASS: str = "pass"
+priv const TT_SEC: u64 = 1_000_000_000
+priv const TT_MS: u64 = 1_000_000
+
+priv fn tt_hex(s: str) -> Vec<u8> {
+    std.text.from_hex(s) catch { std.Malformed { .. } => [] }
+}
+
+priv fn tt_addr(host: u8, port: u16) -> Addr {
+    Addr { ip: [192, 0, 2, host, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port }
+}
+
+priv fn tt_v6_addr(host: u8, port: u16) -> Addr {
+    Addr { is_v6: true, ip: [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, host], port }
+}
+
+priv fn tt_ip_eq(a: Addr, b: Addr) -> bool {
+    if a.is_v6 != b.is_v6 { return false }
+    if a.is_v6 {
+        for i in 0..16 { if a.ip[i] != b.ip[i] { return false } }
+    } else {
+        for i in 0..4 { if a.ip[i] != b.ip[i] { return false } }
+    }
+    true
+}
+
+priv struct SrvMsg {
+    priv msg_type: u16,
+    priv tx: [u8; 12],
+    priv kinds: Vec<u16>,
+    priv username: Option<str>,
+    priv realm: Option<str>,
+    priv nonce: Option<str>,
+    priv mi_at: Option<u64>,
+    priv fp_at: Option<u64>,
+    priv peer: Option<Addr>,
+    priv data: Option<Vec<u8>>,
+    priv channel: Option<u16>,
+    priv lifetime: Option<u32>,
+    priv transport: Option<u8>,
+    priv family: Option<u8>,
+    priv error: Option<u16>,
+    priv mapped: Option<Addr>,
+    priv relayed: Option<Addr>,
+}
+
+priv fn srv_attr_text(mut out: std.bytes.Bytes, kind: u16, text: str) {
+    let b: [u8] = text
+    out.push_u16_be(kind)
+    out.push_u16_be(b.len.to_u16())
+    out.push_bytes(b)
+    let padded = ((b.len + 3) >> 2) << 2
+    for _ in b.len..padded { out.push_byte(0) }
+}
+
+priv fn srv_attr_u32(mut out: std.bytes.Bytes, kind: u16, value: u32) {
+    out.push_u16_be(kind)
+    out.push_u16_be(4)
+    out.push_u32_be(value)
+}
+
+priv fn srv_parse(d: [u8]) -> Option<SrvMsg> {
+    if d.len > 65_536 || !is_stun(d) { return .None }
+    let body: u64 = std.bytes.load_u16_be(d, 2).to_u64()
+    if (body & 3) != 0 || d.len != 20 + body { return .None }
+    let tx = transaction_of(d)
+    let msg = SrvMsg {
+        msg_type: std.bytes.load_u16_be(d, 0), tx, kinds: [], username: .None, realm: .None,
+        nonce: .None, mi_at: .None, fp_at: .None, peer: .None, data: .None, channel: .None,
+        lifetime: .None, transport: .None, family: .None, error: .None, mapped: .None, relayed: .None,
+    }
+    let at: u64 = 20
+    while at < d.len {
+        if d.len - at < 4 { return .None }
+        let kind = std.bytes.load_u16_be(d, at)
+        let len: u64 = std.bytes.load_u16_be(d, at + 2).to_u64()
+        let padded: u64 = ((len + 3) >> 2) << 2
+        if padded > d.len - at - 4 { return .None }
+        let value_at = at + 4
+        msg.kinds.push(kind)
+        if kind == ATTR_MESSAGE_INTEGRITY {
+            if msg.mi_at is .Some(_) || len != 20 { return .None }
+            msg.mi_at = .Some(at)
+        } else if kind == ATTR_FINGERPRINT {
+            if msg.fp_at is .Some(_) || len != 4 || at + 4 + padded != d.len { return .None }
+            msg.fp_at = .Some(at)
+        } else if kind == ATTR_USERNAME || kind == ATTR_REALM || kind == ATTR_NONCE {
+            let text = std.bytes.to_str(d[value_at..value_at + len]) catch {
+                std.Malformed { .. } => return .None,
+            }
+            if kind == ATTR_USERNAME { msg.username = .Some(text) }
+            else if kind == ATTR_REALM { msg.realm = .Some(text) }
+            else { msg.nonce = .Some(text) }
+        } else if kind == TURN_ATTR_XOR_PEER_ADDRESS || kind == ATTR_XOR_MAPPED_ADDRESS || kind == TURN_ATTR_XOR_RELAYED_ADDRESS {
+            let addr = turn_read_xor_addr(d, value_at, len, tx) ?? return .None
+            if kind == TURN_ATTR_XOR_PEER_ADDRESS { msg.peer = .Some(addr) }
+            else if kind == ATTR_XOR_MAPPED_ADDRESS { msg.mapped = .Some(addr) }
+            else { msg.relayed = .Some(addr) }
+        } else if kind == TURN_ATTR_DATA {
+            msg.data = .Some(std.slice.to_vec(d[value_at..value_at + len]))
+        } else if kind == TURN_ATTR_CHANNEL_NUMBER {
+            if len != 4 { return .None }
+            msg.channel = .Some(std.bytes.load_u16_be(d, value_at))
+        } else if kind == TURN_ATTR_LIFETIME {
+            if len != 4 { return .None }
+            msg.lifetime = .Some(std.bytes.load_u32_be(d, value_at))
+        } else if kind == TURN_ATTR_REQUESTED_TRANSPORT {
+            if len != 4 { return .None }
+            msg.transport = .Some(d[value_at])
+        } else if kind == TURN_ATTR_REQUESTED_ADDRESS_FAMILY {
+            if len != 4 { return .None }
+            msg.family = .Some(d[value_at])
+        } else if kind == ATTR_ERROR_CODE {
+            if len < 4 { return .None }
+            msg.error = .Some((d[value_at + 2] & 7).to_u16() * 100 + d[value_at + 3].to_u16())
+        }
+        at = at + 4 + padded
+    }
+    if msg.fp_at is .Some(f) {
+        if !verify_fingerprint(d, f) { return .None }
+    }
+    .Some(msg)
+}
+
+@derive(Copy, Eq)
+priv struct SrvChannel { priv channel: u16, priv addr: Addr }
+
+@derive(Eq)
+priv struct SrvSent { priv to: Addr, priv bytes: Vec<u8> }
+
+priv struct FakeTurn {
+    priv username: str,
+    priv password: str,
+    priv realm: str,
+    priv nonce: str,
+    priv nonce_id: u64,
+    priv lifetime: u32,
+    priv relayed: Addr,
+    priv mapped: Addr,
+    priv allocated: bool,
+    priv expire_nonce: bool,
+    priv stale_count: u64,
+    priv bad: u64,
+    priv forbid: Option<Addr>,
+    priv permissions: Vec<Addr>,
+    priv channels: Vec<SrvChannel>,
+    priv sent: Vec<SrvSent>,
+    priv refresh_times: Vec<u64>,
+    priv permission_times: Vec<u64>,
+    priv requests: Vec<u16>,
+    priv saw_channel_data: u64,
+    priv saw_send_indication: u64,
+    priv stream: bool,
+    priv unpermitted: u64,
+}
+
+priv fn FakeTurn.new(lifetime: u32, stream: bool) -> FakeTurn {
+    FakeTurn {
+        username: TT_USER, password: TT_PASS, realm: TT_REALM, nonce: "nonce-1", nonce_id: 1,
+        lifetime, relayed: tt_addr(15, 50000), mapped: tt_addr(1, 7000), allocated: false,
+        expire_nonce: false, stale_count: 0, bad: 0, forbid: .None, permissions: [], channels: [],
+        sent: [], refresh_times: [], permission_times: [], requests: [], saw_channel_data: 0, saw_send_indication: 0,
+        stream, unpermitted: 0,
+    }
+}
+
+priv fn srv_key(s: FakeTurn) -> [u8; 16] {
+    let material: str = "${s.username}:${s.realm}:${s.password}"
+    let bytes: [u8] = material
+    std.crypto.md5(bytes)
+}
+
+priv fn srv_push_error(mut out: std.bytes.Bytes, code: u16) {
+    out.push_u16_be(ATTR_ERROR_CODE)
+    out.push_u16_be(4)
+    out.push_u16_be(0)
+    out.push_byte((code / 100).to_u8())
+    out.push_byte((code % 100).to_u8())
+}
+
+priv fn srv_error_type(req: u16) -> u16 {
+    match req {
+        0x0003 => 0x0113,
+        0x0004 => 0x0114,
+        0x0008 => 0x0118,
+        _ => 0x0119,
+    }
+}
+
+priv fn srv_success_type(req: u16) -> u16 {
+    match req {
+        0x0003 => 0x0103,
+        0x0004 => 0x0104,
+        0x0008 => 0x0108,
+        _ => 0x0109,
+    }
+}
+
+priv fn FakeTurn.allows(s: FakeTurn, addr: Addr) -> bool {
+    s.permissions.any(|p| tt_ip_eq(p, addr))
+}
+
+priv fn FakeTurn.channel_for(s: FakeTurn, addr: Addr) -> Option<u16> {
+    for c in s.channels {
+        if c.addr == addr { return .Some(c.channel) }
+    }
+    .None
+}
+
+priv fn srv_append_signed(mut out: std.bytes.Bytes, s: FakeTurn) {
+    write_integrity_and_fingerprint_key(mut out, 0, srv_key(s))
+}
+
+priv fn srv_reply_401(s: FakeTurn, req_type: u16, tx: [u8; 12], mut replies: Vec<Vec<u8>>) {
+    let out = std.bytes.Bytes.new()
+    push_header(mut out, srv_error_type(req_type), tx)
+    srv_push_error(mut out, 401)
+    srv_attr_text(mut out, ATTR_REALM, s.realm)
+    srv_attr_text(mut out, ATTR_NONCE, s.nonce)
+    write_fingerprint(mut out, 0)
+    replies.push(out.into_vec())
+}
+
+priv fn srv_reply_438(mut s: FakeTurn, req_type: u16, tx: [u8; 12], mut replies: Vec<Vec<u8>>) {
+    if s.expire_nonce {
+        s.expire_nonce = false
+        s.nonce_id += 1
+        s.nonce = "nonce-${s.nonce_id}"
+    }
+    let out = std.bytes.Bytes.new()
+    push_header(mut out, srv_error_type(req_type), tx)
+    srv_push_error(mut out, 438)
+    srv_attr_text(mut out, ATTR_REALM, s.realm)
+    srv_attr_text(mut out, ATTR_NONCE, s.nonce)
+    srv_append_signed(mut out, s)
+    replies.push(out.into_vec())
+}
+
+priv fn FakeTurn.reply_error(s: FakeTurn, req_type: u16, tx: [u8; 12], code: u16, mut replies: Vec<Vec<u8>>) {
+    let out = std.bytes.Bytes.new()
+    push_header(mut out, srv_error_type(req_type), tx)
+    srv_push_error(mut out, code)
+    srv_append_signed(mut out, s)
+    replies.push(out.into_vec())
+}
+
+priv fn srv_check_signed(mut s: FakeTurn, m: SrvMsg, packet: [u8]) -> u16 {
+    let .Some(user) = m.username else { s.bad += 1; return 0 }
+    let .Some(realm) = m.realm else { s.bad += 1; return 0 }
+    let .Some(nonce) = m.nonce else { s.bad += 1; return 0 }
+    let .Some(mi_at) = m.mi_at else { s.bad += 1; return 0 }
+    let .Some(_) = m.fp_at else { s.bad += 1; return 0 }
+    if user != s.username || realm != s.realm { s.bad += 1; return 0 }
+    if m.kinds.len() < 5 { s.bad += 1; return 0 }
+    if m.kinds[0] != ATTR_USERNAME || m.kinds[1] != ATTR_REALM || m.kinds[2] != ATTR_NONCE { s.bad += 1; return 0 }
+    let last = m.kinds.len()
+    if m.kinds[last - 2] != ATTR_MESSAGE_INTEGRITY || m.kinds[last - 1] != ATTR_FINGERPRINT { s.bad += 1; return 0 }
+    for i in 3..last - 2 {
+        let k = m.kinds[i]
+        if k == ATTR_USERNAME || k == ATTR_REALM || k == ATTR_NONCE || k == ATTR_MESSAGE_INTEGRITY || k == ATTR_FINGERPRINT {
+            s.bad += 1
+            return 0
+        }
+    }
+    if !verify_integrity_key(packet, mi_at, srv_key(s)) { s.bad += 1; return 401 }
+    if s.expire_nonce || nonce != s.nonce { return 438 }
+    0
+}
+
+priv fn FakeTurn.handle(mut s: FakeTurn, now: u64, packet: [u8], mut replies: Vec<Vec<u8>>) {
+    if packet.len() == 0 { s.bad += 1; return }
+    let first = packet[0]
+    if first >= 0x40 && first <= 0x4f {
+        if packet.len() < 4 { s.bad += 1; return }
+        let channel = std.bytes.load_u16_be(packet, 0)
+        let payload: u64 = std.bytes.load_u16_be(packet, 2).to_u64()
+        let min = 4 + payload
+        if packet.len() < min || packet.len() > min + 3 || (s.stream && packet.len() % 4 != 0) {
+            s.bad += 1
+            return
+        }
+        let bound: Option<Addr> = .None
+        for c in s.channels {
+            if c.channel == channel { bound = .Some(c.addr); break }
+        }
+        let .Some(addr) = bound else { s.bad += 1; return }
+        if !s.allows(addr) { s.bad += 1; return }
+        s.sent.push(SrvSent { to: addr, bytes: std.slice.to_vec(packet[4..min]) })
+        s.saw_channel_data += 1
+        return
+    }
+    let .Some(m) = srv_parse(packet) else { s.bad += 1; return }
+    if m.msg_type == TURN_TYPE_SEND_INDICATION {
+        if m.mi_at is .Some(_) || m.username is .Some(_) || m.realm is .Some(_) || m.nonce is .Some(_) {
+            s.bad += 1
+            return
+        }
+        if m.kinds.len() != 3 || m.kinds[0] != TURN_ATTR_XOR_PEER_ADDRESS || m.kinds[1] != TURN_ATTR_DATA || m.kinds[2] != ATTR_FINGERPRINT {
+            s.bad += 1
+            return
+        }
+        let .Some(peer) = m.peer else { s.bad += 1; return }
+        let .Some(data) = m.data else { s.bad += 1; return }
+        if !s.allows(peer) {
+            s.unpermitted += 1
+            s.bad += 1
+            return
+        }
+        s.sent.push(SrvSent { to: peer, bytes: data })
+        s.saw_send_indication += 1
+        return
+    }
+    if m.msg_type != TURN_TYPE_ALLOCATE_REQUEST && m.msg_type != TURN_TYPE_REFRESH_REQUEST
+        && m.msg_type != TURN_TYPE_PERMISSION_REQUEST && m.msg_type != TURN_TYPE_CHANNEL_REQUEST {
+        s.bad += 1
+        return
+    }
+    s.requests.push(m.msg_type)
+    if m.msg_type == TURN_TYPE_ALLOCATE_REQUEST && m.mi_at is .None {
+        if m.username is .Some(_) || m.realm is .Some(_) || m.nonce is .Some(_) { s.bad += 1 }
+        if m.kinds.len() != 3 || m.kinds[0] != TURN_ATTR_REQUESTED_TRANSPORT
+            || m.kinds[1] != TURN_ATTR_REQUESTED_ADDRESS_FAMILY || m.kinds[2] != ATTR_FINGERPRINT {
+            s.bad += 1
+        }
+        if m.transport != .Some(17u8) || (m.family != .Some(1u8) && m.family != .Some(2u8)) { s.bad += 1 }
+        srv_reply_401(s, m.msg_type, m.tx, mut replies)
+        return
+    }
+    let problem = srv_check_signed(mut s, m, packet)
+    if problem == 438 {
+        s.stale_count += 1
+        srv_reply_438(mut s, m.msg_type, m.tx, mut replies)
+        return
+    }
+    if problem != 0 { return }
+    match m.msg_type {
+        TURN_TYPE_ALLOCATE_REQUEST => {
+            if m.kinds.len() != 7 || m.kinds[3] != TURN_ATTR_REQUESTED_TRANSPORT
+                || m.kinds[4] != TURN_ATTR_REQUESTED_ADDRESS_FAMILY {
+                s.bad += 1
+                return
+            }
+            if m.transport != .Some(17u8) || (m.family != .Some(1u8) && m.family != .Some(2u8)) { s.bad += 1 }
+            s.allocated = true
+            let out = std.bytes.Bytes.new()
+            push_header(mut out, 0x0103, m.tx)
+            srv_attr_u32(mut out, TURN_ATTR_LIFETIME, s.lifetime)
+            push_xor_address(mut out, TURN_ATTR_XOR_RELAYED_ADDRESS, m.tx, s.relayed)
+            push_xor_address(mut out, ATTR_XOR_MAPPED_ADDRESS, m.tx, s.mapped)
+            srv_append_signed(mut out, s)
+            replies.push(out.into_vec())
+        },
+        TURN_TYPE_REFRESH_REQUEST => {
+            s.refresh_times.push(now)
+            let closing = m.lifetime is .Some(0u32)
+            if m.kinds.len() != (if closing { 6 } else { 5 }) { s.bad += 1 }
+            if closing && (m.kinds.len() != 6 || m.kinds[3] != TURN_ATTR_LIFETIME) { s.bad += 1 }
+            let out = std.bytes.Bytes.new()
+            push_header(mut out, 0x0104, m.tx)
+            srv_attr_u32(mut out, TURN_ATTR_LIFETIME, if closing { 0u32 } else { s.lifetime })
+            srv_append_signed(mut out, s)
+            replies.push(out.into_vec())
+            if closing {
+                s.allocated = false
+                s.permissions.clear()
+                s.channels.clear()
+            }
+        },
+        TURN_TYPE_PERMISSION_REQUEST => {
+            s.permission_times.push(now)
+            if m.kinds.len() != 6 || m.kinds[3] != TURN_ATTR_XOR_PEER_ADDRESS { s.bad += 1; return }
+            let .Some(peer) = m.peer else { s.bad += 1; return }
+            if s.forbid is .Some(f) && tt_ip_eq(f, peer) {
+                s.reply_error(m.msg_type, m.tx, 403, mut replies)
+                return
+            }
+            if !s.allows(peer) { s.permissions.push(peer) }
+            let out = std.bytes.Bytes.new()
+            push_header(mut out, 0x0108, m.tx)
+            srv_append_signed(mut out, s)
+            replies.push(out.into_vec())
+        },
+        _ => {
+            if m.kinds.len() != 7 || m.kinds[3] != TURN_ATTR_CHANNEL_NUMBER
+                || m.kinds[4] != TURN_ATTR_XOR_PEER_ADDRESS { s.bad += 1; return }
+            let .Some(peer) = m.peer else { s.bad += 1; return }
+            let .Some(channel) = m.channel else { s.bad += 1; return }
+            if channel < 0x4000 || channel > 0x4fff { s.bad += 1; return }
+            if s.forbid is .Some(f) && tt_ip_eq(f, peer) {
+                s.reply_error(m.msg_type, m.tx, 403, mut replies)
+                return
+            }
+            if !s.allows(peer) { s.permissions.push(peer) }
+            let i = s.channels.len()
+            while i > 0 {
+                i -= 1
+                if s.channels[i].channel == channel || s.channels[i].addr == peer {
+                    let _ = s.channels.try_remove(i)
+                }
+            }
+            s.channels.push(SrvChannel { channel, addr: peer })
+            let out = std.bytes.Bytes.new()
+            push_header(mut out, 0x0109, m.tx)
+            srv_append_signed(mut out, s)
+            replies.push(out.into_vec())
+        },
+    }
+}
+
+priv fn FakeTurn.to_client(s: FakeTurn, peer: Addr, data: [u8], mut out: Vec<Vec<u8>>) -> bool {
+    if !s.allows(peer) { return false }
+    let channel = s.channel_for(peer)
+    if channel is .Some(ch) {
+        out.push(turn_build_channel(ch, data, s.stream))
+        return true
+    }
+    let tx: [u8; 12] = [0x5a; 12]
+    let msg = std.bytes.Bytes.new()
+    push_header(mut msg, TURN_TYPE_DATA_INDICATION, tx)
+    push_xor_address(mut msg, TURN_ATTR_XOR_PEER_ADDRESS, tx, peer)
+    msg.push_u16_be(TURN_ATTR_DATA)
+    msg.push_u16_be(data.len.to_u16())
+    msg.push_bytes(data)
+    let padded = ((data.len + 3) >> 2) << 2
+    for _ in data.len..padded { msg.push_byte(0) }
+    write_fingerprint(mut msg, 0)
+    out.push(msg.into_vec())
+    true
+}
+
+priv struct Net {
+    priv client: Turn,
+    priv server: FakeTurn,
+    priv now: u64,
+    priv events: Vec<TurnEvent>,
+    priv drop_every: u64,
+    priv packets: u64,
+    priv stream: bool,
+}
+
+priv fn Net.new(stream: bool, is_v6: bool, lifetime: u32) -> Net {
+    let login = TurnLogin { username: TT_USER, password: TT_PASS }
+    Net {
+        client: Turn.new(login, stream, if is_v6 { .V6 } else { .V4 }, [7; 32], 0),
+        server: FakeTurn.new(lifetime, stream),
+        now: 0, events: [], drop_every: 0, packets: 0, stream,
+    }
+}
+
+priv fn Net.should_drop(mut n: Net) -> bool {
+    n.packets += 1
+    n.drop_every > 0 && n.packets % n.drop_every == 0
+}
+
+priv fn Net.deliver(mut n: Net, now: u64, mut queue: Vec<Vec<u8>>) {
+    let guard: u64 = 0
+    while queue.len() > 0 && guard < 20_000 {
+        guard += 1
+        let .Some(packet) = queue.try_remove(0) else { break }
+        if n.should_drop() { continue }
+        let replies: Vec<Vec<u8>> = []
+        n.server.handle(now, packet, mut replies)
+        for reply in move replies {
+            if n.should_drop() { continue }
+            let more: Vec<Vec<u8>> = []
+            let ev = n.client.receive(now, reply, mut more)
+            if ev != .Nothing { n.events.push(ev) }
+            for p in move more { queue.push(p) }
+        }
+    }
+}
+
+priv fn Net.tick_now(mut n: Net) {
+    let out: Vec<Vec<u8>> = []
+    n.client.tick(n.now, mut out)
+    n.deliver(n.now, mut out)
+}
+
+priv fn Net.advance(mut n: Net, end: u64) {
+    let guard: u64 = 0
+    while n.now < end && guard < 200_000 {
+        guard += 1
+        let dl = n.client.deadline() ?? end
+        if dl > end { break }
+        if dl > n.now { n.now = dl }
+        n.tick_now()
+    }
+}
+
+priv fn Net.alloc(mut n: Net) -> bool {
+    let out: Vec<Vec<u8>> = []
+    n.client.tick(n.now, mut out)
+    n.deliver(n.now, mut out)
+    n.events.any(|e| e == .Allocated)
+}
+
+priv fn Net.send(mut n: Net, to: Addr, data: [u8]) {
+    let out: Vec<Vec<u8>> = []
+    n.client.send(n.now, to, data, mut out)
+    n.deliver(n.now, mut out)
+}
+
+priv fn Net.from_peer(mut n: Net, peer: Addr, data: [u8]) -> bool {
+    let wire: Vec<Vec<u8>> = []
+    if !n.server.to_client(peer, data, mut wire) { return false }
+    if n.should_drop() { return false }
+    for packet in move wire {
+        let more: Vec<Vec<u8>> = []
+        let ev = n.client.receive(n.now, packet, mut more)
+        if ev != .Nothing { n.events.push(ev) }
+        n.deliver(n.now, mut more)
+    }
+    true
+}
+
+priv fn Net.count_data(n: Net) -> u64 {
+    let count: u64 = 0
+    for e in n.events {
+        if e is .Data { .. } { count += 1 }
+    }
+    count
+}
+
+priv fn Net.clear_events(mut n: Net) { n.events.clear() }
+
+test "the RFC 5769 section 2.4 request verifies with the long-term key" {
+    let req = tt_hex("000100602112a44278ad3433c6ad72c029da412e00060012e3839ee38388e383aae38383e382afe382b900000015001c662f2f3439396b39353464364f4c33346f4c394653547679363473410014000b6578616d706c652e6f72670000080014f67024656dd64a3e02b8e0712e85c9a28ca89666")
+    assert req.len() == 116
+    let user_bytes = tt_hex("e3839ee38388e383aae38383e382afe382b9")
+    let user = std.bytes.to_str(user_bytes)?
+    let key = turn_key(user, "example.org", "TheMatrIX")
+    assert verify_integrity_key(req, 92, key)
+    let wrong = turn_key(user, "example.org", "TheMatrix")
+    assert !verify_integrity_key(req, 92, wrong)
+    // RFC 8489, section 9.2.2: MD5("user:realm:pass").
+    assert std.bytes.eq(turn_key("user", "realm", "pass"), tt_hex("8493fbc53ba582fb4c044c456bdc40eb"))
+}
+
+test "a UDP allocation asks unauthenticated, then signs with the realm and nonce" {
+    let net = Net.new(false, false, 600)
+    let out: Vec<Vec<u8>> = []
+    net.client.tick(0, mut out)
+    net.deliver(0, mut out)
+    assert net.events.any(|e| e == .Allocated)
+    assert net.server.bad == 0
+    assert net.server.requests.len() == 2
+    assert net.server.requests[0] == TURN_TYPE_ALLOCATE_REQUEST
+    assert net.server.requests[1] == TURN_TYPE_ALLOCATE_REQUEST
+    assert net.client.relayed() == .Some(tt_addr(15, 50000))
+    assert net.client.mapped() == .Some(tt_addr(1, 7000))
+    assert net.client.deadline() == .Some(540 * TT_SEC)
+}
+
+test "an IPv6 caller asks for an IPv6 relay" {
+    let net = Net.new(false, true, 600)
+    net.server.relayed = tt_v6_addr(9, 6000)
+    net.server.mapped = tt_v6_addr(2, 7000)
+    let out: Vec<Vec<u8>> = []
+    net.client.tick(0, mut out)
+    net.deliver(0, mut out)
+    assert net.events.any(|e| e == .Allocated)
+    assert net.server.bad == 0
+    assert net.client.relayed() == .Some(tt_v6_addr(9, 6000))
+    assert net.client.mapped() == .Some(tt_v6_addr(2, 7000))
+}
+
+priv fn tt_login() -> TurnLogin { TurnLogin { username: TT_USER, password: TT_PASS } }
+
+priv fn tt_signed_allocate_open() -> (Turn, [u8; 12]) {
+    let t = Turn.new(tt_login(), false, .V4, [7; 32], 0)
+    let out: Vec<Vec<u8>> = []
+    t.tick(0, mut out)
+    let s = FakeTurn.new(600, false)
+    let replies: Vec<Vec<u8>> = []
+    srv_reply_401(s, TURN_TYPE_ALLOCATE_REQUEST, transaction_of(out[0]), mut replies)
+    let signed_out: Vec<Vec<u8>> = []
+    let ev = t.receive(0, replies[0], mut signed_out)
+    assert ev == .Nothing && signed_out.len() == 1
+    (t, transaction_of(signed_out[0]))
+}
+
+priv fn tt_alloc_reply(tx: [u8; 12], s: FakeTurn, mode: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push_header(mut out, 0x0103, tx)
+    srv_attr_u32(mut out, TURN_ATTR_LIFETIME, 600)
+    push_xor_address(mut out, TURN_ATTR_XOR_RELAYED_ADDRESS, tx, s.relayed)
+    push_xor_address(mut out, ATTR_XOR_MAPPED_ADDRESS, tx, s.mapped)
+    if mode == 0 {
+        srv_append_signed(mut out, s)
+    } else if mode == 1 {
+        write_fingerprint(mut out, 0)
+    } else {
+        write_integrity_and_fingerprint_key(mut out, 0, [9; 16])
+    }
+    out.into_vec()
+}
+
+priv fn tt_error_reply(req_type: u16, tx: [u8; 12], code: u16, s: FakeTurn, mode: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push_header(mut out, srv_error_type(req_type), tx)
+    srv_push_error(mut out, code)
+    if mode == 0 {
+        srv_append_signed(mut out, s)
+    } else if mode == 1 {
+        write_fingerprint(mut out, 0)
+    } else {
+        write_integrity_and_fingerprint_key(mut out, 0, [9; 16])
+    }
+    out.into_vec()
+}
+
+test "UDP requests repeat at the RFC 8489 intervals and give up after 39.5 seconds" {
+    let t = Turn.new(tt_login(), false, .V4, [7; 32], 0)
+    let times: Vec<u64> = []
+    let out: Vec<Vec<u8>> = []
+    t.tick(0, mut out)
+    assert out.len() == 1
+    let first = out[0].clone()
+    times.push(0)
+    while t.deadline() is .Some(dl) {
+        let sending: Vec<Vec<u8>> = []
+        t.tick(dl, mut sending)
+        if sending.len() > 0 {
+            assert sending.len() == 1
+            assert sending[0] == first
+            times.push(dl)
+        }
+    }
+    let ms: Vec<u64> = [0, 500, 1500, 3500, 7500, 15500, 31500]
+    assert times.len() == ms.len()
+    for i in 0..ms.len() { assert times[i] == ms[i] * TT_MS }
+    assert t.deadline() is .None
+    let late: Vec<Vec<u8>> = []
+    t.tick(50 * TT_SEC, mut late)
+    assert late.is_empty()
+}
+
+test "TCP requests are sent once and give up after 39.5 seconds" {
+    let t = Turn.new(tt_login(), true, .V4, [7; 32], 0)
+    let out: Vec<Vec<u8>> = []
+    t.tick(0, mut out)
+    assert out.len() == 1
+    assert t.deadline() == .Some(39_500 * TT_MS)
+    let later: Vec<Vec<u8>> = []
+    t.tick(1 * TT_SEC, mut later)
+    t.tick(39_400 * TT_MS, mut later)
+    assert later.is_empty()
+    t.tick(39_500 * TT_MS, mut later)
+    assert later.is_empty()
+    assert t.deadline() is .None
+}
+
+test "a success or an error with a wrong or missing MESSAGE-INTEGRITY is ignored" {
+    let (t, tx) = tt_signed_allocate_open()
+    let s = FakeTurn.new(600, false)
+    assert t.receive(0, tt_alloc_reply(tx, s, 1), mut []) == .Nothing
+    assert t.receive(0, tt_alloc_reply(tx, s, 2), mut []) == .Nothing
+    assert t.receive(0, tt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx, 403, s, 1), mut []) == .Nothing
+    assert t.receive(0, tt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx, 403, s, 2), mut []) == .Nothing
+    assert t.relayed() is .None
+    assert t.deadline() == .Some(500 * TT_MS)
+    assert t.receive(0, tt_alloc_reply(tx, s, 0), mut []) == .Allocated
+    assert t.relayed() == .Some(tt_addr(15, 50000))
+    let (t2, tx2) = tt_signed_allocate_open()
+    assert t2.receive(0, tt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx2, 403, s, 0), mut []) == .Failed { code: 403 }
+    assert t2.deadline() is .None
+}
+
+test "every other Allocate error and a 401 to a signed request are Failed" {
+    let s = FakeTurn.new(600, false)
+    for code in [400u16, 403, 437, 440, 486, 508] {
+        let (t, tx) = tt_signed_allocate_open()
+        let ev = t.receive(0, tt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx, code, s, 0), mut [])
+        assert ev == .Failed { code }
+        assert t.relayed() is .None && t.deadline() is .None
+    }
+    let (t2, tx2) = tt_signed_allocate_open()
+    assert t2.receive(0, tt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx2, 401, s, 0), mut []) == .Failed { code: 401 }
+    assert t2.deadline() is .None
+}
+
+test "send keeps the last four packets until the permission, uses Send indications, then ChannelData" {
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    let peer = tt_addr(5, 5000)
+    let out: Vec<Vec<u8>> = []
+    for i in 1..=5u64 {
+        let d: [u8] = [i.to_u8()]
+        net.client.send(0, peer, d, mut out)
+    }
+    assert out.len() == 2
+    let m0 = srv_parse(out[0]) ?? return
+    let m1 = srv_parse(out[1]) ?? return
+    assert m0.msg_type == TURN_TYPE_PERMISSION_REQUEST && m1.msg_type == TURN_TYPE_CHANNEL_REQUEST
+    let replies: Vec<Vec<u8>> = []
+    net.server.handle(0, out[0], mut replies)
+    assert replies.len() == 1
+    let more: Vec<Vec<u8>> = []
+    assert net.client.receive(0, replies[0], mut more) == .Nothing
+    assert more.len() == 4
+    for packet in more {
+        let m = srv_parse(packet) ?? return
+        assert m.msg_type == TURN_TYPE_SEND_INDICATION
+        net.server.handle(0, packet, mut [])
+    }
+    assert net.server.saw_send_indication == 4 && net.server.saw_channel_data == 0
+    assert net.server.sent.len() == 4
+    for i in 0..4 { assert std.bytes.eq(net.server.sent[i].bytes, [i.to_u8() + 2]) }
+    let bind_rep: Vec<Vec<u8>> = []
+    net.server.handle(0, out[1], mut bind_rep)
+    assert bind_rep.len() == 1
+    assert net.client.receive(0, bind_rep[0], mut []) == .Nothing
+    let next: Vec<Vec<u8>> = []
+    net.client.send(0, peer, [6], mut next)
+    assert next.len() == 1
+    assert next[0][0] >= 0x40 && next[0][0] <= 0x4f
+    net.server.handle(0, next[0], mut [])
+    assert net.server.saw_channel_data == 1 && net.server.bad == 0
+    assert std.bytes.eq(net.server.sent[4].bytes, [6])
+}
+
+test "over TCP ChannelData is padded to four bytes on the way out and read with padding on the way in" {
+    let net = Net.new(true, false, 600)
+    assert net.alloc()
+    let peer = tt_addr(6, 6000)
+    net.send(peer, "first")
+    let out: Vec<Vec<u8>> = []
+    net.client.send(net.now, peer, "abc", mut out)
+    assert out.len() == 1
+    assert out[0].len() == 8 && out[0].len() % 4 == 0
+    net.deliver(net.now, mut out)
+    assert net.server.saw_channel_data == 1 && net.server.bad == 0
+    assert std.bytes.eq(net.server.sent[net.server.sent.len() - 1].bytes, "abc")
+    net.clear_events()
+    assert net.from_peer(peer, "xy")
+    assert net.count_data() == 1
+    assert net.events[0] == .Data { from: peer, bytes: std.bytes.of_str("xy") }
+}
+
+test "a 438 in the middle of a call brings a new nonce and retries with a new transaction" {
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    let peer = tt_addr(7, 7000)
+    let second = tt_addr(8, 8000)
+    net.send(peer, "before")
+    let old_nonce = net.server.nonce.clone()
+    net.server.expire_nonce = true
+    net.send(second, "during")
+    assert net.server.stale_count >= 1
+    assert net.server.nonce != old_nonce
+    assert net.server.bad == 0
+    assert net.server.sent[net.server.sent.len() - 1].to == second
+    assert std.bytes.eq(net.server.sent[net.server.sent.len() - 1].bytes, "during")
+    net.send(peer, "after")
+    assert std.bytes.eq(net.server.sent[net.server.sent.len() - 1].bytes, "after")
+    net.advance(240 * TT_SEC)
+    assert net.server.bad == 0
+    assert net.server.refresh_times.len() == 0
+}
+
+test "a 403 to one peer affects only that peer" {
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    let bad = tt_addr(8, 8000)
+    let good = tt_addr(9, 9000)
+    net.server.forbid = .Some(bad)
+    net.send(bad, "blocked")
+    net.send(good, "allowed")
+    assert net.server.bad == 0
+    assert !net.server.sent.any(|s| s.to == bad)
+    assert net.server.sent.any(|s| s.to == good && std.bytes.eq(s.bytes, "allowed"))
+    let wire: Vec<Vec<u8>> = []
+    assert !net.server.to_client(bad, "nope", mut wire)
+    assert net.client.deadline() is .Some(_)
+    let before = net.server.sent.len()
+    net.send(good, "again")
+    assert net.server.sent.len() > before && net.server.sent.any(|s| std.bytes.eq(s.bytes, "again"))
+    assert net.server.bad == 0
+}
+
+test "at most sixteen peers are kept and the one that was quiet longest is replaced" {
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    for i in 0..16u64 {
+        net.now = i * TT_SEC
+        let d: Vec<u8> = [i.to_u8()]
+        net.send(tt_addr((i + 1).to_u8(), 5000), d)
+    }
+    assert net.server.bad == 0
+    net.now = 20 * TT_SEC
+    let fresh = tt_addr(30, 5000)
+    net.send(fresh, "fresh")
+    assert net.server.bad == 0
+    net.clear_events()
+    assert net.from_peer(tt_addr(1, 5000), "late")
+    assert net.count_data() == 0
+    assert net.from_peer(fresh, "ok")
+    assert net.count_data() == 1
+    assert net.events[0] == .Data { from: fresh, bytes: std.bytes.of_str("ok") }
+}
+
+priv fn tt_data_packet(from: Addr, data: [u8]) -> Vec<u8> {
+    let tx: [u8; 12] = [0x33; 12]
+    let msg = std.bytes.Bytes.new()
+    push_header(mut msg, TURN_TYPE_DATA_INDICATION, tx)
+    push_xor_address(mut msg, TURN_ATTR_XOR_PEER_ADDRESS, tx, from)
+    msg.push_u16_be(TURN_ATTR_DATA)
+    msg.push_u16_be(data.len.to_u16())
+    msg.push_bytes(data)
+    let padded = ((data.len + 3) >> 2) << 2
+    for _ in data.len..padded { msg.push_byte(0) }
+    write_fingerprint(mut msg, 0)
+    msg.into_vec()
+}
+
+test "only Data and ChannelData from a peer with a permission are delivered" {
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    let peer = tt_addr(9, 9000)
+    let stranger = tt_addr(10, 9000)
+    assert net.client.receive(0, tt_data_packet(peer, "early"), mut []) == .Nothing
+    assert net.client.receive(0, turn_build_channel(0x4000, "early", false), mut []) == .Nothing
+    net.send(peer, "hi")
+    net.clear_events()
+    assert net.client.receive(0, tt_data_packet(peer, "ind"), mut []) == .Data { from: peer, bytes: std.bytes.of_str("ind") }
+    assert net.client.receive(0, tt_data_packet(stranger, "no"), mut []) == .Nothing
+    let .Some(ch) = net.server.channel_for(peer) else { return }
+    assert net.client.receive(0, turn_build_channel(ch, "chan", false), mut []) == .Data { from: peer, bytes: std.bytes.of_str("chan") }
+    let truncated = turn_build_channel(ch, "chan", false)
+    assert net.client.receive(0, truncated[0..3], mut []) == .Nothing
+}
+
+test "a permission is refreshed every four minutes only while the peer is used" {
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    let peer = tt_addr(11, 11000)
+    net.send(peer, "first")
+    net.send(peer, "used")
+    net.advance(240 * TT_SEC)
+    assert net.server.permission_times.len() == 2
+    assert net.server.permission_times[0] == 0
+    assert net.server.permission_times[1] == 240 * TT_SEC
+    assert net.server.bad == 0
+    net.advance(480 * TT_SEC)
+    assert net.server.permission_times.len() == 2
+    net.send(peer, "more")
+    net.advance(481 * TT_SEC)
+    assert net.server.permission_times.len() == 3
+    assert net.server.permission_times[2] == 480 * TT_SEC
+    assert net.server.bad == 0
+}
+
+test "the allocation is refreshed a minute before it ends over two hours" {
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    let peer = tt_addr(12, 12000)
+    net.send(peer, "keep")
+    net.advance(7200 * TT_SEC)
+    assert net.server.bad == 0
+    assert net.server.refresh_times.len() == 13
+    for i in 0..13 { assert net.server.refresh_times[i] == (i + 1) * 540 * TT_SEC }
+    assert net.server.allocated
+    assert net.client.relayed() is .Some(_)
+}
+
+test "allocation and data work over a link that drops every fifth packet" {
+    let net = Net.new(false, false, 600)
+    net.drop_every = 5
+    let out: Vec<Vec<u8>> = []
+    net.client.tick(0, mut out)
+    net.deliver(0, mut out)
+    if !net.events.any(|e| e == .Allocated) { net.advance(5 * TT_SEC) }
+    assert net.events.any(|e| e == .Allocated)
+    let peer = tt_addr(13, 13000)
+    for i in 0..8u64 {
+        net.send(peer, [i.to_u8()])
+        net.advance(net.now + TT_SEC)
+    }
+    assert net.server.bad == 0 && net.server.unpermitted == 0
+    assert net.server.sent.len() >= 1
+    assert net.server.saw_channel_data + net.server.saw_send_indication >= 1
+    assert net.client.deadline() is .Some(_)
+}
+
+priv fn tt_repeat(c: u8, n: u64) -> str fails { std.Malformed } {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..n { b.push_byte(c) }
+    b.to_str()?
+}
+
+priv fn tt_401_packet(tx: [u8; 12], realm: str, nonce: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    push_header(mut b, 0x0113, tx)
+    srv_push_error(mut b, 401)
+    srv_attr_text(mut b, ATTR_REALM, realm)
+    srv_attr_text(mut b, ATTR_NONCE, nonce)
+    write_fingerprint(mut b, 0)
+    b.into_vec()
+}
+
+test "a realm or nonce longer than RFC 8489 allows is ignored" {
+    let t = Turn.new(tt_login(), false, .V4, [7; 32], 0)
+    let out: Vec<Vec<u8>> = []
+    t.tick(0, mut out)
+    let tx = transaction_of(out[0])
+    let replies: Vec<Vec<u8>> = []
+    assert t.receive(0, tt_401_packet(tx, tt_repeat('r', 128)?, "n"), mut replies) == .Nothing
+    assert replies.is_empty()
+    let bad_nonce: Vec<Vec<u8>> = []
+    assert t.receive(0, tt_401_packet(tx, "realm", tt_repeat('n', 128)?), mut bad_nonce) == .Nothing
+    assert bad_nonce.is_empty()
+    let realm = tt_repeat('r', 127)?
+    let good: Vec<Vec<u8>> = []
+    assert t.receive(0, tt_401_packet(tx, realm, "n"), mut good) == .Nothing
+    assert good.len() == 1
+    let m = srv_parse(good[0]) ?? return
+    assert m.realm == .Some(realm) && m.username == .Some(TT_USER) && m.nonce == .Some("n")
+    let longest = tt_repeat('u', 508)?
+    let _ = Turn.new(TurnLogin { username: longest, password: TT_PASS }, false, .V4, [7; 32], 0)
+}
+
+test "close sends a signed Refresh with lifetime zero and stops" {
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    let peer = tt_addr(14, 14000)
+    net.send(peer, "hi")
+    let out: Vec<Vec<u8>> = []
+    net.client.close(mut out)
+    assert out.len() == 1
+    let m = srv_parse(out[0]) ?? return
+    assert m.msg_type == TURN_TYPE_REFRESH_REQUEST && m.lifetime == .Some(0u32)
+    let replies: Vec<Vec<u8>> = []
+    net.server.handle(0, out[0], mut replies)
+    assert net.server.bad == 0 && net.server.refresh_times.len() == 1 && !net.server.allocated
+    assert net.client.deadline() is .None
+    let after: Vec<Vec<u8>> = []
+    net.client.tick(1000 * TT_SEC, mut after)
+    net.client.send(0, peer, "late", mut after)
+    assert after.is_empty()
+    assert net.client.receive(0, tt_data_packet(peer, "late"), mut []) == .Nothing
+}
+
+priv fn tt_allocated_client() -> Turn {
+    let client = Turn.new(tt_login(), false, .V4, [7; 32], 0)
+    let srv = FakeTurn.new(600, false)
+    let out: Vec<Vec<u8>> = []
+    client.tick(0, mut out)
+    let first: Vec<Vec<u8>> = []
+    srv.handle(0, out[0], mut first)
+    let signed: Vec<Vec<u8>> = []
+    assert client.receive(0, first[0], mut signed) == .Nothing
+    let second: Vec<Vec<u8>> = []
+    srv.handle(0, signed[0], mut second)
+    assert client.receive(0, second[0], mut []) == .Allocated
+    client
+}
+
+test "random and damaged packets never trap in any state" {
+    verify.property(name: "turn_damaged", seed: 0x7a17_c0deu64, trials: 80u64, shrink_replays: 60u64) { mut t =>
+        let state = t.pick(5)
+        let client = Turn.new(tt_login(), false, .V4, [7; 32], 0)
+        if state == 1 { let out: Vec<Vec<u8>> = []; client.tick(0, mut out) }
+        if state == 2 { client = tt_allocated_client() }
+        if state == 3 {
+            client = tt_allocated_client()
+            let out: Vec<Vec<u8>> = []
+            client.send(0, tt_addr(2, 2000), "queued", mut out)
+        }
+        if state == 4 { client.close(mut []) }
+        let mode = t.pick(4)
+        let packet: Vec<u8> = if mode == 0 {
+            t.bytes(1 + t.pick(140))
+        } else if mode == 1 {
+            let data = t.bytes(t.pick(24))
+            let good = tt_data_packet(tt_addr(2, 2000), data)
+            if t.pick(2) == 0 {
+                let cut = t.pick(good.len())
+                good.slice(0, cut)
+            } else {
+                let i = t.pick(good.len())
+                let bit = t.pick(8)
+                good[i] = good[i] ^ (1u64 << bit).to_u8()
+                good
+            }
+        } else if mode == 2 {
+            let data = t.bytes(t.pick(24))
+            let ch = 0x4000u16 + t.pick(4096).to_u16()
+            let good = turn_build_channel(ch, data, t.pick(2) == 0)
+            if t.pick(2) == 0 {
+                let cut = t.pick(good.len())
+                good.slice(0, cut)
+            } else {
+                let i = t.pick(good.len())
+                good[i] = t.pick(256).to_u8()
+                good
+            }
+        } else {
+            let tx: [u8; 12] = [0x44; 12]
+            let good = tt_401_packet(tx, TT_REALM, "nonce-1")
+            if t.pick(2) == 0 {
+                let cut = t.pick(good.len())
+                good.slice(0, cut)
+            } else {
+                let i = t.pick(good.len())
+                let bit = t.pick(8)
+                good[i] = good[i] ^ (1u64 << bit).to_u8()
+                good
+            }
+        }
+        if packet.len() > 0 {
+            let _ = client.receive(0, packet, mut [])
+        }
+        true
+    }
+}
+
+test "an answer counts only for an open transaction" {
+    let (t, tx) = tt_signed_allocate_open()
+    let s = FakeTurn.new(600, false)
+    assert t.receive(0, tt_alloc_reply([0x11; 12], s, 0), mut []) == .Nothing
+    assert t.relayed() is .None
+    assert t.receive(0, tt_alloc_reply(tx, s, 0), mut []) == .Allocated
+    assert t.receive(0, tt_alloc_reply(tx, s, 0), mut []) == .Nothing
+    assert t.receive(0, tt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx, 403, s, 0), mut []) == .Nothing
+    assert t.relayed() is .Some(_)
+    assert t.deadline() == .Some(540 * TT_SEC)
+}
+
+test "a 438 to a signed Allocate or a Refresh gets a new nonce" {
+    let client = Turn.new(tt_login(), false, .V4, [7; 32], 0)
+    let s = FakeTurn.new(600, false)
+    let out: Vec<Vec<u8>> = []
+    client.tick(0, mut out)
+    let challenge: Vec<Vec<u8>> = []
+    srv_reply_401(s, TURN_TYPE_ALLOCATE_REQUEST, transaction_of(out[0]), mut challenge)
+    let signed: Vec<Vec<u8>> = []
+    assert client.receive(0, challenge[0], mut signed) == .Nothing
+    assert signed.len() == 1
+    let old_tx = transaction_of(signed[0])
+    s.expire_nonce = true
+    let stale: Vec<Vec<u8>> = []
+    s.handle(0, signed[0], mut stale)
+    assert s.stale_count == 1
+    let retried: Vec<Vec<u8>> = []
+    assert client.receive(0, stale[0], mut retried) == .Nothing
+    assert retried.len() == 1 && transaction_of(retried[0]) != old_tx
+    let ok: Vec<Vec<u8>> = []
+    s.handle(0, retried[0], mut ok)
+    assert client.receive(0, ok[0], mut []) == .Allocated
+    assert s.bad == 0
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    net.server.expire_nonce = true
+    net.advance(540 * TT_SEC)
+    assert net.server.stale_count >= 1 && net.server.refresh_times.len() == 1
+    assert net.server.bad == 0
+    assert net.client.relayed() is .Some(_)
+}
+
+test "a used channel is refreshed before its ten minutes are over" {
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    let peer = tt_addr(15, 15000)
+    net.send(peer, "one")
+    net.send(peer, "two")
+    let sends_before = net.server.saw_send_indication
+    net.advance(540 * TT_SEC)
+    assert net.server.bad == 0
+    net.send(peer, "after")
+    assert net.server.saw_channel_data >= 1
+    assert net.server.saw_send_indication == sends_before
+    assert net.server.bad == 0
+}

@@ -1,0 +1,951 @@
+/// A TURN client allocating a UDP relay (RFC 8656) over UDP or TCP.
+///
+/// The caller feeds whole server messages to `Turn.receive` and sends the packets that
+/// `Turn.tick`, `Turn.send` and `Turn.close` append to `out`. Time is nanoseconds and
+/// randomness comes in through the constructor. No socket or clock is involved.
+namespace rtc
+
+priv const TURN_MAX_PEERS: u64 = 16
+priv const TURN_MAX_QUEUE: u64 = 4
+priv const TURN_MAX_REQUESTS: u64 = 48
+priv const TURN_MAX_AUTH_RETRIES: u64 = 8
+priv const TURN_MAX_USERNAME: u64 = 508
+priv const TURN_MAX_TEXT: u64 = 763
+priv const TURN_MAX_MESSAGE: u64 = 65_536
+
+priv const TURN_RTO_NS: u64 = 500_000_000
+priv const TURN_TIMEOUT_NS: u64 = 39_500_000_000
+priv const TURN_REQUEST_COUNT: u64 = 7
+priv const TURN_SEC_NS: u64 = 1_000_000_000
+priv const TURN_PERMISSION_NS: u64 = 300 * TURN_SEC_NS
+priv const TURN_PERMISSION_REFRESH_NS: u64 = 240 * TURN_SEC_NS
+priv const TURN_CHANNEL_NS: u64 = 600 * TURN_SEC_NS
+priv const TURN_ALLOCATION_LEAD_NS: u64 = 60 * TURN_SEC_NS
+priv const TURN_CHANNEL_LEAD_NS: u64 = 60 * TURN_SEC_NS
+
+priv const TURN_TYPE_ALLOCATE_REQUEST: u16 = 0x0003
+priv const TURN_TYPE_ALLOCATE_SUCCESS: u16 = 0x0103
+priv const TURN_TYPE_ALLOCATE_ERROR: u16 = 0x0113
+priv const TURN_TYPE_REFRESH_REQUEST: u16 = 0x0004
+priv const TURN_TYPE_REFRESH_SUCCESS: u16 = 0x0104
+priv const TURN_TYPE_REFRESH_ERROR: u16 = 0x0114
+priv const TURN_TYPE_SEND_INDICATION: u16 = 0x0016
+priv const TURN_TYPE_DATA_INDICATION: u16 = 0x0017
+priv const TURN_TYPE_PERMISSION_REQUEST: u16 = 0x0008
+priv const TURN_TYPE_PERMISSION_SUCCESS: u16 = 0x0108
+priv const TURN_TYPE_PERMISSION_ERROR: u16 = 0x0118
+priv const TURN_TYPE_CHANNEL_REQUEST: u16 = 0x0009
+priv const TURN_TYPE_CHANNEL_SUCCESS: u16 = 0x0109
+priv const TURN_TYPE_CHANNEL_ERROR: u16 = 0x0119
+
+priv const TURN_ATTR_CHANNEL_NUMBER: u16 = 0x000c
+priv const TURN_ATTR_LIFETIME: u16 = 0x000d
+priv const TURN_ATTR_XOR_PEER_ADDRESS: u16 = 0x0012
+priv const TURN_ATTR_DATA: u16 = 0x0013
+priv const TURN_ATTR_XOR_RELAYED_ADDRESS: u16 = 0x0016
+priv const TURN_ATTR_REQUESTED_ADDRESS_FAMILY: u16 = 0x0017
+priv const TURN_ATTR_REQUESTED_TRANSPORT: u16 = 0x0019
+
+/// The username and password of one TURN account (RFC 8489, section 9.2).
+@derive(Eq, Show)
+pub struct TurnLogin {
+    pub username: str,
+    pub password: str,
+}
+
+/// The address family requested for the relay (RFC 6156, section 4).
+@derive(Copy, Eq, Show)
+pub enum IpFamily { V4, V6 }
+
+/// What happened when a server message was read.
+@derive(Eq, Show)
+pub enum TurnEvent {
+    Nothing,
+    /// The allocation is ready.
+    Allocated,
+    /// Application data from a peer that has a permission.
+    Data { from: Addr, bytes: Vec<u8> },
+    /// The server refused a request with this error code.
+    Failed { code: u16 },
+}
+
+@derive(Copy, Eq, Show)
+priv enum TurnPhase { Allocating, Allocated, Closed }
+
+@derive(Copy, Eq, Show)
+priv enum PermissionState { None, Pending, Active, Denied }
+
+@derive(Copy, Eq, Show)
+priv enum ChannelState { Unbound, Binding, Bound, Denied }
+
+@derive(Copy, Eq, Show)
+priv enum RequestKind {
+    Allocate,
+    Refresh { closing: bool },
+    Permission { peer: Addr },
+    ChannelBind { peer: Addr, channel: u16 },
+}
+
+priv struct TurnRequest {
+    priv transaction: [u8; 12],
+    priv kind: RequestKind,
+    priv bytes: Vec<u8>,
+    priv signed: bool,
+    priv sent: u64,
+    priv rto: u64,
+    priv next_due: u64,
+    priv expires_at: u64,
+    priv auth_retries: u64,
+}
+
+priv struct TurnPeer {
+    priv addr: Addr,
+    priv last_active: u64,
+    priv permission: PermissionState,
+    priv permission_until: u64,
+    priv permission_refresh_at: u64,
+    priv permission_used: bool,
+    priv channel: u16,
+    priv channel_state: ChannelState,
+    priv channel_until: u64,
+    priv channel_refresh_at: u64,
+    priv channel_used: bool,
+    priv queue: Vec<Vec<u8>>,
+}
+
+/// One allocation on one TURN server. `stream` selects TCP framing rules: no retransmission and
+/// ChannelData padded to four bytes. `family` asks for a relay of that family and only peers of
+/// that family are used.
+pub struct Turn {
+    priv login: TurnLogin,
+    priv stream: bool,
+    priv is_v6: bool,
+    priv entropy: [u8; 32],
+    priv counter: u64,
+    priv channel_next: u16,
+    priv realm: Option<str>,
+    priv nonce: Option<str>,
+    priv phase: TurnPhase,
+    priv relayed_addr: Option<Addr>,
+    priv mapped_addr: Option<Addr>,
+    priv alloc_until: u64,
+    priv alloc_refresh_at: u64,
+    priv requests: Vec<TurnRequest>,
+    priv peers: Vec<TurnPeer>,
+}
+
+/// A client that has not sent its first Allocate yet. The first `tick` sends it.
+pub fn Turn.new(login: TurnLogin, stream: bool, family: IpFamily, entropy: [u8; 32], now: u64) -> Turn
+    requires login.username.len() <= TURN_MAX_USERNAME {
+    let t = Turn {
+        login: login.clone(), stream, is_v6: family == .V6, entropy, counter: 0,
+        channel_next: 0x4000u16 + (std.bytes.load_u16_be(entropy, 0) & 0x0fff),
+        realm: .None, nonce: .None, phase: .Allocating, relayed_addr: .None, mapped_addr: .None,
+        alloc_until: 0, alloc_refresh_at: 0, requests: [], peers: [],
+    }
+    t.queue_initial_allocate(now)
+    t
+}
+
+/// The address the server relays from, once an Allocate succeeded.
+pub fn Turn.relayed(t: Turn) -> Option<Addr> { t.relayed_addr }
+
+/// This client's address as the TURN server sees it, once allocated.
+pub fn Turn.mapped(t: Turn) -> Option<Addr> { t.mapped_addr }
+
+/// When the next request, retransmission or refresh is due. `.None` once closed.
+pub fn Turn.deadline(t: Turn) -> Option<u64> {
+    if t.phase == .Closed { return .None }
+    let best: Option<u64> = .None
+    for r in t.requests {
+        let due = if r.sent == 0 {
+            r.next_due
+        } else if t.stream || r.sent >= TURN_REQUEST_COUNT {
+            r.expires_at
+        } else if r.next_due < r.expires_at {
+            r.next_due
+        } else {
+            r.expires_at
+        }
+        best = turn_sooner(best, .Some(due))
+    }
+    if t.phase == .Allocated {
+        best = turn_sooner(best, .Some(t.alloc_until))
+        if !t.has_refresh_request() { best = turn_sooner(best, .Some(t.alloc_refresh_at)) }
+        for p in t.peers {
+            if p.permission == .Active {
+                best = turn_sooner(best, .Some(p.permission_until))
+                if p.permission_used && !t.has_permission_request(p.addr) {
+                    best = turn_sooner(best, .Some(p.permission_refresh_at))
+                }
+            }
+            if p.channel_state == .Bound {
+                best = turn_sooner(best, .Some(p.channel_until))
+                if p.channel_used && !t.has_channel_request(p.addr) {
+                    best = turn_sooner(best, .Some(p.channel_refresh_at))
+                }
+            }
+        }
+    }
+    best
+}
+
+priv fn turn_sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match a {
+        .None => b,
+        .Some(x) => match b {
+            .None => .Some(x),
+            .Some(y) => if x <= y { .Some(x) } else { .Some(y) },
+        },
+    }
+}
+
+priv fn turn_sat_add(a: u64, b: u64) -> u64 { if a > u64.MAX - b { u64.MAX } else { a + b } }
+
+priv fn turn_sat_sub(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+priv fn turn_key(username: str, realm: str, password: str) -> [u8; 16] {
+    let material: str = "${username}:${realm}:${password}"
+    let bytes: [u8] = material
+    std.crypto.md5(bytes)
+}
+
+priv fn turn_text_ok(s: str) -> bool {
+    if s.len() > TURN_MAX_TEXT { return false }
+    let chars: u64 = 0
+    for _ in s.chars() {
+        chars += 1
+        if chars >= 128 { return false }
+    }
+    true
+}
+
+priv fn turn_push_attr_text(mut out: std.bytes.Bytes, kind: u16, text: str) {
+    let b: [u8] = text
+    out.push_u16_be(kind)
+    out.push_u16_be(b.len.to_u16())
+    out.push_bytes(b)
+    let padded = ((b.len + 3) >> 2) << 2
+    for _ in b.len..padded { out.push_byte(0) }
+}
+
+priv fn turn_push_attr_u32(mut out: std.bytes.Bytes, kind: u16, value: u32) {
+    out.push_u16_be(kind)
+    out.push_u16_be(4)
+    out.push_u32_be(value)
+}
+
+priv fn turn_request_type(kind: RequestKind) -> u16 {
+    match kind {
+        .Allocate => TURN_TYPE_ALLOCATE_REQUEST,
+        .Refresh { .. } => TURN_TYPE_REFRESH_REQUEST,
+        .Permission { .. } => TURN_TYPE_PERMISSION_REQUEST,
+        .ChannelBind { .. } => TURN_TYPE_CHANNEL_REQUEST,
+    }
+}
+
+priv fn turn_success_type(kind: RequestKind) -> u16 {
+    match kind {
+        .Allocate => TURN_TYPE_ALLOCATE_SUCCESS,
+        .Refresh { .. } => TURN_TYPE_REFRESH_SUCCESS,
+        .Permission { .. } => TURN_TYPE_PERMISSION_SUCCESS,
+        .ChannelBind { .. } => TURN_TYPE_CHANNEL_SUCCESS,
+    }
+}
+
+priv fn turn_error_type(kind: RequestKind) -> u16 {
+    match kind {
+        .Allocate => TURN_TYPE_ALLOCATE_ERROR,
+        .Refresh { .. } => TURN_TYPE_REFRESH_ERROR,
+        .Permission { .. } => TURN_TYPE_PERMISSION_ERROR,
+        .ChannelBind { .. } => TURN_TYPE_CHANNEL_ERROR,
+    }
+}
+
+priv fn Turn.next_tx(mut t: Turn) -> [u8; 12] {
+    let count: [u8; 8] = [0; 8]
+    std.bytes.store_u64_be_slice(mut count, 0, t.counter)
+    t.counter += 1
+    let mac = std.crypto.hmac_sha256(t.entropy, count)
+    let out: [u8; 12] = [0; 12]
+    let _ = std.slice.copy_bytes(mut out, mac[0..12])
+    out
+}
+
+priv fn Turn.build_request(t: Turn, tx: [u8; 12], kind: RequestKind) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push_header(mut out, turn_request_type(kind), tx)
+    let signed = t.realm is .Some(_) && t.nonce is .Some(_)
+    if signed {
+        let realm = t.realm ?? ""
+        let nonce = t.nonce ?? ""
+        turn_push_attr_text(mut out, ATTR_USERNAME, t.login.username)
+        turn_push_attr_text(mut out, ATTR_REALM, realm)
+        turn_push_attr_text(mut out, ATTR_NONCE, nonce)
+    }
+    match kind {
+        .Allocate => {
+            out.push_u16_be(TURN_ATTR_REQUESTED_TRANSPORT)
+            out.push_u16_be(4)
+            out.push_byte(17)
+            out.push_byte(0)
+            out.push_u16_be(0)
+            out.push_u16_be(TURN_ATTR_REQUESTED_ADDRESS_FAMILY)
+            out.push_u16_be(4)
+            out.push_byte(if t.is_v6 { 2 } else { 1 })
+            out.push_byte(0)
+            out.push_u16_be(0)
+        },
+        .Refresh { closing } => {
+            if closing { turn_push_attr_u32(mut out, TURN_ATTR_LIFETIME, 0) }
+        },
+        .Permission { peer } => {
+            push_xor_address(mut out, TURN_ATTR_XOR_PEER_ADDRESS, tx, peer)
+        },
+        .ChannelBind { peer, channel } => {
+            out.push_u16_be(TURN_ATTR_CHANNEL_NUMBER)
+            out.push_u16_be(4)
+            out.push_u16_be(channel)
+            out.push_u16_be(0)
+            push_xor_address(mut out, TURN_ATTR_XOR_PEER_ADDRESS, tx, peer)
+        },
+    }
+    if signed {
+        let realm = t.realm ?? ""
+        let key = turn_key(t.login.username, realm, t.login.password)
+        write_integrity_and_fingerprint_key(mut out, 0, key)
+    } else {
+        write_fingerprint(mut out, 0)
+    }
+    out.into_vec()
+}
+
+priv fn Turn.queue_initial_allocate(mut t: Turn, now: u64) {
+    let tx = t.next_tx()
+    let bytes = t.build_request(tx, .Allocate)
+    t.requests.push(TurnRequest {
+        transaction: tx, kind: .Allocate, bytes, signed: false, sent: 0, rto: TURN_RTO_NS,
+        next_due: now, expires_at: u64.MAX, auth_retries: 0,
+    })
+}
+
+priv fn Turn.start_request(mut t: Turn, now: u64, kind: RequestKind, retries: u64, mut out: Vec<Vec<u8>>) {
+    if t.requests.len() >= TURN_MAX_REQUESTS { return }
+    let signed = t.realm is .Some(_) && t.nonce is .Some(_)
+    let tx = t.next_tx()
+    let bytes = t.build_request(tx, kind)
+    let expires = turn_sat_add(now, TURN_TIMEOUT_NS)
+    let next_due = if t.stream { expires } else { turn_sat_add(now, TURN_RTO_NS) }
+    out.push(bytes.clone())
+    t.requests.push(TurnRequest {
+        transaction: tx, kind, bytes, signed, sent: 1, rto: TURN_RTO_NS, next_due,
+        expires_at: expires, auth_retries: retries,
+    })
+}
+
+priv fn Turn.has_refresh_request(t: Turn) -> bool {
+    for r in t.requests { if r.kind is .Refresh { .. } { return true } }
+    false
+}
+
+priv fn Turn.has_permission_request(t: Turn, peer: Addr) -> bool {
+    for r in t.requests {
+        match r.kind {
+            .Permission { peer: p } => if p == peer { return true },
+            _ => {},
+        }
+    }
+    false
+}
+
+priv fn Turn.has_channel_request(t: Turn, peer: Addr) -> bool {
+    for r in t.requests {
+        match r.kind {
+            .ChannelBind { peer: p, .. } => if p == peer { return true },
+            _ => {},
+        }
+    }
+    false
+}
+
+priv fn turn_address_ip_eq(a: Addr, b: Addr) -> bool {
+    if a.is_v6 != b.is_v6 { return false }
+    if a.is_v6 {
+        for i in 0..16 { if a.ip[i] != b.ip[i] { return false } }
+    } else {
+        for i in 0..4 { if a.ip[i] != b.ip[i] { return false } }
+    }
+    true
+}
+
+priv fn Turn.peer_index(t: Turn, addr: Addr) -> Option<u64> {
+    t.peers.find_index(|p| p.addr == addr)
+}
+
+priv fn turn_mask(tx: [u8; 12]) -> [u8; 16] {
+    [
+        0x21, 0x12, 0xa4, 0x42,
+        tx[0], tx[1], tx[2], tx[3], tx[4], tx[5], tx[6], tx[7],
+        tx[8], tx[9], tx[10], tx[11],
+    ]
+}
+
+priv fn turn_read_xor_addr(d: [u8], value_at: u64, len: u64, tx: [u8; 12]) -> Option<Addr> {
+    if len < 4 { return .None }
+    let mask = turn_mask(tx)
+    let family = d[value_at + 1]
+    if family == 1 {
+        if len != 8 { return .None }
+        let ip: [u8; 16] = [0; 16]
+        for i in 0..4 { ip[i] = d[value_at + 4 + i] ^ mask[i] }
+        let port = std.bytes.load_u16_be(d, value_at + 2) ^ 0x2112
+        .Some(Addr { is_v6: false, ip, port })
+    } else if family == 2 {
+        if len != 20 { return .None }
+        let ip: [u8; 16] = [0; 16]
+        for i in 0..16 { ip[i] = d[value_at + 4 + i] ^ mask[i] }
+        let port = std.bytes.load_u16_be(d, value_at + 2) ^ 0x2112
+        .Some(Addr { is_v6: true, ip, port })
+    } else {
+        .None
+    }
+}
+
+priv struct TurnParsed {
+    priv error: Option<u16>,
+    priv realm: Option<str>,
+    priv nonce: Option<str>,
+    priv lifetime: Option<u32>,
+    priv mapped: Option<Addr>,
+    priv relayed: Option<Addr>,
+    priv peer: Option<Addr>,
+    priv data: Option<Vec<u8>>,
+    priv channel: Option<u16>,
+    priv mi_at: Option<u64>,
+}
+
+priv fn turn_parse(d: [u8]) -> Option<TurnParsed> {
+    if d.len > TURN_MAX_MESSAGE || !is_stun(d) { return .None }
+    let body_len: u64 = std.bytes.load_u16_be(d, 2).to_u64()
+    if (body_len & 3) != 0 || d.len != 20 + body_len { return .None }
+    let tx = transaction_of(d)
+    let parsed = TurnParsed {
+        error: .None, realm: .None, nonce: .None, lifetime: .None, mapped: .None, relayed: .None,
+        peer: .None, data: .None, channel: .None, mi_at: .None,
+    }
+    let at: u64 = 20
+    let fp_at: Option<u64> = .None
+    while at < d.len {
+        if d.len - at < 4 { return .None }
+        let kind = std.bytes.load_u16_be(d, at)
+        let len: u64 = std.bytes.load_u16_be(d, at + 2).to_u64()
+        let padded: u64 = ((len + 3) >> 2) << 2
+        if padded > d.len - at - 4 { return .None }
+        let value_at = at + 4
+        if kind == ATTR_MESSAGE_INTEGRITY {
+            if parsed.mi_at is .Some(_) || len != 20 { return .None }
+            parsed.mi_at = .Some(at)
+        } else if kind == ATTR_FINGERPRINT {
+            if fp_at is .Some(_) || len != 4 { return .None }
+            if at + 4 + padded != d.len { return .None }
+            fp_at = .Some(at)
+        } else if parsed.mi_at is .None {
+            if kind == ATTR_ERROR_CODE {
+                if parsed.error is .Some(_) || len < 4 { return .None }
+                let class = (d[value_at + 2] & 7).to_u16()
+                let number = d[value_at + 3].to_u16()
+                if class < 3 || class > 6 || number > 99 { return .None }
+                parsed.error = .Some(class * 100 + number)
+            } else if kind == ATTR_REALM || kind == ATTR_NONCE {
+                let text = std.bytes.to_str(d[value_at..value_at + len]) catch {
+                    std.Malformed { .. } => return .None,
+                }
+                if !turn_text_ok(text) { return .None }
+                if kind == ATTR_REALM {
+                    if parsed.realm is .Some(_) { return .None }
+                    parsed.realm = .Some(text)
+                } else {
+                    if parsed.nonce is .Some(_) { return .None }
+                    parsed.nonce = .Some(text)
+                }
+            } else if kind == TURN_ATTR_LIFETIME {
+                if parsed.lifetime is .Some(_) || len != 4 { return .None }
+                parsed.lifetime = .Some(std.bytes.load_u32_be(d, value_at))
+            } else if kind == ATTR_XOR_MAPPED_ADDRESS || kind == TURN_ATTR_XOR_RELAYED_ADDRESS || kind == TURN_ATTR_XOR_PEER_ADDRESS {
+                let addr = turn_read_xor_addr(d, value_at, len, tx)
+                let .Some(value) = addr else { return .None }
+                if kind == ATTR_XOR_MAPPED_ADDRESS {
+                    if parsed.mapped is .Some(_) { return .None }
+                    parsed.mapped = .Some(value)
+                } else if kind == TURN_ATTR_XOR_RELAYED_ADDRESS {
+                    if parsed.relayed is .Some(_) { return .None }
+                    parsed.relayed = .Some(value)
+                } else {
+                    if parsed.peer is .Some(_) { return .None }
+                    parsed.peer = .Some(value)
+                }
+            } else if kind == TURN_ATTR_DATA {
+                if parsed.data is .Some(_) { return .None }
+                parsed.data = .Some(std.slice.to_vec(d[value_at..value_at + len]))
+            } else if kind == TURN_ATTR_CHANNEL_NUMBER {
+                if parsed.channel is .Some(_) || len != 4 { return .None }
+                parsed.channel = .Some(std.bytes.load_u16_be(d, value_at))
+            }
+        }
+        at = at + 4 + padded
+    }
+    if fp_at is .Some(f) {
+        if !verify_fingerprint(d, f) { return .None }
+    }
+    .Some(parsed)
+}
+
+priv fn turn_build_channel(channel: u16, data: [u8], stream: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u16_be(channel)
+    out.push_u16_be(data.len.to_u16())
+    out.push_bytes(data)
+    if stream { while out.len() % 4 != 0 { out.push_byte(0) } }
+    out.into_vec()
+}
+
+priv fn Turn.push_channel(t: Turn, channel: u16, data: [u8], mut out: Vec<Vec<u8>>) {
+    out.push(turn_build_channel(channel, data, t.stream))
+}
+
+priv fn Turn.push_send_indication(mut t: Turn, to: Addr, data: [u8], mut out: Vec<Vec<u8>>) {
+    let tx = t.next_tx()
+    let msg = std.bytes.Bytes.new()
+    push_header(mut msg, TURN_TYPE_SEND_INDICATION, tx)
+    push_xor_address(mut msg, TURN_ATTR_XOR_PEER_ADDRESS, tx, to)
+    msg.push_u16_be(TURN_ATTR_DATA)
+    msg.push_u16_be(data.len.to_u16())
+    msg.push_bytes(data)
+    let padded = ((data.len + 3) >> 2) << 2
+    for _ in data.len..padded { msg.push_byte(0) }
+    write_fingerprint(mut msg, 0)
+    out.push(msg.into_vec())
+}
+
+priv fn Turn.fresh_channel(mut t: Turn) -> u16 {
+    for _ in 0..4096 {
+        let ch = t.channel_next
+        t.channel_next = if ch >= 0x4fff { 0x4000 } else { ch + 1 }
+        if !t.peers.any(|p| p.channel == ch) { return ch }
+    }
+    0x4000
+}
+
+priv fn Turn.add_peer(mut t: Turn, now: u64, addr: Addr) -> u64 {
+    if t.peers.len() >= TURN_MAX_PEERS {
+        let oldest: u64 = 0
+        for i in 1..t.peers.len() {
+            if t.peers[i].last_active < t.peers[oldest].last_active { oldest = i }
+        }
+        let _ = t.peers.try_remove(oldest)
+    }
+    let channel = t.fresh_channel()
+    t.peers.push(TurnPeer {
+        addr, last_active: now, permission: .None, permission_until: 0, permission_refresh_at: 0,
+        permission_used: false, channel, channel_state: .Unbound, channel_until: 0,
+        channel_refresh_at: 0, channel_used: false, queue: [],
+    })
+    t.peers.len() - 1
+}
+
+priv fn Turn.queue_packet(mut t: Turn, i: u64, data: [u8]) {
+    if t.peers[i].queue.len() >= TURN_MAX_QUEUE {
+        let _ = t.peers[i].queue.try_remove(0)
+    }
+    t.peers[i].queue.push(std.slice.to_vec(data))
+}
+
+priv fn Turn.ensure_peer_requests(mut t: Turn, now: u64, i: u64, mut out: Vec<Vec<u8>>) {
+    if t.phase != .Allocated { return }
+    let addr = t.peers[i].addr
+    if t.peers[i].permission == .None {
+        t.peers[i].permission = .Pending
+        t.start_request(now, .Permission { peer: addr }, 0, mut out)
+    }
+    if t.peers[i].channel_state == .Unbound {
+        t.peers[i].channel_state = .Binding
+        let ch = t.peers[i].channel
+        t.start_request(now, .ChannelBind { peer: addr, channel: ch }, 0, mut out)
+    }
+}
+
+priv fn Turn.flush_peer(mut t: Turn, now: u64, i: u64, mut out: Vec<Vec<u8>>) {
+    if t.phase != .Allocated || t.peers[i].permission != .Active { return }
+    if t.peers[i].permission_until <= now { return }
+    let addr = t.peers[i].addr
+    while t.peers[i].queue.len() > 0 {
+        let .Some(data) = t.peers[i].queue.try_remove(0) else { break }
+        t.peers[i].last_active = now
+        t.peers[i].permission_used = true
+        if t.peers[i].channel_state == .Bound && t.peers[i].channel_until > now {
+            let channel = t.peers[i].channel
+            t.push_channel(channel, data, mut out)
+            t.peers[i].channel_used = true
+        } else {
+            t.push_send_indication(addr, data, mut out)
+        }
+    }
+}
+
+/// Sends application data to a peer. A new peer gets a permission and a channel request; until the
+/// permission answers, the last four packets wait. Until a channel is bound, packets use Send
+/// indications, then ChannelData. A peer of the other address family is ignored.
+pub fn Turn.send(mut t: Turn, now: u64, to: Addr, data: [u8], mut out: Vec<Vec<u8>>)
+    requires data.len <= 65_535 {
+    if t.phase == .Closed || to.is_v6 != t.is_v6 { return }
+    let found = t.peer_index(to)
+    let i = match found {
+        .Some(idx) => idx,
+        .None => t.add_peer(now, to),
+    }
+    t.peers[i].last_active = now
+    t.peers[i].permission_used = true
+    if t.peers[i].permission == .Active && t.peers[i].permission_until <= now {
+        t.peers[i].permission = .None
+        t.peers[i].permission_used = false
+    }
+    if t.peers[i].channel_state == .Bound && t.peers[i].channel_until <= now {
+        t.peers[i].channel_state = .Unbound
+        t.peers[i].channel_used = false
+    }
+    if t.peers[i].permission == .Denied { return }
+    if t.phase != .Allocated || t.peers[i].permission != .Active {
+        t.queue_packet(i, data)
+        if t.phase == .Allocated { t.ensure_peer_requests(now, i, mut out) }
+        return
+    }
+    if t.peers[i].channel_state == .Bound {
+        let channel = t.peers[i].channel
+        t.push_channel(channel, data, mut out)
+        t.peers[i].channel_used = true
+    } else {
+        t.push_send_indication(to, data, mut out)
+        if t.peers[i].channel_state == .Unbound { t.ensure_peer_requests(now, i, mut out) }
+    }
+}
+
+/// Deletes the allocation with a Refresh of lifetime zero and stops all work.
+pub fn Turn.close(mut t: Turn, mut out: Vec<Vec<u8>>) {
+    if t.phase != .Allocated || t.realm is .None || t.nonce is .None {
+        t.phase = .Closed
+        t.requests.clear()
+        return
+    }
+    let tx = t.next_tx()
+    let bytes = t.build_request(tx, .Refresh { closing: true })
+    out.push(bytes)
+    t.phase = .Closed
+    t.requests.clear()
+    t.peers.clear()
+}
+
+priv fn Turn.timeout_request(mut t: Turn, now: u64, kind: RequestKind) {
+    match kind {
+        .Allocate => { t.phase = .Closed; t.requests.clear() },
+        .Refresh { closing } => {
+            if !closing { t.phase = .Closed; t.requests.clear() }
+        },
+        .Permission { peer } => {
+            let idx = t.peer_index(peer) ?? return
+            if t.peers[idx].permission == .Pending {
+                t.peers[idx].permission = .None
+                t.peers[idx].queue.clear()
+            } else if t.peers[idx].permission == .Active {
+                t.peers[idx].permission_refresh_at = t.peers[idx].permission_until
+            }
+        },
+        .ChannelBind { peer, .. } => {
+            let idx = t.peer_index(peer) ?? return
+            if t.peers[idx].channel_state == .Binding {
+                t.peers[idx].channel_state = .Unbound
+            } else if t.peers[idx].channel_state == .Bound {
+                t.peers[idx].channel_refresh_at = t.peers[idx].channel_until
+            }
+        },
+    }
+}
+
+/// Sends what is due: the first Allocate, retransmissions over UDP, timeouts, and the refreshes of
+/// the allocation, permissions and channels while they are used. Over TCP requests are sent once.
+pub fn Turn.tick(mut t: Turn, now: u64, mut out: Vec<Vec<u8>>) {
+    if t.phase == .Closed { return }
+    if t.phase == .Allocated && now >= t.alloc_until {
+        t.phase = .Closed
+        t.requests.clear()
+        return
+    }
+    let i: u64 = 0
+    while i < t.requests.len() {
+        if t.requests[i].sent == 0 {
+            let bytes = t.requests[i].bytes.clone()
+            out.push(bytes)
+            t.requests[i].sent = 1
+            t.requests[i].rto = TURN_RTO_NS
+            t.requests[i].next_due = if t.stream { turn_sat_add(now, TURN_TIMEOUT_NS) } else { turn_sat_add(now, TURN_RTO_NS) }
+            t.requests[i].expires_at = turn_sat_add(now, TURN_TIMEOUT_NS)
+            i += 1
+            continue
+        }
+        if now >= t.requests[i].expires_at {
+            let kind = t.requests[i].kind
+            let _ = t.requests.try_remove(i)
+            t.timeout_request(now, kind)
+            if t.phase == .Closed { return }
+            continue
+        }
+        if !t.stream && t.requests[i].sent < TURN_REQUEST_COUNT && now >= t.requests[i].next_due {
+            let bytes = t.requests[i].bytes.clone()
+            out.push(bytes)
+            t.requests[i].sent += 1
+            t.requests[i].rto = t.requests[i].rto * 2
+            if t.requests[i].sent >= TURN_REQUEST_COUNT {
+                t.requests[i].next_due = t.requests[i].expires_at
+            } else {
+                t.requests[i].next_due = turn_sat_add(now, t.requests[i].rto)
+            }
+        }
+        i += 1
+    }
+    if t.phase != .Allocated { return }
+    if now >= t.alloc_refresh_at && !t.has_refresh_request() {
+        t.start_request(now, .Refresh { closing: false }, 0, mut out)
+    }
+    let p: u64 = 0
+    while p < t.peers.len() {
+        if t.peers[p].permission == .Active && now >= t.peers[p].permission_until {
+            t.peers[p].permission = .None
+            t.peers[p].permission_used = false
+        }
+        if t.peers[p].permission == .Active && t.peers[p].permission_used
+            && now >= t.peers[p].permission_refresh_at && !t.has_permission_request(t.peers[p].addr) {
+            let addr = t.peers[p].addr
+            t.start_request(now, .Permission { peer: addr }, 0, mut out)
+        }
+        if t.peers[p].channel_state == .Bound && now >= t.peers[p].channel_until {
+            t.peers[p].channel_state = .Unbound
+            t.peers[p].channel_used = false
+        }
+        if t.peers[p].channel_state == .Bound && t.peers[p].channel_used
+            && now >= t.peers[p].channel_refresh_at && !t.has_channel_request(t.peers[p].addr) {
+            let addr = t.peers[p].addr
+            let ch = t.peers[p].channel
+            t.start_request(now, .ChannelBind { peer: addr, channel: ch }, 0, mut out)
+        }
+        p += 1
+    }
+}
+
+priv fn Turn.receive_channel(mut t: Turn, now: u64, packet: [u8]) -> TurnEvent {
+    if packet.len < 4 || packet.len > TURN_MAX_MESSAGE { return .Nothing }
+    let channel = std.bytes.load_u16_be(packet, 0)
+    if channel < 0x4000 || channel > 0x4fff { return .Nothing }
+    let payload_len: u64 = std.bytes.load_u16_be(packet, 2).to_u64()
+    if packet.len < 4 + payload_len || packet.len > 4 + payload_len + 3 { return .Nothing }
+    let idx = t.peers.find_index(|p| p.channel == channel) ?? return .Nothing
+    if t.peers[idx].permission != .Active || t.peers[idx].permission_until <= now { return .Nothing }
+    if t.peers[idx].channel_state != .Bound && t.peers[idx].channel_state != .Binding { return .Nothing }
+    if t.peers[idx].channel_state == .Bound && t.peers[idx].channel_until <= now { return .Nothing }
+    let from = t.peers[idx].addr
+    let bytes = std.slice.to_vec(packet[4..4 + payload_len])
+    t.peers[idx].last_active = now
+    t.peers[idx].permission_used = true
+    t.peers[idx].channel_used = true
+    .Data { from, bytes }
+}
+
+priv fn Turn.receive_data_indication(mut t: Turn, now: u64, packet: [u8]) -> TurnEvent {
+    let parsed = turn_parse(packet) ?? return .Nothing
+    let .Some(from) = parsed.peer else { return .Nothing }
+    let .Some(bytes) = parsed.data else { return .Nothing }
+    let idx: Option<u64> = .None
+    for i in 0..t.peers.len() {
+        if t.peers[i].permission == .Active && t.peers[i].permission_until > now && turn_address_ip_eq(t.peers[i].addr, from) {
+            idx = .Some(i)
+            break
+        }
+    }
+    let .Some(i) = idx else { return .Nothing }
+    t.peers[i].last_active = now
+    t.peers[i].permission_used = true
+    .Data { from, bytes }
+}
+
+priv fn Turn.fatal(mut t: Turn, code: u16) -> TurnEvent {
+    t.phase = .Closed
+    t.requests.clear()
+    .Failed { code }
+}
+
+priv fn Turn.restart_request(mut t: Turn, now: u64, idx: u64, kind: RequestKind, retries: u64, code: u16, mut out: Vec<Vec<u8>>) -> TurnEvent {
+    let _ = t.requests.try_remove(idx)
+    if retries > TURN_MAX_AUTH_RETRIES { return t.fatal(code) }
+    t.start_request(now, kind, retries, mut out)
+    .Nothing
+}
+
+/// Reads one whole message from the server: a STUN response, a Data indication or ChannelData.
+/// Answers to unknown transactions and messages with a wrong integrity value are ignored.
+pub fn Turn.receive(mut t: Turn, now: u64, packet: [u8], mut out: Vec<Vec<u8>>) -> TurnEvent {
+    if t.phase == .Closed || packet.len() == 0 { return .Nothing }
+    let first = packet[0]
+    if first >= 0x40 && first <= 0x4f { return t.receive_channel(now, packet) }
+    if !is_stun(packet) { return .Nothing }
+    let msg_type = std.bytes.load_u16_be(packet, 0)
+    if msg_type == TURN_TYPE_DATA_INDICATION { return t.receive_data_indication(now, packet) }
+    let tx = transaction_of(packet)
+    let idx = t.requests.find_index(|r| r.transaction == tx) ?? return .Nothing
+    let kind = t.requests[idx].kind
+    let signed = t.requests[idx].signed
+    let success_type = turn_success_type(kind)
+    let error_type = turn_error_type(kind)
+    if msg_type != success_type && msg_type != error_type { return .Nothing }
+    let parsed = turn_parse(packet) ?? return .Nothing
+    let is_error = msg_type == error_type
+    let d = packet
+
+    if is_error {
+        let code = match parsed.error { .Some(c) => c, .None => return .Nothing }
+        if code == 401 {
+            if signed { return t.fatal(401) }
+            let .Some(realm) = parsed.realm else { return .Nothing }
+            let .Some(nonce) = parsed.nonce else { return .Nothing }
+            t.realm = .Some(realm)
+            t.nonce = .Some(nonce)
+            let retries = t.requests[idx].auth_retries + 1
+            return t.restart_request(now, idx, kind, retries, 401, mut out)
+        }
+        if code == 438 {
+            let .Some(new_nonce) = parsed.nonce else { return .Nothing }
+            let realm = match parsed.realm {
+                .Some(r) => r,
+                .None => match t.realm {
+                    .Some(r) => r.clone(),
+                    .None => return .Nothing,
+                },
+            }
+            if parsed.mi_at is .Some(at) {
+                let key = turn_key(t.login.username, realm, t.login.password)
+                if !verify_integrity_key(d, at, key) { return .Nothing }
+            }
+            t.realm = .Some(realm.clone())
+            t.nonce = .Some(new_nonce)
+            let retries = t.requests[idx].auth_retries + 1
+            return t.restart_request(now, idx, kind, retries, 438, mut out)
+        }
+    }
+
+    if signed {
+        let realm = match t.realm {
+            .Some(r) => r.clone(),
+            .None => return .Nothing,
+        }
+        let key = turn_key(t.login.username, realm, t.login.password)
+        let mi_at = parsed.mi_at ?? return .Nothing
+        if !verify_integrity_key(d, mi_at, key) { return .Nothing }
+    } else {
+        return .Nothing
+    }
+
+    if !is_error {
+        match kind {
+            .Allocate => {
+                if parsed.relayed is .None || parsed.mapped is .None || parsed.lifetime is .None { return .Nothing }
+            },
+            .Refresh { closing } => {
+                if !closing && parsed.lifetime is .None { return .Nothing }
+            },
+            _ => {},
+        }
+    }
+
+    let _ = t.requests.try_remove(idx)
+
+    if is_error {
+        let code = parsed.error ?? 0
+        match kind {
+            .Allocate => return t.fatal(code),
+            .Refresh { closing } => {
+                if closing { return .Nothing }
+                return t.fatal(code)
+            },
+            .Permission { peer } => {
+                let at = t.peer_index(peer) ?? return .Nothing
+                if code == 403 {
+                    t.peers[at].permission = .Denied
+                    t.peers[at].channel_state = .Denied
+                    t.peers[at].queue.clear()
+                } else if t.peers[at].permission == .Pending {
+                    t.peers[at].permission = .None
+                    t.peers[at].queue.clear()
+                } else if t.peers[at].permission == .Active {
+                    t.peers[at].permission_refresh_at = t.peers[at].permission_until
+                }
+                return .Nothing
+            },
+            .ChannelBind { peer, .. } => {
+                let at = t.peer_index(peer) ?? return .Nothing
+                if code == 403 {
+                    t.peers[at].channel_state = .Denied
+                } else if t.peers[at].channel_state == .Binding {
+                    t.peers[at].channel_state = .Unbound
+                } else if t.peers[at].channel_state == .Bound {
+                    t.peers[at].channel_refresh_at = t.peers[at].channel_until
+                }
+                return .Nothing
+            },
+        }
+    }
+
+    match kind {
+        .Allocate => {
+            let relayed = parsed.relayed ?? return .Nothing
+            let mapped = parsed.mapped ?? return .Nothing
+            let lifetime = parsed.lifetime ?? 0
+            t.phase = .Allocated
+            t.relayed_addr = .Some(relayed)
+            t.mapped_addr = .Some(mapped)
+            let life_ns = lifetime.to_u64() * TURN_SEC_NS
+            t.alloc_until = turn_sat_add(now, life_ns)
+            let lead = std.num.min<u64>(TURN_ALLOCATION_LEAD_NS, life_ns / 2)
+            t.alloc_refresh_at = turn_sat_sub(t.alloc_until, lead)
+            for i in 0..t.peers.len() { t.ensure_peer_requests(now, i, mut out) }
+            .Allocated
+        },
+        .Refresh { .. } => {
+            let lifetime = parsed.lifetime ?? 0
+            let life_ns = lifetime.to_u64() * TURN_SEC_NS
+            t.alloc_until = turn_sat_add(now, life_ns)
+            let lead = std.num.min<u64>(TURN_ALLOCATION_LEAD_NS, life_ns / 2)
+            t.alloc_refresh_at = turn_sat_sub(t.alloc_until, lead)
+            .Nothing
+        },
+        .Permission { peer } => {
+            let at = t.peer_index(peer) ?? return .Nothing
+            t.peers[at].permission = .Active
+            t.peers[at].permission_until = turn_sat_add(now, TURN_PERMISSION_NS)
+            t.peers[at].permission_refresh_at = turn_sat_add(now, TURN_PERMISSION_REFRESH_NS)
+            t.peers[at].permission_used = false
+            t.flush_peer(now, at, mut out)
+            .Nothing
+        },
+        .ChannelBind { peer, channel } => {
+            let at = t.peer_index(peer) ?? return .Nothing
+            if t.peers[at].channel != channel { return .Nothing }
+            t.peers[at].channel_state = .Bound
+            t.peers[at].channel_until = turn_sat_add(now, TURN_CHANNEL_NS)
+            t.peers[at].channel_refresh_at = turn_sat_sub(t.peers[at].channel_until, TURN_CHANNEL_LEAD_NS)
+            t.peers[at].channel_used = false
+            t.peers[at].permission = .Active
+            t.peers[at].permission_until = turn_sat_add(now, TURN_PERMISSION_NS)
+            t.peers[at].permission_refresh_at = turn_sat_add(now, TURN_PERMISSION_REFRESH_NS)
+            t.peers[at].permission_used = false
+            t.flush_peer(now, at, mut out)
+            .Nothing
+        },
+    }
+}
