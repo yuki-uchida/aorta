@@ -6,6 +6,7 @@ pub enum Dtls {
     /// The peer is not known yet.
     Waiting,
     Server(DtlsServer),
+    Client(DtlsClient),
 }
 
 /// Reads a datagram as `DtlsServer.receive` does.
@@ -18,6 +19,10 @@ pub fn Dtls.receive(
             let progress = s.receive(now, identity, from, datagram, mut out)
             (.Server(s), progress)
         },
+        .Client(c) => {
+            let progress = c.receive(now, identity, datagram, mut out)
+            (.Client(c), progress)
+        },
     }
 }
 
@@ -29,6 +34,10 @@ pub fn Dtls.tick(move d: Dtls, now: u64, mut out: Vec<Vec<u8>>) -> (Dtls, DtlsPr
             let progress = s.tick(now, mut out)
             (.Server(s), progress)
         },
+        .Client(c) => {
+            let progress = c.tick(now, mut out)
+            (.Client(c), progress)
+        },
     }
 }
 
@@ -37,12 +46,13 @@ pub fn Dtls.close(move d: Dtls, mut out: Vec<Vec<u8>>) {
     match move d {
         .Waiting => {},
         .Server(s) => s.close(mut out),
+        .Client(c) => c.close(mut out),
     }
 }
 
 /// When `tick` has work.
 pub fn Dtls.deadline(d: Dtls) -> Option<u64> {
-    match d { .Waiting => .None, .Server(s) => s.deadline() }
+    match d { .Waiting => .None, .Server(s) => s.deadline(), .Client(c) => c.deadline() }
 }
 
 /// SRTP for what we send and for what we receive, once connected.
@@ -51,8 +61,15 @@ pub fn Dtls.srtp(d: Dtls) -> Option<(Srtp, Srtp)> {
         .Waiting => .None,
         .Server(s) => {
             let keys = s.srtp_keys() ?? return .None
-            let ours = Srtp.new(keys.server_key(), keys.server_salt())
-            .Some((ours, Srtp.new(keys.client_key(), keys.client_salt())))
+            .Some((server_srtp(keys), client_srtp(keys)))
+        },
+        .Client(c) => {
+            let keys = c.srtp_keys() ?? return .None
+            .Some((client_srtp(keys), server_srtp(keys)))
         },
     }
 }
+
+priv fn client_srtp(keys: SrtpKeys) -> Srtp { Srtp.new(keys.client_key(), keys.client_salt()) }
+
+priv fn server_srtp(keys: SrtpKeys) -> Srtp { Srtp.new(keys.server_key(), keys.server_salt()) }

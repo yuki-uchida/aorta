@@ -1,0 +1,217 @@
+namespace rtc
+
+priv const PO_SEC: u64 = 1_000_000_000
+
+/// Two peers and the network between them, which loses `loss` of 100 datagrams.
+priv struct PoCall {
+    priv caller: Peer,
+    priv callee: Peer,
+    priv now: u64,
+    priv loss: u64,
+    priv rng: u64,
+    priv to_caller: Vec<PeerEvent>,
+    priv to_callee: Vec<PeerEvent>,
+}
+
+priv fn po_identity(caller: bool) -> Identity { pt_identity(if caller { 1 } else { 2 }) }
+
+priv fn po_addr(caller: bool) -> Addr { if caller { pt_our_addr() } else { pt_browser_addr(6000) } }
+
+/// An offer, and an answer to it after `rewrite` changed the offer on its way.
+priv fn po_call(direction: Direction, from: str, to: str, loss: u64) -> PoCall fails { BadSdp } {
+    let offered = Peer.offer(po_identity(true), po_addr(true), direction, pt_entropy(3), 0)
+    let answered = Peer.answer(po_identity(false), offered.sdp.replace(from, to), po_addr(false), pt_entropy(4), 0)?
+    let caller = offered.peer
+    assert caller.deadline() == .None
+    caller.accept(0, answered.sdp)?
+    PoCall { caller, callee: answered.peer, now: 0, loss, rng: 5, to_caller: [], to_callee: [] }
+}
+
+priv fn PoCall.is_lost(mut c: PoCall) -> bool {
+    let (state, number) = splitmix_step(c.rng)
+    c.rng = state
+    number % 100 < c.loss
+}
+
+/// Hands over what one side sent, and what the other side answers to it, until both are quiet.
+priv fn PoCall.deliver(mut c: PoCall, by_caller: bool, move sent: Vec<Transmit>) {
+    let batch = sent
+    let from_caller = by_caller
+    while !batch.is_empty() {
+        let replies: Vec<Transmit> = []
+        for t in move batch {
+            assert t.to == po_addr(!from_caller)
+            if c.is_lost() { continue }
+            if from_caller {
+                c.callee.receive(c.now, po_identity(false), po_addr(true), t.bytes, mut replies, mut c.to_callee)
+            } else {
+                c.caller.receive(c.now, po_identity(true), po_addr(false), t.bytes, mut replies, mut c.to_caller)
+            }
+        }
+        batch = replies
+        from_caller = !from_caller
+    }
+}
+
+/// Runs the timers of both sides until `end`.
+priv fn PoCall.run(mut c: PoCall, end: u64) {
+    while true {
+        let next = sooner(c.caller.deadline(), c.callee.deadline()) ?? end
+        if next >= end { break }
+        c.now = std.num.max<u64>(c.now, next)
+        let out: Vec<Transmit> = []
+        c.caller.tick(c.now, mut out, mut c.to_caller)
+        c.deliver(true, out)
+        let out: Vec<Transmit> = []
+        c.callee.tick(c.now, mut out, mut c.to_callee)
+        c.deliver(false, out)
+        c.now += 1
+    }
+    c.now = end
+}
+
+/// Sends `count` frames from each side that may send, 20 ms apart.
+priv fn PoCall.talk(mut c: PoCall, count: u64) {
+    for i in 0..count {
+        let out: Vec<Transmit> = []
+        c.caller.send(c.now, [i.to_u8(); 160], mut out)
+        c.deliver(true, out)
+        let out: Vec<Transmit> = []
+        c.callee.send(c.now, [i.to_u8() ^ 0xff; 160], mut out)
+        c.deliver(false, out)
+        c.run(c.now + 20_000_000)
+    }
+}
+
+test "an offer and its answer make a call with audio both ways and a clean end" {
+    let c = po_call(.SendRecv, "", "", 0)?
+    c.run(PO_SEC)
+    c.talk(10)
+    let caller = pt_summary(c.to_caller)
+    let callee = pt_summary(c.to_callee)
+    assert caller.connected == 1 && callee.connected == 1
+    assert caller.audio.len() == 10 && callee.audio.len() == 10
+    assert callee.audio[9][0] == 9 && caller.audio[9][0] == 0xf6
+    let goodbye: Vec<Transmit> = []
+    c.caller.close(c.now, mut goodbye)
+    c.deliver(true, goodbye)
+    assert pt_summary(c.to_callee).closed.len() == 1
+    assert c.caller.deadline() == .None && c.callee.deadline() == .None
+}
+
+test "either side can be the DTLS client" {
+    // Our answers say a=setup:passive, except to an offer that says so itself.
+    for setup in ["actpass", "active", "passive"] {
+        let c = po_call(.SendRecv, "a=setup:actpass", "a=setup:$setup", 0)?
+        assert (c.caller.dtls is .Client(_)) == (setup != "passive")
+        assert (c.callee.dtls is .Client(_)) == (setup == "passive")
+        c.run(PO_SEC)
+        c.talk(3)
+        assert pt_summary(c.to_caller).audio.len() == 3
+        assert pt_summary(c.to_callee).audio.len() == 3
+        let goodbye: Vec<Transmit> = []
+        c.callee.close(c.now, mut goodbye)
+        c.deliver(false, goodbye)
+        assert pt_summary(c.to_caller).closed.len() == 1
+        assert c.now < 2 * PO_SEC
+    }
+}
+
+test "the direction of the offer decides who sends" {
+    for direction in [Direction.SendOnly, Direction.RecvOnly] {
+        let c = po_call(direction, "", "", 0)?
+        c.run(PO_SEC)
+        c.talk(5)
+        let caller_sends = direction == .SendOnly
+        assert c.caller.ready() == caller_sends
+        assert c.callee.ready() != caller_sends
+        assert pt_summary(c.to_callee).audio.len() == (if caller_sends { 5 } else { 0 })
+        assert pt_summary(c.to_caller).audio.len() == (if caller_sends { 0 } else { 5 })
+    }
+}
+
+test "an answer can not make a listener send" {
+    let offered = Peer.offer(po_identity(true), po_addr(true), .RecvOnly, pt_entropy(3), 0)
+    let answered = Peer.answer(po_identity(false), offered.sdp, po_addr(false), pt_entropy(4), 0)?
+    let caller = offered.peer
+    caller.accept(0, answered.sdp.replace("a=sendonly", "a=sendrecv"))?
+    let c = PoCall { caller, callee: answered.peer, now: 0, loss: 0, rng: 5, to_caller: [], to_callee: [] }
+    c.run(PO_SEC)
+    assert c.callee.ready() && !c.caller.ready()
+}
+
+test "a call connects on a network that loses a fifth and stays open for two minutes on one that loses a tenth" {
+    for seed in 1..9u64 {
+        let c = po_call(.SendRecv, "", "", 20)?
+        c.rng = seed
+        c.run(20 * PO_SEC)
+        assert pt_summary(c.to_caller).connected == 1 && pt_summary(c.to_callee).connected == 1
+        c.loss = 10
+        c.run(120 * PO_SEC)
+        assert pt_summary(c.to_caller).closed.is_empty() && pt_summary(c.to_callee).closed.is_empty()
+    }
+}
+
+test "nothing is sent and nothing helps 30 seconds after the last sign of the peer, even before the next tick" {
+    let c = po_call(.SendRecv, "", "", 0)?
+    c.run(PO_SEC)
+    let last_words: Vec<Transmit> = []
+    c.callee.send(c.now, [1; 160], mut last_words)
+    let late = c.now + 31 * PO_SEC
+    let out: Vec<Transmit> = []
+    c.caller.receive(late, po_identity(true), po_addr(false), last_words[0].bytes, mut out, mut c.to_caller)
+    c.caller.send(late, [1; 160], mut out)
+    c.callee.close(late, mut out)
+    assert out.is_empty() && pt_summary(c.to_caller).audio.is_empty()
+    c.caller.tick(late, mut out, mut c.to_caller)
+    assert out.is_empty() && pt_summary(c.to_caller).closed.len() == 1
+}
+
+test "a side whose answer only listens is not heard" {
+    let offered = Peer.offer(po_identity(true), po_addr(true), .SendRecv, pt_entropy(3), 0)
+    let answered = Peer.answer(po_identity(false), offered.sdp, po_addr(false), pt_entropy(4), 0)?
+    let caller = offered.peer
+    caller.accept(0, answered.sdp.replace("a=sendrecv", "a=recvonly"))?
+    let c = PoCall { caller, callee: answered.peer, now: 0, loss: 0, rng: 5, to_caller: [], to_callee: [] }
+    c.run(PO_SEC)
+    c.talk(5)
+    assert pt_summary(c.to_callee).audio.len() == 5 && pt_summary(c.to_caller).audio.is_empty()
+}
+
+test "an answer without candidates connects once a candidate comes later" {
+    let offered = Peer.offer(po_identity(true), po_addr(true), .SendRecv, pt_entropy(3), 0)
+    let answered = Peer.answer(po_identity(false), offered.sdp, po_addr(false), pt_entropy(4), 0)?
+    let lines = answered.sdp.split("\r\n")
+    let candidate: str = ""
+    let rest: str = ""
+    for line in lines {
+        if line.starts_with("a=candidate:") { candidate = line.clone() } else if !line.is_empty() { rest = "$rest$line\r\n" }
+    }
+    let caller = offered.peer
+    caller.accept(0, rest)?
+    let c = PoCall { caller, callee: answered.peer, now: 0, loss: 0, rng: 5, to_caller: [], to_callee: [] }
+    c.run(PO_SEC)
+    assert pt_summary(c.to_caller).connected == 0
+    c.caller.add_candidate(c.now, candidate)
+    c.run(2 * PO_SEC)
+    assert pt_summary(c.to_caller).connected == 1 && pt_summary(c.to_callee).connected == 1
+}
+
+test "a refused answer leaves the offer open, and only the first good answer counts" {
+    let offered = Peer.offer(po_identity(true), po_addr(true), .SendRecv, pt_entropy(3), 0)
+    let answered = Peer.answer(po_identity(false), offered.sdp, po_addr(false), pt_entropy(4), 0)?
+    let caller = offered.peer
+    let refused = try caller.accept(0, "v=0\r\n")
+    assert refused is .Err(_)
+    assert caller.deadline() == .None
+    caller.accept(0, answered.sdp)?
+    assert caller.deadline() == .Some(0)
+    caller.accept(0, "v=0\r\n")?
+}
+
+test "a caller without an answer from the network gives up after 30 seconds" {
+    let c = po_call(.SendRecv, "", "", 100)?
+    c.run(31 * PO_SEC)
+    assert pt_summary(c.to_caller).closed.len() == 1
+    assert c.caller.deadline() == .None
+}

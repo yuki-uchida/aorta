@@ -15,7 +15,7 @@ priv const ICE_ALPHABET: [u8; 64] =
 /// Why a call closed.
 @derive(Copy, Eq, Hash, Show)
 pub enum CloseReason {
-    /// The peer gave no correctly signed sign of ICE for 30 seconds.
+    /// The peer gave no correctly signed sign of ICE for 30 seconds, or took its consent back.
     StunTimeout,
     /// The handshake did not finish within 30 seconds.
     HandshakeTimeout,
@@ -163,7 +163,6 @@ priv fn Peer.talking(p: Peer) -> bool { p.media is .Some(_) }
 /// Answers an offer. `entropy` has to be random and used once.
 pub fn Peer.answer(identity: Identity, offer: str, address: Addr, entropy: [u8; 64], now: u64) -> Answered fails { BadSdp } {
     let parsed = Offer.parse(offer)?
-    if parsed.passive { fail BadSdp { why: "the offer asks for a=setup:passive, so it can't be the DTLS client" } }
     let codec = parsed.best_codec()
     let local = local_of(identity, address, entropy)
     let sdp = parsed.answer(local, codec)
@@ -173,7 +172,7 @@ pub fn Peer.answer(identity: Identity, offer: str, address: Addr, entropy: [u8; 
     peer.telephone_pt = parsed.telephone_event
     peer.can_send = parsed.receive
     peer.can_receive = parsed.send
-    peer.connect(now, parsed.remote)
+    peer.connect(now, parsed.remote, parsed.passive)
     Answered { peer, sdp }
 }
 
@@ -192,13 +191,12 @@ pub fn Peer.offer(identity: Identity, address: Addr, direction: Direction, entro
 pub fn Peer.accept(mut p: Peer, now: u64, answer: str) fails { BadSdp } {
     if p.closed || !p.waiting() { return }
     let parsed = Answer.parse(answer)?
-    if parsed.passive { fail BadSdp { why: "the answer asks for a=setup:passive, so it can't be the DTLS client" } }
     p.codec = parsed.codec
     p.codec_pt = parsed.payload_type
     p.can_send = p.can_send && parsed.receive
     p.can_receive = p.can_receive && parsed.send
     p.created_ns = now
-    p.connect(now, parsed.remote)
+    p.connect(now, parsed.remote, parsed.passive)
 }
 
 /// Adds a candidate that came after the SDP: the text `candidate:...`, with or without `a=`.
@@ -266,8 +264,8 @@ priv fn Peer.new(address: Addr, entropy: [u8; 64], our_ssrc: u32, now: u64) -> P
     }
 }
 
-/// Starts ICE and DTLS with the peer the SDP describes.
-priv fn Peer.connect(mut p: Peer, now: u64, remote: Remote) {
+/// Starts ICE and DTLS with the peer the SDP describes. A `passive` peer is the DTLS server.
+priv fn Peer.connect(mut p: Peer, now: u64, remote: Remote, passive: bool) {
     let login = IceLogin { ufrag: remote.login.ufrag.clone(), password: remote.login.password.clone() }
     // Whoever offers makes the checks, unless the other side can only answer them.
     p.ice = if p.offered || remote.lite {
@@ -277,8 +275,18 @@ priv fn Peer.connect(mut p: Peer, now: u64, remote: Remote) {
     } else {
         Ice.lite(p.login.clone(), login, now)
     }
-    p.dtls = .Server(DtlsServer.new(remote.fingerprint, p.dtls_entropy, now))
+    p.dtls = if passive {
+        .Client(DtlsClient.new(remote.fingerprint, p.dtls_entropy, now))
+    } else {
+        .Server(DtlsServer.new(remote.fingerprint, p.dtls_entropy, now))
+    }
     std.mem.volatile_zero(mut p.dtls_entropy)
+}
+
+/// Where the DTLS timers send to: a client starts as soon as ICE has an address, and a server
+/// answers where it was asked from.
+priv fn Peer.dtls_target(p: Peer) -> Option<Addr> {
+    if p.dtls is .Client(_) { p.ice.selected() } else { p.dtls_addr }
 }
 
 /// True until `accept` got the answer to our offer.
@@ -292,6 +300,10 @@ pub fn Peer.codec(p: Peer) -> Codec { p.codec }
 
 /// True when `address` has shown with correctly signed STUN that it belongs to the peer.
 pub fn Peer.has(p: Peer, address: Addr) -> bool { p.ice.has(address) }
+
+/// True when `datagram` is what `from` answers to a STUN request of this peer. Such an answer has no
+/// USERNAME, so `peer_of` can't tell whose it is.
+pub fn Peer.awaits(p: Peer, from: Addr, datagram: [u8]) -> bool { p.ice.awaits(from, datagram) }
 
 /// The ufrag of the call a STUN binding request belongs to: the part before the colon in its
 /// USERNAME, which is this side's ufrag.
@@ -362,7 +374,7 @@ pub fn Peer.receive(
     mut out: Vec<Transmit>,
     mut events: Vec<PeerEvent>,
 ) {
-    if p.closed || datagram.len == 0 { return }
+    if p.closed || datagram.len == 0 || p.ice.expired(now) { return }
     let first = datagram[0]
     if first <= 3 {
         if !p.waiting() { p.ice.receive(now, from, datagram, mut out) }
@@ -538,7 +550,7 @@ pub fn Peer.ready(p: Peer) -> bool {
 
 /// Sends 20 ms of encoded audio to the selected address. Does nothing unless the call is `ready`.
 pub fn Peer.send(mut p: Peer, now: u64, payload: [u8], mut out: Vec<Transmit>) {
-    if !p.ready() { return }
+    if !p.ready() || p.ice.expired(now) { return }
     let .Some(to) = p.ice.selected() else { return }
     let marker: bool = false
     let ts: u32 = 0
@@ -637,17 +649,15 @@ pub fn Peer.tick(mut p: Peer, now: u64, mut out: Vec<Transmit>, mut events: Vec<
         return
     }
     p.ice.tick(now, mut out)
-    let dtls_out: Vec<Vec<u8>> = []
-    let dtls = std.mem.replace<Dtls>(mut p.dtls, .Waiting)
-    let (after, progress) = dtls.tick(now, mut dtls_out)
-    p.dtls = after
-    if p.dtls_addr is .Some(addr) {
-        for bytes in move dtls_out {
-            out.push(Transmit { to: addr, bytes })
-        }
+    if p.dtls_target() is .Some(to) {
+        let dtls_out: Vec<Vec<u8>> = []
+        let dtls = std.mem.replace<Dtls>(mut p.dtls, .Waiting)
+        let (after, progress) = dtls.tick(now, mut dtls_out)
+        p.dtls = after
+        for bytes in move dtls_out { out.push(Transmit { to, bytes }) }
+        p.handle_dtls_progress(now, progress, mut out, mut events)
+        if p.closed { return }
     }
-    p.handle_dtls_progress(now, progress, mut out, mut events)
-    if p.closed { return }
     if p.talking() {
         p.drain_audio(now, mut events)
         if p.closed { return }
@@ -662,7 +672,8 @@ pub fn Peer.tick(mut p: Peer, now: u64, mut out: Vec<Transmit>, mut events: Vec<
 /// our offer has not come.
 pub fn Peer.deadline(p: Peer) -> Option<u64> {
     if p.closed || p.waiting() { return .None }
-    let best = sooner(p.dtls.deadline(), p.reorder.deadline())
+    let handshake: Option<u64> = if p.dtls_target() is .Some(_) { p.dtls.deadline() } else { .None }
+    let best = sooner(handshake, p.reorder.deadline())
     let best = if p.talking() {
         sooner(best, .Some(p.next_rtcp_ns))
     } else {
@@ -675,8 +686,9 @@ pub fn Peer.deadline(p: Peer) -> Option<u64> {
 /// Emits no `Closed` event because this method has no events list; later calls do nothing.
 pub fn Peer.close(mut p: Peer, now: u64, mut out: Vec<Transmit>) {
     if p.closed { return }
-    let selected = p.ice.selected()
-    let target: Option<Addr> = if selected is .Some(_) { selected } else { p.dtls_addr }
+    let may_send = !p.ice.expired(now)
+    let selected: Option<Addr> = if may_send { p.ice.selected() } else { .None }
+    let target: Option<Addr> = if may_send && selected is .None { p.dtls_addr } else { selected }
     if p.talking() && selected is .Some(to) {
         let plain: Vec<u8> = []
         write_bye(p.our_ssrc, p.cname, [p.our_ssrc], mut plain)
