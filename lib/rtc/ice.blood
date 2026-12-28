@@ -19,6 +19,8 @@ priv const CONSENT_MIN_NS: u64 = 4_000_000_000
 priv const CONSENT_SPREAD_NS: u64 = 2_000_000_000
 /// How long a nominated address may be silent before the others get another chance.
 priv const SILENCE_NS: u64 = 3_000_000_000
+/// How long the address in use may send a lite agent no check before another one takes its place.
+priv const LITE_SILENCE_NS: u64 = 10_000_000_000
 /// All requests for consent of the last 30 seconds.
 priv const MAX_OPEN_REQUESTS: u64 = 8
 /// A peer-reflexive candidate (type preference 110) of component 1 (RFC 8445, section 5.1.2.1).
@@ -56,8 +58,9 @@ pub struct Ice {
 priv struct ValidAddr {
     priv addr: Addr,
     priv last_seen: u64,
-    /// A check of ours has reached the peer there. Anybody can forge where a request came from.
-    priv answered: bool,
+    /// We may send there: a check of ours has reached the peer, as anybody can forge where a request came from.
+    /// A lite agent makes no checks, so there the peer has nominated the address.
+    priv usable: bool,
 }
 
 /// A transaction that waits for an answer, and the role of the check that made it.
@@ -141,7 +144,7 @@ pub fn Ice.deadline(ice: Ice) -> Option<u64> {
 }
 
 /// The TCP connection to `addr` is gone, so it is no longer proven, checked or selected. A full
-/// agent checks what it still knows; a lite one waits for the next nomination.
+/// agent checks what it still knows; a lite one waits for a check from a nominated address.
 pub fn Ice.forget(mut ice: Ice, now: u64, addr: Addr) {
     let was_in_hand = ice.targets.any(|t| t.addr == addr && t.purpose != .Probe)
     ice.valid.retain(|v| v.addr != addr)
@@ -203,17 +206,26 @@ priv fn Ice.receive_request(mut ice: Ice, now: u64, from: Addr, request: Binding
     }
     write_binding_success(mut reply, request.transaction, from, ice.local.password)
     out.push(Transmit { to: from, bytes: reply.into_vec() })
-    ice.trust(now, from, false)
+    ice.trust(now, from, ice.role == .Lite && request.use_candidate)
     if ice.role == .Lite {
-        if request.use_candidate { ice.select(now, from, request.transaction) }
-        // The consent for the address in use has to come from there.
-        if ice.selected is .None || ice.selected == .Some(from) { ice.expires_at = now.saturating_add(ICE_TIMEOUT_NS) }
+        ice.follow_check(now, from, request)
     } else if request.use_candidate && ice.role == .Controlled {
         ice.take_nomination(now, from, request.transaction)
     } else {
         ice.remember(now, from)
     }
 }
+
+/// Lets the peer choose the address of a lite agent. A peer may nominate several and then ask for consent from
+/// only one of them (RFC 5245, section 8.1.1.2), so one of those takes over when the last one falls silent.
+priv fn Ice.follow_check(mut ice: Ice, now: u64, from: Addr, request: BindingRequest) {
+    let is_silent = ice.selected is .None || now.saturating_add(ICE_TIMEOUT_NS - LITE_SILENCE_NS) >= ice.expires_at
+    if request.use_candidate || (is_silent && ice.may_use(from)) { ice.select(now, from, request.transaction) }
+    // The consent for the address in use has to come from there.
+    if ice.selected is .None || ice.selected == .Some(from) { ice.expires_at = now.saturating_add(ICE_TIMEOUT_NS) }
+}
+
+priv fn Ice.may_use(ice: Ice, addr: Addr) -> bool { ice.valid.any(|v| v.addr == addr && v.usable) }
 
 /// Whether the request has no role conflict (RFC 8445, section 7.3.1.1). On a conflict that we win
 /// or lose by tie-breaker, the full agent switches its role here.
@@ -237,15 +249,21 @@ priv fn Ice.accepts(mut ice: Ice, request: BindingRequest) -> bool {
 
 /// The peer wants to use `addr`. We do so once a check of ours has succeeded there (RFC 8445, section 7.3.1.5).
 priv fn Ice.take_nomination(mut ice: Ice, now: u64, addr: Addr, transaction: [u8; 12]) {
-    if ice.selected == .Some(addr) { return }
-    if ice.valid.any(|v| v.addr == addr && v.answered) { ice.select(now, addr, transaction); return }
-    if ice.nominated == .Some(addr) && ice.targets.find_index(|t| t.addr == addr) is .Some(i) {
-        ice.targets[i].due = std.num.min<u64>(ice.targets[i].due, now)
+    if ice.selected == .Some(addr) {
+        // The peer no longer wants the other one that it has nominated.
+        if ice.nominated is .Some(_) { ice.nominated = .None; ice.pause_probes() }
         return
     }
+    if ice.may_use(addr) { ice.select(now, addr, transaction); return }
+    if ice.nominated != .Some(addr) && ice.selected is .Some(_) { ice.pause_probes() }
     ice.nominated = .Some(addr)
-    if ice.selected is .Some(_) { ice.pause_probes() }
-    ice.targets.retain(|t| t.addr != addr)
+    if ice.targets.find_index(|t| t.addr == addr) is .Some(i) {
+        // The answer to a check that is on its way still counts.
+        ice.targets[i].paused = false
+        ice.targets[i].due = std.num.min<u64>(ice.targets[i].due, now)
+        ice.targets[i].wait = CHECK_RETRY_NS
+        return
+    }
     if ice.targets.len() >= MAX_REMOTE_CANDIDATES && ice.targets.find_index(|t| t.purpose == .Probe) is .Some(i) {
         let _ = ice.targets.try_remove(i)
     }
@@ -470,10 +488,10 @@ priv fn Ice.next_transaction(mut ice: Ice) -> [u8; 12] {
 }
 
 /// Takes DTLS and media from `addr` from now on. The address that was quiet the longest makes room.
-priv fn Ice.trust(mut ice: Ice, now: u64, addr: Addr, answered: bool) {
+priv fn Ice.trust(mut ice: Ice, now: u64, addr: Addr, usable: bool) {
     if ice.valid.find_index(|v| v.addr == addr) is .Some(i) {
         ice.valid[i].last_seen = now
-        if answered { ice.valid[i].answered = true }
+        if usable { ice.valid[i].usable = true }
         return
     }
     if ice.valid.len() >= MAX_VALID_ADDRS {
@@ -485,5 +503,5 @@ priv fn Ice.trust(mut ice: Ice, now: u64, addr: Addr, answered: bool) {
         }
         if oldest is .Some(i) { let _ = ice.valid.try_remove(i) }
     }
-    ice.valid.push(ValidAddr { addr, last_seen: now, answered })
+    ice.valid.push(ValidAddr { addr, last_seen: now, usable })
 }

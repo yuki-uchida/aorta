@@ -430,6 +430,31 @@ test "each nomination of an address hurries the check there" {
     assert sent.len() == 4 && sent.all(|t| transaction_of(t.bytes) == transaction_of(sent[0].bytes))
 }
 
+test "nominations that change between two addresses don't stop either from being selected" {
+    let ice = Ice.new(.Controlled, it_ours(), it_theirs(), [], [7; 32], 0)
+    let sent: Vec<Transmit> = []
+    for i in 0..4 {
+        ice.receive(i * 50 * IT_MS, it_addr(2 + (i % 2).to_u8(), 5000), it_use_candidate(), mut [])
+        ice.tick(i * 50 * IT_MS, mut sent)
+    }
+    assert sent.len() == 4 && sent[1].to == it_addr(3, 5000)
+    ice.receive(250 * IT_MS, sent[1].to, it_answer(transaction_of(sent[1].bytes), it_theirs().password), mut [])
+    assert ice.selected() == .Some(it_addr(3, 5000))
+}
+
+test "a nomination that the peer has taken back does not win later" {
+    let (used, other) = (it_addr(2, 5000), it_addr(3, 5000))
+    let ice = Ice.new(.Controlled, it_ours(), it_theirs(), [], [7; 32], 0)
+    let _ = it_nominate(mut ice, 0, used)
+    ice.receive(IT_SEC, other, it_use_candidate(), mut [])
+    let sent: Vec<Transmit> = []
+    ice.tick(IT_SEC, mut sent)
+    ice.receive(IT_SEC + IT_MS, used, it_use_candidate(), mut [])
+    ice.receive(IT_SEC + 2 * IT_MS, other, it_answer(transaction_of(sent[0].bytes), it_theirs().password), mut [])
+    assert ice.selected() == .Some(used)
+    assert it_run(mut ice, IT_SEC + 2 * IT_MS, 10 * IT_SEC).all(|s| s.1.to == used)
+}
+
 test "a controlled agent asks for consent and expires when its own requests get no answer" {
     let controlled = Ice.new(.Controlled, it_ours(), it_theirs(), [it_addr(2, 5000)], [7; 32], 0)
     let _ = it_nominate(mut controlled, 0, it_addr(2, 5000))
@@ -859,6 +884,25 @@ test "only the address in use keeps the consent of a lite agent" {
     )
     lite.receive(20 * IT_SEC, it_addr(3, 5000), other, mut [])
     assert lite.expired(30 * IT_SEC)
+}
+
+/// A signed request to `it_answerer`.
+priv fn it_ask_lite(use_candidate: bool) -> Vec<u8> {
+    it_wire(Check { transaction: [3; 12], priority: 1, tie_breaker: 5, controlling: true, use_candidate }, "them:ours", it_theirs().password)
+}
+
+test "a lite agent goes back to a nominated address when only that one still asks" {
+    let (first, second) = (it_addr(2, 5000), it_via(3, 5000, .Tcp))
+    for is_closed in [false, true] {
+        let lite = it_answerer()
+        for addr in [first, second] { lite.receive(0, addr, it_ask_lite(true), mut []) }
+        lite.receive(5 * IT_SEC, first, it_ask_lite(false), mut [])
+        assert lite.selected() == .Some(second)
+        if is_closed { lite.forget(5 * IT_SEC, second) }
+        // Nobody has nominated the third one.
+        for i in 6..60 { for addr in [it_addr(4, 5000), first] { lite.receive(i * IT_SEC, addr, it_ask_lite(false), mut []) } }
+        assert lite.selected() == .Some(first) && !lite.expired(60 * IT_SEC)
+    }
 }
 
 test "two ICE generations with different logins tell requests and answers apart" {

@@ -279,7 +279,8 @@ priv fn Peer.receive_dtls(
         let (after, progress) =
             std.mem.replace<Dtls>(mut p.associations[i].dtls, .Waiting).receive(now, identity, from, datagram, mut replies, mut data)
         p.associations[i].dtls = after
-        if !replies.is_empty() || progress != .Nothing {
+        // Anybody gets a HelloVerifyRequest.
+        if progress != .Nothing || (!replies.is_empty() && !p.associations[i].dtls.awaits_hello()) {
             p.associations[i].home = .Some(from)
             p.paths.heard_from(now, from)
         }
@@ -296,17 +297,16 @@ priv fn Peer.follow_dtls(mut p: Peer, now: u64, i: u64, progress: DtlsProgress, 
         .Nothing => return false,
         .Connected => if p.associations[i].dtls.srtp() is .Some((send, recv)) {
             p.associations[i].media = .Some(Media { send, recv })
-            if i > 0 {
-                let _ = p.associations.try_remove(0)
-                for k in 0..p.tracks.len() { p.tracks[k].start_keys() }
-            }
+            if i > 0 { let _ = p.associations.try_remove(0) }
+            for k in 0..p.tracks.len() { p.tracks[k].start_keys() }
             p.connected(now, mut events)
         } else {
             p.finish(.DtlsFailed, mut events)
         },
         .Closed { failed } => {
-            // A side that starts a new association may have closed the old one, unless it still uses that.
-            let is_used = i == 0 || p.heard_at >= p.associations[i].since.saturating_add(FORMER_NS)
+            // A side that starts a new association may have closed the old one, unless it still uses that. One that
+            // has never answered the new one keeps the old.
+            let is_used = i == 0 || p.associations[i].home is .None || p.heard_at >= p.associations[i].since.saturating_add(FORMER_NS)
             let _ = p.associations.try_remove(i)
             if p.waiting() || !is_used { p.finish(if failed { .DtlsFailed } else { .DtlsClosed }, mut events) }
         },

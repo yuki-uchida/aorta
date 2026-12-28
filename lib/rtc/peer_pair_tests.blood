@@ -256,6 +256,13 @@ priv fn pp_key(p: Peer) -> [u8; 16] {
     match keys { .Some(k) => k.client_key(), .None => [0; 16] }
 }
 
+/// `side` ends its old DTLS as soon as it has a new one, as browsers do.
+priv fn Pair.close_old(mut c: Pair, side: u64) {
+    let goodbye: Vec<Vec<u8>> = []
+    if c.sides[side].associations.try_remove(0) is .Some(old) { (move old.dtls).close(mut goodbye) }
+    c.deliver(side, goodbye.map(|bytes| Transmit { to: c.addrs[1 - side], bytes: bytes.clone() }))
+}
+
 test "when the section that carries the transport goes, the call gets a new one" {
     for (mover, says_goodbye) in [(0u64, false), (0, true), (1, false), (1, true)] {
         let c = pp_pair(5)
@@ -271,11 +278,7 @@ test "when the section that carries the transport goes, the call gets a new one"
         let offer = pp_without_first(c.sides[mover].offer()).replace(" $old typ", " ${c.addrs[mover].port} typ")
         let answer = c.sides[1 - mover].answer(c.now, offer)?
         c.sides[mover].accept(c.now, answer)?
-        if says_goodbye {
-            let goodbye: Vec<Vec<u8>> = []
-            if c.sides[mover].associations.try_remove(0) is .Some(old) { (move old.dtls).close(mut goodbye) }
-            c.deliver(mover, goodbye.map(|bytes| Transmit { to: c.addrs[1 - mover], bytes: bytes.clone() }))
-        }
+        if says_goodbye { c.close_old(mover) }
         c.run(c.now + 3 * PP_SEC)
         for side in 0..2 {
             assert c.sides[side].associations.len() == 1 && pp_key(c.sides[side]) != key
@@ -314,6 +317,29 @@ test "a peer that keeps its transport when the first section goes is still heard
     assert c.sides[1].associations.len() == 1
 }
 
+test "a call without sound goes on when its first section goes and the other side keeps its transport" {
+    for has_data in [false, true] {
+        let c = pp_pair(5)
+        let _ = c.sides[1].add_audio(.SendRecv)?
+        if has_data { c.sides[1].open_channel("chat")? }
+        c.negotiate(1)?
+        c.run(PP_SEC)
+        let _ = c.happened(0)
+        let offer = pp_without_first(c.sides[1].offer()).replace("a=group:BUNDLE 0\r\n", "")
+        let _ = c.sides[0].answer(c.now, offer)?
+        assert c.sides[0].associations.len() == 2
+        // Without a track there are no reports either.
+        c.sides[1].tracks.clear()
+        c.run(c.now + 60 * PP_SEC)
+        if has_data {
+            let channel = match c.events[1][1] { .ChannelOpen { channel, .. } => channel, _ => 9999 }
+            for i in 0..5 { c.message(1, channel, .Text("$i"))?; c.run(c.now + PP_SEC) }
+            assert c.sides[0].heard_at > c.now - 2 * PP_SEC
+        }
+        assert c.happened(0).all(|event| event is .Message { .. }) && c.sides[0].associations.len() == 1
+    }
+}
+
 test "when a new transport fails, the call ends unless the other side still uses the old one" {
     for is_used in [false, true] {
         let c = pp_pair(5)
@@ -336,20 +362,23 @@ test "when a new transport fails, the call ends unless the other side still uses
 }
 
 test "audio is understood under new keys when the sequence number was about to wrap and the first packet is lost" {
-    let c = pp_pair(5)
-    for _ in 0..2 { let _ = c.sides[0].add_audio(.SendRecv)? }
-    c.negotiate(0)?
-    c.run(PP_SEC)
-    c.sides[0].tracks[1].sending.sequence = 0xffff
-    let offer = pp_without_first(c.sides[0].offer())
-    let answer = c.sides[1].answer(c.now, offer)?
-    c.sides[0].accept(c.now, answer)?
-    c.run(c.now + PP_SEC)
-    c.loss = 100
-    c.say(0, 1, b"lost")
-    c.loss = 0
-    c.say(0, 1, b"heard")
-    assert c.heard(1) == [(1u64, b"heard".to_vec())]
+    for (talker, says_goodbye) in [(0u64, false), (1, false), (1, true)] {
+        let c = pp_pair(5)
+        for _ in 0..2 { let _ = c.sides[0].add_audio(.SendRecv)? }
+        c.negotiate(0)?
+        c.run(PP_SEC)
+        c.sides[talker].tracks[1].sending.sequence = 0xffff
+        let offer = pp_without_first(c.sides[0].offer())
+        let answer = c.sides[1].answer(c.now, offer)?
+        c.sides[0].accept(c.now, answer)?
+        if says_goodbye { c.close_old(0) }
+        c.run(c.now + 3 * PP_SEC)
+        c.loss = 100
+        c.say(talker, 1, b"lost")
+        c.loss = 0
+        c.say(talker, 1, b"heard")
+        assert c.heard(1 - talker) == [(1u64, b"heard".to_vec())]
+    }
 }
 
 test "a call goes on from another address after an ICE restart" {
@@ -517,7 +546,7 @@ test "a call connects on a network that loses a fifth and stays open for two min
     assert pt_summary(c.events[1]).closed.is_empty()
 }
 
-priv fn pp_answers_dtls(p: Peer) -> bool { p.associations.any(|a| match a.dtls { .Server(s) => !dtls_state_hello(s.state), _ => false }) }
+priv fn pp_answers_dtls(p: Peer) -> bool { p.associations.any(|a| a.dtls is .Server(_) && !a.dtls.awaits_hello()) }
 
 /// A signed request of `theirs` to use the address it comes from.
 priv fn pp_nomination(p: Peer) -> Vec<u8> {
@@ -582,6 +611,27 @@ test "only what is genuine shows that the peer uses an address" {
     assert !c.sides[0].paths.agents[0].settled
     c.say(1, 0, b"x")
     assert c.sides[0].paths.agents[0].settled
+}
+
+test "a ClientHello without a cookie doesn't show that the peer uses an address" {
+    let c = pp_pair(5)
+    let _ = c.sides[0].add_audio(.SendRecv)?
+    let offer = c.sides[0].offer().replace("a=setup:actpass", "a=setup:passive")
+    let answer = c.sides[1].answer(0, offer)?
+    c.sides[0].accept(0, answer)?
+    let hello: Vec<u8> = []
+    while hello.is_empty() {
+        c.now = std.num.max<u64>(c.now + 1, sooner(c.sides[0].deadline(), c.sides[1].deadline()) ?? 0)
+        for side in 0..2 {
+            let out: Vec<Transmit> = []
+            c.sides[side].tick(c.now, mut out, mut [])
+            if out.find_index(|t| !is_stun(t.bytes)) is .Some(i) { hello = out[i].bytes.clone() } else { c.deliver(side, out) }
+        }
+    }
+    let answers: Vec<Transmit> = []
+    c.sides[0].receive(c.now, pp_identity(0), c.addrs[1], hello, mut answers, mut [])
+    assert answers.len() == 1 && c.sides[0].associations[0].home is .None
+    assert c.sides[0].paths.target(c.now) == .Some(c.addrs[1]) && !c.sides[0].paths.agents[0].settled
 }
 
 test "one packet far ahead makes no more than 200 ms of losses" {

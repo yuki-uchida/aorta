@@ -28,6 +28,9 @@ pub fn Dtls.receive(
     }
 }
 
+/// Whether we are a server without a client that has proven its address (RFC 6347, section 4.2.1).
+pub fn Dtls.awaits_hello(d: Dtls) -> bool { match d { .Server(s) => dtls_state_hello(s.state), _ => false } }
+
 /// Encrypts application data for the other side. Appends nothing unless connected.
 pub fn Dtls.send(move d: Dtls, data: [u8], mut out: Vec<Vec<u8>>) -> Dtls requires data.len <= MAX_PLAINTEXT_RECORD {
     match move d {
