@@ -102,7 +102,7 @@ PeerEvent: Connected / Audio { payload } / Lost / Closed { why }
 - We check the peer's certificate against the fingerprint in the SDP and don't connect if they differ.
 - The audio codecs are G.722 (16 kHz) and G.711. Every browser has them, and they are small to write. Opus comes later.
 - `FakeBrowser` plays the browser's side, to try a call without a network. Only tests use it.
-- Not planned here: video, data channels, TURN, making the offer, DTLS 1.3.
+- Not included: video, data channels, TURN, making the offer, DTLS 1.3.
 
 ## sound: audio processing
 
@@ -121,7 +121,7 @@ write_wav / read_wav
 
 `Agent` decides whose turn it is and keeps speech recognition, the language model and speech synthesis in order. It knows no service by name. It doesn't decide what to answer either. When it knows what the other side said, it reports `UserSaid`, and the app chooses `say` or `ask`.
 
-Every job is named by the number of its reply (`reply`). Something said and the reply to it have the same number. If another reply has started in between, the reply gets a new number. Numbers only go up.
+Every job is named by the number of its reply (`reply`). An utterance and the reply to it have the same number. If another reply has started in between, the reply gets a new number. Numbers only go up.
 
 ```blood
 Agent.new(config)
@@ -129,7 +129,7 @@ agent.handle(now, input: Input, mut out: Vec<Action>)
 agent.audio(now, reply, part, samples: u64) -> bool               // play it only when this is true
 agent.say(now, text, barge_in: bool, mut out)                     // speaks a fixed text; also used to speak first
 agent.ask(now, prompt: Prompt, mut out)                           // lets the language model answer; Prompt { instructions, tools }
-agent.pass(now)                                                   // answers nothing and waits for the next words
+agent.pass(now)                                                   // answers nothing and waits for the next utterance
 agent.expect(now, silence_ns: u64)                                // gives Silence once when nobody has spoken for this long; a cough or other noise doesn't cancel it
 agent.stop_expecting()                                            // stops that
 agent.deadline() -> Option<u64>
@@ -146,12 +146,12 @@ Input:
   Failed { reply }                              one of the jobs failed
   Tick
 Action:
-  Transcribe { reply }                          turn the last words into text
+  Transcribe { reply }                          turn the last utterance into text
   UserSaid { reply, text }                      we know what the other side said; answer with say or ask
   Ask { reply, messages, tools }
   CallTool { reply, id, name, arguments }       Agent gives the id, because a server's own numbers can repeat
   Speak { reply, part, text }                   turn one sentence into audio; only one at a time
-  Cancel { reply }                              stop the jobs of this number: for a reply the language model and the synthesis, for something said a recognition that has not ended after 10 seconds
+  Cancel { reply }                              stop the jobs of this number: for a reply the language model and the synthesis, for an utterance a recognition that has not ended after 10 seconds
   Flush { reply }                               discard the audio that waits on the other side's device
   Finished { reply, heard, complete }           the reply is over; heard is the text that was really heard
   GaveUp { reply, why }                         out of time, or failed
@@ -163,14 +163,14 @@ Action:
 - We ask for the synthesis of the next sentence once less than 20 seconds of audio are still unheard. Audio doesn't pile up in a long reply, and an interruption wastes less synthesis.
 - Every `say` and `ask` ends with exactly one `Finished` or `GaveUp`. When the model only calls a tool and says nothing, that is a `Finished` with an empty `heard`.
 - When the other side pauses to think and goes on before the reply is heard, the earlier words and the rest count as one utterance. We don't stop the earlier recognition, and report `UserSaid` when all results are in.
-- For a reply that was interrupted, we estimate how far it was heard as a share of its characters and keep that in the history. The full length of a sentence still in synthesis is unknown, so we estimate it from the speed of the sentences before it.
+- When a reply is interrupted, we estimate how much of it was heard as a share of its characters, and keep only that part of the text in the history. The full length of a sentence still in synthesis is unknown, so we estimate it from the speed of the sentences before it.
 - An interruption while we wait for a tool's result doesn't stop the tool. The result goes into the history later. The model must not be left unaware of, say, a booking that has already been made.
 - One reply may go through at most 8 rounds of tool calls. The history has a limit on entries and on characters and drops the oldest first. Tool calls and their results are always dropped together.
 
 ```blood
 Player                             // stores a reply's audio and gives it out in real time, 20 ms at a time
   player.push(now, reply, samples: [f32])   player.next(now, mut frame: Vec<f32>) -> Option<u64>   // the number of the reply it gave out
-  player.flush(reply)                    // ends the reply: discards the rest and takes the next reply
+  player.flush(reply)                    // ends the reply: discards the rest and accepts the next reply
   player.played(now) -> Option<Played { reply, samples }>   player.deadline()
 Sentences                          // cuts the language model's output into sentences for synthesis, in Japanese and English
 History                            // the list of messages; the other side's messages in a row become one
@@ -239,11 +239,11 @@ The JSON of a flow has this fixed form.
 
 - `inputs` are values passed in from outside the conversation. A trial run on the page uses `example`.
 - `port` is a name the machine gives, and it never changes. `label` is the name a person gives.
-- `test` is one of `equals` and `contains` (any of `values` may match), `exists`, `less` and `greater` (compared with the first number in `values`), and `visits` (this node has been reached at least as often as the first number in `values`). To compare text, we drop spaces and punctuation at both ends and ignore the difference between full and half width and between upper and lower case. To compare numbers (`less`, `greater`, `visits`, and `equals` when both sides are finite numbers), we only even out the width and drop spaces at both ends, and keep signs and decimal points. A value that ends up empty (such as `。`) doesn't match, but an explicit `""` in `equals` matches an empty variable.
+- `test` is one of `equals` and `contains` (one match among `values` is enough), `exists`, `less` and `greater` (compared with the first number in `values`), and `visits` (this node has been reached at least as often as the first number in `values`). To compare text, we drop spaces and punctuation at both ends and ignore the difference between full and half width and between upper and lower case. To compare numbers (`less`, `greater`, `visits`, and `equals` when both sides are finite numbers), we only even out the width and drop spaces at both ends, and keep signs and decimal points. A value that ends up empty (such as `。`) doesn't match, but an explicit `""` in `equals` matches an empty variable.
 - `{{variable}}` is replaced once in the texts of `say`, `end`, `model` and `call` (but not in the `method` of a `call`). A `{{` inside a value is not replaced again. In the `url` of a `call` we encode the value for a URL, and in a JSON `body` for a string, so the other side's words can't rewrite the destination or the fields. Above `MAX_REQUEST_BYTES` (64 KiB), `render_url` and `render_json` return `.None` instead of cutting the text off, and the `call` goes to the exit `failed`.
-- Until the other side speaks or stays silent, a flow may go through at most 20 `model` and `call` nodes together. Beyond that, `Broken` stops the conversation. This keeps a flow from running forever when a request that fails at once leads back to itself.
+- Until the other side speaks or stays silent, a flow may enter `model` and `call` nodes at most 20 times in total. Beyond that, `Broken` stops the conversation. This keeps a flow from running forever when a request that fails at once leads back to itself.
 - Only `version` `1` opens (and `1` is assumed when it is missing). We don't open a file with `0`, `null`, or 2 and above, so that saving it can't drop fields we don't know.
-- An `Error` in `problems`: no start; an exit that leads nowhere (only a warning for `silence` and `failed`); an edge from a node or exit that doesn't exist; two edges from the same exit; a repeated ID or `port`; a circle without a `listen`, `model` or `call`; an empty required field; a variable that is set nowhere; an unclosed `{{`; a greater or less comparison with something that is not a number (including `nan` and `inf`); a `method` other than `GET`, `POST`, `PUT`, `PATCH` and `DELETE`; a URL that is not `http`; a control character in a URL; a `{{` in the host part of a URL; a header with a line break or control character; a `body` that can't be read as JSON; a `path` in `save` with an empty part (`a..b`, `.a`, `a.`); and anything over a limit (500 nodes, 2000 edges, 100 each of `values`, `cases`, `exits`, `variables`, `headers` and `save` in a node, 8000 characters in one text).
+- An `Error` in `problems`: no start; an exit that leads nowhere (only a warning for `silence` and `failed`); an edge from a node or exit that doesn't exist; two edges from the same exit; a repeated ID or `port`; a circle without a `listen`, `model` or `call`; an empty required field; a variable that is set nowhere; an unclosed `{{`; a greater or less comparison with something that is not a number (including `nan` and `inf`); a `method` other than `GET`, `POST`, `PUT`, `PATCH` and `DELETE`; a URL that doesn't start with `http://` or `https://`; a control character in a URL; a `{{` in the host part of a URL; a header with a line break or control character; a `body` that can't be read as JSON; a `path` in `save` with an empty part (`a..b`, `.a`, `a.`); and anything over a limit (500 nodes, 2000 edges, 100 each of `values`, `cases`, `exits`, `variables`, `headers` and `save` in a node, 8000 characters in one text).
 - A `Warning` in `problems`: a node that can't be reached, and a node from which no path leads to an `end`.
 
 ## The apps
@@ -272,7 +272,7 @@ RtcDesk                            // all WebRTC calls: sorts what arrives on on
 
 The WebRTC answer names this computer's address on the LAN. Once a page may use the microphone, neither Chrome nor Edge tries a candidate at `127.0.0.1` any more (we measured this). UDP listens on the LAN address too. Without a LAN we use `127.0.0.1`. HTTP listens only on `127.0.0.1`.
 
-In `apps/studio`, `Session` runs a trial. It joins the flow (`Runner`), the conversation (`Talk`) and the outside services, and holds no sockets. Text and voice take the same path. Typed text counts as speech, and without voice a reply counts as played after a short silence. When a call drops, or while it reconnects, the conversation goes on in text: sentences in synthesis or waiting to be played count as spoken, and speech still being recognized is discarded.
+In `apps/studio`, `Session` carries out a trial run. It joins the flow (`Runner`), the conversation (`Talk`) and the outside services, and holds no sockets. Text and voice take the same path. Typed text counts as speech, and without voice a reply counts as played after a short silence. When a call drops, or while it reconnects, the conversation goes on in text: sentences in synthesis or waiting to be played count as spoken, and speech still being recognized is discarded.
 
 Audio over WebSocket is 16 kHz, 16-bit, one-channel PCM in both directions, 20 ms per binary message. Text messages are JSON. When `{"type":"flush"}` arrives, the page discards the audio it has stored.
 
@@ -283,11 +283,11 @@ GET  /                       the page
 GET  /api/flows              [ { "id": "booking", "name": "Take a booking" } ]
 GET  /api/flows/ID           the flow's JSON
 PUT  /api/flows/ID           saves it, even with problems. { "problems": [ { "node": "ask", "field": "variable", "port": "", "text": "...", "severity": "error" } ] }
-POST /api/offer              takes a WebRTC offer (SDP) and returns the answer. The header X-Session holds the number from /api/talk
+POST /api/offer              takes a WebRTC offer (SDP) and returns the answer. The header X-Session holds the id from /api/talk
 WS   /api/talk               a trial run
   page →   { "type": "start", "flow": {...}, "inputs": { "today": "..." }, "real_calls": false }
            { "type": "text", "text": "..." }  { "type": "silence" }  { "type": "stop" }
-           { "type": "call_result", "status": 200, "body": "..." }          with real_calls false, a person answers the call
+           { "type": "call_result", "status": 200, "body": "..." }          with real_calls false, a person fills in the response
   server → { "type": "session", "id": "..." }  { "type": "node", "id": "ask" }  { "type": "say", "text": "..." }
            { "type": "user", "text": "..." }   { "type": "listen" }  { "type": "variables", "values": { "wish": "..." } }
            { "type": "call", "method": "POST", "url": "...", "body": "..." }

@@ -8,14 +8,14 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 | `lib/web` | Reads and writes HTTP/1.1, WebSocket and SSE |
 | `lib/rtc` | WebRTC audio with browsers (ICE-lite, DTLS, SRTP, RTP) |
 | `lib/sound` | G.722, G.711, resampling, speech detection, WAV |
-| `lib/voice` | Turns, interruptions, history, and the format of requests to language, speech recognition and speech synthesis services |
+| `lib/voice` | Turns, interruptions, history, and the format of requests to language models, speech recognition and speech synthesis |
 | `lib/studio` | The format of a conversation flow, and its checks, runner and editor |
 
 [docs/design.md](docs/design.md) explains the ideas and the APIs, [docs/todo.md](docs/todo.md) lists what is left to improve, and [AGENTS.md](AGENTS.md) says how to work in this repository.
 
 ## Run it
 
-You need Blood 0.0.25. The pages of both apps are in Japanese for now.
+You need Blood 0.0.25. The pages of both apps and the builder's `--help` are in Japanese for now.
 
 **The parrot** says back what you say in a slightly higher voice. It needs no API key. Open the URL it prints in a browser and allow the microphone.
 
@@ -62,4 +62,4 @@ The cryptography has not been audited. Do not use it where the public can reach 
 
 ## License
 
-[MIT](LICENSE). Parts of G.722, G.711 A-law, AES and P-256 are based on other people's code. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) names the sources.
+[MIT](LICENSE). G.722, G.711 A-law, and parts of AES and P-256 are based on other people's code. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) names the sources.
