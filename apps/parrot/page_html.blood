@@ -4,12 +4,12 @@ namespace parrot
 /// The self-contained page, byte for byte.
 pub fn page_html() -> str {
     r####"<!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; worker-src blob:">
-<title>オウム</title>
+<title>Parrot</title>
 <style>
 :root{color-scheme:light dark;--bg:#f2f2ee;--surface:#fbfbf8;--surface-2:#ecece6;--text:#1b1e1c;--muted:#565e58;--line:#c9cdc7;--line-strong:#8f9790;--mic:#1d6b55;--parrot:#8a5a16;--on-accent:#fff;--focus:#174ea6;--hover:#dcdcd4}
 @media(prefers-color-scheme:dark){:root{--bg:#111411;--surface:#1a1e1a;--surface-2:#252b25;--text:#edf0ea;--muted:#aeb7ae;--line:#3d463d;--line-strong:#778176;--mic:#72c4a2;--parrot:#e0aa63;--on-accent:#0c1511;--focus:#9dc4ff;--hover:#2c332c}}
@@ -72,37 +72,97 @@ body{padding:12px 0}
 <body>
 <main class="tool">
 <header class="top">
-<h1>オウム</h1>
-<p id="state" class="state" role="status" aria-live="polite">停止しています</p>
+<h1>Parrot</h1>
+<p id="state" class="state" role="status" aria-live="polite">Stopped</p>
 </header>
-<section class="meters" aria-label="音声レベル">
+<section class="meters" aria-label="Audio levels">
 <div class="meter-row">
-<div class="meter-head"><span id="mic-label" class="label">あなたの声</span><span id="mic-readout" class="readout">-55 dB</span></div>
+<div class="meter-head"><span id="mic-label" class="label">Your voice</span><span id="mic-readout" class="readout">-55 dB</span></div>
 <div id="mic-meter" class="meter" role="meter" aria-labelledby="mic-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="mic-fill" class="fill mic-fill"></span><span class="tick tick-mic" aria-hidden="true"></span></div>
 </div>
 <div class="meter-row">
-<div class="meter-head"><span id="parrot-label" class="label">オウムの声</span><span id="parrot-readout" class="readout">-55 dB</span></div>
+<div class="meter-head"><span id="parrot-label" class="label">Parrot voice</span><span id="parrot-readout" class="readout">-55 dB</span></div>
 <div id="parrot-meter" class="meter" role="meter" aria-labelledby="parrot-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="parrot-fill" class="fill parrot-fill"></span><span class="tick tick-parrot" aria-hidden="true"></span></div>
 </div>
 </section>
-<section class="controls" aria-label="操作">
-<button id="talk" class="talk" type="button" aria-describedby="state">話す</button>
+<section class="controls" aria-label="Controls">
+<button id="talk" class="talk" type="button" aria-describedby="state">Talk</button>
 <fieldset id="modes" class="modes">
-<legend>接続方法</legend>
+<legend>Connection</legend>
 <label class="mode"><input type="radio" name="mode" value="webrtc" checked><span>WebRTC</span></label>
 <label class="mode"><input type="radio" name="mode" value="websocket"><span>WebSocket</span></label>
 </fieldset>
 </section>
-<section class="result" aria-label="割り込み時間">
-<span class="label">割り込み時間</span>
+<section class="result" aria-label="Interruption time">
+<span class="label">Interruption time</span>
 <output id="interrupt" class="value" aria-live="polite">—</output>
-<span class="note">この画面で測った値</span>
+<span class="note">Measured on this page</span>
 </section>
 <audio id="remote-audio" autoplay playsinline aria-hidden="true"></audio>
 </main>
 <script>
 (function () {
 "use strict";
+// The page language: Japanese when the browser's first language is Japanese, English otherwise.
+// Static text in index.html is English in the file and replaced once from HTML_JA when Japanese.
+
+const LANG = (function () {
+  const raw = typeof navigator !== 'undefined' && navigator.language ? String(navigator.language) : 'en';
+  return raw.toLowerCase().split(/[-_]/)[0] === 'ja' ? 'ja' : 'en';
+})();
+
+function L(en, ja) {
+  return LANG === 'ja' ? ja : en;
+}
+
+const HTML_JA = {
+  'Parrot': 'オウム',
+  'Stopped': '停止しています',
+  'Audio levels': '音声レベル',
+  'Your voice': 'あなたの声',
+  'Parrot voice': 'オウムの声',
+  'Controls': '操作',
+  'Talk': '話す',
+  'Connection': '接続方法',
+  'Interruption time': '割り込み時間',
+  'Measured on this page': 'この画面で測った値',
+  '-55 dB': '-55 dB',
+  'WebRTC': 'WebRTC',
+  'WebSocket': 'WebSocket',
+};
+
+function htmlText(text) {
+  const key = text.trim();
+  if (!key || !Object.prototype.hasOwnProperty.call(HTML_JA, key)) return text;
+  return text.replace(key, HTML_JA[key]);
+}
+
+function translateStaticText() {
+  if (LANG !== 'ja') return;
+  if (document.title) document.title = htmlText(document.title);
+  const skip = { SCRIPT: true, STYLE: true, TEXTAREA: true };
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+  let node;
+  while ((node = walker.nextNode())) {
+    let parent = node.parentNode;
+    let skipped = false;
+    while (parent && parent !== document.body) {
+      if (parent.nodeType === 1 && skip[parent.tagName]) { skipped = true; break; }
+      parent = parent.parentNode;
+    }
+    if (!skipped && node.nodeValue) node.nodeValue = htmlText(node.nodeValue);
+  }
+  for (const el of document.querySelectorAll('[title], [aria-label], [placeholder]')) {
+    for (const attr of ['title', 'aria-label', 'placeholder']) {
+      if (el.hasAttribute(attr)) el.setAttribute(attr, htmlText(el.getAttribute(attr)));
+    }
+  }
+}
+
+if (typeof document !== 'undefined' && document.documentElement) {
+  document.documentElement.lang = LANG;
+  if (LANG === 'ja') translateStaticText();
+}
 const DB_FLOOR = -55;
 const SPEECH_ON = 0.03;
 const PARROT_ON = 0.02;
@@ -665,11 +725,15 @@ async function connectWebRtc(token, hooks) {
   hooks.ready();
 }
 const ERROR_TEXT = {
-  denied: 'マイクの使用が拒否されました', mic: 'マイクを使えません', server: 'サーバーにつながりません',
-  answer: 'サーバーの返事を読めません', timeout: '接続できませんでした', audio: '音声を開始できません',
-  unsupported: 'このブラウザでは使えません',
+  denied: L('Microphone access was denied', 'マイクの使用が拒否されました'),
+  mic: L("Can't use the microphone", 'マイクを使えません'),
+  server: L("Can't reach the server", 'サーバーにつながりません'),
+  answer: L("Can't read the server's answer", 'サーバーの返事を読めません'),
+  timeout: L('Could not connect', '接続できませんでした'),
+  audio: L("Can't start audio", '音声を開始できません'),
+  unsupported: L("This browser can't use it", 'このブラウザでは使えません'),
 };
-const SERVER_LOST_TEXT = 'サーバーが切れました';
+const SERVER_LOST_TEXT = L('The server disconnected', 'サーバーが切れました');
 let current = null;
 window.current = null;
 let rafId = 0;
@@ -712,7 +776,7 @@ function cleanupToken(token) {
 }
 
 function showIdle(text, tone) {
-  setButton('話す');
+  setButton(L('Talk', '話す'));
   setModesDisabled(false);
   setState(text, tone);
   renderMeters(null, null);
@@ -731,9 +795,9 @@ function failToken(token, message) {
 function onReady(token) {
   if (token !== current || token.cancelled) { cleanupToken(token); return; }
   token.phase = 'active';
-  setButton('やめる');
+  setButton(L('Stop', 'やめる'));
   setModesDisabled(true);
-  setState('聞いています', '');
+  setState(L('Listening', '聞いています'), '');
   if (token.interrupt) token.interrupt.reset();
   if (!rafId) rafId = requestAnimationFrame(tick);
 }
@@ -751,7 +815,7 @@ function tick(now) {
   const parrotRms = token.parrotMeter ? token.parrotMeter.read() : 0;
   const audible = token.interrupt.update(now, micRms, parrotRms);
   renderMeters(token.micMeter, token.parrotMeter);
-  setState(audible ? 'オウムが話しています' : '聞いています', '');
+  setState(L(audible ? 'The parrot is speaking' : 'Listening', audible ? 'オウムが話しています' : '聞いています'), '');
   rafId = requestAnimationFrame(tick);
 }
 
@@ -763,7 +827,7 @@ function stopCurrent() {
   window.current = null;
   if (rafId) cancelAnimationFrame(rafId);
   rafId = 0;
-  showIdle('停止しました', '');
+  showIdle(L('Stopped', '停止しました'), '');
 }
 
 async function startCurrent() {
@@ -774,16 +838,16 @@ async function startCurrent() {
   window.current = token;
   showInterrupt(null);
   renderMeters(null, null);
-  setButton('やめる');
+  setButton(L('Stop', 'やめる'));
   setModesDisabled(true);
-  setState('接続しています…', '');
+  setState(L('Connecting…', '接続しています…'), '');
   const hooks = {
     ready: () => onReady(token),
     fail: (reason) => {
       if (token !== current || token.cancelled) return;
       const message = reason === 'server'
         ? (token.phase === 'active' ? SERVER_LOST_TEXT : ERROR_TEXT.server)
-        : (ERROR_TEXT[reason] || 'エラーが起きました');
+        : (ERROR_TEXT[reason] || L('An error occurred', 'エラーが起きました'));
       failToken(token, message);
     },
   };
@@ -793,7 +857,7 @@ async function startCurrent() {
   } catch (err) {
     if (token.cancelled || token !== current || err === CANCELLED) return;
     const reason = err instanceof SessionError ? err.reason : 'unknown';
-    failToken(token, ERROR_TEXT[reason] || '接続できませんでした');
+    failToken(token, ERROR_TEXT[reason] || L('Could not connect', '接続できませんでした'));
   }
 }
 
@@ -803,7 +867,7 @@ el.talk.addEventListener('click', () => {
 });
 window.addEventListener('pagehide', stopCurrent);
 showInterrupt(null);
-showIdle('停止しています', '');
+showIdle(L('Stopped', '停止しています'), '');
 })();
 </script>
 </body>

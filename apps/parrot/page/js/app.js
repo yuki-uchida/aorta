@@ -1,9 +1,13 @@
 const ERROR_TEXT = {
-  denied: 'マイクの使用が拒否されました', mic: 'マイクを使えません', server: 'サーバーにつながりません',
-  answer: 'サーバーの返事を読めません', timeout: '接続できませんでした', audio: '音声を開始できません',
-  unsupported: 'このブラウザでは使えません',
+  denied: L('Microphone access was denied', 'マイクの使用が拒否されました'),
+  mic: L("Can't use the microphone", 'マイクを使えません'),
+  server: L("Can't reach the server", 'サーバーにつながりません'),
+  answer: L("Can't read the server's answer", 'サーバーの返事を読めません'),
+  timeout: L('Could not connect', '接続できませんでした'),
+  audio: L("Can't start audio", '音声を開始できません'),
+  unsupported: L("This browser can't use it", 'このブラウザでは使えません'),
 };
-const SERVER_LOST_TEXT = 'サーバーが切れました';
+const SERVER_LOST_TEXT = L('The server disconnected', 'サーバーが切れました');
 let current = null;
 window.current = null;
 let rafId = 0;
@@ -46,7 +50,7 @@ function cleanupToken(token) {
 }
 
 function showIdle(text, tone) {
-  setButton('話す');
+  setButton(L('Talk', '話す'));
   setModesDisabled(false);
   setState(text, tone);
   renderMeters(null, null);
@@ -65,9 +69,9 @@ function failToken(token, message) {
 function onReady(token) {
   if (token !== current || token.cancelled) { cleanupToken(token); return; }
   token.phase = 'active';
-  setButton('やめる');
+  setButton(L('Stop', 'やめる'));
   setModesDisabled(true);
-  setState('聞いています', '');
+  setState(L('Listening', '聞いています'), '');
   if (token.interrupt) token.interrupt.reset();
   if (!rafId) rafId = requestAnimationFrame(tick);
 }
@@ -85,7 +89,7 @@ function tick(now) {
   const parrotRms = token.parrotMeter ? token.parrotMeter.read() : 0;
   const audible = token.interrupt.update(now, micRms, parrotRms);
   renderMeters(token.micMeter, token.parrotMeter);
-  setState(audible ? 'オウムが話しています' : '聞いています', '');
+  setState(L(audible ? 'The parrot is speaking' : 'Listening', audible ? 'オウムが話しています' : '聞いています'), '');
   rafId = requestAnimationFrame(tick);
 }
 
@@ -97,7 +101,7 @@ function stopCurrent() {
   window.current = null;
   if (rafId) cancelAnimationFrame(rafId);
   rafId = 0;
-  showIdle('停止しました', '');
+  showIdle(L('Stopped', '停止しました'), '');
 }
 
 async function startCurrent() {
@@ -108,16 +112,16 @@ async function startCurrent() {
   window.current = token;
   showInterrupt(null);
   renderMeters(null, null);
-  setButton('やめる');
+  setButton(L('Stop', 'やめる'));
   setModesDisabled(true);
-  setState('接続しています…', '');
+  setState(L('Connecting…', '接続しています…'), '');
   const hooks = {
     ready: () => onReady(token),
     fail: (reason) => {
       if (token !== current || token.cancelled) return;
       const message = reason === 'server'
         ? (token.phase === 'active' ? SERVER_LOST_TEXT : ERROR_TEXT.server)
-        : (ERROR_TEXT[reason] || 'エラーが起きました');
+        : (ERROR_TEXT[reason] || L('An error occurred', 'エラーが起きました'));
       failToken(token, message);
     },
   };
@@ -127,7 +131,7 @@ async function startCurrent() {
   } catch (err) {
     if (token.cancelled || token !== current || err === CANCELLED) return;
     const reason = err instanceof SessionError ? err.reason : 'unknown';
-    failToken(token, ERROR_TEXT[reason] || '接続できませんでした');
+    failToken(token, ERROR_TEXT[reason] || L('Could not connect', '接続できませんでした'));
   }
 }
 
@@ -137,4 +141,4 @@ el.talk.addEventListener('click', () => {
 });
 window.addEventListener('pagehide', stopCurrent);
 showInterrupt(null);
-showIdle('停止しています', '');
+showIdle(L('Stopped', '停止しています'), '');

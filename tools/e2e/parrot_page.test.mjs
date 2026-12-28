@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const PAGE_JS_DIR = path.join(REPO_ROOT, 'apps/parrot/page/js');
-const JS_ORDER = ['levels.js', 'worklets.js', 'ui.js', 'media.js', 'ws.js', 'rtc.js', 'app.js'];
+const JS_ORDER = ['language.js', 'levels.js', 'worklets.js', 'ui.js', 'media.js', 'ws.js', 'rtc.js', 'app.js'];
 
 function makeElement(id) {
   const listeners = new Map();
@@ -71,6 +71,7 @@ function loadPage(mode) {
     WebSocket: class { close() {} },
     RTCPeerConnection: class { close() {} },
     navigator: {
+      language: 'ja-JP',
       mediaDevices: {
         getUserMedia: () => micPromise,
       },

@@ -1,40 +1,40 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; worker-src blob:">
-<title>オウム</title>
+<title>Parrot</title>
 <!-- style -->
 </head>
 <body>
 <main class="tool">
 <header class="top">
-<h1>オウム</h1>
-<p id="state" class="state" role="status" aria-live="polite">停止しています</p>
+<h1>Parrot</h1>
+<p id="state" class="state" role="status" aria-live="polite">Stopped</p>
 </header>
-<section class="meters" aria-label="音声レベル">
+<section class="meters" aria-label="Audio levels">
 <div class="meter-row">
-<div class="meter-head"><span id="mic-label" class="label">あなたの声</span><span id="mic-readout" class="readout">-55 dB</span></div>
+<div class="meter-head"><span id="mic-label" class="label">Your voice</span><span id="mic-readout" class="readout">-55 dB</span></div>
 <div id="mic-meter" class="meter" role="meter" aria-labelledby="mic-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="mic-fill" class="fill mic-fill"></span><span class="tick tick-mic" aria-hidden="true"></span></div>
 </div>
 <div class="meter-row">
-<div class="meter-head"><span id="parrot-label" class="label">オウムの声</span><span id="parrot-readout" class="readout">-55 dB</span></div>
+<div class="meter-head"><span id="parrot-label" class="label">Parrot voice</span><span id="parrot-readout" class="readout">-55 dB</span></div>
 <div id="parrot-meter" class="meter" role="meter" aria-labelledby="parrot-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="parrot-fill" class="fill parrot-fill"></span><span class="tick tick-parrot" aria-hidden="true"></span></div>
 </div>
 </section>
-<section class="controls" aria-label="操作">
-<button id="talk" class="talk" type="button" aria-describedby="state">話す</button>
+<section class="controls" aria-label="Controls">
+<button id="talk" class="talk" type="button" aria-describedby="state">Talk</button>
 <fieldset id="modes" class="modes">
-<legend>接続方法</legend>
+<legend>Connection</legend>
 <label class="mode"><input type="radio" name="mode" value="webrtc" checked><span>WebRTC</span></label>
 <label class="mode"><input type="radio" name="mode" value="websocket"><span>WebSocket</span></label>
 </fieldset>
 </section>
-<section class="result" aria-label="割り込み時間">
-<span class="label">割り込み時間</span>
+<section class="result" aria-label="Interruption time">
+<span class="label">Interruption time</span>
 <output id="interrupt" class="value" aria-live="polite">—</output>
-<span class="note">この画面で測った値</span>
+<span class="note">Measured on this page</span>
 </section>
 <audio id="remote-audio" autoplay playsinline aria-hidden="true"></audio>
 </main>

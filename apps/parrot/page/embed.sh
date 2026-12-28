@@ -9,7 +9,7 @@
 set -eu
 
 here=$(CDPATH= cd "$(dirname "$0")" && pwd)
-js_files="levels.js worklets.js ui.js media.js ws.js rtc.js app.js"
+js_files="language.js levels.js worklets.js ui.js media.js ws.js rtc.js app.js"
 
 usage() {
     printf 'usage: %s --html FILE | --blood FILE | --check FILE\n' "$0" >&2
