@@ -1,6 +1,7 @@
 /// The ICE side of one call (RFC 8445) on a single local address: which addresses of the peer are
-/// proven and where to send. A lite agent only answers checks. A controlling agent also makes
-/// them, nominates the first address that answers and keeps asking it for consent (RFC 7675).
+/// proven and where to send. A lite agent only answers checks. A full agent checks candidates;
+/// Controlling nominates and Controlled takes the peer's nomination. Both ask for consent
+/// (RFC 7675).
 namespace rtc
 
 /// Most candidates of the peer that are checked. Further ones are ignored.
@@ -11,6 +12,8 @@ priv const ICE_TIMEOUT_NS: u64 = 30_000_000_000
 priv const CHECK_PACE_NS: u64 = 50_000_000
 priv const CHECK_RETRY_NS: u64 = 500_000_000
 priv const CHECK_RETRY_MAX_NS: u64 = 4_000_000_000
+/// Candidates that are not direct UDP start checking one second later, so that a direct way can win.
+priv const ROUTE_DELAY_NS: u64 = 1_000_000_000
 /// Consent is asked for every 5 seconds, 20% more or less by chance (RFC 7675, section 5.1).
 priv const CONSENT_MIN_NS: u64 = 4_000_000_000
 priv const CONSENT_SPREAD_NS: u64 = 2_000_000_000
@@ -29,7 +32,7 @@ pub struct IceLogin {
 pub struct Ice {
     priv local: IceLogin,
     priv remote: IceLogin,
-    priv controlling: bool,
+    priv role: IceRole,
     /// Makes the transactions and the tie-breaker of our checks.
     priv secret: [u8; 32],
     priv check_count: u64,
@@ -41,6 +44,8 @@ pub struct Ice {
     priv selected: Option<Addr>,
     /// The peer has sent more than STUN from the selected address, so it uses that address too.
     priv settled: bool,
+    /// `tick` has seen the agent expire, so `deadline` has nothing more to ask for.
+    priv over: bool,
 }
 
 @derive(Copy, Eq, Show)
@@ -49,48 +54,54 @@ priv struct ValidAddr {
     priv last_seen: u64,
 }
 
+/// A transaction that waits for an answer, and the role of the check that made it.
+@derive(Copy)
+priv struct Pending {
+    priv transaction: [u8; 12],
+    priv controlling: bool,
+}
+
 /// An address we ask, and what for.
 priv struct Target {
     priv addr: Addr,
     priv purpose: Purpose,
     /// The transactions that wait for an answer.
-    priv open: Vec<[u8; 12]>,
+    priv open: Vec<Pending>,
     priv due: u64,
     priv wait: u64,
+    /// A known candidate that waits while another address is selected.
+    priv paused: bool,
 }
 
 @derive(Copy, Eq)
 priv enum Purpose { Probe, Nominate, Consent }
 
-/// An agent that answers checks and sends to the address the peer nominates.
-pub fn Ice.lite(move local: IceLogin, move remote: IceLogin, now: u64) -> Ice {
-    Ice {
-        local, remote, controlling: false, secret: [0; 32], check_count: 0, next_check: now, targets: [],
-        expires_at: now.saturating_add(ICE_TIMEOUT_NS), valid: [], selected: .None, settled: false,
-    }
-}
-
-/// An agent that checks the peer's `candidates` itself. `secret` has to be random.
-pub fn Ice.controlling(
-    move local: IceLogin, move remote: IceLogin, candidates: [Addr], secret: [u8; 32], now: u64,
+/// An ICE agent in `role` for one call between `local` and `remote`. `secret` makes its
+/// transactions and tie-breaker and has to be random. A full agent starts checking `candidates`.
+pub fn Ice.new(
+    role: IceRole, move local: IceLogin, move remote: IceLogin, candidates: [Addr], secret: [u8; 32], now: u64,
 ) -> Ice {
-    let ice = Ice.lite(local, remote, now)
-    ice.controlling = true
-    ice.secret = secret
+    let ice = Ice {
+        local, remote, role, secret, check_count: 0, next_check: now, targets: [],
+        expires_at: now.saturating_add(ICE_TIMEOUT_NS), valid: [], selected: .None, settled: false, over: false,
+    }
     for addr in candidates { ice.add_candidate(now, addr) }
     ice
 }
 
-/// Adds an address where the peer may be. Does nothing for a lite agent, for a known address, and
-/// once an address has answered.
+/// Adds an address where the peer may be. Does nothing for a lite agent, for a TCP address unless
+/// we are controlling, for a known address, and once an address has answered.
 pub fn Ice.add_candidate(mut ice: Ice, now: u64, addr: Addr) {
-    if !ice.controlling || ice.targets.len() >= MAX_REMOTE_CANDIDATES { return }
-    if ice.targets.any(|t| t.addr == addr || t.purpose != .Probe) { return }
-    ice.ask(addr, .Probe, now)
+    if ice.role == .Lite || ice.targets.len() >= MAX_REMOTE_CANDIDATES { return }
+    if ice.role != .Controlling && addr.via == .Tcp { return }
+    ice.ask_check(now, addr)
 }
 
 /// Where to send, once an address is nominated.
 pub fn Ice.selected(ice: Ice) -> Option<Addr> { ice.selected }
+
+/// `ufrag` is this side's ufrag: a STUN binding request names it first in USERNAME.
+pub fn Ice.names(ice: Ice, ufrag: str) -> bool { ice.local.ufrag == ufrag }
 
 /// Whether `addr` has proven that it belongs to the peer.
 pub fn Ice.has(ice: Ice, addr: Addr) -> bool { ice.valid.any(|v| v.addr == addr) }
@@ -110,71 +121,172 @@ pub fn Ice.expired(ice: Ice, now: u64) -> bool { now >= ice.expires_at }
 pub fn Ice.awaits(ice: Ice, from: Addr, datagram: [u8]) -> bool {
     if !is_stun(datagram) { return false }
     let transaction = transaction_of(datagram)
-    ice.targets.any(|t| t.addr == from && t.open.contains(transaction))
+    ice.targets.any(|t| t.addr == from && t.open.any(|p| p.transaction == transaction))
 }
 
-/// When `tick` has work or `expired` turns true. Once it is true, this stays in the past.
-pub fn Ice.deadline(ice: Ice) -> u64 {
-    let i = ice.next_target() ?? return ice.expires_at
-    std.num.min<u64>(ice.expires_at, std.num.max<u64>(ice.targets[i].due, ice.next_check))
+/// When `tick` has work or `expired` turns true. `.None` once the agent is expired and a call has
+/// seen it.
+pub fn Ice.deadline(ice: Ice) -> Option<u64> {
+    if ice.over { return .None }
+    let i = ice.next_target() ?? return .Some(ice.expires_at)
+    .Some(std.num.min<u64>(ice.expires_at, std.num.max<u64>(ice.targets[i].due, ice.next_check)))
+}
+
+/// The TCP connection to `addr` is gone, so it is no longer proven, checked or selected. A full
+/// agent checks what it still knows; a lite one waits for the next nomination.
+pub fn Ice.forget(mut ice: Ice, now: u64, addr: Addr) {
+    ice.valid.retain(|v| v.addr != addr)
+    ice.targets.retain(|t| t.addr != addr)
+    if ice.selected != .Some(addr) { return }
+    ice.selected = .None
+    ice.settled = false
+    if ice.role == .Lite { return }
+    for i in 0..ice.targets.len() {
+        if ice.targets[i].purpose == .Probe && ice.targets[i].paused {
+            ice.targets[i].paused = false
+            ice.targets[i].open.clear()
+            ice.targets[i].wait = CHECK_RETRY_NS
+            ice.targets[i].due = probe_due(ice.targets[i].addr, now)
+        }
+    }
+    let known: Vec<Addr> = []
+    for v in ice.valid { known.push(v.addr) }
+    for other in move known { ice.ask_check(now, other) }
 }
 
 /// Reads a STUN datagram. One that is not signed as it should be changes nothing and gets no answer.
 /// Once `expired`, no datagram does.
 pub fn Ice.receive(mut ice: Ice, now: u64, from: Addr, datagram: [u8], mut out: Vec<Transmit>) {
-    if ice.expired(now) { return }
-    if ice.controlling && read_binding_response(datagram, ice.remote.password) is .Some(response) {
+    if ice.expired(now) {
+        ice.over = true
+        return
+    }
+    if ice.role != .Lite && read_binding_response(datagram, ice.remote.password) is .Some(response) {
         ice.take_response(now, from, response)
         return
     }
     let username = "${ice.local.ufrag}:${ice.remote.ufrag}"
-    let reply = std.bytes.Bytes.new()
-    let nominated = false
     match try read_binding_request(datagram, username, ice.local.password) {
-        .Ok(request) => {
-            // The roles are fixed: a lite agent never controls, and otherwise we do.
-            let conflict = if ice.controlling { request.is_controlling } else { request.is_controlled }
-            if conflict {
-                write_binding_error(mut reply, request.transaction, 487, .Some(ice.local.password.clone()))
-            } else {
-                write_binding_success(mut reply, request.transaction, from, ice.local.password)
-                nominated = request.use_candidate && !ice.controlling
-            }
-        },
+        .Ok(request) => ice.receive_request(now, from, request, mut out),
         .Err(error) => {
             let BadStun.UnknownAttributes(unknown) = error else { return }
+            let reply = std.bytes.Bytes.new()
             write_binding_error_unknown(mut reply, transaction_of(datagram), unknown.view_of(), .Some(ice.local.password.clone()))
+            out.push(Transmit { to: from, bytes: reply.into_vec() })
         },
     }
-    if nominated { ice.selected = .Some(from) }
-    // Consent is an answer to our own request (RFC 7675, section 5.1). A lite agent makes none.
-    if !ice.controlling { ice.expires_at = now.saturating_add(ICE_TIMEOUT_NS) }
-    ice.trust(now, from)
-    ice.add_candidate(now, from)
+}
+
+/// Answers a signed request. A role conflict gets 487 alone; a success proves the address and may
+/// nominate it.
+priv fn Ice.receive_request(mut ice: Ice, now: u64, from: Addr, request: BindingRequest, mut out: Vec<Transmit>) {
+    let reply = std.bytes.Bytes.new()
+    if !ice.accepts(request) {
+        write_binding_error(mut reply, request.transaction, 487, .Some(ice.local.password.clone()))
+        out.push(Transmit { to: from, bytes: reply.into_vec() })
+        return
+    }
+    write_binding_success(mut reply, request.transaction, from, ice.local.password)
     out.push(Transmit { to: from, bytes: reply.into_vec() })
+    if ice.role == .Lite { ice.expires_at = now.saturating_add(ICE_TIMEOUT_NS) }
+    ice.trust(now, from)
+    if request.use_candidate && ice.role != .Controlling {
+        ice.select(now, from, request.transaction)
+    } else {
+        ice.remember(now, from)
+    }
+}
+
+/// Whether the request has no role conflict (RFC 8445, section 7.3.1.1). On a conflict that we win
+/// or lose by tie-breaker, the full agent switches its role here.
+priv fn Ice.accepts(mut ice: Ice, request: BindingRequest) -> bool {
+    match ice.role {
+        .Lite => !request.is_controlled,
+        .Controlling => {
+            if !request.is_controlling { return true }
+            if ice.tie_breaker() >= request.tie_breaker { return false }
+            ice.set_role(.Controlled)
+            true
+        },
+        .Controlled => {
+            if !request.is_controlled { return true }
+            if ice.tie_breaker() < request.tie_breaker { return false }
+            ice.set_role(.Controlling)
+            true
+        },
+    }
+}
+
+/// Takes the peer's choice of address; a lite agent never makes checks.
+priv fn Ice.select(mut ice: Ice, now: u64, addr: Addr, transaction: [u8; 12]) {
+    if ice.selected == .Some(addr) { return }
+    ice.selected = .Some(addr)
+    ice.settled = false
+    if ice.role == .Lite { return }
+    ice.pause_probes()
+    ice.targets.retain(|t| t.purpose == .Probe && t.addr != addr)
+    ice.ask(addr, .Consent, now.saturating_add(consent_wait(transaction)))
+}
+
+/// Keeps other known candidates, but checks only the address in hand until it is selected.
+priv fn Ice.pause_probes(mut ice: Ice) {
+    for i in 0..ice.targets.len() {
+        if ice.targets[i].purpose != .Probe { continue }
+        ice.targets[i].paused = true
+        ice.targets[i].open.clear()
+        ice.targets[i].due = u64.MAX
+    }
+}
+
+/// Starts nominating `from`: other known candidates wait for a fallback.
+priv fn Ice.nominate(mut ice: Ice, now: u64, from: Addr) {
+    ice.pause_probes()
+    ice.targets.retain(|t| t.addr != from)
+    ice.ask(from, .Nominate, now)
+}
+
+/// Adds an address that a signed request came from, also TCP for any role.
+priv fn Ice.remember(mut ice: Ice, now: u64, addr: Addr) {
+    if ice.role == .Lite || ice.targets.len() >= MAX_REMOTE_CANDIDATES { return }
+    ice.ask_check(now, addr)
+}
+
+priv fn Ice.ask_check(mut ice: Ice, now: u64, addr: Addr) {
+    if ice.targets.any(|t| t.addr == addr || t.purpose != .Probe) { return }
+    ice.ask(addr, .Probe, probe_due(addr, now))
 }
 
 /// The address we asked is good when the answer comes from there (RFC 8445, section 7.2.5.2.1).
 priv fn Ice.take_response(mut ice: Ice, now: u64, from: Addr, response: BindingResponse) {
     let transaction = response.transaction
-    let i = ice.targets.find_index(|t| t.addr == from && t.open.contains(transaction)) ?? return
+    let i = ice.targets.find_index(|t| t.addr == from && t.open.any(|p| p.transaction == transaction)) ?? return
     let purpose = ice.targets[i].purpose
     if response.error is .Some(code) {
-        if code == FORBIDDEN { ice.refused(now, i) }
+        if code == FORBIDDEN {
+            ice.refused(now, i)
+        } else if code == 487 {
+            ice.role_conflict(now, i, transaction)
+        }
         return
     }
     ice.expires_at = now.saturating_add(ICE_TIMEOUT_NS)
     ice.trust(now, from)
     if purpose == .Consent {
         // A late answer to an earlier request counts too (RFC 7675, section 5.1), but only once.
-        ice.targets[i].open.retain(|t| t != transaction)
+        ice.targets[i].open.retain(|p| p.transaction != transaction)
         return
     }
-    ice.targets.clear()
+    if ice.role == .Controlled {
+        // Until the peer nominates, a controlled agent keeps checking what it knows.
+        ice.targets[i].open.retain(|p| p.transaction != transaction)
+        return
+    }
     if purpose == .Probe {
-        ice.ask(from, .Nominate, now)
+        ice.nominate(now, from)
         return
     }
+    ice.pause_probes()
+    ice.targets.retain(|t| t.addr != from)
     ice.selected = .Some(from)
     if ice.settled {
         ice.ask(from, .Consent, now.saturating_add(consent_wait(transaction)))
@@ -185,10 +297,38 @@ priv fn Ice.take_response(mut ice: Ice, now: u64, from: Addr, response: BindingR
     }
 }
 
+/// A signed 487 to our check: switch the role it asked us to leave, and ask again (RFC 8445,
+/// section 7.2.5.1). Removing the transaction keeps a repeated answer from switching twice.
+priv fn Ice.role_conflict(mut ice: Ice, now: u64, i: u64, transaction: [u8; 12]) {
+    let k = ice.targets[i].open.find_index(|p| p.transaction == transaction) ?? return
+    let sent_controlling = ice.targets[i].open[k].controlling
+    let _ = ice.targets[i].open.try_remove(k)
+    if sent_controlling { ice.set_role(.Controlled) } else { ice.set_role(.Controlling) }
+    ice.targets[i].due = now
+    ice.targets[i].wait = CHECK_RETRY_NS
+}
+
+/// A full agent changing role sends its next checks with the new role and no nomination of its own.
+priv fn Ice.set_role(mut ice: Ice, role: IceRole) {
+    if ice.role == role || ice.role == .Lite || role == .Lite { return }
+    ice.role = role
+    if role != .Controlled { return }
+    for i in 0..ice.targets.len() {
+        if ice.targets[i].purpose == .Nominate {
+            ice.targets[i].purpose = .Probe
+            ice.targets[i].open.clear()
+        }
+    }
+}
+
 /// The peer takes no more from us at the address of target `i` (RFC 7675, section 5.2). While others
 /// are still being checked, only this one is out. It stays in the list, so that it is not added again.
 priv fn Ice.refused(mut ice: Ice, now: u64, i: u64) {
-    if ice.targets[i].purpose != .Probe { ice.expires_at = now; return }
+    if ice.targets[i].purpose != .Probe {
+        ice.expires_at = now
+        ice.over = true
+        return
+    }
     ice.targets[i].open.clear()
     ice.targets[i].due = u64.MAX
 }
@@ -196,7 +336,10 @@ priv fn Ice.refused(mut ice: Ice, now: u64, i: u64) {
 /// Sends the check that is due, at most one every 50 ms (RFC 8445, section 14.2). Sends nothing once
 /// `expired`.
 pub fn Ice.tick(mut ice: Ice, now: u64, mut out: Vec<Transmit>) {
-    if ice.expired(now) { return }
+    if ice.expired(now) {
+        ice.over = true
+        return
+    }
     let i = ice.next_target() ?? return
     if now < ice.targets[i].due || now < ice.next_check { return }
     let purpose = ice.targets[i].purpose
@@ -210,9 +353,8 @@ pub fn Ice.tick(mut ice: Ice, now: u64, mut out: Vec<Transmit>) {
     ice.targets[i].due = now.saturating_add(wait)
     ice.targets[i].wait = std.num.min<u64>(wait * 2, CHECK_RETRY_MAX_NS)
     let check = Check {
-        transaction, priority: CHECK_PRIORITY,
-        tie_breaker: std.bytes.load_u64_be(std.crypto.sha256(ice.secret), 0),
-        use_candidate: purpose == .Nominate,
+        transaction, priority: CHECK_PRIORITY, tie_breaker: ice.tie_breaker(),
+        controlling: ice.role == .Controlling, use_candidate: purpose == .Nominate && ice.role == .Controlling,
     }
     let bytes = std.bytes.Bytes.new()
     write_binding_request(mut bytes, check, "${ice.remote.ufrag}:${ice.local.ufrag}", ice.remote.password)
@@ -222,16 +364,21 @@ pub fn Ice.tick(mut ice: Ice, now: u64, mut out: Vec<Transmit>) {
 /// The transaction of the request that goes out to target `i` now. A check is repeated as it was.
 /// Each request for consent is a new one (RFC 7675, section 5.1).
 priv fn Ice.open_transaction(mut ice: Ice, i: u64) -> [u8; 12] {
-    if ice.targets[i].purpose != .Consent && !ice.targets[i].open.is_empty() { return ice.targets[i].open[0] }
+    let controlling = ice.role == .Controlling
+    if ice.targets[i].purpose != .Consent && !ice.targets[i].open.is_empty() {
+        if ice.targets[i].open[0].controlling == controlling { return ice.targets[i].open[0].transaction }
+        ice.targets[i].open.clear()
+    }
     if ice.targets[i].open.len() >= MAX_OPEN_REQUESTS { let _ = ice.targets[i].open.try_remove(0) }
     let transaction = ice.next_transaction()
-    ice.targets[i].open.push(transaction)
+    ice.targets[i].open.push(Pending { transaction, controlling: ice.role == .Controlling })
     transaction
 }
 
 priv fn Ice.next_target(ice: Ice) -> Option<u64> {
     let best: Option<u64> = .None
     for i in 0..ice.targets.len() {
+        if ice.targets[i].paused { continue }
         if best is .Some(b) && ice.targets[b].due <= ice.targets[i].due { continue }
         best = .Some(i)
     }
@@ -239,7 +386,11 @@ priv fn Ice.next_target(ice: Ice) -> Option<u64> {
 }
 
 priv fn Ice.ask(mut ice: Ice, addr: Addr, purpose: Purpose, due: u64) {
-    ice.targets.push(Target { addr, purpose, open: [], due, wait: CHECK_RETRY_NS })
+    ice.targets.push(Target { addr, purpose, open: [], due, wait: CHECK_RETRY_NS, paused: false })
+}
+
+priv fn probe_due(addr: Addr, now: u64) -> u64 {
+    if addr.via == .Udp { now } else { now.saturating_add(ROUTE_DELAY_NS) }
 }
 
 /// The random bytes of a transaction also choose how long to wait after it.
@@ -247,11 +398,24 @@ priv fn consent_wait(transaction: [u8; 12]) -> u64 {
     CONSENT_MIN_NS + std.bytes.load_u32_be(transaction, 0).to_u64() % CONSENT_SPREAD_NS
 }
 
+priv fn Ice.tie_breaker(ice: Ice) -> u64 {
+    std.bytes.load_u64_be(std.crypto.sha256(ice.secret), 0)
+}
+
 priv fn Ice.next_transaction(mut ice: Ice) -> [u8; 12] {
     let count: [u8; 8] = [0; 8]
     std.bytes.store_u64_be_slice(mut count, 0, ice.check_count)
     ice.check_count += 1
-    let mac = std.crypto.hmac_sha256(ice.secret, count)
+    let input = std.bytes.Bytes.new()
+    input.push_bytes(count)
+    input.push_str(ice.local.ufrag)
+    input.push_byte(0)
+    input.push_str(ice.local.password)
+    input.push_byte(0)
+    input.push_str(ice.remote.ufrag)
+    input.push_byte(0)
+    input.push_str(ice.remote.password)
+    let mac = std.crypto.hmac_sha256(ice.secret, input.view_of())
     let out: [u8; 12] = [0; 12]
     let _ = std.slice.copy_bytes(mut out, mac[0..12])
     out

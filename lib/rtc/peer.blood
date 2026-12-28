@@ -173,12 +173,14 @@ priv fn Peer.new(address: Addr, entropy: [u8; 64], our_ssrc: u32, now: u64) -> P
     let dtls_entropy: [u8; 32] = [0; 32]
     let _ = std.slice.copy_bytes(mut dtls_entropy, entropy[0..32])
     let nobody = IceLogin { ufrag: "", password: "" }
+    let login = login_of(entropy)
+    let ice_secret = std.crypto.hmac_sha256(entropy, b"rtc/ice/checks")
     Peer {
-        login: login_of(entropy),
+        login: login.clone(),
         address,
         offered: false,
-        ice_secret: std.crypto.hmac_sha256(entropy, b"rtc/ice/checks"),
-        ice: Ice.lite(login_of(entropy), nobody, now),
+        ice_secret,
+        ice: Ice.new(.Lite, login.clone(), nobody, [], ice_secret, now),
         dtls: .Waiting,
         dtls_entropy,
         codec: .G722,
@@ -201,13 +203,14 @@ priv fn Peer.new(address: Addr, entropy: [u8; 64], our_ssrc: u32, now: u64) -> P
 priv fn Peer.connect(mut p: Peer, now: u64, remote: Remote, passive: bool) {
     let login = IceLogin { ufrag: remote.login.ufrag.clone(), password: remote.login.password.clone() }
     // Whoever offers makes the checks, unless the other side can only answer them.
-    p.ice = if p.offered || remote.lite {
-        let v6 = p.address.is_v6
-        let candidates = remote.candidates.filter(|c| c.is_v6 == v6)
-        Ice.controlling(p.login.clone(), login, candidates, p.ice_secret, now)
+    let role: IceRole = if p.offered || remote.lite { .Controlling } else { .Lite }
+    let candidates = if role == .Lite {
+        []
     } else {
-        Ice.lite(p.login.clone(), login, now)
+        let v6 = p.address.is_v6
+        remote.candidates.filter(|c| c.is_v6 == v6)
     }
+    p.ice = Ice.new(role, p.login.clone(), login, candidates, p.ice_secret, now)
     p.dtls = if passive {
         .Client(DtlsClient.new(remote.fingerprint, p.dtls_entropy, now))
     } else {
@@ -498,7 +501,7 @@ pub fn Peer.deadline(p: Peer) -> Option<u64> {
     } else {
         sooner(best, .Some(p.created_ns.saturating_add(HANDSHAKE_TIMEOUT_NS)))
     }
-    sooner(best, .Some(p.ice.deadline()))
+    sooner(best, p.ice.deadline())
 }
 
 /// Sends an RTCP goodbye and a DTLS close_notify to the selected address and stops the peer.
