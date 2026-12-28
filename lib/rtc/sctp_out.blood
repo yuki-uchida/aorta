@@ -1,0 +1,314 @@
+/// The half of an SCTP association that sends (RFC 9260, sections 6 and 7; RFC 3758). A message becomes
+/// chunks with their numbers at once, and they stay here until the other side has them.
+namespace rtc
+
+/// Most bytes that may wait here, and what a chunk counts beyond its own bytes.
+priv const MAX_OUTBOX: u64 = 1_048_576
+priv const CHUNK_OVERHEAD: u64 = 64
+priv const FIRST_WINDOW: u64 = 4404
+priv const LEAST_THRESHOLD: u64 = 4 * SCTP_PACKET
+priv const RTO_FIRST_NS: u64 = 1_000_000_000
+/// Above the 200 ms that the other side may wait with a SACK.
+priv const RTO_MIN_NS: u64 = 400_000_000
+/// Short enough to go on soon when the network comes back. ICE ends a call that stays without one.
+priv const RTO_MAX_NS: u64 = 5_000_000_000
+/// SACKs that have to miss a chunk before it goes out again (RFC 9260, section 7.2.4).
+priv const MISSES: u8 = 3
+
+/// When to give up a message that has not arrived.
+@derive(Copy, Eq, Show)
+pub enum Limit {
+    None,
+    /// After this many repetitions.
+    Retransmits(u16),
+    /// This many nanoseconds after `send`.
+    Lifetime(u64),
+}
+
+@derive(Copy, Eq, Show)
+priv enum Fate {
+    Waiting,
+    Flying,
+    Lost,
+    Arrived,
+    GivenUp,
+}
+
+priv struct OutChunk {
+    data: DataChunk,
+    limit: Limit,
+    queued_at: u64,
+    fate: Fate,
+    sent_at: u64,
+    sends: u32,
+    missed: u8,
+}
+
+pub struct Outbox {
+    /// The last chunk the other side has without a gap before it. Those in `chunks` follow it.
+    priv acked: u32,
+    priv chunks: Vec<OutChunk>,
+    priv bytes: u64,
+    /// The number of the next ordered message of each stream that has had one.
+    priv numbers: Vec<StreamNumber>,
+    /// Whether the other side lets us give up messages.
+    priv gives_up: bool,
+    /// How much the other side has room for.
+    priv room: u64,
+    priv congestion: Congestion,
+    priv round_trip: Option<RoundTrip>,
+    priv rto: u64,
+    priv timer: Option<u64>,
+    /// A FORWARD TSN has to go out.
+    priv forward: bool,
+}
+
+/// How many bytes may be on their way (RFC 9260, section 7.2).
+@derive(Copy)
+priv struct Congestion {
+    window: u64,
+    threshold: u64,
+    /// Bytes acknowledged since the window last grew, once it is above the threshold.
+    acked: u64,
+    /// After a loss, until this chunk has arrived.
+    recovery: Option<u32>,
+    /// The first chunk that is lost goes out again whatever the window says.
+    rush: bool,
+}
+
+@derive(Copy)
+priv struct RoundTrip {
+    smooth: u64,
+    varies: u64,
+}
+
+pub fn Outbox.new(first_tsn: u32) -> Outbox {
+    Outbox {
+        acked: first_tsn.wrapping_sub(1), chunks: [], bytes: 0, numbers: [], gives_up: false, room: 0,
+        congestion: Congestion { window: FIRST_WINDOW, threshold: u64.MAX, acked: 0, recovery: .None, rush: false },
+        round_trip: .None, rto: RTO_FIRST_NS, timer: .None, forward: false,
+    }
+}
+
+/// What the other side said about itself.
+pub fn Outbox.meet(mut o: Outbox, hello: Hello) {
+    o.room = hello.window.to_u64()
+    o.gives_up = hello.forward_tsn
+}
+
+/// Takes a message to send. Returns false if too much is waiting.
+pub fn Outbox.push(mut o: Outbox, now: u64, stream: u16, kind: u32, ordered: bool, limit: Limit, message: [u8]) -> bool
+    requires message.len > 0 && message.len <= MAX_MESSAGE {
+    let count = (message.len + FRAGMENT - 1) / FRAGMENT
+    if o.bytes + message.len + count * CHUNK_OVERHEAD > MAX_OUTBOX { return false }
+    let number = if ordered { o.next_number(stream) } else { 0 }
+    for i in 0..count {
+        let bytes = std.slice.to_vec(message[i * FRAGMENT..std.num.min<u64>((i + 1) * FRAGMENT, message.len)])
+        let tsn = o.last_tsn().wrapping_add(1)
+        let data = DataChunk { tsn, stream, number, kind, ordered, first: i == 0, last: i + 1 == count, bytes }
+        o.chunks.push(OutChunk { data, limit, queued_at: now, fate: .Waiting, sent_at: 0, sends: 0, missed: 0 })
+    }
+    o.bytes += message.len + count * CHUNK_OVERHEAD
+    true
+}
+
+priv fn Outbox.next_number(mut o: Outbox, stream: u16) -> u16 {
+    if o.numbers.find_index(|n| n.stream == stream) is .Some(i) {
+        o.numbers[i].number = o.numbers[i].number.wrapping_add(1)
+        return o.numbers[i].number
+    }
+    o.numbers.push(StreamNumber { stream, number: 0 })
+    0
+}
+
+priv fn Outbox.last_tsn(o: Outbox) -> u32 { o.acked.wrapping_add(o.chunks.len().to_u32()) }
+
+/// Whether a message of `stream` may still be on its way.
+pub fn Outbox.holds(o: Outbox, stream: u16) -> bool { o.chunks.any(|c| c.data.stream == stream) }
+
+pub fn Outbox.acked(o: Outbox) -> u32 { o.acked }
+
+/// The other side has reset our `stream`, so its messages count from 0 again.
+pub fn Outbox.start_over(mut o: Outbox, stream: u16) { o.numbers.retain(|n| n.stream != stream) }
+
+priv fn Outbox.flying(o: Outbox) -> u64 {
+    let bytes: u64 = 0
+    for chunk in o.chunks { if chunk.fate == .Flying { bytes += chunk.data.bytes.len() } }
+    bytes
+}
+
+/// How many chunks have gone out or have been given up.
+priv fn Outbox.touched(o: Outbox) -> u64 {
+    o.chunks.find_index(|c| c.fate == .Waiting) ?? o.chunks.len()
+}
+
+/// Packs what may go out now. One chunk may always be on its way, which also finds out when a receiver without
+/// room has some again (RFC 9260, section 6.1).
+pub fn Outbox.transmit(mut o: Outbox, now: u64, mut packer: Packer) {
+    let flying = o.flying()
+    for i in 0..o.chunks.len() {
+        if o.chunks[i].fate != .Waiting && o.chunks[i].fate != .Lost { continue }
+        if o.gives_up && o.chunks[i].is_over(now) { o.give_up(i); continue }
+        let size = o.chunks[i].data.bytes.len()
+        let fits = flying < o.congestion.window && flying + size <= o.room
+        if flying > 0 && !fits && !(o.congestion.rush && o.chunks[i].fate == .Lost) { break }
+        o.congestion.rush = false
+        o.chunks[i].fate = .Flying
+        o.chunks[i].sent_at = now
+        o.chunks[i].sends += 1
+        o.chunks[i].missed = 0
+        flying += size
+        packer.add(.Data(o.chunks[i].data.clone()))
+    }
+    if o.forward { o.tell_given_up(mut packer) }
+    o.forward = false
+    let waits = flying > 0 || (!o.chunks.is_empty() && o.chunks[0].fate == .GivenUp)
+    if !waits { o.timer = .None } else if o.timer is .None { o.timer = .Some(now.saturating_add(o.rto)) }
+}
+
+priv fn OutChunk.is_over(c: OutChunk, now: u64) -> bool {
+    match c.limit {
+        .None => false,
+        .Retransmits(most) => c.sends > most.to_u32(),
+        .Lifetime(ns) => now >= c.queued_at.saturating_add(ns),
+    }
+}
+
+/// Gives up the whole message that the chunk at `i` is part of (RFC 3758, section 3.5).
+priv fn Outbox.give_up(mut o: Outbox, i: u64) {
+    let from = i
+    while from > 0 && !o.chunks[from].data.first { from -= 1 }
+    let to = i
+    while !o.chunks[to].data.last { to += 1 }
+    for at in from..to + 1 { o.chunks[at].fate = .GivenUp }
+    o.forward = true
+}
+
+/// Tells that everything given up at the front will not come (RFC 3758, section 3.5, rule C). It must not go
+/// past what has arrived behind that, because the other side drops the pieces before the number it hears.
+priv fn Outbox.tell_given_up(o: Outbox, mut packer: Packer) {
+    let count = o.chunks.find_index(|c| c.fate != .GivenUp) ?? o.chunks.len()
+    if count == 0 { return }
+    let skipped: Vec<StreamNumber> = []
+    for chunk in o.chunks[0..count] {
+        if !chunk.data.ordered { continue }
+        let last = StreamNumber { stream: chunk.data.stream, number: chunk.data.number }
+        match skipped.find_index(|s| s.stream == last.stream) { .Some(i) => skipped[i] = last, .None => skipped.push(last) }
+    }
+    packer.add(.ForwardTsn { cumulative: o.acked.wrapping_add(count.to_u32()), skipped })
+}
+
+/// Reads a SACK. One that is older than another or names chunks we never sent changes nothing.
+pub fn Outbox.acknowledge(mut o: Outbox, now: u64, cumulative: u32, room: u32, gaps: [Gap]) {
+    let done = cumulative.wrapping_sub(o.acked).to_u64()
+    let sent = o.touched()
+    if done > sent { return }
+    let before = o.flying()
+    let news = o.mark_arrived(now, done, sent, gaps)
+    let recovering = o.congestion.recovery is .Some(_)
+    let seen = if recovering && done > 0 { news.last_gap } else { news.last_new }
+    let lost = o.count_misses(done, seen)
+    for chunk in o.chunks[0..done] { o.bytes -= chunk.data.bytes.len() + CHUNK_OVERHEAD }
+    o.chunks.drop_front(done)
+    o.acked = cumulative
+    o.room = room.to_u64()
+    if o.congestion.recovery is .Some(until) && !later(until, o.acked) { o.congestion.recovery = .None }
+    if done > 0 {
+        if !recovering { o.congestion.grow(news.bytes, before) }
+        o.timer = .None
+    }
+    if lost && o.congestion.recovery is .None { o.congestion.shrink(o.acked.wrapping_add((sent - done).to_u32())) }
+    if !o.chunks.is_empty() && o.chunks[0].fate == .GivenUp { o.forward = true }
+}
+
+/// What a SACK tells that we did not know.
+@derive(Copy)
+priv struct News {
+    bytes: u64,
+    /// Behind the last chunk it says for the first time has arrived, and behind the last one it names.
+    last_new: u64,
+    last_gap: u64,
+}
+
+/// Follows the first `done` chunks and those in `gaps`. A receiver may also take back what was in a gap.
+priv fn Outbox.mark_arrived(mut o: Outbox, now: u64, done: u64, sent: u64, gaps: [Gap]) -> News {
+    let news = News { bytes: 0, last_new: 0, last_gap: 0 }
+    let g: u64 = 0
+    for i in 0..sent {
+        let distance = (i + 1).saturating_sub(done)
+        while g < gaps.len && gaps[g].last.to_u64() < distance { g += 1 }
+        let arrived = i < done || (g < gaps.len && gaps[g].first.to_u64() <= distance)
+        if arrived { news.last_gap = i + 1 }
+        let fate = o.chunks[i].fate
+        if fate == .GivenUp || arrived == (fate == .Arrived) { continue }
+        o.chunks[i].fate = if arrived { .Arrived } else { .Flying }
+        if !arrived { continue }
+        news.bytes += o.chunks[i].data.bytes.len()
+        news.last_new = i + 1
+        // Only a chunk that went out once tells how long its answer took (RFC 9260, section 6.3.1).
+        if o.chunks[i].sends == 1 { o.measure(now.saturating_sub(o.chunks[i].sent_at)) }
+    }
+    news
+}
+
+/// Counts for each chunk still flying before `seen` that later ones have arrived. Returns whether one is lost.
+priv fn Outbox.count_misses(mut o: Outbox, done: u64, seen: u64) -> bool {
+    let lost = false
+    for i in done..std.num.max<u64>(seen, done) {
+        // One that went out before the timer or a loss is left to the timer.
+        if o.chunks[i].fate != .Flying || o.chunks[i].sends != 1 { continue }
+        o.chunks[i].missed += 1
+        if o.chunks[i].missed < MISSES { continue }
+        o.chunks[i].fate = .Lost
+        lost = true
+    }
+    lost
+}
+
+/// Slow start below the threshold, one packet for each window above it. Only a window in full use grows.
+priv fn Congestion.grow(mut c: Congestion, acked: u64, before: u64) {
+    if c.window <= c.threshold {
+        if before >= c.window { c.window += std.num.min<u64>(acked, SCTP_PACKET) }
+        return
+    }
+    c.acked += acked
+    if c.acked < c.window { return }
+    c.acked -= c.window
+    if before >= c.window { c.window += SCTP_PACKET }
+}
+
+/// A chunk was lost while others arrived. The window halves once until `last` has arrived.
+priv fn Congestion.shrink(mut c: Congestion, last: u32) {
+    let half = std.num.max<u64>(c.window / 2, LEAST_THRESHOLD)
+    c = Congestion { window: half, threshold: half, acked: 0, recovery: .Some(last), rush: true }
+}
+
+/// RFC 9260, section 6.3.1.
+priv fn Outbox.measure(mut o: Outbox, took: u64) {
+    let trip = match o.round_trip {
+        .None => RoundTrip { smooth: took, varies: took / 2 },
+        .Some(old) => {
+            let off = if took > old.smooth { took - old.smooth } else { old.smooth - took }
+            RoundTrip { smooth: (7 * old.smooth + took) / 8, varies: (3 * old.varies + off) / 4 }
+        },
+    }
+    o.round_trip = .Some(trip)
+    o.rto = clamp_ns(trip.smooth.saturating_add(trip.varies.saturating_mul(4)))
+}
+
+priv fn clamp_ns(ns: u64) -> u64 { std.num.max<u64>(RTO_MIN_NS, std.num.min<u64>(ns, RTO_MAX_NS)) }
+
+pub fn Outbox.deadline(o: Outbox) -> Option<u64> { o.timer }
+
+/// Takes everything on its way for lost when no answer came in time. One packet goes first
+/// (RFC 9260, section 6.3.3).
+pub fn Outbox.tick(mut o: Outbox, now: u64) {
+    let .Some(due) = o.timer else { return }
+    if now < due { return }
+    o.timer = .None
+    o.rto = clamp_ns(2 * o.rto)
+    let half = std.num.max<u64>(o.congestion.window / 2, LEAST_THRESHOLD)
+    o.congestion = Congestion { window: FRAGMENT, threshold: half, acked: 0, recovery: .None, rush: false }
+    for i in 0..o.chunks.len() { if o.chunks[i].fate == .Flying { o.chunks[i].fate = .Lost } }
+    o.forward = true
+}

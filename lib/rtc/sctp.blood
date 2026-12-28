@@ -1,0 +1,284 @@
+/// One SCTP association over DTLS, as data channels need it (RFC 9260; RFC 8261; RFC 8831, section 5): both
+/// sides start at once, there is one path, and the association ends with the call. DTLS knows the other side
+/// and ICE knows whether it is still there, so there are no heartbeats of our own and no restart.
+namespace rtc
+
+/// Streams each way (RFC 8831, section 6.2).
+priv const SCTP_STREAMS: u16 = 65_535
+/// Streams in one reset request, so that it fits into a packet.
+priv const MAX_RESETS: u64 = 256
+
+/// Results of a reset request (RFC 6525, section 4.4).
+priv const RESET_NOTHING: u32 = 0
+priv const RESET_DONE: u32 = 1
+priv const RESET_WRONG_NUMBER: u32 = 5
+priv const RESET_LATER: u32 = 6
+
+@derive(Eq, Show)
+pub enum SctpEvent {
+    Arrived(SctpMessage),
+    /// The other side has started these streams over, or all of them if there are none.
+    TheyReset { streams: Vec<u16> },
+    /// Our `stream` has started over.
+    WeReset { stream: u16 },
+    Ended,
+}
+
+priv enum SctpState {
+    /// We send INIT until its answer comes.
+    Greeting(Retry),
+    /// We send the cookie of that answer back until it is acknowledged.
+    Returning { cookie: Vec<u8>, retry: Retry },
+    Open,
+    Ended,
+}
+
+/// When something goes out again, and how long it waits after that.
+@derive(Copy)
+priv struct Retry {
+    at: u64,
+    wait: u64,
+}
+
+/// Streams of ours that the other side should start over.
+priv struct ResetRequest {
+    number: u32,
+    after: u32,
+    streams: Vec<u16>,
+    retry: Retry,
+}
+
+pub struct Sctp {
+    priv peer_port: u16,
+    priv state: SctpState,
+    priv us: Hello,
+    /// Proves that a COOKIE ECHO answers our INIT ACK.
+    priv cookie: Vec<u8>,
+    priv them: Option<Hello>,
+    priv outbox: Outbox,
+    priv inbox: Inbox,
+    /// Streams to reset as soon as their last messages have arrived.
+    priv to_reset: Vec<u16>,
+    priv request: Option<ResetRequest>,
+    priv next_request: u32,
+    /// The last request of the other side and what we answered.
+    priv answered: u32,
+    priv answer: u32,
+}
+
+/// An association that greets the other side at its first `tick`. `entropy` has to be random.
+pub fn Sctp.new(peer_port: u16, entropy: [u8; 32], now: u64) -> Sctp {
+    let us = Hello {
+        tag: std.bytes.load_u32_be(entropy, 0) | 1, window: MAX_INBOX.to_u32(), out_streams: SCTP_STREAMS,
+        in_streams: SCTP_STREAMS, first_tsn: std.bytes.load_u32_be(entropy, 4), forward_tsn: true,
+    }
+    Sctp {
+        peer_port, state: .Greeting(Retry { at: now, wait: RTO_FIRST_NS }), us, cookie: std.slice.to_vec(entropy[8..32]), them: .None,
+        outbox: Outbox.new(us.first_tsn), inbox: Inbox.new(0), to_reset: [], request: .None, next_request: us.first_tsn,
+        answered: 0, answer: RESET_NOTHING,
+    }
+}
+
+/// How many streams of ours the other side takes.
+pub fn Sctp.streams(s: Sctp) -> u16 { match s.them { .Some(them) => them.in_streams, .None => SCTP_STREAMS } }
+
+/// Takes a message to send, also before the association is up. Returns false if too much is waiting.
+pub fn Sctp.push(mut s: Sctp, now: u64, stream: u16, kind: u32, ordered: bool, limit: Limit, message: [u8]) -> bool {
+    s.outbox.push(now, stream, kind, ordered, limit, message)
+}
+
+/// Asks the other side to start our `stream` over once everything on it has arrived.
+pub fn Sctp.reset(mut s: Sctp, stream: u16) { if !s.to_reset.contains(stream) { s.to_reset.push(stream) } }
+
+/// The other side uses `stream` again, so it has reset it even if its answer is not here yet.
+pub fn Sctp.was_reset(mut s: Sctp, stream: u16) {
+    let .Some(request) = std.mem.replace<Option<ResetRequest>>(mut s.request, .None) else { return }
+    if request.streams.contains(stream) { s.outbox.start_over(stream) }
+    request.streams.retain(|x| x != stream)
+    if !request.streams.is_empty() { s.request = .Some(request) }
+}
+
+/// Sends what is due at `now` and what there is room for.
+pub fn Sctp.transmit(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) {
+    match s.state {
+        .Greeting(retry) => if now >= retry.at {
+            s.state = .Greeting(retry.next(now))
+            send_chunk(s.peer_port, 0, .Init(s.us), mut out)
+        },
+        .Returning { cookie, retry } => if now >= retry.at {
+            s.tell(.CookieEcho(cookie.clone()), mut out)
+            s.state = .Returning { cookie: cookie.clone(), retry: retry.next(now) }
+        },
+        .Open => s.transmit_open(now, mut out),
+        .Ended => {},
+    }
+}
+
+priv fn Sctp.transmit_open(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) {
+    let packer = Packer.new(s.peer_port, s.their_tag())
+    if s.inbox.sack(now, false) is .Some(sack) { packer.add(sack) }
+    s.ask_for_resets(now, mut packer)
+    s.outbox.transmit(now, mut packer)
+    Packer.finish(move packer, mut out)
+}
+
+priv fn Retry.next(r: Retry, now: u64) -> Retry { Retry { at: now.saturating_add(r.wait), wait: clamp_ns(2 * r.wait) } }
+
+priv fn Sctp.their_tag(s: Sctp) -> u32 { match s.them { .Some(them) => them.tag, .None => 0 } }
+
+priv fn Sctp.tell(s: Sctp, chunk: Chunk, mut out: Vec<Vec<u8>>) { send_chunk(s.peer_port, s.their_tag(), chunk, mut out) }
+
+priv fn send_chunk(peer_port: u16, tag: u32, chunk: Chunk, mut out: Vec<Vec<u8>>) {
+    let packer = Packer.new(peer_port, tag)
+    packer.add(chunk)
+    Packer.finish(move packer, mut out)
+}
+
+/// Keeps one request on its way (RFC 6525, section 5.1.1).
+priv fn Sctp.ask_for_resets(mut s: Sctp, now: u64, mut packer: Packer) {
+    if s.request is .None {
+        let streams: Vec<u16> = []
+        for stream in s.to_reset { if streams.len() < MAX_RESETS && !s.outbox.holds(stream) { streams.push(stream) } }
+        if streams.is_empty() { return }
+        s.to_reset.retain(|x| !streams.contains(x))
+        s.request = .Some(ResetRequest { number: s.next_request, after: s.outbox.acked(), streams, retry: Retry { at: now, wait: RTO_FIRST_NS } })
+        s.next_request = s.next_request.wrapping_add(1)
+    }
+    let .Some(request) = std.mem.replace<Option<ResetRequest>>(mut s.request, .None) else { return }
+    if now >= request.retry.at {
+        packer.add(.ResetRequest { number: request.number, after: request.after, streams: request.streams.clone() })
+        request.retry = request.retry.next(now)
+    }
+    s.request = .Some(request)
+}
+
+/// Reads one packet and answers it.
+pub fn Sctp.receive(mut s: Sctp, now: u64, packet: [u8], mut out: Vec<Vec<u8>>, mut events: Vec<SctpEvent>) {
+    let .Some((tag, chunks)) = read_sctp(packet, s.peer_port) else { return }
+    for chunk in move chunks {
+        if s.state is .Ended { return }
+        // INIT comes before the other side knows our tag (RFC 9260, section 8.5.1).
+        if tag != (if chunk is .Init(_) { 0 } else { s.us.tag }) { return }
+        if s.state is .Open { s.follow(now, chunk, mut out, mut events) } else { s.shake_hands(chunk, mut out, mut events) }
+    }
+    s.inbox.packet_ends()
+    s.transmit(now, mut out)
+}
+
+/// Both sides send INIT and answer the other's with the same tag and number, so whichever handshake ends
+/// first makes the same association (RFC 9260, sections 5.2.1 and 5.2.4).
+priv fn Sctp.shake_hands(mut s: Sctp, move chunk: Chunk, mut out: Vec<Vec<u8>>, mut events: Vec<SctpEvent>) {
+    match move chunk {
+        .Init(them) => s.answer_init(them, mut out),
+        .InitAck { hello, cookie } => if s.state is .Greeting(_) {
+            s.meet(hello)
+            s.state = .Returning { cookie, retry: Retry { at: 0, wait: RTO_FIRST_NS } }
+        },
+        .CookieEcho(cookie) => if s.them is .Some(_) && cookie == s.cookie {
+            s.tell(.CookieAck, mut out)
+            s.state = .Open
+        },
+        .CookieAck => if s.state is .Returning { .. } { s.state = .Open },
+        .Abort => s.finish(mut events),
+        _ => {},
+    }
+}
+
+priv fn Sctp.answer_init(mut s: Sctp, them: Hello, mut out: Vec<Vec<u8>>) {
+    s.meet(them)
+    s.tell(.InitAck { hello: s.us, cookie: s.cookie.clone() }, mut out)
+}
+
+priv fn Sctp.meet(mut s: Sctp, them: Hello) {
+    s.them = .Some(them)
+    s.outbox.meet(them)
+    s.inbox = Inbox.new(them.first_tsn)
+    s.answered = them.first_tsn.wrapping_sub(1)
+}
+
+priv fn Sctp.finish(mut s: Sctp, mut events: Vec<SctpEvent>) {
+    s.state = .Ended
+    events.push(.Ended)
+}
+
+priv fn Sctp.follow(mut s: Sctp, now: u64, move chunk: Chunk, mut out: Vec<Vec<u8>>, mut events: Vec<SctpEvent>) {
+    let messages: Vec<SctpMessage> = []
+    match move chunk {
+        .Data(data) => if !s.inbox.take(now, data, mut messages) {
+            s.abort(mut out)
+            events.push(.Ended)
+        },
+        .Sack { cumulative, window, gaps } => s.outbox.acknowledge(now, cumulative, window, gaps),
+        .ForwardTsn { cumulative, skipped } => s.inbox.skip(now, cumulative, skipped, mut messages),
+        .Heartbeat(bytes) => s.tell(.HeartbeatAck(bytes), mut out),
+        .ResetRequest { number, after, streams } => s.answer_reset(number, after, streams, mut out, mut events),
+        .ResetAnswer { number, result } => s.hear_reset_answer(now, number, result, mut events),
+        // Our COOKIE ACK or our INIT ACK was late or got lost. Another tag would be another association.
+        .CookieEcho(_) => s.tell(.CookieAck, mut out),
+        .Init(them) => if them.tag == s.their_tag() { s.tell(.InitAck { hello: s.us, cookie: s.cookie.clone() }, mut out) },
+        // The call ends with it, so there is nothing left that would be worth sending first.
+        .Shutdown => {
+            s.tell(.ShutdownAck, mut out)
+            s.finish(mut events)
+        },
+        .Abort => s.finish(mut events),
+        .InitAck { .. } | .CookieAck | .HeartbeatAck(_) | .ShutdownAck => {},
+    }
+    for message in move messages { events.push(.Arrived(message)) }
+}
+
+/// Answers a request once, and the same way when it comes again (RFC 6525, section 5.2.1).
+priv fn Sctp.answer_reset(
+    mut s: Sctp, number: u32, after: u32, move streams: Vec<u16>, mut out: Vec<Vec<u8>>, mut events: Vec<SctpEvent>,
+) {
+    let again = number == s.answered
+    if !again && number != s.answered.wrapping_add(1) {
+        s.tell(.ResetAnswer { number, result: RESET_WRONG_NUMBER }, mut out)
+        return
+    }
+    if !again || s.answer == RESET_LATER {
+        s.answered = number
+        s.answer = if later(after, s.inbox.have()) { RESET_LATER } else { RESET_DONE }
+        if s.answer == RESET_DONE {
+            s.inbox.start_over(streams)
+            events.push(.TheyReset { streams })
+        }
+    }
+    s.tell(.ResetAnswer { number, result: s.answer }, mut out)
+}
+
+priv fn Sctp.hear_reset_answer(mut s: Sctp, now: u64, number: u32, result: u32, mut events: Vec<SctpEvent>) {
+    let .Some(request) = std.mem.replace<Option<ResetRequest>>(mut s.request, .None) else { return }
+    if request.number != number || result == RESET_LATER {
+        if request.number == number { request.retry = Retry { at: now.saturating_add(RTO_MIN_NS), wait: RTO_FIRST_NS } }
+        s.request = .Some(request)
+        return
+    }
+    // The other side refused, so these streams can't be used again.
+    if result != RESET_DONE && result != RESET_NOTHING { return }
+    for stream in request.streams {
+        s.outbox.start_over(stream)
+        events.push(.WeReset { stream })
+    }
+}
+
+/// Runs the timers. `transmit` has to follow.
+pub fn Sctp.tick(mut s: Sctp, now: u64) { s.outbox.tick(now) }
+
+pub fn Sctp.deadline(s: Sctp) -> Option<u64> {
+    match s.state {
+        .Greeting(retry) | .Returning { retry, .. } => .Some(retry.at),
+        .Open => {
+            let best = sooner(s.outbox.deadline(), s.inbox.deadline())
+            match s.request { .Some(request) => sooner(best, .Some(request.retry.at)), .None => best }
+        },
+        .Ended => .None,
+    }
+}
+
+/// Ends the association at once.
+pub fn Sctp.abort(mut s: Sctp, mut out: Vec<Vec<u8>>) {
+    if s.state is .Ended { return }
+    if s.them is .Some(_) { s.tell(.Abort, mut out) }
+    s.state = .Ended
+}

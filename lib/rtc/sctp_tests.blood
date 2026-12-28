@@ -1,0 +1,415 @@
+namespace rtc
+
+priv const SCTP_MS: u64 = 1_000_000
+
+/// A chunk whose `shape` has "b" if it begins its message, "e" if it ends it and "u" if it has no order.
+priv fn data_of(tsn: u32, stream: u16, number: u16, shape: str, bytes: [u8]) -> DataChunk {
+    DataChunk {
+        tsn, stream, number, kind: KIND_BINARY, ordered: !shape.contains("u"), first: shape.contains("b"), last: shape.contains("e"),
+        bytes: std.slice.to_vec(bytes),
+    }
+}
+
+priv fn packets_of(tag: u32, chunks: [Chunk]) -> Vec<Vec<u8>> {
+    let packer = Packer.new(SCTP_PORT, tag)
+    for chunk in chunks { packer.add(chunk) }
+    let out: Vec<Vec<u8>> = []
+    Packer.finish(move packer, mut out)
+    out
+}
+
+test "an INIT with the extensions of usrsctp is read, and its checksum shows the order of the bytes" {
+    let packet: Vec<u8> = []
+    let _ = packet.push_hex_decoded("138813880000000081469dfc0100005655b964a50002000004000800e86d1030c000000480080009c00fc180820000008002")?
+    let _ = packet.push_hex_decoded("00249febbb5c50c9bf759cb12c574fa45a51ba60177827945c31e65d5b0947e2220680040006000100008003000680c10000")?
+    let hello = Hello { tag: 0x55b964a5, window: 0x20000, out_streams: 1024, in_streams: 2048, first_tsn: 0xe86d1030, forward_tsn: true }
+    assert read_sctp(packet, SCTP_PORT) == .Some((0, [.Init(hello)]))
+}
+
+test "every chunk reads back as it was written, and packets are filled but not overfilled" {
+    let hello = Hello { tag: 7, window: 1000, out_streams: 1, in_streams: 65_535, first_tsn: u32.MAX, forward_tsn: true }
+    let old = Hello { tag: 7, window: 1000, out_streams: 1, in_streams: 65_535, first_tsn: u32.MAX, forward_tsn: false }
+    let chunks: Vec<Chunk> = [
+        .Data(data_of(1, 2, 3, "b", b"hello")), .Data(data_of(u32.MAX, 65_534, 65_535, "eu", b"x")), .Init(hello), .Init(old),
+        .InitAck { hello, cookie: [1, 2, 3, 4, 5] }, .Sack { cumulative: 9, window: 70_000, gaps: [] },
+        .Sack { cumulative: 9, window: 0, gaps: [Gap { first: 2, last: 2 }, Gap { first: 4, last: 65_535 }] }, .Heartbeat([1, 2, 3]),
+        .HeartbeatAck([]), .CookieEcho([9]), .CookieAck, .Abort, .Shutdown, .ShutdownAck,
+        .ForwardTsn { cumulative: 5, skipped: [StreamNumber { stream: 1, number: 2 }, StreamNumber { stream: 3, number: 4 }] },
+        .ResetRequest { number: 5, after: 6, streams: [7, 8, 9] }, .ResetRequest { number: 5, after: 6, streams: [] },
+        .ResetAnswer { number: 5, result: RESET_LATER },
+    ]
+    let packets = packets_of(77, chunks)
+    assert packets.len() == 1 && packets[0].len() % 4 == 0
+    assert read_sctp(packets[0], SCTP_PORT) == .Some((77, chunks))
+    let large = Vec.from_fn(10, |i| Chunk.Data(data_of(i.to_u32(), 0, 0, "be", Vec.filled(500, 1u8))))
+    let several = packets_of(77, large)
+    assert several.map(|p| p.len()) == [1044, 1044, 1044, 1044, 1044]
+    let full = packets_of(77, [.Data(data_of(1, 0, 0, "be", Vec.filled(FRAGMENT, 1u8))), .CookieAck])
+    assert full.map(|p| p.len()) == [SCTP_PACKET, 16]
+}
+
+test "a packet that is damaged, cut off or for another port is dropped" {
+    let packet = packets_of(77, [.Heartbeat([1, 2, 3, 4])])[0].clone()
+    assert read_sctp(packet, SCTP_PORT) is .Some(_) && read_sctp(packet, 5001) is .None
+    for i in 0..packet.len() {
+        let damaged = packet.clone()
+        damaged[i] ^= 4
+        assert read_sctp(damaged, SCTP_PORT) is .None && read_sctp(packet[0..i], SCTP_PORT) is .None
+    }
+}
+
+test "an unknown chunk ends the packet or is skipped, as its first bit says" {
+    for (kind, read) in [(0x3fu8, 0u64), (0x7f, 0), (0xbf, 1), (0xff, 1)] {
+        let packet = packets_of(77, [.Heartbeat([1]), .CookieAck])[0].clone()
+        packet[SCTP_HEADER] = kind
+        packet.put_u32_le(8, sctp_checksum(packet))
+        let .Some((_, chunks)) = read_sctp(packet, SCTP_PORT) else { assert false; return }
+        assert chunks.len() == read
+    }
+}
+
+/// Two associations after their handshake.
+priv fn sctp_pair() -> (Sctp, Sctp) {
+    let a = Sctp.new(SCTP_PORT, [0xff; 32], 0)
+    let b = Sctp.new(SCTP_PORT, [2; 32], 0)
+    let there: Vec<Vec<u8>> = []
+    for _ in 0..4 {
+        let back: Vec<Vec<u8>> = []
+        a.transmit(0, mut there)
+        for packet in there { b.receive(0, packet, mut back, mut []) }
+        there.clear()
+        for packet in back { a.receive(0, packet, mut there, mut []) }
+    }
+    assert a.state is .Open && b.state is .Open
+    (a, b)
+}
+
+priv fn tell_sctp(mut s: Sctp, now: u64, chunks: [Chunk]) -> (Vec<Chunk>, Vec<SctpEvent>) {
+    let events: Vec<SctpEvent> = []
+    let answers: Vec<Chunk> = []
+    for packet in packets_of(s.us.tag, chunks) {
+        let out: Vec<Vec<u8>> = []
+        s.receive(now, packet, mut out, mut events)
+        for answer in out { if read_sctp(answer, SCTP_PORT) is .Some((_, read)) { answers.append_move(read) } }
+    }
+    (answers, events)
+}
+
+test "the handshake gets over any packet that is lost, and numbers wrap around" {
+    // The first chunk of `a` has the number 2^32 - 1.
+    for lost in 0..12 {
+        let ends: Vec<Sctp> = [Sctp.new(SCTP_PORT, [0xff; 32], 0), Sctp.new(SCTP_PORT, [2; 32], 0)]
+        for i in 0..2 { assert ends[i].push(0, i.to_u16(), KIND_TEXT, true, .None, Vec.filled(3000, 1u8)) }
+        let heard: Vec<SctpEvent> = []
+        let sent: u64 = 0
+        for step in 0..60 {
+            let now = step * 100 * SCTP_MS
+            for from in 0..2 {
+                let out: Vec<Vec<u8>> = []
+                ends[from].tick(now)
+                ends[from].transmit(now, mut out)
+                while !out.is_empty() {
+                    let packet = out.try_remove(0) ?? []
+                    sent += 1
+                    if sent == lost + 1 { continue }
+                    let back: Vec<Vec<u8>> = []
+                    ends[1 - from].receive(now, packet, mut back, mut heard)
+                    for answer in back { sent += 1; if sent != lost + 1 { ends[from].receive(now, answer, mut out, mut heard) } }
+                }
+            }
+        }
+        assert heard.len() == 2 && ends.all(|e| e.deadline() is .None)
+    }
+}
+
+test "a packet with a wrong tag, a wrong cookie or another greeting changes nothing" {
+    let (a, b) = sctp_pair()
+    let events: Vec<SctpEvent> = []
+    let out: Vec<Vec<u8>> = []
+    for tag in [0u32, 1, b.us.tag] { for packet in packets_of(tag, [.Abort]) { a.receive(0, packet, mut out, mut events) } }
+    let stranger = Hello { tag: 99, window: 1000, out_streams: 1, in_streams: 1, first_tsn: 1, forward_tsn: false }
+    for packet in packets_of(0, [.Init(stranger)]) { a.receive(0, packet, mut out, mut events) }
+    assert out.is_empty() && events.is_empty() && a.state is .Open && a.them is .Some(them) && them.tag == b.us.tag
+    // The same INIT again is only late.
+    for packet in packets_of(0, [.Init(b.us)]) { a.receive(0, packet, mut out, mut events) }
+    assert out.len() == 1
+    let fresh = Sctp.new(SCTP_PORT, [5; 32], 0)
+    for packet in packets_of(0, [.Init(stranger)]) { fresh.receive(0, packet, mut out, mut events) }
+    let _ = tell_sctp(mut fresh, 0, [.CookieEcho([1, 2, 3])])
+    assert !(fresh.state is .Open)
+    let _ = tell_sctp(mut fresh, 0, [.CookieEcho(fresh.cookie.clone())])
+    assert fresh.state is .Open
+}
+
+test "an INIT ACK that comes twice is answered once" {
+    let a = Sctp.new(SCTP_PORT, [5; 32], 0)
+    a.transmit(0, mut [])
+    let hello = Hello { tag: 99, window: 1000, out_streams: 1, in_streams: 1, first_tsn: 1, forward_tsn: false }
+    assert tell_sctp(mut a, 0, [.InitAck { hello, cookie: [1, 2] }]).0 == [.CookieEcho([1, 2])]
+    assert tell_sctp(mut a, 0, [.InitAck { hello, cookie: [1, 2] }]).0.is_empty()
+}
+
+test "a heartbeat is answered, and a shutdown and an abort end the association" {
+    let (a, _) = sctp_pair()
+    assert tell_sctp(mut a, 0, [.Heartbeat([1, 2, 3])]) == ([.HeartbeatAck([1, 2, 3])], [])
+    assert tell_sctp(mut a, 0, [.Shutdown]) == ([.ShutdownAck], [.Ended])
+    assert tell_sctp(mut a, 0, [.Heartbeat([1])]) == ([], []) && a.deadline() is .None
+    let (b, _) = sctp_pair()
+    assert tell_sctp(mut b, 0, [.Abort]) == ([], [.Ended])
+}
+
+/// The chunk `i` after `first`, each a message of stream 0.
+priv fn small(first: u32, i: u32) -> Chunk { .Data(data_of(first.wrapping_add(i), 0, i.to_u16(), "be", b"x")) }
+
+test "a SACK waits for a second packet, but not when something is missing or comes twice" {
+    let (_, b) = sctp_pair()
+    let first = b.inbox.have.wrapping_add(1)
+    assert tell_sctp(mut b, 0, [small(first, 0)]).0.is_empty() && b.deadline() == .Some(SACK_DELAY_NS)
+    let empty = MAX_INBOX.to_u32()
+    assert tell_sctp(mut b, 5, [small(first, 1)]).0 == [.Sack { cumulative: first.wrapping_add(1), window: empty, gaps: [] }]
+    assert b.deadline() is .None
+    // Two chunks in one packet are one packet.
+    assert tell_sctp(mut b, 10, [small(first, 2), small(first, 3)]).0.is_empty()
+    let out: Vec<Vec<u8>> = []
+    b.transmit(10 + SACK_DELAY_NS, mut out)
+    assert out.len() == 1 && b.deadline() is .None
+    let have = first.wrapping_add(3)
+    // Each waiting message counts one byte and 64 more.
+    for (i, held, last) in [(5u32, 65u32, 2u16), (6, 130, 3), (6, 130, 3)] {
+        let sack = Chunk.Sack { cumulative: have, window: empty - held, gaps: [Gap { first: 2, last }] }
+        assert tell_sctp(mut b, 20, [small(first, i)]).0 == [sack]
+    }
+    let (answers, events) = tell_sctp(mut b, 20, [small(first, 4)])
+    assert answers == [.Sack { cumulative: first.wrapping_add(6), window: empty, gaps: [] }] && events.len() == 3
+}
+
+priv fn inbox_of() -> Inbox { Inbox.new(1) }
+
+test "a message is whole only with all its pieces, and ordered ones wait for their turn" {
+    let i = inbox_of()
+    let got: Vec<SctpMessage> = []
+    for part in [data_of(3, 5, 0, "e", b"c"), data_of(1, 5, 0, "b", b"a"), data_of(5, 5, 2, "be", b"third"), data_of(6, 5, 0, "beu", b"any")] {
+        assert i.take(0, part.clone(), mut got)
+    }
+    assert got == [SctpMessage { stream: 5, kind: KIND_BINARY, bytes: b"any".to_vec() }]
+    assert i.take(0, data_of(2, 5, 0, "", b"b"), mut got) && i.take(0, data_of(4, 5, 1, "be", b"second"), mut got)
+    assert got.map(|m| std.bytes.to_str(m.bytes) ?? "") == ["any", "abc", "second", "third"]
+    assert i.bytes == 0 && i.have == 6 && i.islands.is_empty()
+    // The numbers of messages wrap around too.
+    i.turns = [StreamNumber { stream: 5, number: 65_535 }]
+    assert i.take(0, data_of(7, 5, 0, "be", b"after"), mut got) && i.take(0, data_of(8, 5, 65_535, "be", b"before"), mut got)
+    assert got.map(|m| std.bytes.to_str(m.bytes) ?? "")[4..] == ["before", "after"]
+}
+
+test "a sender without limits ends the association, and one that is only ahead has to wait" {
+    let i = inbox_of()
+    let piece = Vec.filled(60_000, 1u8)
+    for n in 0u32..4 { assert i.take(0, data_of(1 + n, 0, 0, if n == 0 { "b" } else { "" }, piece), mut []) }
+    assert !i.take(0, data_of(5, 0, 0, "", piece), mut [])
+    // Whole messages whose turn never comes.
+    let j = inbox_of()
+    let taken: u32 = 0
+    while j.take(0, data_of(1 + taken, 0, taken.to_u16() + 1, "be", piece), mut []) { taken += 1 }
+    assert taken > 20 && j.bytes <= 2 * MAX_INBOX
+    // What follows a gap is dropped once there is no room, and comes again later.
+    let k = inbox_of()
+    for n in 0u32..40 { assert k.take(0, data_of(2 + n, 0, n.to_u16() + 1, "be", piece), mut []) }
+    assert k.bytes <= MAX_INBOX && k.islands.len() == 1
+    let got: Vec<SctpMessage> = []
+    assert k.take(0, data_of(1, 0, 0, "be", piece), mut got) && got.len() == 18 && k.bytes == 0
+    let many = inbox_of()
+    for n in 0u32..400 { assert many.take(0, data_of(3 + 2 * n, 0, 0, "beu", b"x"), mut []) }
+    assert many.islands.len() == MAX_GAPS
+}
+
+test "what the other side gives up holds up nothing, and what came in time still counts" {
+    let i = inbox_of()
+    let got: Vec<SctpMessage> = []
+    // Of message 0 a piece is missing, 1 is whole, 2 is missing, 3 is whole, and so is 0 of another stream.
+    for part in [
+        data_of(1, 7, 0, "b", b"0"), data_of(3, 7, 1, "be", b"1"), data_of(5, 7, 3, "be", b"3"), data_of(6, 8, 0, "be", b"8"),
+        data_of(9, 7, 4, "b", b"4"),
+    ] { assert i.take(0, part.clone(), mut got) }
+    assert got.len() == 1
+    i.skip(5, 4, [StreamNumber { stream: 7, number: 2 }], mut got)
+    assert got.map(|m| std.bytes.to_str(m.bytes) ?? "") == ["8", "1", "3"]
+    assert i.have == 6 && i.sack_at == .Some(5) && i.parts.len() == 1
+    // An old one says nothing new.
+    i.skip(5, 2, [StreamNumber { stream: 7, number: 9 }], mut got)
+    assert i.have == 6 && got.len() == 3 && i.turns.contains(StreamNumber { stream: 7, number: 4 })
+    // Neither does a number that has had its turn.
+    i.skip(5, 7, [StreamNumber { stream: 7, number: 1 }], mut got)
+    assert i.have == 7 && i.turns.contains(StreamNumber { stream: 7, number: 4 })
+    let before = i.bytes
+    assert i.take(5, data_of(8, 7, 2, "be", b"late"), mut got) && got.len() == 3 && i.bytes == before
+}
+
+/// An outbox that knows the other side, with `count` full chunks in it.
+priv fn outbox_of(count: u64, room: u32) -> Outbox {
+    let o = Outbox.new(1)
+    o.meet(Hello { tag: 1, window: room, out_streams: 9, in_streams: 9, first_tsn: 1, forward_tsn: true })
+    for _ in 0..count { assert o.push(0, 0, KIND_BINARY, true, .None, Vec.filled(FRAGMENT, 1u8)) }
+    o
+}
+
+priv fn chunks_at(mut o: Outbox, now: u64) -> Vec<Chunk> {
+    let packer = Packer.new(SCTP_PORT, 1)
+    o.transmit(now, mut packer)
+    let out: Vec<Vec<u8>> = []
+    Packer.finish(move packer, mut out)
+    let all: Vec<Chunk> = []
+    for packet in out { if read_sctp(packet, SCTP_PORT) is .Some((_, chunks)) { all.append_move(chunks) } }
+    all
+}
+
+/// The numbers of the chunks that go out at `now`.
+priv fn sent_at(mut o: Outbox, now: u64) -> Vec<u32> {
+    let numbers: Vec<u32> = []
+    for chunk in chunks_at(mut o, now) { if chunk is .Data(data) { numbers.push(data.tsn) } }
+    numbers
+}
+
+test "the window opens with what arrives, and a full round is needed above the threshold" {
+    let o = outbox_of(100, 1_000_000)
+    assert sent_at(mut o, 0) == [1, 2, 3, 4] && sent_at(mut o, 0) == []
+    o.acknowledge(100 * SCTP_MS, 2, 1_000_000, [])
+    assert o.congestion.window == FIRST_WINDOW + SCTP_PACKET && sent_at(mut o, 0) == [5, 6, 7]
+    o.congestion.threshold = 5000
+    o.acknowledge(100 * SCTP_MS, 4, 1_000_000, [])
+    assert o.congestion.window == FIRST_WINDOW + SCTP_PACKET && sent_at(mut o, 0) == [8, 9]
+    o.acknowledge(100 * SCTP_MS, 7, 1_000_000, [])
+    assert o.congestion.window == FIRST_WINDOW + 2 * SCTP_PACKET
+    // A window that was not in use does not grow.
+    let idle = outbox_of(1, 1_000_000)
+    assert sent_at(mut idle, 0) == [1]
+    idle.acknowledge(0, 1, 1_000_000, [])
+    assert idle.congestion.window == FIRST_WINDOW && idle.timer is .None && idle.bytes == 0
+    let late = outbox_of(2, 1_000_000)
+    late.congestion = Congestion { window: 6000, threshold: 5000, acked: 5999, recovery: .None, rush: false }
+    assert sent_at(mut late, 0) == [1, 2]
+    late.acknowledge(0, 2, 1_000_000, [])
+    assert late.congestion.window == 6000
+}
+
+test "a chunk that three later SACKs miss goes out again at once and halves the window once" {
+    let o = outbox_of(30, 1_000_000)
+    o.congestion.window = 20_000
+    assert sent_at(mut o, 0).len() == 18
+    for last in 3u16..5 { o.acknowledge(0, 1, 1_000_000, [Gap { first: 2, last: last - 1 }]); assert sent_at(mut o, 0).len() <= 3 }
+    o.acknowledge(0, 1, 1_000_000, [Gap { first: 2, last: 4 }])
+    assert o.congestion.window == 10_600 && sent_at(mut o, 0) == [2]
+    // If it gets lost again, only the timer helps.
+    for last in 5u16..8 { o.acknowledge(0, 1, 1_000_000, [Gap { first: 2, last }]) }
+    assert o.chunks[0].fate == .Flying
+    // Another loss in the same round costs nothing more. When the first gap closes, that counts as a miss too.
+    for last in 10u16..12 { o.acknowledge(0, 1, 1_000_000, [Gap { first: 2, last: 7 }, Gap { first: 9, last }]) }
+    assert o.chunks[7].missed == 2
+    o.acknowledge(0, 8, 1_000_000, [Gap { first: 2, last: 4 }])
+    assert o.chunks[0].fate == .Lost && o.congestion.window == 10_600
+    o.acknowledge(0, o.congestion.recovery ?? 0, 1_000_000, [])
+    assert o.congestion.recovery is .None
+}
+
+test "without an answer everything goes out again, one packet at first and each time later" {
+    let o = outbox_of(4, 1_000_000)
+    assert sent_at(mut o, 0).len() == 4 && o.deadline() == .Some(RTO_FIRST_NS)
+    o.tick(RTO_FIRST_NS - 1)
+    assert sent_at(mut o, RTO_FIRST_NS - 1) == []
+    o.tick(RTO_FIRST_NS)
+    assert sent_at(mut o, RTO_FIRST_NS) == [1] && o.deadline() == .Some(3 * RTO_FIRST_NS)
+    for _ in 0..6 { let at = o.deadline().get()?; o.tick(at); assert sent_at(mut o, at) == [1] }
+    assert o.rto == RTO_MAX_NS
+    // A chunk that went out more than once says nothing about the round trip.
+    o.acknowledge(100 * RTO_FIRST_NS, 1, 1_000_000, [])
+    assert o.round_trip is .None && sent_at(mut o, 100 * RTO_FIRST_NS) == [2, 3]
+}
+
+test "messages are given up after their limit, and the other side hears it when nothing else is before them" {
+    let o = outbox_of(1, 1_000_000)
+    for (stream, ordered) in [(3u16, true), (3, true), (4, true), (5, false)] {
+        assert o.push(0, stream, KIND_BINARY, ordered, .Retransmits(0), b"x")
+    }
+    assert sent_at(mut o, 0) == [1, 2, 3, 4, 5]
+    o.tick(RTO_FIRST_NS)
+    // Chunk 1 has no limit, so it still has to arrive.
+    let again = chunks_at(mut o, RTO_FIRST_NS)
+    assert again.len() == 1 && again[0] is .Data(first) && first.tsn == 1
+    o.acknowledge(RTO_FIRST_NS, 1, 1_000_000, [])
+    let forward = Chunk.ForwardTsn { cumulative: 5, skipped: [StreamNumber { stream: 3, number: 1 }, StreamNumber { stream: 4, number: 0 }] }
+    assert chunks_at(mut o, RTO_FIRST_NS) == [forward.clone()] && chunks_at(mut o, RTO_FIRST_NS) == []
+    let due = o.deadline().get()?
+    o.tick(due)
+    assert chunks_at(mut o, due) == [forward]
+    o.acknowledge(due, 5, 1_000_000, [])
+    assert o.chunks.is_empty() && chunks_at(mut o, due) == [] && o.deadline() is .None
+    // Without the extension of RFC 3758 nothing can be given up.
+    let old = outbox_of(0, 1_000_000)
+    old.gives_up = false
+    assert old.push(0, 3, KIND_BINARY, true, .Retransmits(0), b"x") && sent_at(mut old, 0) == [1]
+    old.tick(RTO_FIRST_NS)
+    assert sent_at(mut old, RTO_FIRST_NS) == [1]
+}
+
+test "the timer follows the round trip" {
+    let o = outbox_of(3, 1_000_000)
+    let _ = sent_at(mut o, 0)
+    o.acknowledge(800 * SCTP_MS, 1, 1_000_000, [])
+    assert o.rto == 2400 * SCTP_MS
+    o.acknowledge(800 * SCTP_MS, 2, 1_000_000, [])
+    assert o.rto == 2000 * SCTP_MS
+    let near = outbox_of(1, 1_000_000)
+    let _ = sent_at(mut near, 0)
+    near.acknowledge(SCTP_MS, 1, 1_000_000, [])
+    assert near.rto == RTO_MIN_NS
+}
+
+test "a receiver without room gets one chunk at a time" {
+    let o = outbox_of(5, 0)
+    assert sent_at(mut o, 0) == [1] && sent_at(mut o, 0) == []
+    o.acknowledge(0, 1, 0, [])
+    assert sent_at(mut o, 0) == [2]
+    o.acknowledge(0, 2, 2 * FRAGMENT.to_u32(), [])
+    assert sent_at(mut o, 0) == [3, 4]
+}
+
+test "a SACK for chunks that never went out, or an older one, changes nothing" {
+    let o = outbox_of(9, 1_000_000)
+    assert sent_at(mut o, 0) == [1, 2, 3, 4]
+    o.acknowledge(0, 5, 7, [])
+    assert o.acked == 0 && o.room == 1_000_000
+    o.acknowledge(0, 3, 1_000_000, [])
+    o.acknowledge(0, 2, 7, [])
+    assert o.acked == 3 && o.room == 1_000_000 && o.chunks.len() == 6
+}
+
+test "a reset waits for its last message, one request at a time, and is answered the same way again" {
+    let (a, b) = sctp_pair()
+    assert a.push(0, 4, KIND_TEXT, true, .None, b"last")
+    for stream in [4u16, 6] { a.reset(stream) }
+    let out: Vec<Vec<u8>> = []
+    a.transmit(0, mut out)
+    let first = b.inbox.have
+    let .Some((_, chunks)) = read_sctp(out[0], SCTP_PORT) else { assert false; return }
+    // Stream 6 is free at once, and 4 has to wait for its message and for the answer about 6.
+    assert chunks.len() == 2 && chunks[0] == .ResetRequest { number: a.us.first_tsn, after: first, streams: [6] }
+    let (answers, events) = tell_sctp(mut b, 0, [chunks[1].clone(), chunks[0].clone()])
+    assert answers.contains(.ResetAnswer { number: a.us.first_tsn, result: RESET_DONE }) && events.contains(.TheyReset { streams: [6] })
+    assert tell_sctp(mut b, 0, [chunks[0].clone()]) == ([.ResetAnswer { number: a.us.first_tsn, result: RESET_DONE }], [])
+    let number = a.us.first_tsn.wrapping_add(1)
+    let early = Chunk.ResetRequest { number, after: first.wrapping_add(2), streams: [4] }
+    assert tell_sctp(mut b, 0, [early.clone()]) == ([.ResetAnswer { number, result: RESET_LATER }], [])
+    let missing = Chunk.Data(data_of(first.wrapping_add(2), 4, 1, "be", b"x"))
+    let (answers, events) = tell_sctp(mut b, 0, [missing, early])
+    assert answers.contains(.ResetAnswer { number, result: RESET_DONE }) && events.contains(.TheyReset { streams: [4] })
+    assert tell_sctp(mut b, 0, [.ResetRequest { number: 5, after: 0, streams: [] }]).0 == [.ResetAnswer { number: 5, result: RESET_WRONG_NUMBER }]
+    // `a` hears that it has to wait, asks again and then goes on with the next one.
+    assert tell_sctp(mut a, 0, [.ResetAnswer { number: a.us.first_tsn, result: RESET_LATER }]).1 == []
+    let again: Vec<Vec<u8>> = []
+    a.transmit(RTO_MIN_NS, mut again)
+    assert again.len() == 1
+    let sack = Chunk.Sack { cumulative: first.wrapping_add(1), window: 1000, gaps: [] }
+    let (answers, events) = tell_sctp(mut a, RTO_MIN_NS, [sack, .ResetAnswer { number: a.us.first_tsn, result: RESET_DONE }])
+    assert events == [.WeReset { stream: 6 }] && answers == [.ResetRequest { number, after: first.wrapping_add(1), streams: [4] }]
+    // A refused reset is over too, but the stream can't be used again.
+    assert tell_sctp(mut a, RTO_MIN_NS, [.ResetAnswer { number, result: 2 }]).1 == [] && a.request is .None
+}

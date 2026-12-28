@@ -1,0 +1,412 @@
+namespace rtc
+
+priv const WIRE_MS: u64 = 1_000_000
+
+/// A packet on its way to the end `to`.
+priv struct WirePacket {
+    at: u64,
+    to: u64,
+    bytes: Vec<u8>,
+}
+
+/// Two ends with a network between them that loses, doubles and mixes up packets.
+priv struct Wire {
+    ends: Vec<Channels>,
+    events: Vec<Vec<ChannelEvent>>,
+    flying: Vec<WirePacket>,
+    now: u64,
+    rng: std.rand.Rng,
+    /// Percent of packets that get lost. Half as many come twice.
+    loss: u64,
+    /// Packets take 10 ms and up to this much more.
+    jitter: u64,
+    sent: u64,
+}
+
+priv fn wire_of(seed: u64, loss: u64, jitter: u64) -> Wire {
+    let ends: Vec<Channels> = [Channels.new(true, SCTP_PORT, 65_536, [seed.to_u8(); 32], 0), Channels.new(false, SCTP_PORT, u64.MAX, [0xff; 32], 0)]
+    Wire { ends, events: [[], []], flying: [], now: 0, rng: std.rand.seeded(seed), loss, jitter, sent: 0 }
+}
+
+priv fn Wire.post(mut w: Wire, from: u64, move packets: Vec<Vec<u8>>) {
+    for bytes in move packets {
+        assert bytes.len() <= SCTP_PACKET
+        w.sent += 1
+        let dice = w.rng.next() % 200
+        if dice < 2 * w.loss { continue }
+        if dice < 3 * w.loss { w.launch(from, bytes.clone()) }
+        w.launch(from, bytes)
+    }
+}
+
+priv fn Wire.launch(mut w: Wire, from: u64, move bytes: Vec<u8>) {
+    let at = w.now + 10 * WIRE_MS + w.rng.next() % (w.jitter + 1)
+    w.flying.push(WirePacket { at, to: 1 - from, bytes })
+}
+
+/// Lets time pass until nothing is left to do or `until` has come. Returns whether it is quiet.
+priv fn Wire.run(mut w: Wire, until: u64) -> bool {
+    while true {
+        let next = until
+        let packet: Option<u64> = .None
+        for i in 0..w.flying.len() { if w.flying[i].at < next { next = w.flying[i].at; packet = .Some(i) } }
+        let timer: Option<u64> = .None
+        for side in 0..2 { if w.ends[side].deadline() is .Some(at) && at < next { next = at; timer = .Some(side) } }
+        if timer is .None && packet is .None {
+            if !w.is_quiet() { w.now = until }
+            break
+        }
+        w.now = std.num.max<u64>(w.now, next)
+        let out: Vec<Vec<u8>> = []
+        if timer is .Some(side) {
+            w.ends[side].tick(w.now, mut out)
+            w.post(side, out)
+            continue
+        }
+        let .Some(one) = w.flying.try_remove(packet ?? 0) else { break }
+        w.ends[one.to].receive(w.now, one.bytes, mut out, mut w.events[one.to])
+        w.post(one.to, out)
+    }
+    w.is_quiet()
+}
+
+priv fn Wire.is_quiet(w: Wire) -> bool {
+    w.flying.is_empty() && w.ends.all(|e| e.deadline() is .None && e.sctp.outbox.chunks.is_empty() && e.sctp.inbox.bytes == 0)
+}
+
+priv fn Wire.open(mut w: Wire, side: u64, label: str, promise: Promise) -> Option<u16> {
+    let out: Vec<Vec<u8>> = []
+    let id = w.ends[side].open(w.now, label, promise, mut out)
+    w.post(side, out)
+    id
+}
+
+priv fn Wire.say(mut w: Wire, side: u64, channel: u16, message: ChannelMessage) fails { ChannelError } {
+    let out: Vec<Vec<u8>> = []
+    w.ends[side].send(w.now, channel, message, mut out)?
+    w.post(side, out)
+}
+
+priv fn Wire.close(mut w: Wire, side: u64, channel: u16) {
+    let out: Vec<Vec<u8>> = []
+    w.ends[side].close(w.now, channel, mut out)
+    w.post(side, out)
+}
+
+/// What has happened at `side` since the last time.
+priv fn Wire.happened(mut w: Wire, side: u64) -> Vec<ChannelEvent> { std.mem.replace<Vec<ChannelEvent>>(mut w.events[side], []) }
+
+priv fn received(events: [ChannelEvent], channel: u16) -> Vec<ChannelMessage> {
+    let messages: Vec<ChannelMessage> = []
+    for event in events { if event is .Received { channel: at, message } && at == channel { messages.push(message.clone()) } }
+    messages
+}
+
+/// A message that starts with `n` and needs three packets if five divides it.
+priv fn numbered(n: u64) -> ChannelMessage {
+    let bytes = Vec.filled(if n % 5 == 0 { 3000 } else { 4 }, 0u8)
+    bytes[0] = n.to_u8()
+    .Binary(bytes)
+}
+
+/// The numbers of the messages that came on a channel, all of them whole.
+priv fn numbers(events: [ChannelEvent], channel: u16) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for message in received(events, channel) {
+        let .Binary(bytes) = message else { continue }
+        out.push(bytes[0].to_u64())
+        assert message == numbered(bytes[0].to_u64())
+    }
+    out
+}
+
+priv fn blob(size: u64) -> ChannelMessage { .Binary(Vec.from_fn(size, |i| (i * 7 % 251).to_u8())) }
+
+test "messages of any size arrive once and in order on a network that loses, doubles and mixes up packets" (seed: u64) {
+    let w = wire_of(seed, seed % 4 * 10, seed % 3 * 20 * WIRE_MS)
+    let ours = w.open(0, "ours", Promise {}).get()?
+    let theirs = w.open(1, "theirs", Promise {}).get()?
+    assert ours == 0 && theirs == 1
+    let messages: Vec<ChannelMessage> = [.Text(""), .Binary([]), .Text("héllo")]
+    for size in [1u64, FRAGMENT, FRAGMENT + 1, 65_536] { messages.push(blob(size)) }
+    for i in 0..60 { messages.push(blob(w.rng.next() % (40 * i + 1) + 1)) }
+    for message in messages { w.say(0, ours, message)? }
+    assert w.run(600_000 * WIRE_MS)
+    let (first, second) = (w.happened(0), w.happened(1))
+    assert received(second, ours) == messages
+    assert first.contains(.Opened { channel: ours, label: "ours" }) && first.contains(.Opened { channel: theirs, label: "theirs" })
+    assert second.contains(.Opened { channel: ours, label: "ours" }) && second.contains(.Opened { channel: theirs, label: "theirs" })
+    for message in messages {
+        w.say(0, theirs, message)?
+        w.say(1, theirs, message)?
+    }
+    assert w.run(1_200_000 * WIRE_MS)
+    assert received(w.happened(0), theirs) == messages && received(w.happened(1), theirs) == messages
+}
+
+test "thousands of small messages share packets and both sides come to rest" {
+    let w = wire_of(1, 0, 0)
+    let id = w.open(0, "small", Promise {}).get()?
+    assert w.run(1000 * WIRE_MS)
+    // The first one fills the window, so the others have to wait for each other.
+    w.say(0, id, blob(60_000))?
+    for i in 0..4000 { w.say(0, id, .Text("$i"))? }
+    assert w.run(60_000 * WIRE_MS)
+    assert received(w.happened(1), id)[1..] == Vec.from_fn(4000, |i| ChannelMessage.Text("$i"))
+    assert w.sent < 500
+}
+
+test "a message that may get lost never holds up another, and keeps its order if it has one" (seed: u64) {
+    let w = wire_of(seed, 30, 30 * WIRE_MS)
+    let promises = [
+        Promise {}, Promise { limit: .Retransmits(0) }, Promise { ordered: false, limit: .Retransmits(1) },
+        Promise { limit: .Lifetime(1000 * WIRE_MS) }, Promise { ordered: false },
+    ]
+    for promise in promises { let _ = w.open(0, "", promise).get()? }
+    assert w.run(60_000 * WIRE_MS)
+    for i in 0..60 {
+        for id in 0..5 { w.say(0, (2 * id).to_u16(), numbered(i))? }
+        let _ = w.run(w.now + 20 * WIRE_MS)
+    }
+    assert w.run(w.now + 600_000 * WIRE_MS)
+    let events = w.happened(1)
+    let all = Vec.from_fn(60, |i| i)
+    assert numbers(events, 0) == all
+    let (once, twice, late) = (numbers(events, 2), numbers(events, 4), numbers(events, 6))
+    assert once.len() < 60 && once.len() < twice.len()
+    for some in [once, late] { for i in 1..some.len() { assert some[i - 1] < some[i] } }
+    let unordered = numbers(events, 8)
+    unordered.sort()
+    assert unordered == all
+}
+
+test "what may get lost arrives anyway where the other side can't be told" {
+    let w = wire_of(5, 30, 0)
+    w.ends[0].sctp.outbox.gives_up = false
+    w.ends[1].sctp.us.forward_tsn = false
+    let id = w.open(0, "", Promise { limit: .Retransmits(0) }).get()?
+    for i in 0..50 { w.say(0, id, .Text("$i"))? }
+    assert w.run(600_000 * WIRE_MS)
+    assert received(w.happened(1), id).len() == 50
+}
+
+test "a channel closes after its last message, from either side, and its number is used again" (seed: u64) {
+    let w = wire_of(seed, 25, 20 * WIRE_MS)
+    for round in 0..3 {
+        let ids: Vec<u16> = []
+        for side in 0..2 { for _ in 0..3 { ids.push(w.open(side, "round $round", Promise {}).get()?) } }
+        assert ids == [0, 2, 4, 1, 3, 5]
+        assert w.run(w.now + 300_000 * WIRE_MS)
+        for events in [w.happened(0), w.happened(1)] {
+            for id in ids { assert events.contains(.Opened { channel: id, label: "round $round" }) }
+            assert events.len() == 6
+        }
+        for id in ids {
+            let side = (id % 4 / 2).to_u64()
+            for i in 0..5 { w.say(side, id, .Text("$i"))? }
+            w.close(side, id)
+            assert (try w.say(side, id, .Text(""))) == .Err(.NotOpen)
+        }
+        assert w.run(w.now + 300_000 * WIRE_MS)
+        let events = [w.happened(0), w.happened(1)]
+        for id in ids {
+            let other = 1 - (id % 4 / 2).to_u64()
+            assert received(events[other], id) == Vec.from_fn(5, |i| ChannelMessage.Text("$i"))
+            assert events[other].contains(.Closed { channel: id }) && !events[1 - other].contains(.Closed { channel: id })
+        }
+        assert w.ends.all(|e| e.channels.is_empty())
+    }
+}
+
+test "both sides may close the same channel at once" {
+    let w = wire_of(3, 0, 0)
+    let id = w.open(0, "", Promise {}).get()?
+    assert w.run(1000 * WIRE_MS)
+    w.close(0, id)
+    w.close(1, id)
+    assert w.run(2000 * WIRE_MS)
+    assert w.ends.all(|e| e.channels.is_empty())
+    assert w.happened(0).len() == 1 && w.happened(1).len() == 1
+}
+
+test "a number that is used again before we heard that it is free still works" {
+    let w = wire_of(4, 0, 0)
+    let id = w.open(0, "first", Promise {}).get()?
+    w.say(0, id, .Text("a"))?
+    assert w.run(1000 * WIRE_MS)
+    w.say(1, id, .Text("b"))?
+    assert w.run(2000 * WIRE_MS)
+    w.close(0, id)
+    // The other side resets its stream too, and the answer to that gets lost.
+    while w.ends[1].sctp.request is .None { assert !w.run(w.now + WIRE_MS) }
+    while w.ends[0].channels.any(|x| x.id == id) { let _ = w.run(w.now + WIRE_MS) }
+    w.flying.clear()
+    assert w.open(0, "second", Promise {}) == .Some(id)
+    w.say(0, id, .Text("c"))?
+    assert !w.run(w.now + 100 * WIRE_MS)
+    w.say(1, id, .Text("d"))?
+    assert w.run(w.now + 10_000 * WIRE_MS)
+    assert received(w.happened(1), id) == [.Text("a"), .Text("c")] && received(w.happened(0), id) == [.Text("b"), .Text("d")]
+}
+
+test "a call has 256 channels at most, and one too many is closed again" {
+    let w = wire_of(5, 0, 0)
+    for side in 0..2 { for _ in 0..200 { assert w.open(side, "", Promise {}) is .Some(_) } }
+    assert w.run(60_000 * WIRE_MS)
+    for side in 0..2 {
+        assert w.ends[side].channels.len() <= MAX_CHANNELS
+        // Each side took 56 of the other, and lost what the other did not take.
+        assert w.ends[side].channels.count(|x| x.stage == .Open) == 112
+        assert w.happened(side).len() == 112 + 144
+    }
+    while w.open(0, "", Promise {}) is .Some(_) {}
+    assert w.ends[0].channels.len() == MAX_CHANNELS
+    let few = wire_of(6, 0, 0)
+    few.ends[1].sctp.us.in_streams = 3
+    assert few.run(1000 * WIRE_MS)
+    assert few.open(0, "", Promise {}) == .Some(0) && few.open(0, "", Promise {}) == .Some(2) && few.open(0, "", Promise {}) is .None
+    // Where the other side takes no stream 3, there is no way to answer on it.
+    assert few.open(1, "", Promise {}) == .Some(1) && few.open(1, "", Promise {}) == .Some(3)
+    assert few.run(10_000 * WIRE_MS)
+    assert few.ends[0].channels.map(|x| x.id) == [0, 2, 1] && few.happened(1).contains(.Closed { channel: 3 })
+}
+
+test "messages may follow the opening at once, even on a channel without an order" (seed: u64) {
+    let w = wire_of(seed, 0, 50 * WIRE_MS)
+    assert w.run(1000 * WIRE_MS)
+    let id = w.open(0, "", Promise { ordered: false }).get()?
+    for _ in 0..3 { w.say(0, id, blob(1000))? }
+    assert w.run(60_000 * WIRE_MS)
+    assert received(w.happened(1), id).len() == 3
+}
+
+test "a sender hears that too much is waiting, and may go on once some of it has arrived" {
+    let w = wire_of(7, 0, 0)
+    let id = w.open(0, "", Promise {}).get()?
+    assert w.run(1000 * WIRE_MS)
+    let count: u64 = 0
+    while (try w.say(0, id, blob(60_000))) is .Ok(_) { count += 1 }
+    assert count > 10 && count < 18
+    assert (try w.say(0, id, blob(60_000))) == .Err(.Busy)
+    assert w.run(60_000 * WIRE_MS)
+    w.say(0, id, blob(60_000))?
+    assert w.run(120_000 * WIRE_MS)
+    assert received(w.happened(1), id).len() == count + 1
+}
+
+test "a message is as large as the other side takes, and never larger than ours may be" {
+    let w = wire_of(8, 0, 0)
+    let id = w.open(0, "", Promise {}).get()?
+    assert w.run(1000 * WIRE_MS)
+    assert (try w.say(0, id, blob(65_537))) == .Err(.TooBig)
+    assert (try w.say(1, id, blob(MAX_MESSAGE + 1))) == .Err(.TooBig)
+    w.say(0, id, blob(65_536))?
+    w.say(1, id, blob(MAX_MESSAGE))?
+    assert w.run(60_000 * WIRE_MS)
+    assert received(w.happened(1), id) == [blob(65_536)] && received(w.happened(0), id) == [blob(MAX_MESSAGE)]
+    assert (try w.say(0, 77, .Text(""))) == .Err(.NotOpen)
+}
+
+test "the end of the association closes the channels" {
+    let w = wire_of(9, 0, 0)
+    let id = w.open(0, "", Promise {}).get()?
+    let closed_before = w.open(0, "", Promise {}).get()?
+    assert w.run(1000 * WIRE_MS)
+    let _ = w.happened(1)
+    w.close(1, closed_before)
+    let out: Vec<Vec<u8>> = []
+    w.ends[0].sctp.abort(mut out)
+    w.post(0, out)
+    assert w.run(2000 * WIRE_MS)
+    assert w.happened(1) == [.Closed { channel: id }]
+    assert (try w.say(1, id, .Text(""))) == .Err(.NotOpen)
+}
+
+/// Lets a bare association talk to `end` for a while and returns what `end` tells.
+priv fn talk_to(mut end: Channels, mut other: Sctp) -> Vec<ChannelEvent> {
+    let told: Vec<ChannelEvent> = []
+    let there: Vec<Vec<u8>> = []
+    for i in 0..20 {
+        let now = 100 * i * WIRE_MS
+        let back: Vec<Vec<u8>> = []
+        other.transmit(now, mut there)
+        for packet in there { end.receive(now, packet, mut back, mut told) }
+        end.tick(now, mut back)
+        there.clear()
+        for packet in back { other.receive(now, packet, mut there, mut []) }
+    }
+    told
+}
+
+test "a channel whose rules are broken is closed, and what belongs to none is refused" {
+    let good = open_message("good", Promise {})
+    let broken: Vec<(u32, Vec<u8>)> = [
+        (KIND_TEXT, [0xff, 0xfe]), (52, [1]), (KIND_CONTROL, [CONTROL_ACK, 0]), (KIND_CONTROL, [9]), (KIND_CONTROL, good.clone()),
+    ]
+    for (kind, bytes) in broken {
+        let end = Channels.new(true, SCTP_PORT, 1000, [1; 32], 0)
+        let other = Sctp.new(SCTP_PORT, [2; 32], 0)
+        assert other.push(0, 1, KIND_CONTROL, true, .None, good) && other.push(0, 1, kind, true, .None, bytes)
+        assert other.push(0, 1, KIND_TEXT, true, .None, b"late")
+        let told = talk_to(mut end, mut other)
+        assert told == [.Opened { channel: 1, label: "good" }, .Closed { channel: 1 }]
+        assert end.channels[0].stage == (.Closing { ours: true, theirs: false })
+    }
+    let wrong_kind = good.clone()
+    wrong_kind[1] = 3
+    let long_label = open_message("good", Promise {})
+    long_label.put_u16_be(8, 5)
+    let not_text = good.clone()
+    not_text[12] = 0xff
+    for bytes in [wrong_kind, long_label, not_text, good[0..11].to_vec(), b"x".to_vec()] {
+        assert refused(1, KIND_CONTROL, bytes)
+    }
+    assert refused(2, KIND_CONTROL, good) && refused(1, KIND_TEXT, b"no channel") && !refused(1, KIND_CONTROL, good)
+}
+
+/// Whether a first message on `stream` is only answered with a reset of that stream.
+priv fn refused(stream: u16, kind: u32, bytes: [u8]) -> bool {
+    let end = Channels.new(true, SCTP_PORT, 1000, [1; 32], 0)
+    let other = Sctp.new(SCTP_PORT, [2; 32], 0)
+    let _ = other.push(0, stream, kind, true, .None, bytes)
+    let told = talk_to(mut end, mut other)
+    told.is_empty() && end.channels.is_empty() && end.sctp.next_request != end.sctp.us.first_tsn
+}
+
+test "the open message is that of RFC 8832" {
+    let written = open_message("ab", Promise { ordered: false, limit: .Lifetime(1500 * WIRE_MS) })
+    assert written == [3, 0x82, 1, 0, 0, 0, 5, 0xdc, 0, 2, 0, 0, 'a', 'b']
+    let promises = [Promise {}, Promise { ordered: false }, Promise { limit: .Retransmits(3) }, Promise { limit: .Lifetime(2 * WIRE_MS) }]
+    for promise in promises { assert read_open(open_message("label", promise)) == .Some(("label", promise)) }
+    // With a subprotocol, as browsers may send it.
+    assert read_open([3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 'a', 'x', 'y']) == .Some(("a", Promise {}))
+}
+
+test "damaged and made up packets never trap and never fill more than the limits" (seed: u64) {
+    let w = wire_of(seed, 10, 20 * WIRE_MS)
+    let _ = w.open(0, "a", Promise { limit: .Retransmits(1) })
+    for round in 0..300 {
+        for side in 0..2 {
+            if w.rng.next() % 3 == 0 { let _ = try w.say(side, (w.rng.next() % 4).to_u16(), blob(w.rng.next() % 5000)) }
+            if w.rng.next() % 20 == 0 { let _ = w.open(side, "x", Promise { ordered: false }) }
+            if w.rng.next() % 40 == 0 { w.close(side, (w.rng.next() % 6).to_u16()) }
+        }
+        if !w.flying.is_empty() {
+            let i = w.rng.next() % w.flying.len()
+            let bytes = w.flying[i].bytes.clone()
+            for _ in 0..w.rng.next() % 4 {
+                let at = w.rng.next() % bytes.len()
+                bytes[at] = if at < 24 && w.rng.next() % 2 == 0 { (w.rng.next() % 12).to_u8() } else { (w.rng.next() & 0xff).to_u8() }
+            }
+            bytes.truncate(SCTP_HEADER + w.rng.next() % (bytes.len() - SCTP_HEADER + 1))
+            bytes.put_u32_le(8, sctp_checksum(bytes))
+            let to = w.flying[i].to
+            w.launch(1 - to, bytes)
+        }
+        let _ = w.run(w.now + 15 * WIRE_MS)
+        for end in w.ends {
+            assert end.sctp.outbox.bytes <= MAX_OUTBOX && end.sctp.inbox.bytes <= 2 * MAX_INBOX
+            assert end.channels.len() <= MAX_CHANNELS && end.sctp.inbox.islands.len() <= MAX_GAPS
+        }
+    }
+}

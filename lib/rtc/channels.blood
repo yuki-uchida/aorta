@@ -1,0 +1,244 @@
+/// The data channels of one call (RFC 8831, RFC 8832). A channel is a stream each way with the same number.
+namespace rtc
+
+/// Most channels at once, and the longest label.
+priv const MAX_CHANNELS: u64 = 256
+pub const MAX_LABEL: u64 = 256
+
+/// Payload protocol identifiers (RFC 8831, section 8).
+priv const KIND_CONTROL: u32 = 50
+priv const KIND_TEXT: u32 = 51
+priv const KIND_BINARY: u32 = 53
+priv const KIND_EMPTY_TEXT: u32 = 56
+priv const KIND_EMPTY_BINARY: u32 = 57
+
+/// Message types of the control protocol (RFC 8832, section 8.2.1).
+priv const CONTROL_ACK: u8 = 2
+priv const CONTROL_OPEN: u8 = 3
+
+@derive(Eq, Show)
+pub enum ChannelMessage {
+    Text(str),
+    Binary(Vec<u8>),
+}
+
+/// What a channel promises about its messages.
+@derive(Copy, Eq, Show)
+pub struct Promise {
+    pub ordered: bool = true,
+    pub limit: Limit = .None,
+}
+
+@derive(Eq, Show)
+pub enum ChannelEvent {
+    /// The channel can be used, whichever side opened it.
+    Opened { channel: u16, label: str },
+    Received { channel: u16, message: ChannelMessage },
+    /// The other side closed the channel, did not take it or broke its rules.
+    Closed { channel: u16 },
+}
+
+/// Why a message was not taken.
+@derive(Copy, Eq, Show)
+pub enum ChannelError {
+    /// There is no such open channel.
+    NotOpen,
+    /// The other side or we ourselves don't take messages of this size.
+    TooBig,
+    /// Too much is waiting to be sent. Later there is room again.
+    Busy,
+}
+
+priv struct DataChannel {
+    id: u16,
+    label: str,
+    promise: Promise,
+    stage: Stage,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Stage {
+    /// We asked for it. Until something comes back, messages have to keep their order (RFC 8832, section 6).
+    Asked,
+    Open,
+    /// It is over. Its number is free once both directions have started over.
+    Closing { ours: bool, theirs: bool },
+}
+
+pub struct Channels {
+    /// The DTLS client opens channels with even numbers.
+    priv even: bool,
+    priv max_message: u64,
+    priv sctp: Sctp,
+    priv channels: Vec<DataChannel>,
+}
+
+/// `peer_port` and `max_message` are what the other side's SDP says. `entropy` has to be random.
+pub fn Channels.new(even: bool, peer_port: u16, max_message: u64, entropy: [u8; 32], now: u64) -> Channels {
+    Channels { even, max_message: std.num.min<u64>(max_message, MAX_MESSAGE), sctp: Sctp.new(peer_port, entropy, now), channels: [] }
+}
+
+/// Opens a channel and returns its number, or nothing if there is no room for one. `Opened` comes when the
+/// other side has taken it, but messages may go before that.
+pub fn Channels.open(mut c: Channels, now: u64, label: str, promise: Promise, mut out: Vec<Vec<u8>>) -> Option<u16>
+    requires label.len() <= MAX_LABEL {
+    if c.channels.len() >= MAX_CHANNELS { return .None }
+    let id: u16 = if c.even { 0 } else { 1 }
+    while c.find(id) is .Some(_) { id += 2 }
+    if id >= c.sctp.streams() { return .None }
+    if !c.sctp.push(now, id, KIND_CONTROL, true, .None, open_message(label, promise)) { return .None }
+    c.channels.push(DataChannel { id, label: label.clone(), promise, stage: .Asked })
+    c.sctp.transmit(now, mut out)
+    .Some(id)
+}
+
+priv fn Channels.find(c: Channels, id: u16) -> Option<u64> { c.channels.find_index(|x| x.id == id) }
+
+pub fn Channels.send(mut c: Channels, now: u64, channel: u16, message: ChannelMessage, mut out: Vec<Vec<u8>>) fails { ChannelError } {
+    let .Some(i) = c.find(channel) else { fail .NotOpen }
+    let (kind, bytes): (u32, Vec<u8>) = match message {
+        .Text(text) => if text.is_empty() { (KIND_EMPTY_TEXT, [0]) } else { (KIND_TEXT, std.slice.to_vec(std.bytes.of_str(text))) },
+        .Binary(bytes) => if bytes.is_empty() { (KIND_EMPTY_BINARY, [0]) } else { (KIND_BINARY, bytes.clone()) },
+    }
+    let ordered: bool = match c.channels[i].stage {
+        .Asked => true,
+        .Open => c.channels[i].promise.ordered,
+        .Closing { .. } => fail .NotOpen,
+    }
+    if bytes.len() > c.max_message { fail .TooBig }
+    if !c.sctp.push(now, channel, kind, ordered, c.channels[i].promise.limit, bytes) { fail .Busy }
+    c.sctp.transmit(now, mut out)
+}
+
+/// Closes a channel after its last message. No `Closed` follows.
+pub fn Channels.close(mut c: Channels, now: u64, channel: u16, mut out: Vec<Vec<u8>>) {
+    let .Some(i) = c.find(channel) else { return }
+    if c.channels[i].stage is .Closing { .. } { return }
+    c.channels[i].stage = .Closing { ours: false, theirs: false }
+    c.sctp.reset(channel)
+    c.sctp.transmit(now, mut out)
+}
+
+pub fn Channels.receive(mut c: Channels, now: u64, packet: [u8], mut out: Vec<Vec<u8>>, mut events: Vec<ChannelEvent>) {
+    let happened: Vec<SctpEvent> = []
+    c.sctp.receive(now, packet, mut out, mut happened)
+    if happened.is_empty() { return }
+    for event in move happened {
+        match move event {
+            .Arrived(message) => c.hear(now, message, mut events),
+            .TheyReset { streams } => c.follow_reset(streams, mut events),
+            .WeReset { stream } => c.half_closed(stream, true),
+            .Ended => {
+                for channel in move std.mem.replace<Vec<DataChannel>>(mut c.channels, []) {
+                    if !(channel.stage is .Closing { .. }) { events.push(.Closed { channel: channel.id }) }
+                }
+            },
+        }
+    }
+    c.sctp.transmit(now, mut out)
+}
+
+/// When to call `tick`.
+pub fn Channels.deadline(c: Channels) -> Option<u64> { c.sctp.deadline() }
+
+/// Runs the timers that are due.
+pub fn Channels.tick(mut c: Channels, now: u64, mut out: Vec<Vec<u8>>) {
+    c.sctp.tick(now)
+    c.sctp.transmit(now, mut out)
+}
+
+priv fn Channels.hear(mut c: Channels, now: u64, move message: SctpMessage, mut events: Vec<ChannelEvent>) {
+    let stream = message.stream
+    if message.kind == KIND_CONTROL && message.bytes[0] == CONTROL_OPEN { c.hear_open(now, message, mut events); return }
+    let i = c.find(stream) ?? u64.MAX
+    if i == u64.MAX { c.refuse(stream, mut events); return }
+    if c.channels[i].stage is .Closing { .. } { return }
+    let ack = message.kind == KIND_CONTROL && message.bytes == [CONTROL_ACK]
+    let heard: Option<ChannelMessage> = match message.kind {
+        KIND_TEXT => match (try std.bytes.to_str(message.bytes)) { .Ok(text) => .Some(.Text(text)), .Err(_) => .None },
+        KIND_BINARY => .Some(.Binary(move message.bytes)),
+        KIND_EMPTY_TEXT => .Some(.Text("")),
+        KIND_EMPTY_BINARY => .Some(.Binary([])),
+        _ => .None,
+    }
+    if heard is .None && !ack { c.refuse(stream, mut events); return }
+    if c.channels[i].stage == .Asked {
+        c.channels[i].stage = .Open
+        events.push(.Opened { channel: stream, label: c.channels[i].label.clone() })
+    }
+    if heard is .Some(news) { events.push(.Received { channel: stream, message: news }) }
+}
+
+/// The other side opens a channel (RFC 8832, section 6). It may use a number again that we still wait to be free.
+priv fn Channels.hear_open(mut c: Channels, now: u64, message: SctpMessage, mut events: Vec<ChannelEvent>) {
+    let id = message.stream
+    if c.find(id) is .Some(i) && c.channels[i].stage == (.Closing { ours: false, theirs: true }) {
+        c.sctp.was_reset(id)
+        let _ = c.channels.try_remove(i)
+    }
+    let theirs = (id % 2 == 0) != c.even && id < c.sctp.streams()
+    let .Some((label, promise)) = read_open(message.bytes) else { c.refuse(id, mut events); return }
+    if !theirs || c.find(id) is .Some(_) || c.channels.len() >= MAX_CHANNELS { c.refuse(id, mut events); return }
+    if !c.sctp.push(now, id, KIND_CONTROL, true, .None, [CONTROL_ACK]) { c.refuse(id, mut events); return }
+    c.channels.push(DataChannel { id, label: label.clone(), promise, stage: .Open })
+    events.push(.Opened { channel: id, label })
+}
+
+/// Closes a channel whose rules the other side broke, or tells it that there is none.
+priv fn Channels.refuse(mut c: Channels, id: u16, mut events: Vec<ChannelEvent>) {
+    let .Some(i) = c.find(id) else { c.sctp.reset(id); return }
+    if c.channels[i].stage is .Closing { .. } { return }
+    events.push(.Closed { channel: id })
+    c.channels[i].stage = .Closing { ours: false, theirs: false }
+    c.sctp.reset(id)
+}
+
+/// The other side closed `streams`, or all if there are none. Ours follow (RFC 8831, section 6.7).
+priv fn Channels.follow_reset(mut c: Channels, move streams: Vec<u16>, mut events: Vec<ChannelEvent>) {
+    let ids = if streams.is_empty() { c.channels.map(|x| x.id) } else { streams }
+    for id in ids {
+        if c.find(id) is .None { continue }
+        c.refuse(id, mut events)
+        c.half_closed(id, false)
+    }
+}
+
+/// One direction of a channel that is closing has started over.
+priv fn Channels.half_closed(mut c: Channels, id: u16, our_side: bool) {
+    let .Some(i) = c.find(id) else { return }
+    let .Closing { ours, theirs } = c.channels[i].stage else { return }
+    c.channels[i].stage = .Closing { ours: ours || our_side, theirs: theirs || !our_side }
+    if c.channels[i].stage == (.Closing { ours: true, theirs: true }) { let _ = c.channels.try_remove(i) }
+}
+
+/// DATA_CHANNEL_OPEN (RFC 8832, section 5.1).
+priv fn open_message(label: str, promise: Promise) -> Vec<u8> {
+    let (kind, limit): (u8, u32) = match promise.limit {
+        .None => (0, 0),
+        .Retransmits(most) => (1, most.to_u32()),
+        .Lifetime(ns) => (2, std.num.min<u64>(ns / 1_000_000, u32.MAX.to_u64()).to_u32()),
+    }
+    let out: Vec<u8> = [CONTROL_OPEN, if promise.ordered { kind } else { kind | 0x80 }]
+    out.push_u16_be(256)
+    out.push_u32_be(limit)
+    out.push_u16_be(label.len().to_u16())
+    out.push_u16_be(0)
+    out.push_str(label)
+    out
+}
+
+/// The label and the promise of a DATA_CHANNEL_OPEN. Its subprotocol is of no use here.
+priv fn read_open(bytes: [u8]) -> Option<(str, Promise)> {
+    if bytes.len < 12 { return .None }
+    let label_len = std.bytes.load_u16_be(bytes, 8).to_u64()
+    if label_len > MAX_LABEL || bytes.len != 12 + label_len + std.bytes.load_u16_be(bytes, 10).to_u64() { return .None }
+    let label = std.bytes.to_str(bytes[12..12 + label_len]) catch { std.Malformed { .. } => return .None }
+    let parameter = std.bytes.load_u32_be(bytes, 4)
+    let limit: Limit = match bytes[1] & 0x7f {
+        0 => .None,
+        1 => .Retransmits(std.num.min<u32>(parameter, 65_535).to_u16()),
+        2 => .Lifetime(parameter.to_u64() * 1_000_000),
+        _ => return .None,
+    }
+    .Some((label, Promise { ordered: bytes[1] < 0x80, limit }))
+}

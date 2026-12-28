@@ -1,0 +1,353 @@
+/// SCTP packets as data channels use them: bytes to chunks and back (RFC 9260, section 3; RFC 3758; RFC 6525).
+/// DTLS has already proven who sent a packet, so one that breaks the rules is only dropped.
+namespace rtc
+
+/// Our port. DTLS already keeps calls apart, so every call uses the same one.
+priv const SCTP_PORT: u16 = 5000
+/// The largest message we take and send. Browsers take as much.
+priv const MAX_MESSAGE: u64 = 262_144
+priv const SCTP_HEADER: u64 = 12
+/// The largest packet we send. With DTLS, UDP and TURN around it, it still fits everywhere.
+priv const SCTP_PACKET: u64 = 1200
+/// The bytes of a message that fit into one packet beside the headers of a DATA chunk.
+priv const FRAGMENT: u64 = 1172
+/// How many separate gaps a SACK tells of.
+priv const MAX_GAPS: u64 = 256
+
+priv const CHUNK_DATA: u8 = 0
+priv const CHUNK_INIT: u8 = 1
+priv const CHUNK_INIT_ACK: u8 = 2
+priv const CHUNK_SACK: u8 = 3
+priv const CHUNK_HEARTBEAT: u8 = 4
+priv const CHUNK_HEARTBEAT_ACK: u8 = 5
+priv const CHUNK_ABORT: u8 = 6
+priv const CHUNK_SHUTDOWN: u8 = 7
+priv const CHUNK_SHUTDOWN_ACK: u8 = 8
+priv const CHUNK_COOKIE_ECHO: u8 = 10
+priv const CHUNK_COOKIE_ACK: u8 = 11
+priv const CHUNK_RECONFIG: u8 = 130
+priv const CHUNK_FORWARD_TSN: u8 = 192
+
+priv const PARAM_COOKIE: u16 = 7
+priv const PARAM_RESET_REQUEST: u16 = 13
+priv const PARAM_RESET_ANSWER: u16 = 16
+priv const PARAM_FORWARD_TSN: u16 = 0xc000
+priv const PARAM_EXTENSIONS: u16 = 0x8008
+
+/// A piece of a message. `number` counts the ordered messages of its stream and `kind` is the payload
+/// protocol identifier.
+@derive(Eq, Show)
+pub struct DataChunk {
+    priv tsn: u32,
+    priv stream: u16,
+    priv number: u16,
+    priv kind: u32,
+    priv ordered: bool,
+    priv first: bool,
+    priv last: bool,
+    priv bytes: Vec<u8>,
+}
+
+/// What one side says about itself when the association starts.
+@derive(Copy, Eq, Show)
+priv struct Hello {
+    tag: u32,
+    window: u32,
+    out_streams: u16,
+    in_streams: u16,
+    first_tsn: u32,
+    /// It understands FORWARD TSN, so messages may be given up.
+    forward_tsn: bool,
+}
+
+/// Received chunks after a missing one, as distances from the last one without a gap before it.
+@derive(Copy, Eq, Show)
+pub struct Gap {
+    priv first: u16,
+    priv last: u16,
+}
+
+/// A stream and the number of one of its messages.
+@derive(Copy, Eq, Show)
+pub struct StreamNumber {
+    priv stream: u16,
+    priv number: u16,
+}
+
+@derive(Eq, Show)
+pub enum Chunk {
+    Data(DataChunk),
+    Init(Hello),
+    InitAck { hello: Hello, cookie: Vec<u8> },
+    /// Everything up to `cumulative` has arrived, and the gaps. The sender has room for `window` bytes.
+    Sack { cumulative: u32, window: u32, gaps: Vec<Gap> },
+    Heartbeat(Vec<u8>),
+    HeartbeatAck(Vec<u8>),
+    Abort,
+    Shutdown,
+    ShutdownAck,
+    CookieEcho(Vec<u8>),
+    CookieAck,
+    /// Nothing up to `cumulative` will come again. `skipped` has the last message given up of each stream.
+    ForwardTsn { cumulative: u32, skipped: Vec<StreamNumber> },
+    /// The streams start over once everything up to `after` has arrived. No streams means all of them.
+    ResetRequest { number: u32, after: u32, streams: Vec<u16> },
+    ResetAnswer { number: u32, result: u32 },
+}
+
+/// Whether `a` comes after `b` in numbers that wrap around (RFC 9260, section 3.3.4).
+priv fn later(a: u32, b: u32) -> bool { a != b && a.wrapping_sub(b) < 0x8000_0000 }
+
+priv fn later_number(a: u16, b: u16) -> bool { a != b && a.wrapping_sub(b) < 0x8000 }
+
+/// Reads the tag and the chunks of a packet. Nothing comes back if it is damaged or for another port.
+/// Chunks we don't know end the packet or not, as their type says (RFC 9260, section 3.2).
+priv fn read_sctp(packet: [u8], peer_port: u16) -> Option<(u32, Vec<Chunk>)> {
+    if packet.len < SCTP_HEADER || std.bytes.load_u32_le(packet, 8) != sctp_checksum(packet) { return .None }
+    if std.bytes.load_u16_be(packet, 0) != peer_port || std.bytes.load_u16_be(packet, 2) != SCTP_PORT { return .None }
+    let chunks: Vec<Chunk> = []
+    let at = SCTP_HEADER
+    while at + 4 <= packet.len {
+        let size = std.bytes.load_u16_be(packet, at + 2).to_u64()
+        if size < 4 || at + size > packet.len { break }
+        let known = read_chunk(packet[at], packet[at + 1], packet[at + 4..at + size], mut chunks)
+        if !known && packet[at] < 128 { break }
+        at += padded(size)
+    }
+    .Some((std.bytes.load_u32_be(packet, 4), chunks))
+}
+
+priv fn padded(size: u64) -> u64 { (size + 3) / 4 * 4 }
+
+/// CRC32c of the packet with a zero in place of the checksum (RFC 9260, section 6.8 and appendix A).
+priv fn sctp_checksum(packet: [u8]) -> u32 {
+    std.hash.crc32c_from(std.hash.crc32c_from(std.hash.crc32c(packet[0..8]), [0u8; 4]), packet[12..])
+}
+
+/// Appends the chunk, or both if it has two reset parameters. Returns false if it can't be read.
+priv fn read_chunk(kind: u8, flags: u8, body: [u8], mut chunks: Vec<Chunk>) -> bool {
+    let chunk: Option<Chunk> = match kind {
+        CHUNK_DATA => read_data(flags, body),
+        CHUNK_INIT => match read_hello(body) { .Some((hello, _)) => .Some(.Init(hello)), .None => .None },
+        CHUNK_INIT_ACK => match read_hello(body) {
+            .Some((hello, .Some(cookie))) => .Some(.InitAck { hello, cookie }),
+            _ => .None,
+        },
+        CHUNK_SACK => read_sack(body),
+        CHUNK_HEARTBEAT => .Some(.Heartbeat(std.slice.to_vec(body))),
+        CHUNK_HEARTBEAT_ACK => .Some(.HeartbeatAck(std.slice.to_vec(body))),
+        CHUNK_ABORT => .Some(.Abort),
+        CHUNK_SHUTDOWN => .Some(.Shutdown),
+        CHUNK_SHUTDOWN_ACK => .Some(.ShutdownAck),
+        CHUNK_COOKIE_ECHO => .Some(.CookieEcho(std.slice.to_vec(body))),
+        CHUNK_COOKIE_ACK => .Some(.CookieAck),
+        CHUNK_FORWARD_TSN => read_forward_tsn(body),
+        CHUNK_RECONFIG => return read_reconfig(body, mut chunks),
+        _ => .None,
+    }
+    let .Some(read) = chunk else { return false }
+    chunks.push(read)
+    true
+}
+
+priv fn read_data(flags: u8, body: [u8]) -> Option<Chunk> {
+    if body.len <= 12 { return .None }
+    .Some(.Data(DataChunk {
+        tsn: std.bytes.load_u32_be(body, 0), stream: std.bytes.load_u16_be(body, 4), number: std.bytes.load_u16_be(body, 6),
+        kind: std.bytes.load_u32_be(body, 8), ordered: flags & 4 == 0, first: flags & 2 != 0, last: flags & 1 != 0,
+        bytes: std.slice.to_vec(body[12..]),
+    }))
+}
+
+/// Reads INIT or INIT ACK, which may have a cookie.
+priv fn read_hello(body: [u8]) -> Option<(Hello, Option<Vec<u8>>)> {
+    if body.len < 16 { return .None }
+    let hello = Hello {
+        tag: std.bytes.load_u32_be(body, 0), window: std.bytes.load_u32_be(body, 4),
+        out_streams: std.bytes.load_u16_be(body, 8), in_streams: std.bytes.load_u16_be(body, 10),
+        first_tsn: std.bytes.load_u32_be(body, 12), forward_tsn: false,
+    }
+    if hello.tag == 0 || hello.out_streams == 0 || hello.in_streams == 0 { return .None }
+    let cookie: Option<Vec<u8>> = .None
+    for param in params_of(body[16..])? {
+        if param.kind == PARAM_FORWARD_TSN { hello.forward_tsn = true }
+        if param.kind == PARAM_COOKIE { cookie = .Some(param.value.clone()) }
+    }
+    .Some((hello, cookie))
+}
+
+priv struct Param {
+    kind: u16,
+    value: Vec<u8>,
+}
+
+/// The parameters of a chunk (RFC 9260, section 3.2.1), or nothing if a length is wrong.
+priv fn params_of(bytes: [u8]) -> Option<Vec<Param>> {
+    let params: Vec<Param> = []
+    let at: u64 = 0
+    while at + 4 <= bytes.len {
+        let size = std.bytes.load_u16_be(bytes, at + 2).to_u64()
+        if size < 4 || at + size > bytes.len { return .None }
+        params.push(Param { kind: std.bytes.load_u16_be(bytes, at), value: std.slice.to_vec(bytes[at + 4..at + size]) })
+        at += padded(size)
+    }
+    .Some(params)
+}
+
+priv fn read_sack(body: [u8]) -> Option<Chunk> {
+    if body.len < 12 { return .None }
+    let count = std.bytes.load_u16_be(body, 8).to_u64()
+    if body.len < 12 + 4 * count { return .None }
+    let gaps = Vec.from_fn(count, |i| Gap {
+        first: std.bytes.load_u16_be(body, 12 + 4 * i), last: std.bytes.load_u16_be(body, 14 + 4 * i),
+    })
+    .Some(.Sack { cumulative: std.bytes.load_u32_be(body, 0), window: std.bytes.load_u32_be(body, 4), gaps })
+}
+
+priv fn read_forward_tsn(body: [u8]) -> Option<Chunk> {
+    if body.len < 4 { return .None }
+    let skipped = Vec.from_fn((body.len - 4) / 4, |i| StreamNumber {
+        stream: std.bytes.load_u16_be(body, 4 + 4 * i), number: std.bytes.load_u16_be(body, 6 + 4 * i),
+    })
+    .Some(.ForwardTsn { cumulative: std.bytes.load_u32_be(body, 0), skipped })
+}
+
+priv fn read_reconfig(body: [u8], mut chunks: Vec<Chunk>) -> bool {
+    let .Some(params) = params_of(body) else { return false }
+    for param in params {
+        let value = param.value.view_of()
+        if param.kind == PARAM_RESET_REQUEST && value.len >= 12 {
+            let streams = Vec.from_fn((value.len - 12) / 2, |i| std.bytes.load_u16_be(value, 12 + 2 * i))
+            chunks.push(.ResetRequest { number: std.bytes.load_u32_be(value, 0), after: std.bytes.load_u32_be(value, 8), streams })
+        }
+        if param.kind == PARAM_RESET_ANSWER && value.len >= 8 {
+            chunks.push(.ResetAnswer { number: std.bytes.load_u32_be(value, 0), result: std.bytes.load_u32_be(value, 4) })
+        }
+    }
+    true
+}
+
+/// Packs chunks into as few packets as they fit.
+pub struct Packer {
+    priv peer_port: u16,
+    priv tag: u32,
+    priv open: Vec<u8>,
+    priv full: Vec<Vec<u8>>,
+}
+
+/// `tag` is the one the other side has chosen.
+pub fn Packer.new(peer_port: u16, tag: u32) -> Packer { Packer { peer_port, tag, open: [], full: [] } }
+
+pub fn Packer.add(mut p: Packer, chunk: Chunk) {
+    let bytes: Vec<u8> = []
+    write_chunk(chunk, mut bytes)
+    if p.open.len() + bytes.len() > SCTP_PACKET { p.seal() }
+    if p.open.is_empty() {
+        p.open.push_u16_be(SCTP_PORT)
+        p.open.push_u16_be(p.peer_port)
+        p.open.push_u32_be(p.tag)
+        p.open.push_u32_be(0)
+    }
+    p.open.push_bytes(bytes)
+}
+
+priv fn Packer.seal(mut p: Packer) {
+    let packet = std.mem.replace<Vec<u8>>(mut p.open, [])
+    if packet.is_empty() { return }
+    packet.put_u32_le(8, sctp_checksum(packet))
+    p.full.push(packet)
+}
+
+/// Appends the packets to `out`.
+pub fn Packer.finish(move p: Packer, mut out: Vec<Vec<u8>>) {
+    let packer = p
+    packer.seal()
+    out.append_move(move packer.full)
+}
+
+priv fn write_chunk(chunk: Chunk, mut out: Vec<u8>) {
+    let start = out.len()
+    let kind: u8 = match chunk {
+        .Data(_) => CHUNK_DATA, .Init(_) => CHUNK_INIT, .InitAck { .. } => CHUNK_INIT_ACK, .Sack { .. } => CHUNK_SACK,
+        .Heartbeat(_) => CHUNK_HEARTBEAT, .HeartbeatAck(_) => CHUNK_HEARTBEAT_ACK, .Abort => CHUNK_ABORT,
+        .Shutdown => CHUNK_SHUTDOWN, .ShutdownAck => CHUNK_SHUTDOWN_ACK, .CookieEcho(_) => CHUNK_COOKIE_ECHO,
+        .CookieAck => CHUNK_COOKIE_ACK, .ForwardTsn { .. } => CHUNK_FORWARD_TSN,
+        .ResetRequest { .. } | .ResetAnswer { .. } => CHUNK_RECONFIG,
+    }
+    let flags: u8 = match chunk {
+        .Data(data) => (if data.ordered { 0u8 } else { 4 }) | (if data.first { 2u8 } else { 0 }) | (if data.last { 1u8 } else { 0 }),
+        _ => 0,
+    }
+    out.push(kind)
+    out.push(flags)
+    out.push_u16_be(0)
+    write_body(chunk, mut out)
+    out.put_u16_be(start + 2, (out.len() - start).to_u16())
+    pad(mut out)
+}
+
+priv fn write_body(chunk: Chunk, mut out: Vec<u8>) {
+    match chunk {
+        .Data(data) => {
+            out.push_u32_be(data.tsn)
+            out.push_u16_be(data.stream)
+            out.push_u16_be(data.number)
+            out.push_u32_be(data.kind)
+            out.push_bytes(data.bytes)
+        },
+        .Init(hello) => write_hello(hello, mut out),
+        .InitAck { hello, cookie } => {
+            write_hello(hello, mut out)
+            write_param(PARAM_COOKIE, cookie, mut out)
+        },
+        .Sack { cumulative, window, gaps } => {
+            out.push_u32_be(cumulative)
+            out.push_u32_be(window)
+            out.push_u16_be(gaps.len().to_u16())
+            out.push_u16_be(0)
+            for gap in gaps { out.push_u16_be(gap.first); out.push_u16_be(gap.last) }
+        },
+        .Heartbeat(bytes) | .HeartbeatAck(bytes) | .CookieEcho(bytes) => out.push_bytes(bytes),
+        .Shutdown => out.push_u32_be(0),
+        .ForwardTsn { cumulative, skipped } => {
+            out.push_u32_be(cumulative)
+            for one in skipped { out.push_u16_be(one.stream); out.push_u16_be(one.number) }
+        },
+        .ResetRequest { number, after, streams } => {
+            let value: Vec<u8> = []
+            value.push_u32_be(number)
+            value.push_u32_be(0)
+            value.push_u32_be(after)
+            for stream in streams { value.push_u16_be(stream) }
+            write_param(PARAM_RESET_REQUEST, value, mut out)
+        },
+        .ResetAnswer { number, result } => {
+            let value: Vec<u8> = []
+            value.push_u32_be(number)
+            value.push_u32_be(result)
+            write_param(PARAM_RESET_ANSWER, value, mut out)
+        },
+        .Abort | .ShutdownAck | .CookieAck => {},
+    }
+}
+
+/// The fixed part of INIT, and the extensions we have (RFC 3758, section 3.1; RFC 5061, section 4.2.7).
+priv fn write_hello(hello: Hello, mut out: Vec<u8>) {
+    out.push_u32_be(hello.tag)
+    out.push_u32_be(hello.window)
+    out.push_u16_be(hello.out_streams)
+    out.push_u16_be(hello.in_streams)
+    out.push_u32_be(hello.first_tsn)
+    if hello.forward_tsn { write_param(PARAM_FORWARD_TSN, [], mut out) }
+    write_param(PARAM_EXTENSIONS, [CHUNK_RECONFIG, CHUNK_FORWARD_TSN], mut out)
+}
+
+/// The length of a chunk leaves out the padding of its last parameter, so it goes in front of the next one.
+priv fn write_param(kind: u16, value: [u8], mut out: Vec<u8>) {
+    pad(mut out)
+    out.push_u16_be(kind)
+    out.push_u16_be((value.len + 4).to_u16())
+    out.push_bytes(value)
+}
+
+priv fn pad(mut out: Vec<u8>) { while out.len() % 4 != 0 { out.push(0) } }
