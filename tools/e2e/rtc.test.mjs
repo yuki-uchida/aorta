@@ -8,6 +8,7 @@ import { buildApp, startEcho } from './apps_helper.mjs';
 import { launchBrowser } from './browser.mjs';
 
 const SECONDS = 4;
+const FRAMES_A_SECOND = 50;
 
 /** Lets rtc_call offer to `url` with the given words and returns the JSON it ends with. */
 async function callTo(url, ...words) {
@@ -19,13 +20,20 @@ async function callTo(url, ...words) {
   return JSON.parse(output.trim().split('\n').at(-1));
 }
 
-/** Starts a web server on a free port. `answer` gets the request and its body and says what to send back. */
+/**
+ * Starts a web server on a free port. `answer` gets the request and its body and says what to send back.
+ * If it fails, whoever asked gets no answer. An error of its own would hide why the browser has gone.
+ */
 async function serve(answer) {
   const server = http.createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
-    const { headers = {}, text } = await answer(request, body);
-    response.writeHead(200, headers).end(text);
+    try {
+      const { headers = {}, text } = await answer(request, body);
+      response.writeHead(200, headers).end(text);
+    } catch {
+      response.destroy();
+    }
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -51,9 +59,10 @@ function assertHeardTones(result, count, longestWait = 25) {
   });
 }
 
-/** rtc_call sends a message when the channel opens and then every second, so the last one has time to come back. */
-function assertEveryMessage(result) {
-  assert.ok(result.asked >= SECONDS - 1, `only ${result.asked} messages went out`);
+/** rtc_call sends a message when the channel opens, after at most `longestWait` frames, and then every second. */
+function assertEveryMessage(result, longestWait = 25) {
+  const due = Math.floor(SECONDS - longestWait / FRAMES_A_SECOND);
+  assert.ok(result.asked >= due, `only ${result.asked} of ${due} messages went out`);
   assert.equal(result.messages, result.asked);
 }
 
@@ -192,7 +201,7 @@ test('Chrome answers our offers as DTLS client and as DTLS server while the call
         const result = await callTo(server.url, 'tracks=2', 'data', 'more=1', 'restart=2');
         assertHeardTones(result, 3, 100);
         assert.equal(result.restarts, 1);
-        assertEveryMessage(result);
+        assertEveryMessage(result, 100);
       } finally {
         server.close();
       }
