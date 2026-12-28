@@ -238,9 +238,6 @@ pub fn RangeEncoder.raw(mut e: RangeEncoder, value: u64, count: u64) requires co
     e.bits += count
 }
 
-/// Makes the frame smaller, before `finish`.
-pub fn RangeEncoder.shrink(mut e: RangeEncoder, size: u64) requires size > 0 && size <= e.size { e.size = size }
-
 /// The bits used so far, rounded up. A frame that uses no more than its size stays whole.
 pub fn RangeEncoder.tell(e: RangeEncoder) -> u64 { range_tell(e.bits, e.range) }
 

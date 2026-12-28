@@ -67,8 +67,10 @@ pub fn OpusEncoder.last_range(e: OpusEncoder) -> u64 { e.last_range }
 
 /// Appends one packet for 960 samples at 48 kHz.
 pub fn OpusEncoder.encode(mut e: OpusEncoder, samples: [f32], mut out: std.bytes.Bytes) requires samples.len == 960 {
+    // The end of the frame before is still in the overlap, and a frame of silence would cut it off.
+    let had_ended = e.history.all(|x| x == 0.0)
     encode_preemphasize(mut e, samples)
-    if encode_is_silence(samples) {
+    if had_ended && encode_is_silence(samples) {
         encode_silence_frame(mut e, mut out, ENC_SILENCE_PAYLOAD)
     } else {
         encode_live_frame(mut e, e.bytes - 1, mut out)

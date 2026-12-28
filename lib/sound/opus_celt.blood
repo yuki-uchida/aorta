@@ -12,7 +12,6 @@ priv const CELT_MAX_FRAME: u64 = 960
 priv const CELT_NORM_STRIDE: u64 = 800
 priv const CELT_SCRATCH_BASE: u64 = 1600
 priv const CELT_HADAMARD_BASE: u64 = 1776
-priv const CELT_NORM_LEN: u64 = 1952
 priv const CELT_MDCT_N: u64 = 1920
 
 /// What the CELT layer keeps from frame to frame.
@@ -385,7 +384,7 @@ priv fn celt_update_state(mut c: CeltDecoder, mut f: CeltFrame, r: RangeDecoder)
 /// Decodes the CELT part of one frame, which in a hybrid one is the audio above 8 kHz. Appends
 /// `kind.samples` samples per channel, interleaved, in -1 to 1 after de-emphasis.
 pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKind, mut out: Vec<f32>)
-    requires kind.mode != .Silk {
+    requires kind.mode != .Silk && r.len() > 1 {
     let frame_size = kind.samples
     let stream_c: u64 = if kind.stereo { 2 } else { 1 }
     let start: u64 = if kind.mode == .Hybrid { 17 } else { 0 }
@@ -398,11 +397,6 @@ pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKin
     }
     c.start = start
     c.end = end
-    if r.len() <= 1 {
-        c.loss_count += 1
-        for _ in 0..frame_size * c.channels { out.push(0.0) }
-        return
-    }
     let f = celt_frame_new(frame_size, stream_c, start, end)
     for i in 0..(stream_c * frame_size) { f.x_buf[i] = 0.0 }
     if stream_c == 1 {

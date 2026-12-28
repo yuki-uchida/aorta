@@ -2,7 +2,6 @@
 /// corrections of RFC 8251 section 5).
 namespace sound
 
-priv const SILK_RESAMPLER_BUF_LEN: u64 = 968
 
 /// Prepares a resampler for the internal rate `fs_in_khz` to 48 kHz.
 @overflow(wrap)

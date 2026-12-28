@@ -37,7 +37,7 @@ test "PVQ decodes every pulse vector for small dimensions" {
             for index in 0..total {
                 let e = RangeEncoder.new(64)
                 e.uniform(index, total)
-                e.shrink((e.tell() + 7) / 8)
+                e.size = (e.tell() + 7) / 8
                 let frame = e.finish()?
                 let d = RangeDecoder.new(frame)
                 let y: [i64; 8] = [0; 8]

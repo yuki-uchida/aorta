@@ -38,7 +38,7 @@ test "what the encoder writes, the decoder reads, with the same use of bits and 
             assert e.tell() == (e.tell_frac() + 7) / 8
         }
         // Everything has to fit into the bits that `tell` counts.
-        e.shrink((e.tell() + 7) / 8)
+        e.size = (e.tell() + 7) / 8
         let frame = e.finish()?
         let d = RangeDecoder.new(frame)
         for i in 0..symbols.len() {

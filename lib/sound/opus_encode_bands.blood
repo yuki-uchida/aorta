@@ -207,8 +207,8 @@ priv fn encode_band(mut rc: RangeEncoder, mut x: [f32], band: u64, x_base: u64,
     while remaining_bits < 0 && qq > 0 {
         remaining_bits += curr
         qq -= 1
-        let next_bits = celt_pulses2bits(band, lm_in, qq)
-        remaining_bits -= next_bits
+        curr = celt_pulses2bits(band, lm_in, qq)
+        remaining_bits -= curr
     }
     if qq != 0 {
         let k = celt_get_pulses(qq.to_u64())

@@ -70,12 +70,6 @@ priv fn silk_smlaww(a: i32, b: i32, c: i32) -> i32 {
     silk_smlawb(a, b, c) + b * silk_rshift_round(c, 16)
 }
 
-/// The signed low 32 bits of the 64-bit product, exactly as C's cast keeps them.
-@overflow(wrap) @inline
-priv fn silk_smulll(a: i64, b: i64) -> i64 {
-    a * b
-}
-
 /// The high 32 bits of the signed 64-bit product `a * b`.
 @inline
 priv fn silk_smmul(a: i32, b: i32) -> i32 {
@@ -111,11 +105,6 @@ priv fn silk_sat32_from_i64(x: i64) -> i32 {
 priv fn silk_add_sat16(a: i32, b: i32) -> i32 {
     let sum = a.to_i64() + b.to_i64()
     if sum > 32767 { 32767 } else if sum < -32768 { -32768 } else { sum.to_i32() }
-}
-
-@inline
-priv fn silk_add_sat32(a: i32, b: i32) -> i32 {
-    silk_sat32_from_i64(a.to_i64() + b.to_i64())
 }
 
 @inline

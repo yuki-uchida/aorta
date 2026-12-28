@@ -126,3 +126,32 @@ test "non-finite and overflowing input never traps and later packets stay correc
         }
     }
 }
+
+test "an impulse after a constant level keeps both ranges equal" {
+    let enc = OpusEncoder.new(101)
+    let dec = OpusDecoder.new(1)
+    encode_decode_check(mut enc, mut dec, Vec.filled<f32>(960, 1.0), 101)?
+    let samples = Vec.filled<f32>(960, 0.0)
+    samples[700] = 1.0
+    encode_decode_check(mut enc, mut dec, samples, 101)?
+}
+
+test "a tone that stops between two frames ends without a click" {
+    let enc = OpusEncoder.new(80)
+    let dec = OpusDecoder.new(1)
+    let said: Vec<f32> = []
+    for i in 0..4800 {
+        said.push((std.f64.sin(std.f64.TAU * 440.0 * i.to_f64() / 48000.0) * 0.5).to_f32())
+    }
+    for _ in 4800..5760 { said.push(0.0) }
+    let heard: Vec<f32> = []
+    for f in 0..6 {
+        let packet = std.bytes.Bytes.new()
+        enc.encode(said[f * 960..f * 960 + 960], mut packet)
+        dec.decode(packet.view_of(), mut heard)?
+    }
+    // What is heard comes 2.5 ms late.
+    let worst: f32 = 0.0
+    for i in 4680..4800 { worst = std.num.max<f32>(worst, std.f32.abs(heard[i + 120] - said[i])) }
+    assert worst < 0.1
+}

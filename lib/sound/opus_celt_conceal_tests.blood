@@ -148,12 +148,15 @@ test "a lost hybrid frame adds noise in the bands above 8 kHz" {
     d.decode(first, mut out)?
     d.decode(second, mut out)?
     assert d.celt.start == 17
+    let speech: Vec<f32> = []
+    let only_silk = d.clone()
+    only_silk.silk.conceal(960, mut speech)
     let before = out.len()
     d.lost(mut out)
     assert out.len() == before + 960
     let concealed = out[before..before + 960]
     assert concealed.all(|x| x >= -1.0 && x <= 1.0)
-    assert conceal_rms(concealed) > 0.0
+    assert conceal_max_diff(concealed, speech) > 0.0001
 }
 
 test "conceal accepts every CELT frame size" {

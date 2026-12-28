@@ -3,7 +3,6 @@
 namespace sound
 
 priv const SILK_TYPE_NO_VOICE: i32 = 0
-priv const SILK_TYPE_UNVOICED: i32 = 1
 priv const SILK_TYPE_VOICED: i32 = 2
 priv const SILK_CODE_INDEPENDENTLY: i32 = 0
 priv const SILK_CODE_INDEPENDENTLY_NO_LTP: i32 = 1
@@ -313,7 +312,7 @@ priv struct SilkStepAudio {
 
 /// Resets the channel state at the start of a packet or frame and sets its sampling rate.
 priv fn silk_step_setup(mut s: SilkDecoder, channels_internal: i32, fs_khz: i32,
-        n_frames_per_packet: i32, nb_subfr: i32, new_packet: bool) {
+        nb_subfr: i32, new_packet: bool) {
     if new_packet {
         for n in 0..channels_internal {
             s.ch[n.to_u64()].n_frames_decoded = 0
@@ -326,7 +325,6 @@ priv fn silk_step_setup(mut s: SilkDecoder, channels_internal: i32, fs_khz: i32,
     if s.ch[0].n_frames_decoded == 0 {
         for n in 0..channels_internal {
             let idx = n.to_u64()
-            s.ch[idx].n_frames_per_packet = n_frames_per_packet
             s.ch[idx].nb_subfr = nb_subfr
             silk_channel_set_fs(mut s.ch[idx], fs_khz, 48000)
         }
@@ -475,7 +473,7 @@ priv fn silk_decode_step(mut s: SilkDecoder, mut r: RangeDecoder, step: SilkStep
     let lost = step.lost
     let prev_internal = s.prev_internal
     let stereo_to_mono = channels_internal == 1 && prev_internal == 2 && fs_khz == s.ch[0].fs_khz
-    silk_step_setup(mut s, channels_internal, fs_khz, n_frames_per_packet, nb_subfr, new_packet)
+    silk_step_setup(mut s, channels_internal, fs_khz, nb_subfr, new_packet)
     silk_step_read_lbrr(mut s, mut r, channels_internal, n_frames_per_packet, lost)
     let (pred0, pred1, decode_only) = silk_step_stereo(mut s, mut r, channels_internal, lost)
     let frame_length_out = s.ch[0].frame_length
