@@ -1,0 +1,16 @@
+namespace rtc
+
+/// Where a datagram came from or goes to. An IPv4 address uses the first four bytes of `ip`.
+@derive(Copy, Eq, Hash, Show)
+pub struct Addr {
+    pub is_v6: bool = false,
+    pub ip: [u8; 16],
+    pub port: u16,
+}
+
+/// A datagram to send.
+@derive(Eq, Show)
+pub struct Transmit {
+    pub to: Addr,
+    pub bytes: Vec<u8>,
+}

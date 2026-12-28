@@ -1,0 +1,733 @@
+/// Unaudited: this P-256 and ECDSA implementation has not been audited.
+///
+/// NIST P-256 (FIPS 186-5) key derivation, ECDSA-SHA256 with RFC 6979 deterministic nonces,
+/// strict DER signatures, and strict verification. Operations on the private key and the nonce
+/// avoid secret-dependent branches and table indices.
+namespace rtc
+
+priv const P256_P0: u64 = 0xFFFFFFFFFFFFFFFFu64
+priv const P256_P1: u64 = 0x00000000FFFFFFFFu64
+priv const P256_P2: u64 = 0x0000000000000000u64
+priv const P256_P3: u64 = 0xFFFFFFFF00000001u64
+priv const P256_N0: u64 = 0xF3B9CAC2FC632551u64
+priv const P256_N1: u64 = 0xBCE6FAADA7179E84u64
+priv const P256_N2: u64 = 0xFFFFFFFFFFFFFFFFu64
+priv const P256_N3: u64 = 0xFFFFFFFF00000000u64
+priv const P256_NP: u64 = 0xCCD1C8AAEE00BC4Fu64
+
+priv const P256_P: [u64; 4] = [P256_P0, P256_P1, P256_P2, P256_P3]
+priv const P256_N: [u64; 4] = [P256_N0, P256_N1, P256_N2, P256_N3]
+priv const P256_N_MINUS_1: [u64; 4] = [
+    0xF3B9CAC2FC632550u64, 0xBCE6FAADA7179E84u64, 0xFFFFFFFFFFFFFFFFu64, 0xFFFFFFFF00000000u64,
+]
+priv const P256_N_MINUS_2: [u64; 4] = [
+    0xF3B9CAC2FC63254Fu64, 0xBCE6FAADA7179E84u64, 0xFFFFFFFFFFFFFFFFu64, 0xFFFFFFFF00000000u64,
+]
+priv const P256_P_MINUS_2: [u64; 4] = [
+    0xFFFFFFFFFFFFFFFDu64, 0x00000000FFFFFFFFu64, 0x0000000000000000u64, 0xFFFFFFFF00000001u64,
+]
+priv const P256_ZERO: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+priv const P256_ONE: [u64; 4] = [1u64, 0u64, 0u64, 0u64]
+
+/// `2^256 mod p` and `2^512 mod p`, the Montgomery constants for the field.
+priv const P256_FE_ONE: [u64; 4] = [
+    0x0000000000000001u64, 0xFFFFFFFF00000000u64, 0xFFFFFFFFFFFFFFFFu64, 0x00000000FFFFFFFEu64,
+]
+priv const P256_FE_R2: [u64; 4] = [
+    0x0000000000000003u64, 0xFFFFFFFBFFFFFFFFu64, 0xFFFFFFFFFFFFFFFEu64, 0x00000004FFFFFFFDu64,
+]
+/// `b` (the curve constant) in Montgomery form.
+priv const P256_B_MONT: [u64; 4] = [
+    0xD89CDF6229C4BDDFu64, 0xACF005CD78843090u64, 0xE5A220ABF7212ED6u64, 0xDC30061D04874834u64,
+]
+
+/// `2^256 mod n` and `2^512 mod n`, the Montgomery constants for the scalar field.
+priv const P256_SC_ONE: [u64; 4] = [
+    0x0C46353D039CDAAFu64, 0x4319055258E8617Bu64, 0x0000000000000000u64, 0x00000000FFFFFFFFu64,
+]
+priv const P256_SC_R2: [u64; 4] = [
+    0x83244C95BE79EEA2u64, 0x4699799C49BD6FA6u64, 0x2845B2392B6BEC59u64, 0x66E12D94F3D95620u64,
+]
+
+priv const P256_GX: [u64; 4] = [
+    0xF4A13945D898C296u64, 0x77037D812DEB33A0u64, 0xF8BCE6E563A440F2u64, 0x6B17D1F2E12C4247u64,
+]
+priv const P256_GY: [u64; 4] = [
+    0xCBB6406837BF51F5u64, 0x2BCE33576B315ECEu64, 0x8EE7EB4A7C0F9E16u64, 0x4FE342E2FE1A7F9Bu64,
+]
+
+priv struct P256Point {
+    x: [u64; 4]
+    y: [u64; 4]
+    z: [u64; 4]
+}
+
+/// Broadword subtraction of two four-limb little-endian integers; returns `(difference, borrow)`.
+@inline(always) @overflow(wrap)
+priv fn p256_sub4(a: [u64; 4], b: [u64; 4]) -> ([u64; 4], u64) {
+    let (d0, borrow) = std.u64.sub_borrow(a[0], b[0], 0u64)
+    let (d1, borrow) = std.u64.sub_borrow(a[1], b[1], borrow)
+    let (d2, borrow) = std.u64.sub_borrow(a[2], b[2], borrow)
+    let (d3, borrow) = std.u64.sub_borrow(a[3], b[3], borrow)
+    ([d0, d1, d2, d3], borrow)
+}
+
+@inline(always) @overflow(wrap)
+priv fn p256_reduce_once(x: [u64; 4], carry: u64, modulus: [u64; 4]) -> [u64; 4] {
+    let (sub, borrow) = p256_sub4(x, modulus)
+    let mask: u64 = std.crypto.ct_mask_u64(carry | (1u64 - borrow))
+    [
+        std.crypto.ct_pick_u64(mask, sub[0], x[0]),
+        std.crypto.ct_pick_u64(mask, sub[1], x[1]),
+        std.crypto.ct_pick_u64(mask, sub[2], x[2]),
+        std.crypto.ct_pick_u64(mask, sub[3], x[3]),
+    ]
+}
+
+@inline(always) @overflow(wrap)
+priv fn p256_limbs_eq(a: [u64; 4], b: [u64; 4]) -> bool {
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+}
+
+@inline(always)
+priv fn p256_limbs_zero(a: [u64; 4]) -> bool {
+    std.crypto.ct_is_zero_u64(a[0] | a[1] | a[2] | a[3]) == 1u64
+}
+
+@inline(always)
+priv fn p256_limbs_lt_bit(a: [u64; 4], b: [u64; 4]) -> u64 {
+    let (_, borrow) = p256_sub4(a, b)
+    borrow
+}
+
+@inline(always)
+priv fn p256_limbs_lt(a: [u64; 4], b: [u64; 4]) -> bool {
+    p256_limbs_lt_bit(a, b) == 1u64
+}
+
+@inline(always) @overflow(wrap)
+priv fn p256_fe_add(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    let (r0, c) = std.u64.add_carry(a[0], b[0], 0u64)
+    let (r1, c) = std.u64.add_carry(a[1], b[1], c)
+    let (r2, c) = std.u64.add_carry(a[2], b[2], c)
+    let (r3, c) = std.u64.add_carry(a[3], b[3], c)
+    p256_reduce_once([r0, r1, r2, r3], c, P256_P)
+}
+
+@inline(always) @overflow(wrap)
+priv fn p256_fe_sub(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    let (d, borrow) = p256_sub4(a, b)
+    let mask: u64 = std.crypto.ct_mask_u64(borrow)
+    let (r0, c) = std.u64.add_carry(d[0], P256_P0 & mask, 0u64)
+    let (r1, c) = std.u64.add_carry(d[1], P256_P1 & mask, c)
+    let (r2, c) = std.u64.add_carry(d[2], P256_P2 & mask, c)
+    let (r3, _) = std.u64.add_carry(d[3], P256_P3 & mask, c)
+    [r0, r1, r2, r3]
+}
+
+@inline(always) @overflow(wrap)
+priv fn p256_sc_add(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    let (r0, c) = std.u64.add_carry(a[0], b[0], 0u64)
+    let (r1, c) = std.u64.add_carry(a[1], b[1], c)
+    let (r2, c) = std.u64.add_carry(a[2], b[2], c)
+    let (r3, c) = std.u64.add_carry(a[3], b[3], c)
+    p256_reduce_once([r0, r1, r2, r3], c, P256_N)
+}
+
+@inline(always) @overflow(wrap)
+priv fn p256_mul_row(s: [u64; 5], ai: u64, b: [u64; 4]) -> [u64; 5] {
+    let p0 = ai.mul_wide(b[0])
+    let p1 = ai.mul_wide(b[1])
+    let p2 = ai.mul_wide(b[2])
+    let p3 = ai.mul_wide(b[3])
+    let (r0, c) = std.u64.add_carry(s[0], p0.lo, 0u64)
+    let (r1, c) = std.u64.add_carry(s[1], p1.lo, c)
+    let (r2, c) = std.u64.add_carry(s[2], p2.lo, c)
+    let (r3, c) = std.u64.add_carry(s[3], p3.lo, c)
+    let (r4, c) = std.u64.add_carry(s[4], 0u64, c)
+    let (r1, c2) = std.u64.add_carry(r1, p0.hi, 0u64)
+    let (r2, c2) = std.u64.add_carry(r2, p1.hi, c2)
+    let (r3, c2) = std.u64.add_carry(r3, p2.hi, c2)
+    let (r4, _) = std.u64.add_carry(r4, p3.hi, c2)
+    [r0, r1, r2, r3, r4]
+}
+
+@inline(always) @overflow(wrap)
+priv fn p256_big_mul(a: [u64; 4], b: [u64; 4]) -> [u64; 8] {
+    let r0 = p256_mul_row([0u64, 0u64, 0u64, 0u64, 0u64], a[0], b)
+    let r1 = p256_mul_row([r0[1], r0[2], r0[3], r0[4], 0u64], a[1], b)
+    let r2 = p256_mul_row([r1[1], r1[2], r1[3], r1[4], 0u64], a[2], b)
+    let r3 = p256_mul_row([r2[1], r2[2], r2[3], r2[4], 0u64], a[3], b)
+    [r0[0], r1[0], r2[0], r3[0], r3[1], r3[2], r3[3], r3[4]]
+}
+
+@inline(always) @overflow(wrap)
+priv fn p256_mont_mul(a: [u64; 4], b: [u64; 4], modulus: [u64; 4], np: u64) -> [u64; 4] {
+    let prod = p256_big_mul(a, b)
+    let t = prod
+    // Carry out of word i + 4, which round i + 1 adds to its own word i + 4. It is 0 or 1.
+    let top: u64 = 0u64
+    for i in 0..4 {
+        let m: u64 = t[i] * np
+        let p0 = m.mul_wide(modulus[0])
+        let p1 = m.mul_wide(modulus[1])
+        let p2 = m.mul_wide(modulus[2])
+        let p3 = m.mul_wide(modulus[3])
+        let (_, c) = std.u64.add_carry(t[i], p0.lo, 0u64)
+        let (r1, c) = std.u64.add_carry(t[i + 1], p1.lo, c)
+        let (r2, c) = std.u64.add_carry(t[i + 2], p2.lo, c)
+        let (r3, c) = std.u64.add_carry(t[i + 3], p3.lo, c)
+        let (r4, c) = std.u64.add_carry(t[i + 4], top, c)
+        let (r1, c2) = std.u64.add_carry(r1, p0.hi, 0u64)
+        let (r2, c2) = std.u64.add_carry(r2, p1.hi, c2)
+        let (r3, c2) = std.u64.add_carry(r3, p2.hi, c2)
+        let (r4, c2) = std.u64.add_carry(r4, p3.hi, c2)
+        top = c + c2
+        t[i + 1] = r1
+        t[i + 2] = r2
+        t[i + 3] = r3
+        t[i + 4] = r4
+    }
+    p256_reduce_once([t[4], t[5], t[6], t[7]], top, modulus)
+}
+
+@inline(always)
+priv fn p256_fe_mul(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    p256_mont_mul(a, b, P256_P, 1u64)
+}
+
+@inline(always)
+priv fn p256_fe_sq(a: [u64; 4]) -> [u64; 4] { p256_fe_mul(a, a) }
+
+@inline(always)
+priv fn p256_fe_to_mont(x: [u64; 4]) -> [u64; 4] { p256_fe_mul(x, P256_FE_R2) }
+
+@inline(always)
+priv fn p256_fe_from_mont(x: [u64; 4]) -> [u64; 4] { p256_fe_mul(x, P256_ONE) }
+
+@inline(always)
+priv fn p256_sc_to_mont(x: [u64; 4]) -> [u64; 4] {
+    p256_mont_mul(x, P256_SC_R2, P256_N, P256_NP)
+}
+
+@inline(always)
+priv fn p256_sc_from_mont(x: [u64; 4]) -> [u64; 4] {
+    p256_mont_mul(x, P256_ONE, P256_N, P256_NP)
+}
+
+@inline(always)
+priv fn p256_sc_mont_mul(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    p256_mont_mul(a, b, P256_N, P256_NP)
+}
+
+@inline(always)
+priv fn p256_sc_mul(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    p256_sc_mont_mul(a, p256_sc_to_mont(b))
+}
+
+@overflow(wrap)
+priv fn p256_fe_inv(x: [u64; 4]) -> [u64; 4] {
+    let r: [u64; 4] = P256_FE_ONE
+    let i: u64 = 256u64
+    while i > 0u64 {
+        i = i - 1u64
+        r = p256_fe_sq(r)
+        if ((P256_P_MINUS_2[i >> 6] >> (i & 63u64)) & 1u64) == 1u64 { r = p256_fe_mul(r, x) }
+    }
+    r
+}
+
+@overflow(wrap)
+priv fn p256_sc_inv(x: [u64; 4]) -> [u64; 4] {
+    let base: [u64; 4] = p256_sc_to_mont(x)
+    let r: [u64; 4] = P256_SC_ONE
+    let i: u64 = 256u64
+    while i > 0u64 {
+        i = i - 1u64
+        r = p256_sc_mont_mul(r, r)
+        if ((P256_N_MINUS_2[i >> 6] >> (i & 63u64)) & 1u64) == 1u64 {
+            r = p256_sc_mont_mul(r, base)
+        }
+    }
+    p256_sc_from_mont(r)
+}
+
+@inline(always)
+priv fn p256_load_be32(bytes: [u8]) -> [u64; 4] requires bytes.len == 32 {
+    [
+        std.bytes.load_u64_be(bytes, 24u64),
+        std.bytes.load_u64_be(bytes, 16u64),
+        std.bytes.load_u64_be(bytes, 8u64),
+        std.bytes.load_u64_be(bytes, 0u64),
+    ]
+}
+
+@inline(always)
+priv fn p256_store_be32_at(mut out: [u8], at: u64, x: [u64; 4])
+    requires at + 32 <= out.len {
+    std.bytes.store_u64_be_slice(mut out, at, x[3])
+    std.bytes.store_u64_be_slice(mut out, at + 8u64, x[2])
+    std.bytes.store_u64_be_slice(mut out, at + 16u64, x[1])
+    std.bytes.store_u64_be_slice(mut out, at + 24u64, x[0])
+}
+
+priv fn p256_store_be32(x: [u64; 4]) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    p256_store_be32_at(mut out, 0u64, x)
+    out
+}
+
+@inline(always)
+priv fn p256_sc_mod_n(bytes: [u8; 32]) -> [u64; 4] {
+    p256_reduce_once(p256_load_be32(bytes), 0u64, P256_N)
+}
+
+@overflow(wrap)
+priv fn p256_key_scalar(entropy: [u8; 32]) -> [u8; 32] {
+    let prk: [u8; 32] = std.crypto.hkdf_sha256_extract(b"rtc/p256/derive", entropy)
+    let okm: [u8; 48] = [0u8; 48]
+    let _ = std.crypto.hkdf_sha256_expand_into(prk, b"rtc/p256/scalar", mut okm) ?? ()
+    std.mem.volatile_zero(mut prk)
+    let r: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    for i in 0..48 {
+        let byte: u64 = okm[i].to_u64()
+        let j: u64 = 0u64
+        while j < 8u64 {
+            let bit: u64 = (byte >> (7u64 - j)) & 1u64
+            let c0: u64 = r[0] >> 63u64
+            let n0: u64 = (r[0] << 1u64) | bit
+            let c1: u64 = r[1] >> 63u64
+            let n1: u64 = (r[1] << 1u64) | c0
+            let c2: u64 = r[2] >> 63u64
+            let n2: u64 = (r[2] << 1u64) | c1
+            let c3: u64 = r[3] >> 63u64
+            let n3: u64 = (r[3] << 1u64) | c2
+            r = p256_reduce_once([n0, n1, n2, n3], c3, P256_N_MINUS_1)
+            j = j + 1u64
+        }
+    }
+    std.mem.volatile_zero(mut okm)
+    let (a0, carry) = std.u64.add_carry(r[0], 1u64, 0u64)
+    let (a1, carry) = std.u64.add_carry(r[1], 0u64, carry)
+    let (a2, carry) = std.u64.add_carry(r[2], 0u64, carry)
+    let (a3, _) = std.u64.add_carry(r[3], 0u64, carry)
+    std.mem.volatile_zero_slice(mut r)
+    let scalar: [u64; 4] = [a0, a1, a2, a3]
+    let out = p256_store_be32(scalar)
+    std.mem.volatile_zero_slice(mut scalar)
+    out
+}
+
+priv fn p256_point_inf() -> P256Point {
+    P256Point { x: P256_ZERO, y: P256_FE_ONE, z: P256_ZERO }
+}
+
+priv fn p256_generator() -> P256Point {
+    P256Point {
+        x: p256_fe_to_mont(P256_GX),
+        y: p256_fe_to_mont(P256_GY),
+        z: P256_FE_ONE,
+    }
+}
+
+/// The complete addition of Renes, Costello and Batina (IACR 2015/1060) for `a = -3`, in the steps of
+/// RustCrypto's `primeorder`, as is `p256_point_double`; see THIRD-PARTY-NOTICES.md.
+@inline(always)
+priv fn p256_point_add(p: P256Point, q: P256Point) -> P256Point {
+    let xx = p256_fe_mul(p.x, q.x)
+    let yy = p256_fe_mul(p.y, q.y)
+    let zz = p256_fe_mul(p.z, q.z)
+    let xy_pairs = p256_fe_sub(
+        p256_fe_mul(p256_fe_add(p.x, p.y), p256_fe_add(q.x, q.y)),
+        p256_fe_add(xx, yy),
+    )
+    let yz_pairs = p256_fe_sub(
+        p256_fe_mul(p256_fe_add(p.y, p.z), p256_fe_add(q.y, q.z)),
+        p256_fe_add(yy, zz),
+    )
+    let xz_pairs = p256_fe_sub(
+        p256_fe_mul(p256_fe_add(p.x, p.z), p256_fe_add(q.x, q.z)),
+        p256_fe_add(xx, zz),
+    )
+    let bzz_part = p256_fe_sub(xz_pairs, p256_fe_mul(P256_B_MONT, zz))
+    let bzz3 = p256_fe_add(p256_fe_add(bzz_part, bzz_part), bzz_part)
+    let yy_m = p256_fe_sub(yy, bzz3)
+    let yy_p = p256_fe_add(yy, bzz3)
+    let zz3 = p256_fe_add(p256_fe_add(zz, zz), zz)
+    let bxz_part = p256_fe_sub(p256_fe_mul(P256_B_MONT, xz_pairs), p256_fe_add(zz3, xx))
+    let bxz3 = p256_fe_add(p256_fe_add(bxz_part, bxz_part), bxz_part)
+    let xx3_m = p256_fe_sub(p256_fe_add(p256_fe_add(xx, xx), xx), zz3)
+    P256Point {
+        x: p256_fe_sub(p256_fe_mul(yy_p, xy_pairs), p256_fe_mul(yz_pairs, bxz3)),
+        y: p256_fe_add(p256_fe_mul(yy_p, yy_m), p256_fe_mul(xx3_m, bxz3)),
+        z: p256_fe_add(p256_fe_mul(yy_m, yz_pairs), p256_fe_mul(xy_pairs, xx3_m)),
+    }
+}
+
+@inline(always)
+priv fn p256_point_double(p: P256Point) -> P256Point {
+    let xx = p256_fe_sq(p.x)
+    let yy = p256_fe_sq(p.y)
+    let zz = p256_fe_sq(p.z)
+    let xy = p256_fe_mul(p.x, p.y)
+    let xy2 = p256_fe_add(xy, xy)
+    let xz = p256_fe_mul(p.x, p.z)
+    let xz2 = p256_fe_add(xz, xz)
+    let bzz_part = p256_fe_sub(p256_fe_mul(P256_B_MONT, zz), xz2)
+    let bzz3 = p256_fe_add(p256_fe_add(bzz_part, bzz_part), bzz_part)
+    let yy_m = p256_fe_sub(yy, bzz3)
+    let yy_p = p256_fe_add(yy, bzz3)
+    let y_frag = p256_fe_mul(yy_p, yy_m)
+    let x_frag = p256_fe_mul(yy_m, xy2)
+    let zz3 = p256_fe_add(p256_fe_add(zz, zz), zz)
+    let bxz2_part = p256_fe_sub(p256_fe_mul(P256_B_MONT, xz2), p256_fe_add(zz3, xx))
+    let bxz6 = p256_fe_add(p256_fe_add(bxz2_part, bxz2_part), bxz2_part)
+    let xx3_m = p256_fe_sub(p256_fe_add(p256_fe_add(xx, xx), xx), zz3)
+    let y3 = p256_fe_add(y_frag, p256_fe_mul(xx3_m, bxz6))
+    let yz = p256_fe_mul(p.y, p.z)
+    let yz2 = p256_fe_add(yz, yz)
+    let x3 = p256_fe_sub(x_frag, p256_fe_mul(bxz6, yz2))
+    let yy2 = p256_fe_add(yy, yy)
+    let z3 = p256_fe_mul(p256_fe_add(yz2, yz2), yy2)
+    P256Point { x: x3, y: y3, z: z3 }
+}
+
+@overflow(wrap)
+priv fn p256_point_mul(p: P256Point, scalar: [u64; 4]) -> P256Point {
+    let tx: [[u64; 4]; 16] = [P256_ZERO; 16]
+    let ty: [[u64; 4]; 16] = [P256_ZERO; 16]
+    let tz: [[u64; 4]; 16] = [P256_ZERO; 16]
+    ty[0] = P256_FE_ONE
+    let acc = p256_point_inf()
+    for i in 1..16 {
+        acc = p256_point_add(acc, p)
+        tx[i] = acc.x
+        ty[i] = acc.y
+        tz[i] = acc.z
+    }
+    let result = p256_point_inf()
+    for w in 0..64 {
+        let bitpos: u64 = 252u64 - 4u64 * w
+        let limb: u64 = bitpos >> 6u64
+        let shift: u64 = bitpos & 63u64
+        let digit: u64 = (scalar[limb] >> shift) & 15u64
+        result = p256_point_double(result)
+        result = p256_point_double(result)
+        result = p256_point_double(result)
+        result = p256_point_double(result)
+        let rx: [u64; 4] = P256_ZERO
+        let ry: [u64; 4] = P256_ZERO
+        let rz: [u64; 4] = P256_ZERO
+        for j in 0..16 {
+            let m: u64 = std.crypto.ct_mask_u64(std.crypto.ct_is_zero_u64(j ^ digit))
+            for k in 0..4 {
+                rx[k] = rx[k] | (tx[j][k] & m)
+                ry[k] = ry[k] | (ty[j][k] & m)
+                rz[k] = rz[k] | (tz[j][k] & m)
+            }
+        }
+        result = p256_point_add(result, P256Point { x: rx, y: ry, z: rz })
+    }
+    result
+}
+
+priv fn p256_affine_x(p: P256Point) -> [u64; 4] {
+    let inv = p256_fe_inv(p.z)
+    let xm = p256_fe_mul(p.x, inv)
+    let x = p256_fe_from_mont(xm)
+    std.mem.volatile_zero_slice(mut inv)
+    x
+}
+
+priv fn p256_uncompressed(p: P256Point) -> [u8; 65] {
+    let inv = p256_fe_inv(p.z)
+    let xm = p256_fe_mul(p.x, inv)
+    let ym = p256_fe_mul(p.y, inv)
+    let x = p256_fe_from_mont(xm)
+    let y = p256_fe_from_mont(ym)
+    std.mem.volatile_zero_slice(mut inv)
+    let out: [u8; 65] = [0u8; 65]
+    out[0] = 0x04u8
+    p256_store_be32_at(mut out, 1u64, x)
+    p256_store_be32_at(mut out, 33u64, y)
+    out
+}
+
+/// A P-256 private key and its uncompressed public point.
+pub struct P256Key {
+    priv scalar: [u8; 32]
+    priv public_point: [u8; 65]
+}
+
+priv fn p256_key_from_scalar(scalar: [u8; 32]) -> P256Key {
+    let limbs = p256_load_be32(scalar)
+    let public_point = p256_uncompressed(p256_point_mul(p256_generator(), limbs))
+    std.mem.volatile_zero_slice(mut limbs)
+    P256Key { scalar, public_point }
+}
+
+/// Derives a P-256 key from 32 bytes of entropy with HKDF-SHA256, reducing 48 bytes as
+/// FIPS 186-5 A.2.1 prescribes so the scalar is always in `1..n-1`.
+pub fn P256Key.new(entropy: [u8; 32]) -> P256Key {
+    let scalar = p256_key_scalar(entropy)
+    let key = p256_key_from_scalar(scalar)
+    std.mem.volatile_zero(mut scalar)
+    key
+}
+
+/// The uncompressed public point `0x04 || X || Y` (65 bytes).
+pub fn P256Key.public(k: P256Key) -> [u8; 65] {
+    let out: [u8; 65] = k.public_point
+    out
+}
+
+@inline(always)
+priv fn p256_hmac_v(key: [u8; 32], v: [u8; 32]) -> [u8; 32] {
+    let m = std.crypto.HmacSha256.new(key)
+    m.update(v)
+    m.finish()
+}
+
+priv fn p256_hmac_seed(key: [u8; 32], v: [u8; 32], sep: u8, scalar: [u8; 32], z: [u8; 32]) -> [u8; 32] {
+    let s: [u8; 1] = [sep]
+    let m = std.crypto.HmacSha256.new(key)
+    m.update(v)
+    m.update(s)
+    m.update(scalar)
+    m.update(z)
+    m.finish()
+}
+
+priv fn p256_hmac_retry(key: [u8; 32], v: [u8; 32]) -> [u8; 32] {
+    let m = std.crypto.HmacSha256.new(key)
+    let zero: [u8; 1] = [0u8]
+    m.update(v)
+    m.update(zero)
+    m.finish()
+}
+
+/// RFC 6979 section 3.2: the deterministic nonce for a P-256 private scalar and reduced digest.
+/// `skip` is the number of valid candidates to pass over, used only when a candidate yields
+/// `r = 0` or `s = 0` (a negligible probability event).
+@overflow(wrap)
+priv fn p256_rfc6979_nonce(d_bytes: [u8; 32], z_bytes: [u8; 32], skip: u64) -> [u64; 4] {
+    let v: [u8; 32] = [1u8; 32]
+    let kk: [u8; 32] = [0u8; 32]
+    kk = p256_hmac_seed(kk, v, 0u8, d_bytes, z_bytes)
+    v = p256_hmac_v(kk, v)
+    kk = p256_hmac_seed(kk, v, 1u8, d_bytes, z_bytes)
+    v = p256_hmac_v(kk, v)
+    let k: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    let remaining: u64 = skip + 1u64
+    if skip == 0u64 {
+        let active: u64 = 1u64
+        for _attempt in 0..4 {
+            let v_cand = p256_hmac_v(kk, v)
+            let cand = p256_load_be32(v_cand)
+            let nz: u64 = 1u64 - std.crypto.ct_is_zero_u64(cand[0] | cand[1] | cand[2] | cand[3])
+            let valid: u64 = nz & p256_limbs_lt_bit(cand, P256_N)
+            let take: u64 = active & valid
+            let m: u64 = std.crypto.ct_mask_u64(take)
+            for i in 0..4 {
+                k[i] = std.crypto.ct_pick_u64(m, cand[i], k[i])
+            }
+            active = active & (1u64 - valid)
+            let k_new = p256_hmac_retry(kk, v_cand)
+            let v_new = p256_hmac_v(k_new, v_cand)
+            v = v_new
+            kk = k_new
+            std.mem.volatile_zero(mut v_cand)
+            std.mem.volatile_zero_slice(mut cand)
+            std.mem.volatile_zero(mut v_new)
+            std.mem.volatile_zero(mut k_new)
+        }
+        if active == 0u64 {
+            std.mem.volatile_zero(mut v)
+            std.mem.volatile_zero(mut kk)
+            return k
+        }
+    }
+    let left: u64 = remaining
+    loop {
+        v = p256_hmac_v(kk, v)
+        let cand = p256_load_be32(v)
+        if !p256_limbs_zero(cand) && p256_limbs_lt(cand, P256_N) {
+            if left == 1u64 {
+                k = cand
+                std.mem.volatile_zero_slice(mut cand)
+                break
+            }
+            left = left - 1u64
+        }
+        std.mem.volatile_zero_slice(mut cand)
+        kk = p256_hmac_retry(kk, v)
+        v = p256_hmac_v(kk, v)
+    }
+    std.mem.volatile_zero(mut v)
+    std.mem.volatile_zero(mut kk)
+    k
+}
+
+priv fn p256_der_int_len(value: [u64; 4]) -> u64 {
+    let raw = p256_store_be32(value)
+    let start: u64 = 0u64
+    while start < 31u64 && raw[start] == 0u8 { start = start + 1u64 }
+    let len: u64 = 32u64 - start
+    let extra: u64 = if (raw[start] & 0x80u8) != 0u8 { 1u64 } else { 0u64 }
+    std.mem.volatile_zero(mut raw)
+    2u64 + len + extra
+}
+
+priv fn p256_der_int(mut out: Vec<u8>, value: [u64; 4]) {
+    let raw = p256_store_be32(value)
+    let start: u64 = 0u64
+    while start < 31u64 && raw[start] == 0u8 { start = start + 1u64 }
+    let len: u64 = 32u64 - start
+    let need_zero: bool = (raw[start] & 0x80u8) != 0u8
+    out.push(0x02u8)
+    out.push((len + (if need_zero { 1u64 } else { 0u64 })).to_u8())
+    if need_zero { out.push(0x00u8) }
+    for i in start..32u64 { out.push(raw[i]) }
+    std.mem.volatile_zero(mut raw)
+}
+
+/// Signs `digest` with ECDSA using RFC 6979 section 3.2 (HMAC-SHA256) and returns a strict DER
+/// `SEQUENCE { r INTEGER, s INTEGER }`.
+pub fn P256Key.sign(k: P256Key, digest: [u8; 32]) -> Vec<u8> {
+    let d = p256_load_be32(k.scalar)
+    let z_raw = p256_load_be32(digest)
+    let z = p256_reduce_once(z_raw, 0u64, P256_N)
+    let z_bytes = p256_store_be32(z)
+    std.mem.volatile_zero_slice(mut z_raw)
+    let result: Vec<u8> = Vec.with_capacity<u8>(72u64)
+    let skipped: u64 = 0u64
+    loop {
+        let nonce = p256_rfc6979_nonce(k.scalar, z_bytes, skipped)
+        let r_point = p256_point_mul(p256_generator(), nonce)
+        let x = p256_affine_x(r_point)
+        let r = p256_reduce_once(x, 0u64, P256_N)
+        if !p256_limbs_zero(r) {
+            let rd = p256_sc_mul(r, d)
+            let sum = p256_sc_add(z, rd)
+            let kinv = p256_sc_inv(nonce)
+            let s = p256_sc_mul(kinv, sum)
+            std.mem.volatile_zero_slice(mut nonce)
+            std.mem.volatile_zero_slice(mut rd)
+            std.mem.volatile_zero_slice(mut sum)
+            std.mem.volatile_zero_slice(mut kinv)
+            if !p256_limbs_zero(s) {
+                std.mem.volatile_zero_slice(mut d)
+                std.mem.volatile_zero(mut z_bytes)
+                result.clear()
+                let r_len: u64 = p256_der_int_len(r)
+                let s_len: u64 = p256_der_int_len(s)
+                result.push(0x30u8)
+                result.push((r_len + s_len).to_u8())
+                p256_der_int(mut result, r)
+                p256_der_int(mut result, s)
+                std.mem.volatile_zero_slice(mut s)
+                return result
+            }
+            std.mem.volatile_zero_slice(mut s)
+        } else {
+            std.mem.volatile_zero_slice(mut nonce)
+        }
+        skipped = skipped + 1u64
+    }
+}
+
+priv fn p256_parse_der_int(sig: [u8], at: u64) -> Option<([u64; 4], u64)> {
+    if at >= sig.len() || sig.len() - at < 2u64 { return .None }
+    if sig[at] != 0x02u8 { return .None }
+    let raw_len: u8 = sig[at + 1u64]
+    if (raw_len & 0x80u8) != 0u8 || raw_len == 0u8 { return .None }
+    let len: u64 = raw_len.to_u64()
+    let start: u64 = at + 2u64
+    if len > sig.len() - start { return .None }
+    let next: u64 = start + len
+    let first: u8 = sig[start]
+    if (first & 0x80u8) != 0u8 { return .None }
+    let val_start: u64 = if first == 0u8 {
+        if len == 1u64 { return .None }
+        if (sig[start + 1u64] & 0x80u8) == 0u8 { return .None }
+        start + 1u64
+    } else {
+        start
+    }
+    let val_len: u64 = next - val_start
+    if val_len == 0u64 || val_len > 32u64 { return .None }
+    let buf: [u8; 32] = [0u8; 32]
+    let off: u64 = 32u64 - val_len
+    for i in 0..val_len { buf[off + i] = sig[val_start + i] }
+    let value = p256_load_be32(buf)
+    if p256_limbs_zero(value) || !p256_limbs_lt(value, P256_N) { return .None }
+    .Some((value, next))
+}
+
+priv fn p256_parse_der_signature(sig: [u8]) -> Option<([u64; 4], [u64; 4])> {
+    if sig.len() < 8u64 || sig.len() > 72u64 { return .None }
+    if sig[0] != 0x30u8 { return .None }
+    let raw_len: u8 = sig[1]
+    if (raw_len & 0x80u8) != 0u8 { return .None }
+    if raw_len.to_u64() + 2u64 != sig.len() { return .None }
+    let r_opt = p256_parse_der_int(sig, 2u64)
+    if r_opt is .None { return .None }
+    let .Some(r_pair) = r_opt else { return .None }
+    let r: [u64; 4] = r_pair.0
+    let at: u64 = r_pair.1
+    let s_opt = p256_parse_der_int(sig, at)
+    if s_opt is .None { return .None }
+    let .Some(s_pair) = s_opt else { return .None }
+    if s_pair.1 != sig.len() { return .None }
+    let s: [u64; 4] = s_pair.0
+    .Some((r, s))
+}
+
+priv fn p256_parse_public(public: [u8]) -> Option<P256Point> {
+    if public.len() != 65u64 || public[0] != 0x04u8 { return .None }
+    let xr: [u64; 4] = [
+        std.bytes.load_u64_be(public, 25u64),
+        std.bytes.load_u64_be(public, 17u64),
+        std.bytes.load_u64_be(public, 9u64),
+        std.bytes.load_u64_be(public, 1u64),
+    ]
+    let yr: [u64; 4] = [
+        std.bytes.load_u64_be(public, 57u64),
+        std.bytes.load_u64_be(public, 49u64),
+        std.bytes.load_u64_be(public, 41u64),
+        std.bytes.load_u64_be(public, 33u64),
+    ]
+    if !p256_limbs_lt(xr, P256_P) || !p256_limbs_lt(yr, P256_P) { return .None }
+    let xm = p256_fe_to_mont(xr)
+    let ym = p256_fe_to_mont(yr)
+    let x2 = p256_fe_sq(xm)
+    let x3 = p256_fe_mul(x2, xm)
+    let three_x = p256_fe_add(p256_fe_add(xm, xm), xm)
+    let rhs = p256_fe_add(p256_fe_sub(x3, three_x), P256_B_MONT)
+    if !p256_limbs_eq(p256_fe_sq(ym), rhs) { return .None }
+    .Some(P256Point { x: xm, y: ym, z: P256_FE_ONE })
+}
+
+/// Verifies a strict DER ECDSA signature over a 32-byte digest. Any byte string is accepted as
+/// input and answers `true` or `false` without a trap.
+pub fn p256_verify(public: [u8], digest: [u8; 32], signature: [u8]) -> bool {
+    let pub_opt = p256_parse_public(public)
+    if pub_opt is .None { return false }
+    let .Some(q) = pub_opt else { return false }
+    let sig_opt = p256_parse_der_signature(signature)
+    if sig_opt is .None { return false }
+    let .Some(pair) = sig_opt else { return false }
+    let r: [u64; 4] = pair.0
+    let s: [u64; 4] = pair.1
+    let z = p256_sc_mod_n(digest)
+    let w = p256_sc_inv(s)
+    let u1 = p256_sc_mul(z, w)
+    let u2 = p256_sc_mul(r, w)
+    let p1 = p256_point_mul(p256_generator(), u1)
+    let p2 = p256_point_mul(q, u2)
+    let sum = p256_point_add(p1, p2)
+    if p256_limbs_zero(sum.z) { return false }
+    let x = p256_affine_x(sum)
+    let r_check = p256_reduce_once(x, 0u64, P256_N)
+    p256_limbs_eq(r_check, r)
+}

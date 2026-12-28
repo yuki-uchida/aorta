@@ -1,0 +1,738 @@
+/// DTLS 1.2 handshake messages: fragment reassembly, message parsing, writing and the handshake
+/// transcript (RFC 6347, section 4.2; RFC 5246, section 7.4).
+namespace rtc
+
+/// Handshake message type of HelloRequest.
+pub const HELLO_REQUEST: u8 = 0
+/// Handshake message type of ClientHello.
+pub const CLIENT_HELLO: u8 = 1
+/// Handshake message type of ServerHello.
+pub const SERVER_HELLO: u8 = 2
+/// Handshake message type of HelloVerifyRequest.
+pub const HELLO_VERIFY_REQUEST: u8 = 3
+/// Handshake message type of Certificate.
+pub const CERTIFICATE: u8 = 11
+/// Handshake message type of ServerKeyExchange.
+pub const SERVER_KEY_EXCHANGE: u8 = 12
+/// Handshake message type of CertificateRequest.
+pub const CERTIFICATE_REQUEST: u8 = 13
+/// Handshake message type of ServerHelloDone.
+pub const SERVER_HELLO_DONE: u8 = 14
+/// Handshake message type of CertificateVerify.
+pub const CERTIFICATE_VERIFY: u8 = 15
+/// Handshake message type of ClientKeyExchange.
+pub const CLIENT_KEY_EXCHANGE: u8 = 16
+/// Handshake message type of Finished.
+pub const FINISHED: u8 = 20
+
+/// Size of a DTLS handshake fragment header.
+pub const HANDSHAKE_HEADER_LEN: u64 = 12
+/// Largest handshake message body accepted or sent.
+pub const MAX_HANDSHAKE_MESSAGE: u64 = 16_384
+/// Most out-of-order handshake messages kept while waiting for a gap.
+pub const MAX_MESSAGES_AHEAD: u64 = 8
+/// Unfinished messages kept from clients that have not proved their address.
+priv const MAX_UNPROVED: u64 = 4
+/// Largest datagram a Flight record uses (the WebRTC DTLS MTU budget).
+pub const MAX_FLIGHT_DATAGRAM: u64 = 1200
+
+/// TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 (RFC 5289).
+pub const CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256: u16 = 0xc02b
+/// X25519 named group (RFC 8422, RFC 7748).
+pub const CURVE_X25519: u16 = 0x001d
+/// ecdsa_secp256r1_sha256 signature scheme (RFC 5246, RFC 8422).
+pub const SIGNATURE_ECDSA_SECP256R1_SHA256: u16 = 0x0403
+/// SRTP_AES128_CM_HMAC_SHA1_80 protection profile (RFC 5764).
+pub const SRTP_AES128_CM_HMAC_SHA1_80: u16 = 0x0001
+/// ECDSA client certificate type value (RFC 5246, section 7.4.4).
+pub const CERT_TYPE_ECDSA_SIGN: u8 = 64
+
+/// Extension type for supported_groups (RFC 8422, section 5.1.1).
+pub const EXT_SUPPORTED_GROUPS: u16 = 10
+/// Extension type for ec_point_formats (RFC 8422, section 5.1.2).
+pub const EXT_EC_POINT_FORMATS: u16 = 11
+/// Extension type for signature_algorithms (RFC 5246, section 7.4.1.4.1).
+pub const EXT_SIGNATURE_ALGORITHMS: u16 = 13
+/// Extension type for use_srtp (RFC 5764, section 4.1).
+pub const EXT_USE_SRTP: u16 = 14
+/// Extension type for extended_master_secret (RFC 7627, section 3).
+pub const EXT_EXTENDED_MASTER_SECRET: u16 = 23
+/// Extension type for supported_versions (RFC 8446, section 4.2.1).
+pub const EXT_SUPPORTED_VERSIONS: u16 = 43
+/// Extension type for renegotiation_info (RFC 5746, section 3.2).
+pub const EXT_RENEGOTIATION_INFO: u16 = 0xff01
+
+/// Alert description close_notify.
+pub const ALERT_CLOSE_NOTIFY: u8 = 0
+/// Alert description unexpected_message.
+pub const ALERT_UNEXPECTED_MESSAGE: u8 = 10
+/// Alert description bad_record_mac.
+pub const ALERT_BAD_RECORD_MAC: u8 = 20
+/// Alert description record_overflow.
+pub const ALERT_RECORD_OVERFLOW: u8 = 22
+/// Alert description handshake_failure.
+pub const ALERT_HANDSHAKE_FAILURE: u8 = 40
+/// Alert description bad_certificate.
+pub const ALERT_BAD_CERTIFICATE: u8 = 42
+/// Alert description illegal_parameter.
+pub const ALERT_ILLEGAL_PARAMETER: u8 = 47
+/// Alert description decode_error.
+pub const ALERT_DECODE_ERROR: u8 = 50
+/// Alert description decrypt_error.
+pub const ALERT_DECRYPT_ERROR: u8 = 51
+/// Alert description protocol_version.
+pub const ALERT_PROTOCOL_VERSION: u8 = 70
+/// Alert description internal_error.
+pub const ALERT_INTERNAL_ERROR: u8 = 80
+/// Alert description unsupported_extension.
+pub const ALERT_UNSUPPORTED_EXTENSION: u8 = 110
+/// Alert level warning.
+pub const ALERT_LEVEL_WARNING: u8 = 1
+/// Alert level fatal.
+pub const ALERT_LEVEL_FATAL: u8 = 2
+
+/// A TLS alert description to send when a received message is unacceptable.
+@derive(Copy, Eq, Show)
+pub struct Alert {
+    pub code: u8,
+}
+
+/// One complete handshake message, reassembled from its fragments.
+@derive(Eq, Show)
+pub struct Message {
+    pub message_seq: u16,
+    pub kind: u8,
+    pub body: Vec<u8>,
+}
+
+priv struct Partial {
+    message_seq: u16,
+    kind: u8,
+    total_len: u64,
+    data: Vec<u8>,
+    have: Vec<u8>,
+    received: u64,
+}
+
+/// Reassembles handshake fragments from any order into messages in `message_seq` order.
+/// Keeps at most 8 messages of at most 16 KiB each; each feed parses one record's payload alone.
+pub struct Reassembler {
+    priv parts: Vec<Partial>,
+    priv next_seq: u16,
+}
+
+/// Creates a reassembler expecting message sequence 0.
+pub fn Reassembler.new() -> Reassembler { Reassembler.starting_at(0) }
+
+/// Creates a reassembler that takes everything before message sequence `seq` as already complete.
+pub fn Reassembler.starting_at(seq: u16) -> Reassembler {
+    Reassembler { parts: [], next_seq: seq }
+}
+
+/// One fragment of a message, whose data is `payload[start..end]` of the record it came in.
+@derive(Copy)
+priv struct Fragment {
+    priv kind: u8,
+    priv total: u64,
+    priv message_seq: u16,
+    priv offset: u64,
+    priv start: u64,
+    priv end: u64,
+}
+
+/// The fragment at `at`. None when it is cut or impossible.
+priv fn read_fragment(payload: [u8], at: u64) -> Option<Fragment> {
+    if payload.len() - at < HANDSHAKE_HEADER_LEN { return .None }
+    let total = std.bytes.load_u24_be(payload, at + 1).to_u64()
+    if total > MAX_HANDSHAKE_MESSAGE { return .None }
+    let offset = std.bytes.load_u24_be(payload, at + 6).to_u64()
+    let len = std.bytes.load_u24_be(payload, at + 9).to_u64()
+    if offset > total || len > total - offset { return .None }
+    let start = at + HANDSHAKE_HEADER_LEN
+    if payload.len() - start < len { return .None }
+    .Some(Fragment {
+        kind: payload[at], total, message_seq: std.bytes.load_u16_be(payload, at + 4), offset, start,
+        end: start + len,
+    })
+}
+
+priv fn Partial.new(f: Fragment) -> Partial {
+    Partial {
+        message_seq: f.message_seq, kind: f.kind, total_len: f.total,
+        data: std.Vec.zeroed_u8(f.total), have: std.Vec.zeroed_u8((f.total + 7) / 8), received: 0,
+    }
+}
+
+/// Whether `f` can belong to the message that `part` holds the beginnings of.
+priv fn Partial.fits(part: Partial, f: Fragment, data: [u8]) -> bool {
+    if part.message_seq != f.message_seq || part.kind != f.kind || part.total_len != f.total { return false }
+    for i in 0..data.len() {
+        let at = f.offset + i
+        let mask: u8 = 1u8 << (at & 7).to_u8()
+        if (part.have[at >> 3] & mask) != 0 && part.data[at] != data[i] { return false }
+    }
+    true
+}
+
+priv fn Partial.fill(mut part: Partial, offset: u64, data: [u8]) {
+    for i in 0..data.len() {
+        let at = offset + i
+        let mask: u8 = 1u8 << (at & 7).to_u8()
+        if (part.have[at >> 3] & mask) == 0 {
+            part.data[at] = data[i]
+            part.have[at >> 3] = part.have[at >> 3] | mask
+            part.received += 1
+        }
+    }
+}
+
+priv fn find_partial(r: Reassembler, message_seq: u16) -> Option<u64> {
+    for i in 0..r.parts.len() {
+        if r.parts[i].message_seq == message_seq { return .Some(i) }
+    }
+    .None
+}
+
+/// Returns true when `f` is of an already complete message (a retransmission).
+priv fn apply_fragment(mut r: Reassembler, f: Fragment, data: [u8]) -> bool {
+    if f.message_seq < r.next_seq { return true }
+    if f.message_seq - r.next_seq > MAX_MESSAGES_AHEAD.to_u16() { return false }
+    match find_partial(r, f.message_seq) {
+        .Some(i) => if r.parts[i].fits(f, data) { r.parts[i].fill(f.offset, data) },
+        .None => {
+            let part = Partial.new(f)
+            part.fill(f.offset, data)
+            r.parts.push(part)
+        },
+    }
+    false
+}
+
+priv fn emit_ready(mut r: Reassembler, mut out: Vec<Message>) {
+    while find_partial(r, r.next_seq) is .Some(i) {
+        if !take_complete(mut r, i, mut out) { return }
+        r.next_seq = r.next_seq.wrapping_add(1)
+    }
+}
+
+priv fn take_complete(mut r: Reassembler, i: u64, mut out: Vec<Message>) -> bool {
+    if r.parts[i].received != r.parts[i].total_len { return false }
+    let part = r.parts.remove(i) catch { std.NotFound => return false }
+    out.push(Message { message_seq: part.message_seq, kind: part.kind, body: part.data })
+    true
+}
+
+/// Feeds one record's handshake payload. Fragments may arrive in any order, repeated or
+/// overlapping; complete messages are appended to `out` in message sequence order. Returns true
+/// when a fragment of an already complete message arrived again. A cut or impossible fragment
+/// ends this payload quietly; fragments too far ahead or contradicting a partial message are
+/// ignored.
+pub fn Reassembler.feed(mut r: Reassembler, payload: [u8], mut out: Vec<Message>) -> bool {
+    let old: bool = false
+    let at: u64 = 0
+    while read_fragment(payload, at) is .Some(f) {
+        if apply_fragment(mut r, f, payload[f.start..f.end]) { old = true }
+        emit_ready(mut r, mut out)
+        at = f.end
+    }
+    old
+}
+
+/// Like `feed`, but takes messages of any sequence number, again and again. Before a client has
+/// proved its address, whatever comes in its name must not get in the way of what it sends itself
+/// (RFC 6347, section 4.2.1). So fragments that contradict each other start messages of their own,
+/// and the oldest of `MAX_UNPROVED` unfinished messages makes room for a new one.
+pub fn Reassembler.feed_any(mut r: Reassembler, payload: [u8], mut out: Vec<Message>) {
+    let at: u64 = 0
+    while read_fragment(payload, at) is .Some(f) {
+        let data = payload[f.start..f.end]
+        let i: u64 = 0
+        while i < r.parts.len() && !r.parts[i].fits(f, data) { i += 1 }
+        if i == MAX_UNPROVED {
+            let _ = r.parts.try_remove(0)
+            i -= 1
+        }
+        if i == r.parts.len() { r.parts.push(Partial.new(f)) }
+        r.parts[i].fill(f.offset, data)
+        let _ = take_complete(mut r, i, mut out)
+        at = f.end
+    }
+}
+
+/// The fields of a ClientHello that this server reads.
+@derive(Eq, Show)
+pub struct ClientHello {
+    pub version: u16,
+    pub random: [u8; 32],
+    pub session_id: Vec<u8>,
+    pub cookie: Vec<u8>,
+    pub cipher_suites: Vec<u16>,
+    pub compression_methods: Vec<u8>,
+    pub supported_groups: Vec<u16>,
+    pub signature_algorithms: Vec<u16>,
+    pub use_srtp: bool,
+    pub srtp_profiles: Vec<u16>,
+    pub srtp_mki: Vec<u8>,
+    pub extended_master_secret: bool,
+    pub renegotiation_info: bool,
+    pub ec_point_formats: Vec<u8>,
+    pub supported_versions: Vec<u16>,
+}
+
+/// The first certificate of a Certificate message, or an empty list if none was sent.
+@derive(Eq, Show)
+pub struct Certificate {
+    pub der: Vec<u8>,
+}
+
+/// The X25519 public value from a ClientKeyExchange.
+@derive(Copy, Eq, Show)
+pub struct ClientKeyExchange {
+    pub public_key: [u8; 32],
+}
+
+/// A CertificateVerify signature and its scheme.
+@derive(Eq, Show)
+pub struct CertificateVerify {
+    pub scheme: u16,
+    pub signature: Vec<u8>,
+}
+
+/// The 12-byte verify_data of a Finished message.
+@derive(Copy, Eq, Show)
+pub struct Finished {
+    pub verify_data: [u8; 12],
+}
+
+priv fn parse_u16_vector(data: [u8]) -> Vec<u16> fails { Alert } {
+    let r = std.bytes.Reader.new(data)
+    let len = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if len % 2 != 0 || len.to_u64() != r.remaining() { fail Alert { code: ALERT_DECODE_ERROR } }
+    let out: Vec<u16> = []
+    for _ in 0..len / 2 {
+        out.push(r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR })
+    }
+    out
+}
+
+priv fn parse_supported_versions(data: [u8]) -> Vec<u16> fails { Alert } {
+    let r = std.bytes.Reader.new(data)
+    let len = r.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if len == 0 || len % 2 != 0 || len.to_u64() != r.remaining() { fail Alert { code: ALERT_DECODE_ERROR } }
+    let out: Vec<u16> = []
+    for _ in 0..len / 2 {
+        out.push(r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR })
+    }
+    out
+}
+
+priv fn parse_ec_points(data: [u8]) -> Vec<u8> fails { Alert } {
+    let r = std.bytes.Reader.new(data)
+    let len = r.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if len == 0 || len.to_u64() != r.remaining() { fail Alert { code: ALERT_DECODE_ERROR } }
+    let .Some(points) = r.take(len.to_u64()) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    std.slice.to_vec(points)
+}
+
+priv fn parse_srtp_offer(data: [u8]) -> (Vec<u16>, Vec<u8>) fails { Alert } {
+    let r = std.bytes.Reader.new(data)
+    let plen = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if plen == 0 || plen % 2 != 0 { fail Alert { code: ALERT_DECODE_ERROR } }
+    if r.remaining() < plen.to_u64() + 1 { fail Alert { code: ALERT_DECODE_ERROR } }
+    let .Some(profile_bytes) = r.take(plen.to_u64()) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    let profiles: Vec<u16> = []
+    for i in 0..plen / 2 {
+        profiles.push(std.bytes.load_u16_be(profile_bytes, i.to_u64() * 2))
+    }
+    let mki_len = r.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if r.remaining() != mki_len.to_u64() { fail Alert { code: ALERT_DECODE_ERROR } }
+    let .Some(mki_bytes) = r.take(mki_len.to_u64()) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    (profiles, std.slice.to_vec(mki_bytes))
+}
+
+/// Reads a ClientHello body. Accepts version 0xFEFF or 0xFEFD; the handshake decides whether
+/// 0xFEFF is allowed on a later ClientHello.
+pub fn read_client_hello(body: [u8]) -> ClientHello fails { Alert } {
+    let r = std.bytes.Reader.new(body)
+    let version = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if version != VERSION_DTLS12 && version != VERSION_DTLS10 { fail Alert { code: ALERT_PROTOCOL_VERSION } }
+    let .Some(random_bytes) = r.take(32) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    let random: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut random, random_bytes)
+    let sid_len = r.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if sid_len > 32 { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    let .Some(sid_bytes) = r.take(sid_len.to_u64()) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    let session_id = std.slice.to_vec(sid_bytes)
+    let cookie_len = r.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    let .Some(cookie_bytes) = r.take(cookie_len.to_u64()) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    let cookie = std.slice.to_vec(cookie_bytes)
+    let cipher_len_bytes = r.take(2) ?? fail Alert { code: ALERT_DECODE_ERROR }
+    let cipher_len = std.bytes.load_u16_be(cipher_len_bytes, 0)
+    if cipher_len == 0 || cipher_len % 2 != 0 { fail Alert { code: ALERT_DECODE_ERROR } }
+    let .Some(cipher_bytes) = r.take(cipher_len.to_u64()) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    let cipher_suites: Vec<u16> = []
+    for i in 0..cipher_len / 2 {
+        cipher_suites.push(std.bytes.load_u16_be(cipher_bytes, i.to_u64() * 2))
+    }
+    let comp_len = r.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if comp_len == 0 { fail Alert { code: ALERT_DECODE_ERROR } }
+    let .Some(comp_bytes) = r.take(comp_len.to_u64()) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    let compression_methods = std.slice.to_vec(comp_bytes)
+    let supported_groups: Vec<u16> = []
+    let signature_algorithms: Vec<u16> = []
+    let use_srtp: bool = false
+    let srtp_profiles: Vec<u16> = []
+    let srtp_mki: Vec<u8> = []
+    let extended_master_secret: bool = false
+    let renegotiation_info: bool = false
+    let ec_point_formats: Vec<u8> = []
+    let supported_versions: Vec<u16> = []
+    if !r.is_empty() {
+        let ext_len_bytes = r.take(2) ?? fail Alert { code: ALERT_DECODE_ERROR }
+        let ext_len = std.bytes.load_u16_be(ext_len_bytes, 0).to_u64()
+        if ext_len != r.remaining() { fail Alert { code: ALERT_DECODE_ERROR } }
+        let er = std.bytes.Reader.new(r.view_of()[r.pos()..r.pos() + ext_len])
+        let seen: Vec<u16> = []
+        while !er.is_empty() {
+            let etype_bytes = er.take(2) ?? fail Alert { code: ALERT_DECODE_ERROR }
+            let etype = std.bytes.load_u16_be(etype_bytes, 0)
+            let elen_bytes = er.take(2) ?? fail Alert { code: ALERT_DECODE_ERROR }
+            let elen = std.bytes.load_u16_be(elen_bytes, 0).to_u64()
+            let .Some(data) = er.take(elen) else { fail Alert { code: ALERT_DECODE_ERROR } }
+            if seen.contains(etype) { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+            seen.push(etype)
+            match etype {
+                EXT_SUPPORTED_GROUPS => { supported_groups = parse_u16_vector(data)? },
+                EXT_SIGNATURE_ALGORITHMS => { signature_algorithms = parse_u16_vector(data)? },
+                EXT_USE_SRTP => {
+                    let (profiles, mki) = parse_srtp_offer(data)?
+                    use_srtp = true
+                    srtp_profiles = profiles
+                    srtp_mki = mki
+                },
+                EXT_EXTENDED_MASTER_SECRET => {
+                    if data.len != 0 { fail Alert { code: ALERT_DECODE_ERROR } }
+                    extended_master_secret = true
+                },
+                EXT_RENEGOTIATION_INFO => {
+                    let dr = std.bytes.Reader.new(data)
+                    let len = dr.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+                    if len.to_u64() != dr.remaining() { fail Alert { code: ALERT_DECODE_ERROR } }
+                    if len != 0 { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+                    renegotiation_info = true
+                },
+                EXT_EC_POINT_FORMATS => { ec_point_formats = parse_ec_points(data)? },
+                EXT_SUPPORTED_VERSIONS => { supported_versions = parse_supported_versions(data)? },
+                _ => {},
+            }
+        }
+    }
+    ClientHello {
+        version,
+        random,
+        session_id,
+        cookie,
+        cipher_suites,
+        compression_methods,
+        supported_groups,
+        signature_algorithms,
+        use_srtp,
+        srtp_profiles,
+        srtp_mki,
+        extended_master_secret,
+        renegotiation_info,
+        ec_point_formats,
+        supported_versions,
+    }
+}
+
+/// Reads a Certificate body and returns its first certificate, if the list is not empty.
+pub fn read_certificate(body: [u8]) -> Certificate fails { Alert } {
+    let r = std.bytes.Reader.new(body)
+    let list_len_bytes = r.take(3) ?? fail Alert { code: ALERT_DECODE_ERROR }
+    let list_len = std.bytes.load_u24_be(list_len_bytes, 0).to_u64()
+    if list_len != r.remaining() { fail Alert { code: ALERT_DECODE_ERROR } }
+    if list_len == 0 { return Certificate { der: [] } }
+    if list_len < 3 { fail Alert { code: ALERT_DECODE_ERROR } }
+    let cert_len_bytes = r.take(3) ?? fail Alert { code: ALERT_DECODE_ERROR }
+    let cert_len = std.bytes.load_u24_be(cert_len_bytes, 0).to_u64()
+    if cert_len > list_len - 3 { fail Alert { code: ALERT_DECODE_ERROR } }
+    let .Some(cert) = r.take(cert_len) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    Certificate { der: std.slice.to_vec(cert) }
+}
+
+/// Reads a ClientKeyExchange body containing a 32-byte X25519 public value.
+pub fn read_client_key_exchange(body: [u8]) -> ClientKeyExchange fails { Alert } {
+    if body.len() < 1 { fail Alert { code: ALERT_DECODE_ERROR } }
+    if body[0] != 32 { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    if body.len() != 33 { fail Alert { code: ALERT_DECODE_ERROR } }
+    let public_key: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut public_key, body[1..33])
+    ClientKeyExchange { public_key }
+}
+
+/// Reads a CertificateVerify body with scheme ecdsa_secp256r1_sha256.
+pub fn read_certificate_verify(body: [u8]) -> CertificateVerify fails { Alert } {
+    let r = std.bytes.Reader.new(body)
+    let scheme = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if scheme != SIGNATURE_ECDSA_SECP256R1_SHA256 { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    let sig_len = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if sig_len == 0 || sig_len.to_u64() != r.remaining() { fail Alert { code: ALERT_DECODE_ERROR } }
+    let .Some(sig) = r.take(sig_len.to_u64()) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    CertificateVerify { scheme, signature: std.slice.to_vec(sig) }
+}
+
+/// Reads a Finished body, which is exactly the 12-byte verify_data.
+pub fn read_finished(body: [u8]) -> Finished fails { Alert } {
+    if body.len() != 12 { fail Alert { code: ALERT_DECODE_ERROR } }
+    let verify_data: [u8; 12] = [0u8; 12]
+    let _ = std.slice.copy_bytes(mut verify_data, body)
+    Finished { verify_data }
+}
+
+/// Writes a HelloVerifyRequest body with `cookie` (RFC 6347, section 4.2.1).
+pub fn hello_verify_request(cookie: [u8]) -> Vec<u8> requires cookie.len() <= 255 {
+    let v: Vec<u8> = []
+    v.push_u16_be(VERSION_DTLS12)
+    v.push_byte(cookie.len().to_u8())
+    v.push_bytes(cookie)
+    v
+}
+
+/// ServerHello extensions chosen from the ClientHello.
+@derive(Copy, Eq, Show)
+pub struct ServerHelloExtensions {
+    pub extended_master_secret: bool = false,
+    pub use_srtp: bool = false,
+    pub renegotiation_info: bool = false,
+    pub ec_point_formats: bool = false,
+}
+
+/// Writes a ServerHello body selecting TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 and echoing the
+/// requested extensions. The SRTP MKI is written empty (RFC 5764, section 4.1.1).
+pub fn server_hello(random: [u8; 32], session_id: [u8], ext: ServerHelloExtensions) -> Vec<u8>
+    requires session_id.len() <= 32 {
+    let v: Vec<u8> = []
+    v.push_u16_be(VERSION_DTLS12)
+    v.push_bytes(random)
+    v.push_byte(session_id.len().to_u8())
+    v.push_bytes(session_id)
+    v.push_u16_be(CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256)
+    v.push_byte(0u8)
+    let exts: Vec<u8> = []
+    if ext.ec_point_formats {
+        exts.push_u16_be(EXT_EC_POINT_FORMATS)
+        exts.push_u16_be(2u16)
+        exts.push_byte(1u8)
+        exts.push_byte(0u8)
+    }
+    if ext.use_srtp {
+        exts.push_u16_be(EXT_USE_SRTP)
+        exts.push_u16_be(5u16)
+        exts.push_u16_be(2u16)
+        exts.push_u16_be(SRTP_AES128_CM_HMAC_SHA1_80)
+        exts.push_byte(0u8)
+    }
+    if ext.extended_master_secret {
+        exts.push_u16_be(EXT_EXTENDED_MASTER_SECRET)
+        exts.push_u16_be(0u16)
+    }
+    if ext.renegotiation_info {
+        exts.push_u16_be(EXT_RENEGOTIATION_INFO)
+        exts.push_u16_be(1u16)
+        exts.push_byte(0u8)
+    }
+    if exts.len() > 0 {
+        v.push_u16_be(exts.len().to_u16())
+        v.push_bytes(exts.view_of())
+    }
+    v
+}
+
+/// Writes a Certificate body with one DER certificate.
+pub fn certificate(der: [u8]) -> Vec<u8> requires der.len() <= 0xff_fffc {
+    let v: Vec<u8> = []
+    v.push_u24_be((der.len() + 3).to_u32())
+    v.push_u24_be(der.len().to_u32())
+    v.push_bytes(der)
+    v
+}
+
+/// Writes the 36-byte ECDHE named-curve X25519 parameters used in ServerKeyExchange and in the
+/// data the server signs (RFC 4492, section 5.4; RFC 8422, section 5.4).
+priv fn ecdhe_params(public_key: [u8; 32], mut out: Vec<u8>) {
+    out.push_byte(3u8)
+    out.push_u16_be(CURVE_X25519)
+    out.push_byte(32u8)
+    out.push_bytes(public_key)
+}
+
+/// Writes the data signed by the server for ServerKeyExchange: client_random, server_random and
+/// the ECDHE parameters (RFC 4492, section 5.4).
+pub fn server_key_exchange_signed_data(
+    client_random: [u8; 32],
+    server_random: [u8; 32],
+    public_key: [u8; 32],
+) -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push_bytes(client_random)
+    v.push_bytes(server_random)
+    ecdhe_params(public_key, mut v)
+    v
+}
+
+/// Writes a ServerKeyExchange body for X25519 with an ecdsa_secp256r1_sha256 signature.
+pub fn server_key_exchange(public_key: [u8; 32], signature: [u8]) -> Vec<u8>
+    requires signature.len() <= 65535 {
+    let v: Vec<u8> = []
+    ecdhe_params(public_key, mut v)
+    v.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
+    v.push_u16_be(signature.len().to_u16())
+    v.push_bytes(signature)
+    v
+}
+
+/// Writes a CertificateRequest body asking for one ECDSA P-256 SHA-256 signature and no CA names.
+pub fn certificate_request() -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push_byte(1u8)
+    v.push_byte(CERT_TYPE_ECDSA_SIGN)
+    v.push_u16_be(2u16)
+    v.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
+    v.push_u16_be(0u16)
+    v
+}
+
+/// Writes the empty ServerHelloDone body.
+pub fn server_hello_done() -> Vec<u8> {
+    []
+}
+
+/// Writes a Finished body carrying the 12-byte verify_data.
+pub fn finished(verify_data: [u8; 12]) -> Vec<u8> {
+    std.slice.to_vec(verify_data)
+}
+
+/// Writes a ChangeCipherSpec body (the single byte 1).
+pub fn change_cipher_spec() -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push_byte(1u8)
+    v
+}
+
+/// Writes a two-byte Alert body with `level` and the alert description.
+pub fn alert(level: u8, a: Alert) -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push_byte(level)
+    v.push_byte(a.code)
+    v
+}
+
+/// Writes one unfragmented handshake message: the 12-byte header followed by `body`.
+pub fn encode_handshake(kind: u8, message_seq: u16, body: [u8]) -> Vec<u8>
+    requires body.len() <= MAX_HANDSHAKE_MESSAGE {
+    let v: Vec<u8> = []
+    v.push_byte(kind)
+    v.push_u24_be(body.len().to_u32())
+    v.push_u16_be(message_seq)
+    v.push_u24_be(0u32)
+    v.push_u24_be(body.len().to_u32())
+    v.push_bytes(body)
+    v
+}
+
+/// A group of handshake messages that can be written as records more than once with fresh record
+/// sequence numbers but the same message sequence numbers.
+pub struct Flight {
+    priv messages: Vec<Message>,
+    priv next_seq: u16,
+}
+
+/// Starts a flight whose first message has sequence number 0.
+pub fn Flight.new() -> Flight {
+    Flight { messages: [], next_seq: 0 }
+}
+
+/// Starts a flight whose first message has sequence number `seq`.
+pub fn Flight.starting_at(seq: u16) -> Flight {
+    Flight { messages: [], next_seq: seq }
+}
+
+/// Appends a handshake message, assigning it the flight's next message sequence number and
+/// returning that number.
+pub fn Flight.push(mut f: Flight, kind: u8, move body: Vec<u8>) -> u16
+    requires body.len() <= MAX_HANDSHAKE_MESSAGE {
+    let seq = f.next_seq
+    f.messages.push(Message { message_seq: seq, kind, body })
+    f.next_seq = f.next_seq.wrapping_add(1)
+    seq
+}
+
+const FLIGHT_FRAGMENT_MAX: u64 = MAX_FLIGHT_DATAGRAM - RECORD_HEADER_LEN - HANDSHAKE_HEADER_LEN
+
+/// Writes every message of the flight as handshake records, packing small records into
+/// datagrams of at most 1200 bytes. Record sequence numbers start at `first_record_seq`; returns
+/// the next record sequence number. Fails before any 48-bit record sequence number would wrap.
+pub fn Flight.write(f: Flight, epoch: u16, first_record_seq: u64, mut out: Vec<Vec<u8>>) -> u64 fails { SealError } {
+    let record_seq = first_record_seq
+    let dg: Vec<u8> = []
+    for m in f.messages {
+        let body = m.body.view_of()
+        let off: u64 = 0
+        let emitted: u64 = 0
+        while off < body.len() || emitted == 0 {
+            if record_seq > MAX_RECORD_SEQUENCE { fail SealError.SequenceExhausted }
+            let chunk = std.num.min<u64>(FLIGHT_FRAGMENT_MAX, body.len() - off)
+            let rec: Vec<u8> = []
+            rec.push_byte(CONTENT_HANDSHAKE)
+            rec.push_u16_be(VERSION_DTLS12)
+            rec.push_u16_be(epoch)
+            rec.push_u16_be((record_seq >> 32).to_u16())
+            rec.push_u32_be(record_seq.to_u32())
+            rec.push_u16_be((HANDSHAKE_HEADER_LEN + chunk).to_u16())
+            rec.push_byte(m.kind)
+            rec.push_u24_be(body.len().to_u32())
+            rec.push_u16_be(m.message_seq)
+            rec.push_u24_be(off.to_u32())
+            rec.push_u24_be(chunk.to_u32())
+            rec.push_bytes(body[off..off + chunk])
+            if dg.len() > 0 && dg.len() + rec.len() > MAX_FLIGHT_DATAGRAM {
+                let full = std.mem.replace<Vec<u8>>(mut dg, [])
+                out.push(full)
+            }
+            dg.push_bytes(rec.view_of())
+            off += chunk
+            emitted += 1
+            record_seq += 1
+        }
+    }
+    if dg.len() > 0 { out.push(dg) }
+    record_seq
+}
+
+/// The running handshake hash transcript. Messages are hashed as unfragmented headers with their
+/// message sequence number. HelloRequest and HelloVerifyRequest are omitted; the caller starts a
+/// new transcript at the cookie-bearing ClientHello (RFC 6347, section 4.2.6).
+pub struct Transcript {
+    priv hash: std.crypto.Sha256,
+}
+
+/// Starts an empty transcript.
+pub fn Transcript.new() -> Transcript {
+    Transcript { hash: std.crypto.Sha256.new() }
+}
+
+/// Adds a complete handshake message to the transcript.
+pub fn Transcript.add(mut t: Transcript, message: Message) requires message.body.len() <= MAX_HANDSHAKE_MESSAGE {
+    if message.kind == HELLO_REQUEST || message.kind == HELLO_VERIFY_REQUEST { return }
+    let bytes = encode_handshake(message.kind, message.message_seq, message.body.view_of())
+    t.hash.update(bytes.view_of())
+}
+
+/// Returns the current handshake hash without ending the transcript, so it can continue through
+/// Finished and the session hash.
+pub fn Transcript.hash(t: Transcript) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    t.hash.finish_into(mut out)
+    out
+}

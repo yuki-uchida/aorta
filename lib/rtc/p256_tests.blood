@@ -1,0 +1,342 @@
+namespace rtc
+
+priv const P256_RFC_PRIVATE: str = "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721"
+priv const P256_RFC_PUBLIC: str = "0460FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB67903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299"
+priv const P256_P_HEX: str = "FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF"
+
+priv fn p256_hex_val(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+    assert false
+    0
+}
+
+priv fn p256_unhex(s: str) -> Vec<u8> {
+    assert s.len() % 2 == 0
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let hi: u8 = p256_hex_val(s.byte(i))
+        let lo: u8 = p256_hex_val(s.byte(i + 1))
+        out.push((hi << 4) | lo)
+        i = i + 2
+    }
+    out
+}
+
+priv fn p256_hex32(s: str) -> [u8; 32] {
+    let v = p256_unhex(s)
+    assert v.len() == 32
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 { out[i] = v[i] }
+    out
+}
+
+priv fn p256_eq_hex(got: [u8], want: str) -> bool {
+    let w = p256_unhex(want)
+    if got.len() != w.len() { return false }
+    for i in 0..got.len() {
+        if got[i] != w[i] { return false }
+    }
+    true
+}
+
+/// Wraps raw INTEGER contents in a DER SEQUENCE, without adding sign padding or checking
+/// minimality, so tests can generate malformed encodings.
+priv fn p256_der_raw(r_hex: str, s_hex: str) -> Vec<u8> {
+    let r = p256_unhex(r_hex)
+    let s = p256_unhex(s_hex)
+    let body: u64 = 4u64 + r.len() + s.len()
+    assert body < 128u64
+    let out: Vec<u8> = []
+    out.push(0x30u8)
+    out.push(body.to_u8())
+    out.push(0x02u8)
+    out.push(r.len().to_u8())
+    for b in r { out.push(b) }
+    out.push(0x02u8)
+    out.push(s.len().to_u8())
+    for b in s { out.push(b) }
+    out
+}
+
+priv fn p256_rfc_key() -> P256Key {
+    p256_key_from_scalar(p256_hex32(P256_RFC_PRIVATE))
+}
+
+priv fn p256_rfc_digest() -> [u8; 32] {
+    let msg = std.bytes.of_str("sample")
+    std.crypto.sha256(msg)
+}
+
+test "RFC 6979 A.2.5 P-256 SHA-256 vectors give the published key and signatures" {
+    let key = p256_rfc_key()
+    assert p256_eq_hex(P256Key.public(key), P256_RFC_PUBLIC)
+    let sample_msg = std.bytes.of_str("sample")
+    let sample_digest = std.crypto.sha256(sample_msg)
+    assert p256_eq_hex(sample_digest, "AF2BDBE1AA9B6EC1E2ADE1D694F41FC71A831D0268E9891562113D8A62ADD1BF")
+    assert p256_eq_hex(
+        P256Key.sign(key, sample_digest).view_of(),
+        "3046022100EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716022100F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8",
+    )
+    let test_msg = std.bytes.of_str("test")
+    let test_digest = std.crypto.sha256(test_msg)
+    assert p256_eq_hex(test_digest, "9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08")
+    assert p256_eq_hex(
+        P256Key.sign(key, test_digest).view_of(),
+        "3045022100F1ABB023518351CD71D881567B1EA663ED3EFCF6C5132B354F28D3B0B7D383670220019F4113742A2B14BD25926B49C649155F267E60D3814B4C0CC84250E46F0083",
+    )
+    assert p256_verify(P256Key.public(key), sample_digest, P256Key.sign(key, sample_digest))
+    assert p256_verify(P256Key.public(key), test_digest, P256Key.sign(key, test_digest))
+}
+
+test "multiples of the generator encode to known uncompressed points" {
+    let cases: Vec<([u8; 32], str)> = [
+        (p256_hex32("0000000000000000000000000000000000000000000000000000000000000001"),
+         "046B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C2964FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5"),
+        (p256_hex32("0000000000000000000000000000000000000000000000000000000000000002"),
+         "047CF27B188D034F7E8A52380304B51AC3C08969E277F21B35A60B48FC4766997807775510DB8ED040293D9AC69F7430DBBA7DADE63CE982299E04B79D227873D1"),
+        (p256_hex32("0000000000000000000000000000000000000000000000000000000000000003"),
+         "045ECBE4D1A6330A44C8F7EF951D4BF165E6C6B721EFADA985FB41661BC6E7FD6C8734640C4998FF7E374B06CE1A64A2ECD82AB036384FB83D9A79B127A27D5032"),
+        (p256_hex32("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632550"),
+         "046B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296B01CBD1C01E58065711814B583F061E9D431CCA994CEA1313449BF97C840AE0A"),
+    ]
+    for c in cases {
+        let key = p256_key_from_scalar(c.0)
+        assert p256_eq_hex(P256Key.public(key), c.1)
+    }
+}
+
+test "OpenSSL verifies our signature and we verify one made by OpenSSL" {
+    let entropy = p256_hex32("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F")
+    let key = P256Key.new(entropy)
+    assert p256_eq_hex(
+        P256Key.public(key),
+        "04C57C511A0A17DEE4245627B22651208A08CE3D035943F11198B1BD6E02F8152B34E82A11B7A4E32F755DD6419869352FEB9B78278ACD22B4CAA0D117068951E1",
+    )
+    let msg = std.bytes.of_str("rtc p256 forward interop")
+    let digest = std.crypto.sha256(msg)
+    assert p256_eq_hex(digest, "AB3E166DAB845128238B2909E6C569EA0BB6BDED6647178AA4B99A34C6EB413E")
+    let sig = P256Key.sign(key, digest)
+    assert p256_eq_hex(
+        sig.view_of(),
+        "3045022100A340EE3512CE9103D8FB6E21029B6B98DD2E86821939E370AAB62EB1790E26CD02203D9AFB2B0A73161D0EE1773F053BE4CCCAF70EFF538575FA0A57216A1C92B8FD",
+    )
+    assert p256_verify(P256Key.public(key), digest, sig)
+    let openssl_pub = p256_unhex(
+        "046ACAA186ED5B691A05AE4D4C7A5A81E50D8B11880A21D32110E7E5F3B5D11D638796E6F54A3C61E6DC7CE3F8B3F66FC3F70465CDB9EC9C8E11280943A5EBD03A",
+    )
+    let openssl_digest = p256_hex32("EC38520D273DB6CEF8ABCDF333585CC40F53A41DEA4727D044E128FB19768F69")
+    let openssl_sig = p256_unhex(
+        "3045022100BADDEE1F1BF3DBF851874D9B2FA6AA110A7B7D478EBDB17AD04F296ED3CCBE7402201D935AEB36682A88328D5C5B6CC7A8E7F42B3D3AB6269E0934EEEE3CDB340742",
+    )
+    assert p256_verify(openssl_pub.view_of(), openssl_digest, openssl_sig.view_of())
+}
+
+test "verify rejects malformed DER signatures without a trap" {
+    let key = p256_rfc_key()
+    let pubk = P256Key.public(key)
+    let digest = p256_rfc_digest()
+    let sig = P256Key.sign(key, digest)
+    assert p256_verify(pubk, digest, sig)
+    assert !p256_verify(pubk, digest, p256_der_raw("00", "01"))
+    assert !p256_verify(pubk, digest, p256_der_raw("01", "00"))
+    assert !p256_verify(
+        pubk,
+        digest,
+        p256_der_raw("00FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", "01"),
+    )
+    assert !p256_verify(
+        pubk,
+        digest,
+        p256_der_raw("01", "00FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551"),
+    )
+    assert !p256_verify(pubk, digest, p256_der_raw("80", "01"))
+    assert !p256_verify(pubk, digest, p256_der_raw("01", "FF"))
+    assert !p256_verify(pubk, digest, p256_der_raw("0001", "01"))
+    assert !p256_verify(pubk, digest, p256_der_raw("01", "0001"))
+    assert !p256_verify(pubk, digest, p256_unhex("30050200020101").view_of())
+    assert !p256_verify(pubk, digest, p256_unhex("308106020101020101").view_of())
+    assert !p256_verify(pubk, digest, p256_unhex("3009020101020101020101").view_of())
+    assert !p256_verify(pubk, digest, p256_unhex("3006030101020101").view_of())
+    let trailing = p256_unhex("3046022100EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716022100F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8")
+    trailing.push(0u8)
+    assert !p256_verify(pubk, digest, trailing.view_of())
+    let wrong_len = p256_unhex("3046022100EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716022100F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8")
+    wrong_len[1] = wrong_len[1] + 1u8
+    assert !p256_verify(pubk, digest, wrong_len.view_of())
+    let cut = p256_unhex("3046022100EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716022100F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8")
+    cut.truncate(cut.len() - 1u64)
+    assert !p256_verify(pubk, digest, cut.view_of())
+    assert !p256_verify(pubk, digest, [])
+}
+
+test "verify rejects malformed public keys without a trap" {
+    let key = p256_rfc_key()
+    let digest = p256_rfc_digest()
+    let sig = P256Key.sign(key, digest)
+    let pubk = P256Key.public(key)
+    assert p256_verify(pubk, digest, sig)
+    let pub_bytes = p256_unhex(P256_RFC_PUBLIC)
+    assert !p256_verify(pub_bytes[0..64], digest, sig)
+    assert !p256_verify(pub_bytes[0..1], digest, sig)
+    assert !p256_verify([], digest, sig)
+    let overlong = p256_unhex(P256_RFC_PUBLIC)
+    overlong.push(0u8)
+    assert !p256_verify(overlong.view_of(), digest, sig)
+    let compressed = pubk
+    compressed[0] = 0x02u8
+    assert !p256_verify(compressed, digest, sig)
+    let other_prefix = pubk
+    other_prefix[0] = 0x06u8
+    assert !p256_verify(other_prefix, digest, sig)
+    let off_curve = pubk
+    off_curve[64] = off_curve[64] ^ 1u8
+    assert !p256_verify(off_curve, digest, sig)
+    let p_bytes = p256_hex32(P256_P_HEX)
+    let x_too_big = pubk
+    for i in 0..32 { x_too_big[1u64 + i] = p_bytes[i] }
+    assert !p256_verify(x_too_big, digest, sig)
+    let y_too_big = pubk
+    for i in 0..32 { y_too_big[33u64 + i] = p_bytes[i] }
+    assert !p256_verify(y_too_big, digest, sig)
+    let infinity: [u8; 1] = [0x00u8]
+    assert !p256_verify(infinity, digest, sig)
+    let zero_point: [u8; 65] = [0u8; 65]
+    zero_point[0] = 0x04u8
+    assert !p256_verify(zero_point, digest, sig)
+}
+
+test "verify rejects an altered digest or another message's signature" {
+    let key = p256_rfc_key()
+    let pubk = P256Key.public(key)
+    let digest = p256_rfc_digest()
+    let sig = P256Key.sign(key, digest)
+    let other_digest = p256_hex32("9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08")
+    assert p256_verify(pubk, digest, sig)
+    assert !p256_verify(pubk, other_digest, sig)
+    for bit in 0..256u64 {
+        let flipped = digest
+        flipped[bit >> 3u64] = flipped[bit >> 3u64] ^ (1u8 << (bit & 7u64).to_u8())
+        assert !p256_verify(pubk, flipped, sig)
+    }
+}
+
+test "twenty random keys sign and verify, and any flipped digest bit fails" {
+    for i in 0..20u64 {
+        let key_label = "rtc p256 key ${i}"
+        let entropy = std.crypto.sha256(std.bytes.of_str(key_label))
+        let key = P256Key.new(entropy)
+        let digest_label = "rtc p256 digest ${i}"
+        let digest = std.crypto.sha256(std.bytes.of_str(digest_label))
+        let pubk = P256Key.public(key)
+        let sig = P256Key.sign(key, digest)
+        assert p256_verify(pubk, digest, sig)
+        for j in 0..13u64 {
+            let bit: u64 = (i * 13u64 + j) % 256u64
+            let flipped = digest
+            flipped[bit >> 3u64] = flipped[bit >> 3u64] ^ (1u8 << (bit & 7u64).to_u8())
+            assert !p256_verify(pubk, flipped, sig)
+        }
+    }
+}
+
+test "signing and verifying complete in bounded time" {
+    let key = p256_rfc_key()
+    let digest = p256_rfc_digest()
+    // The fastest of three, because the computer may be busy with something else.
+    let signing = u64.MAX
+    let verifying = u64.MAX
+    for _ in 0..3 {
+        let t0 = std.perf.now_ns()
+        let sig = P256Key.sign(key, digest)
+        let t1 = std.perf.now_ns()
+        let pubk = P256Key.public(key)
+        assert p256_verify(pubk, digest, sig)
+        signing = std.num.min(signing, t1 - t0)
+        verifying = std.num.min(verifying, std.perf.now_ns() - t1)
+    }
+    assert signing < 50_000_000
+    assert verifying < 100_000_000
+}
+
+test "a valid signature whose arithmetic carries through full words is accepted, as by OpenSSL 3.1.2" {
+    let valid_pub = p256_unhex(
+        "048e5202d9395a30723282142f429a7f88aa60ade0e81e801923e407608269c79c654d65adc71aadf506a8e92a25a6c7ad73afb57e269b065e19db46f31a3b0585",
+    )
+    let digest = p256_hex32("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550")
+    let valid_sig = p256_unhex(
+        "304402206b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c29602205af20e2f55b42dc84fa2fde73fe161a576158d5891510d87f70fea1fa32aa4cc",
+    )
+    assert p256_verify(valid_pub.view_of(), digest, valid_sig.view_of())
+}
+
+test "a forged signature that a dropped carry would let through is rejected, as by OpenSSL 3.1.2" {
+    let forged_pub = p256_unhex(
+        "04ebe02856fa9bb4d46947afa871143f73d2f59c98b0496257b3a5cff6efd149ca71e0ab99b1c215a662fa7feb474cfb5e0c0b945fb5005838e5b55fbe7a2ce260",
+    )
+    let digest = p256_hex32("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550")
+    let forged_sig = p256_unhex(
+        "304402207cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997802205af20e2f55b42dc84fa2fde73fe161a576158d5891510d87f70fea1fa32aa4cc",
+    )
+    assert !p256_verify(forged_pub.view_of(), digest, forged_sig.view_of())
+}
+
+/// a + b mod m, one word at a time, for a and b below m.
+priv fn slow_add(a: [u64; 4], b: [u64; 4], m: [u64; 4]) -> [u64; 4] {
+    let sum: [u64; 4] = [0; 4]
+    let carry: u64 = 0
+    for i in 0..4 {
+        let (word, c) = std.u64.add_carry(a[i], b[i], carry)
+        sum[i] = word
+        carry = c
+    }
+    let less: [u64; 4] = [0; 4]
+    let borrow: u64 = 0
+    for i in 0..4 {
+        let (word, c) = std.u64.sub_borrow(sum[i], m[i], borrow)
+        less[i] = word
+        borrow = c
+    }
+    if carry == 1 || borrow == 0 { less } else { sum }
+}
+
+/// a * b mod m by doubling and adding, for a below m.
+priv fn slow_mul(a: [u64; 4], b: [u64; 4], m: [u64; 4]) -> [u64; 4] {
+    let out: [u64; 4] = [0; 4]
+    for i in 0..256 {
+        let bit = 255 - i
+        out = slow_add(out, out, m)
+        if (b[bit / 64] >> (bit % 64)) & 1 == 1 { out = slow_add(out, a, m) }
+    }
+    out
+}
+
+test "Montgomery products agree with doubling and adding where words are full or empty" {
+    let words: [u64; 7] = [0, 1, 0xffff_ffff, 0xffff_ffff_0000_0000, 0xffff_ffff_0000_0001, 0xffff_ffff_ffff_fffe, 0xffff_ffff_ffff_ffff]
+    let seed: u64 = 1
+    for round in 0..400 {
+        let a: [u64; 4] = [0; 4]
+        let b: [u64; 4] = [0; 4]
+        for i in 0..4 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            a[i] = words[(seed >> 33) % 7]
+            b[i] = words[(seed >> 48) % 7]
+        }
+        // Below both moduli: their highest word is 0xffff_ffff_0000_000x.
+        if a[3] > 0xffff_ffff_0000_0000 { a[3] = 0xffff_ffff_0000_0000; a[2] = 0 }
+        if b[3] > 0xffff_ffff_0000_0000 { b[3] = 0xffff_ffff_0000_0000; b[2] = 0 }
+        let field = slow_mul(p256_fe_mul(a, b), slow_mod_r(P256_P), P256_P)
+        assert p256_limbs_eq(field, slow_mul(a, b, P256_P))
+        let scalar = slow_mul(p256_sc_mont_mul(a, b), slow_mod_r(P256_N), P256_N)
+        assert p256_limbs_eq(scalar, slow_mul(a, b, P256_N))
+    }
+}
+
+/// 2^256 mod m.
+priv fn slow_mod_r(m: [u64; 4]) -> [u64; 4] {
+    let out: [u64; 4] = [1, 0, 0, 0]
+    for _ in 0..256 { out = slow_add(out, out, m) }
+    out
+}

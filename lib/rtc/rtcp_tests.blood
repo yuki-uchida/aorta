@@ -1,0 +1,247 @@
+namespace rtc
+
+priv fn rtcp_hex(s: str) -> Vec<u8> {
+    std.enc.hex_decode_vec(s) ?? []
+}
+
+priv fn rtcp_read_no_trap(bytes: [u8]) -> bool {
+    let events: Vec<RtcpEvent> = []
+    let _ = read_rtcp(bytes, mut events) catch {
+        BadPacket {} => return true,
+    }
+    true
+}
+
+priv fn rtcp_read_fails(bytes: [u8]) -> bool {
+    let events: Vec<RtcpEvent> = []
+    rtcp_read_fails_into(bytes, mut events)
+}
+
+priv fn rtcp_read_fails_into(bytes: [u8], mut out: Vec<RtcpEvent>) -> bool {
+    let _ = read_rtcp(bytes, mut out) catch {
+        BadPacket {} => return true,
+    }
+    false
+}
+
+priv fn rtcp_sample_block() -> ReportBlock {
+    ReportBlock {
+        source: 0xdeadbeef,
+        fraction_lost: 51,
+        packets_lost: -3,
+        highest_sequence: 0x00010002,
+        jitter: 24,
+        last_sr: 0x11223344,
+        delay_since_last_sr: 0x55667788,
+    }
+}
+
+test "write_receiver_report writes an empty RR and an SDES CNAME" {
+    let out: Vec<u8> = []
+    write_receiver_report(0x12345678, "a", [], mut out)
+    assert out == rtcp_hex("80c900011234567881ca00021234567801016100")
+}
+
+test "write_sender_report writes an SR and an SDES CNAME" {
+    let out: Vec<u8> = []
+    write_sender_report(0x11223344, "a", 0x0102030405060708, 0x0a0b0c0d, 1, 2, [], mut out)
+    assert out == rtcp_hex("80c800061122334401020304050607080a0b0c0d000000010000000281ca00021122334401016100")
+}
+
+test "write_sender_report and read_rtcp round trip with a report block" {
+    let block = rtcp_sample_block()
+    let out: Vec<u8> = []
+    write_sender_report(0x12345678, "host", 0x0102030405060708, 0x0a0b0c0d, 7, 420, [block], mut out)
+    let events: Vec<RtcpEvent> = []
+    read_rtcp(out.view_of(), mut events)?
+    assert events.len() == 2
+    let first = events[0]
+    let .SenderReport { sender, ntp, rtp_timestamp, packets, octets } = first else {
+        fail BadPacket {}
+    }
+    assert sender == 0x12345678 && ntp == 0x0102030405060708
+    assert rtp_timestamp == 0x0a0b0c0d && packets == 7 && octets == 420
+    let second = events[1]
+    let .Report { sender: report_sender, source, fraction_lost, packets_lost, highest_sequence, jitter, last_sr, delay_since_last_sr } = second else {
+        fail BadPacket {}
+    }
+    assert report_sender == 0x12345678 && source == 0xdeadbeef
+    assert fraction_lost == 51 && packets_lost == -3
+    assert highest_sequence == 0x00010002 && jitter == 24
+    assert last_sr == 0x11223344 && delay_since_last_sr == 0x55667788
+}
+
+test "read_rtcp reads receiver reports, skips unknown packets, and reports BYE" {
+    let block = rtcp_sample_block()
+    let out: Vec<u8> = []
+    write_receiver_report(0x12345678, "host", [block], mut out)
+    out.push_bytes(rtcp_hex("80cd0000"))
+    out.push_bytes(rtcp_hex("81cb0001deadbeef"))
+    let events: Vec<RtcpEvent> = []
+    read_rtcp(out.view_of(), mut events)?
+    assert events.len() == 2
+    let first = events[0]
+    let .Report { sender, source, fraction_lost, packets_lost, highest_sequence, jitter, last_sr, delay_since_last_sr } = first else {
+        fail BadPacket {}
+    }
+    assert sender == 0x12345678 && source == 0xdeadbeef
+    assert fraction_lost == 51 && packets_lost == -3
+    assert highest_sequence == 0x00010002 && jitter == 24
+    assert last_sr == 0x11223344 && delay_since_last_sr == 0x55667788
+    let second = events[1]
+    let .Bye { source: gone } = second else {
+        fail BadPacket {}
+    }
+    assert gone == 0xdeadbeef
+}
+
+test "write_bye makes a compound packet ending in BYE" {
+    let out: Vec<u8> = []
+    write_bye(0x12345678, "host", [0xdeadbeef, 0x01020304], mut out)
+    assert out == rtcp_hex("80c900011234567881ca0003123456780104686f7374000082cb0002deadbeef01020304")
+    let events: Vec<RtcpEvent> = []
+    read_rtcp(out.view_of(), mut events)?
+    assert events.len() == 2
+    let a = events[0]
+    let b = events[1]
+    let .Bye { source: first } = a else { fail BadPacket {} }
+    let .Bye { source: second } = b else { fail BadPacket {} }
+    assert first == 0xdeadbeef && second == 0x01020304
+}
+
+test "read_rtcp refuses malformed packets and leaves out unchanged" {
+    let bad = [
+        "",
+        "80",
+        "40c9000112345678",
+        "80c90005",
+        "81c800061122334401020304050607080a0b0c0d0000000100000002",
+        "81c9000112345678",
+        "82cb000112345678deadbeef",
+        "a0c900021234567811111103",
+        "a0c900021234567811111100",
+        "a0c900021234567811111105",
+        "a0c9000212345678deadbeef",
+    ]
+    for hex in bad {
+        assert rtcp_read_fails(rtcp_hex(hex))
+    }
+    let events: Vec<RtcpEvent> = []
+    let valid: Vec<u8> = []
+    write_receiver_report(1, "a", [], mut valid)
+    assert rtcp_read_fails_into(valid.view_of()[0..valid.len() - 1], mut events)
+    assert events.len() == 0
+}
+
+test "an unknown RTCP packet type alone is skipped" {
+    let events: Vec<RtcpEvent> = []
+    read_rtcp(rtcp_hex("80cd0000").view_of(), mut events)?
+    assert events.len() == 0
+}
+
+test "RtpStats counts loss, resets the fraction interval, and wraps sequence numbers" {
+    let stats = RtpStats.new(16000)
+    let packets = [1u16, 2, 4, 5]
+    for i in 0..packets.len() {
+        stats.observe(rtp_for_stats(packets[i], i.to_u32() * 160), i * 20_000_000)
+    }
+    let first = stats.report(0x11111111, 0, 0)
+    assert first.highest_sequence == 5
+    assert first.packets_lost == 1
+    assert first.fraction_lost == 51
+    stats.observe(rtp_for_stats(7, 6 * 160), 6 * 20_000_000)
+    let second = stats.report(0x11111111, 0, 0)
+    assert second.highest_sequence == 7
+    assert second.packets_lost == 2
+    assert second.fraction_lost == 128
+
+    let wrap = RtpStats.new(16000)
+    let seqs = [65534u16, 65535, 0, 1]
+    for i in 0..seqs.len() {
+        wrap.observe(rtp_for_stats(seqs[i], i.to_u32() * 160), i * 20_000_000)
+    }
+    let wr = wrap.report(0x11111111, 0, 0)
+    assert wr.highest_sequence == 0x00010001
+    assert wr.packets_lost == 0 && wr.fraction_lost == 0
+}
+
+test "RtpStats counts duplicate packets as negative loss" {
+    let stats = RtpStats.new(16000)
+    stats.observe(rtp_for_stats(1, 0), 0)
+    stats.observe(rtp_for_stats(2, 160), 20_000_000)
+    stats.observe(rtp_for_stats(2, 160), 40_000_000)
+    stats.observe(rtp_for_stats(2, 160), 60_000_000)
+    let block = stats.report(1, 0, 0)
+    assert block.highest_sequence == 2
+    assert block.packets_lost == -2
+    assert block.fraction_lost == 0
+}
+
+test "RtpStats computes jitter as in RFC 3550 Appendix A.8" {
+    let stats = RtpStats.new(16000)
+    stats.observe(rtp_for_stats(1, 0), 0)
+    assert stats.report(1, 0, 0).jitter == 0
+    stats.observe(rtp_for_stats(2, 160), 20_000_000)
+    assert stats.report(1, 0, 0).jitter == 10
+    stats.observe(rtp_for_stats(3, 320), 45_000_000)
+    assert stats.report(1, 0, 0).jitter == 24
+
+    let wrapped = RtpStats.new(16000)
+    wrapped.observe(rtp_for_stats(1, 0xffffff00), 0)
+    wrapped.observe(rtp_for_stats(2, 0x00000040), 20_000_000)
+    assert wrapped.report(1, 0, 0).jitter == 0
+}
+
+priv fn rtp_for_stats(sequence: u16, timestamp: u32) -> RtpPacket {
+    let empty: Vec<u8> = []
+    RtpPacket {
+        payload_type: 0,
+        marker: false,
+        sequence,
+        timestamp,
+        ssrc: 1,
+        payload: empty,
+    }
+}
+
+test "random and truncated RTCP bytes never trap" {
+    let compound: Vec<u8> = []
+    write_sender_report(0x12345678, "host", 0x0102030405060708, 1, 2, 3, [rtcp_sample_block()], mut compound)
+    for cut in 0..=compound.len() {
+        assert rtcp_read_no_trap(compound[0..cut])
+    }
+    verify.property(seed: 41, trials: 300) { mut t =>
+        let n = t.uint_span(0, 200)
+        let bytes: Vec<u8> = []
+        for _ in 0..n { bytes.push(std.Draw.draw<u8>(mut t)) }
+        rtcp_read_no_trap(bytes.view_of())
+    }
+}
+
+test "RtpStats does not trap when sequence cycles wrap past u32" {
+    let stats = RtpStats.new(8000)
+    // 65536 wraps (3 packets per wrap = 196608 packets) overflows u32 `cycles += 65536`.
+    let seqs: [u16; 3] = [0u16, 30000u16, 60000u16]
+    let t: u64 = 0
+    for _ in 0..65537u64 {
+        for j in 0..3u64 {
+            stats.observe(rtp_for_stats(seqs[j], 0), t)
+            t += 20_000_000
+        }
+    }
+    let rb = stats.report(1, 0, 0)
+    assert rb.highest_sequence == 60000
+}
+
+test "read_rtcp refuses packets whose padding overlaps the RTCP body" {
+    // RTCP RR: V=2, P=1, RC=1 (0xa1), PT=201 (0xc9), length=7 (32 bytes), pad=28 -> 0 payload bytes.
+    let rr_padded = rtcp_hex("a1c90007deadbeef11223344000000000000000100000002000000030000001c")
+    assert rtcp_read_fails(rr_padded.view_of())
+    // RTCP BYE: V=2, P=1, SC=1 (0xa1), PT=203 (0xcb), length=1 (8 bytes), pad=4 -> 0 source bytes.
+    let bye_padded = rtcp_hex("a1cb000100000004")
+    assert rtcp_read_fails(bye_padded.view_of())
+    // Valid padded empty RR: V=2, P=1, RC=0 (0xa0), PT=201 (0xc9), length=2 (12 bytes), pad=4 -> 8 bytes.
+    let events: Vec<RtcpEvent> = []
+    read_rtcp(rtcp_hex("a0c90002deadbeef00000004").view_of(), mut events)?
+    assert events.len() == 0
+}

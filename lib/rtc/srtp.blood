@@ -1,0 +1,323 @@
+/// The `SRTP_AES128_CM_HMAC_SHA1_80` profile (RFC 3711).
+///
+/// One `Srtp` holds the keys for both RTP and RTCP in one direction. Receiving keeps a 128-packet
+/// replay window for at most four RTP and four RTCP sources; state moves only after the 80-bit tag
+/// verifies in constant time.
+namespace rtc
+
+priv const SRTP_TAG_LEN: u64 = 10
+priv const SRTP_AUTH_LEN: u64 = 20
+priv const SRTP_SALT_LEN: u64 = 14
+priv const MAX_SOURCES: u64 = 4
+priv const REPLAY_WINDOW: u64 = 128
+priv const RTCP_INDEX_MASK: u32 = 0x7fffffff
+priv const MAX_SRTP_PACKET: u64 = 65_535
+priv const MAX_ROC: u64 = 0xffff_ffff
+
+/// The last packet index sent on one RTP source.
+@derive(Copy, Eq, Show)
+priv struct Sent {
+    ssrc: u32,
+    index: u64,
+}
+
+/// The highest packet index accepted from one source, and which of the 128 up to it have arrived.
+@derive(Copy, Eq, Show)
+priv struct Received {
+    ssrc: u32,
+    max: u64,
+    window: [u64; 2],
+}
+
+/// Keys and replay state for one direction of an SRTP session.
+pub struct Srtp {
+    priv rtp_cipher: Aes128,
+    priv rtp_auth: [u8; 20],
+    priv rtp_salt: [u8; 14],
+    priv rtcp_cipher: Aes128,
+    priv rtcp_auth: [u8; 20],
+    priv rtcp_salt: [u8; 14],
+    priv rtcp_send_index: u32,
+    priv sent: Vec<Sent>,
+    priv received: Vec<Received>,
+    priv received_rtcp: Vec<Received>,
+}
+
+/// Derives one session key of `out.len` bytes with label `label` and key derivation rate zero
+/// (RFC 3711, section 4.3). Tests call this for the Appendix B.3 vectors.
+priv fn srtp_derive_session(master_key: [u8; 16], master_salt: [u8; 14], label: u8, mut out: [u8])
+    requires out.len <= 1048576 {
+    let master = aes128_new(master_key)
+    derive_key(master, master_salt, label, mut out)
+}
+
+priv fn derive_key(master: Aes128, master_salt: [u8; 14], label: u8, mut out: [u8])
+    requires out.len <= 1048576 {
+    let iv: [u8; 16] = [0; 16]
+    for i in 0..14 { iv[i] = master_salt[i] }
+    iv[7] ^= label
+    aes128_cm_keystream(master, iv, mut out)
+}
+
+/// Creates the keys for one direction from the master key and master salt.
+pub fn Srtp.new(master_key: [u8; 16], master_salt: [u8; 14]) -> Srtp {
+    let master = aes128_new(master_key)
+    let rtp_key: [u8; 16] = [0; 16]
+    derive_key(master, master_salt, 0, mut rtp_key)
+    let rtp_auth: [u8; 20] = [0; 20]
+    derive_key(master, master_salt, 1, mut rtp_auth)
+    let rtp_salt: [u8; 14] = [0; 14]
+    derive_key(master, master_salt, 2, mut rtp_salt)
+    let rtcp_key: [u8; 16] = [0; 16]
+    derive_key(master, master_salt, 3, mut rtcp_key)
+    let rtcp_auth: [u8; 20] = [0; 20]
+    derive_key(master, master_salt, 4, mut rtcp_auth)
+    let rtcp_salt: [u8; 14] = [0; 14]
+    derive_key(master, master_salt, 5, mut rtcp_salt)
+    let rtp_cipher = aes128_new(rtp_key)
+    let rtcp_cipher = aes128_new(rtcp_key)
+    std.mem.volatile_zero(mut rtp_key)
+    std.mem.volatile_zero(mut rtcp_key)
+    Srtp {
+        rtp_cipher,
+        rtp_auth,
+        rtp_salt,
+        rtcp_cipher,
+        rtcp_auth,
+        rtcp_salt,
+        rtcp_send_index: 0,
+        sent: [],
+        received: [],
+        received_rtcp: [],
+    }
+}
+
+/// Header length of an RTP packet: fixed header, CSRC list and optional extension.
+priv fn rtp_header_len(bytes: [u8]) -> u64 fails { BadPacket } {
+    if bytes.len() < 12 || (bytes[0] >> 6) != 2 { fail BadPacket {} }
+    let cc = (bytes[0] & 0x0f).to_u64()
+    let header = 12 + cc * 4
+    if bytes.len() < header { fail BadPacket {} }
+    if (bytes[0] & 0x10) == 0 { return header }
+    if bytes.len() - header < 4 { fail BadPacket {} }
+    let words = std.bytes.load_u16_be(bytes, header + 2).to_u64()
+    let ext = 4 + words * 4
+    if bytes.len() - header < ext { fail BadPacket {} }
+    header + ext
+}
+
+priv fn find_received(sources: [Received], ssrc: u32) -> Option<u64> {
+    for i in 0..sources.len() {
+        if sources[i].ssrc == ssrc { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_sent(sources: [Sent], ssrc: u32) -> Option<u64> {
+    for i in 0..sources.len() {
+        if sources[i].ssrc == ssrc { return .Some(i) }
+    }
+    .None
+}
+
+/// Marks packet `index` of `ssrc` as received. Returns false, and changes nothing, for a packet
+/// that came before, one older than the window, and a fifth source.
+priv fn note_received(mut sources: Vec<Received>, ssrc: u32, index: u64) -> bool {
+    let .Some(i) = find_received(sources, ssrc) else {
+        if sources.len() >= MAX_SOURCES { return false }
+        sources.push(Received { ssrc, max: index, window: [1, 0] })
+        return true
+    }
+    let .Some((max, window)) = replay_accept(sources[i].max, sources[i].window, index) else { return false }
+    sources[i] = Received { ssrc, max, window }
+    true
+}
+
+priv fn make_iv(salt: [u8; 14], ssrc: u32, index: u64) -> [u8; 16] {
+    let iv: [u8; 16] = [0; 16]
+    for i in 0..14 { iv[i] = salt[i] }
+    iv[4] ^= (ssrc >> 24).to_u8()
+    iv[5] ^= (ssrc >> 16).to_u8()
+    iv[6] ^= (ssrc >> 8).to_u8()
+    iv[7] ^= ssrc.to_u8()
+    iv[8] ^= ((index >> 40) & 0xff).to_u8()
+    iv[9] ^= ((index >> 32) & 0xff).to_u8()
+    iv[10] ^= ((index >> 24) & 0xff).to_u8()
+    iv[11] ^= ((index >> 16) & 0xff).to_u8()
+    iv[12] ^= ((index >> 8) & 0xff).to_u8()
+    iv[13] ^= (index & 0xff).to_u8()
+    iv
+}
+
+priv fn hmac_tag(key: [u8], data: [u8]) -> [u8; 10] {
+    let full: [u8; 20] = [0; 20]
+    std.crypto.hmac_sha1_into(key, data, mut full)
+    let tag: [u8; 10] = [0; 10]
+    for i in 0..10 { tag[i] = full[i] }
+    std.mem.volatile_zero(mut full)
+    tag
+}
+
+/// The rollover counter that `seq` most likely belongs to, given the highest index `max` received
+/// so far (RFC 3711, appendix A). None when it would be below zero or past 32 bits.
+priv fn guess_roc(max: u64, seq: u16) -> Option<u64> {
+    let roc = max >> 16
+    let highest = max & 0xffff
+    let sequence = seq.to_u64()
+    if highest < 32768 && sequence > highest + 32768 {
+        return if roc == 0 { .None } else { .Some(roc - 1) }
+    }
+    if highest >= 32768 && sequence < highest - 32768 {
+        return if roc == MAX_ROC { .None } else { .Some(roc + 1) }
+    }
+    .Some(roc)
+}
+
+/// The rollover counter for sending `seq` after index `last`. None when `seq` is not ahead of the
+/// last one sent, which could encrypt a second packet with the same keystream, and after 2^48
+/// packets.
+priv fn next_roc(last: u64, seq: u16) -> Option<u64> {
+    let previous = (last & 0xffff).to_u16()
+    let ahead = seq.wrapping_sub(previous)
+    if ahead == 0 || ahead >= 32768 { return .None }
+    let roc = last >> 16
+    if seq > previous { return .Some(roc) }
+    if roc == MAX_ROC { .None } else { .Some(roc + 1) }
+}
+
+/// Checks `index` against a replay window whose highest accepted index is `max_index`. Returns the
+/// new highest index and window, or `.None` for a duplicate or an index older than 128 packets.
+priv fn replay_accept(max_index: u64, window: [u64; 2], index: u64) -> Option<(u64, [u64; 2])> {
+    if index > max_index {
+        let d = index - max_index
+        let shifted: [u64; 2] = if d >= REPLAY_WINDOW {
+            [0, 0]
+        } else if d < 64 {
+            [window[0] << d, (window[1] << d) | (window[0] >> (64 - d))]
+        } else {
+            [0, window[0] << (d - 64)]
+        }
+        return .Some((index, [shifted[0] | 1, shifted[1]]))
+    }
+    let delta = max_index - index
+    if delta >= REPLAY_WINDOW { return .None }
+    let bit = if delta < 64 {
+        (window[0] >> delta) & 1
+    } else {
+        (window[1] >> (delta - 64)) & 1
+    }
+    if bit != 0 { return .None }
+    let next = window
+    if delta < 64 {
+        next[0] |= 1 << delta
+    } else {
+        next[1] |= 1 << (delta - 64)
+    }
+    .Some((max_index, next))
+}
+
+/// Protects one RTP packet, appending the SRTP packet (RTP header, encrypted payload, 80-bit tag)
+/// to `out`. Fails without changing anything when the RTP header is malformed, the sequence number
+/// is not ahead of the one before it, or the 48-bit packet index would wrap.
+pub fn Srtp.protect(mut s: Srtp, packet: [u8], mut out: Vec<u8>) fails { BadPacket } {
+    if packet.len() > MAX_SRTP_PACKET { fail BadPacket {} }
+    let header_len = rtp_header_len(packet)?
+    let seq = std.bytes.load_u16_be(packet, 2)
+    let ssrc = std.bytes.load_u32_be(packet, 8)
+    let found = find_sent(s.sent, ssrc)
+    if found is .None && s.sent.len() >= MAX_SOURCES { fail BadPacket {} }
+    let roc = match found {
+        .Some(i) => next_roc(s.sent[i].index, seq) ?? fail BadPacket {},
+        .None => 0,
+    }
+    let index = (roc << 16) | seq.to_u64()
+    let mark = out.len()
+    out.push_bytes(packet)
+    {
+        let payload = out.slice_mut(mark + header_len, out.len())
+        aes128_cm_xor_in_place(s.rtp_cipher, make_iv(s.rtp_salt, ssrc, index), mut payload)
+    }
+    let tag = rtp_tag(s.rtp_auth, out.view_of()[mark..out.len()], roc)
+    out.push_bytes(tag)
+    let sent = Sent { ssrc, index }
+    if found is .Some(i) { s.sent[i] = sent } else { s.sent.push(sent) }
+}
+
+/// The tag over an RTP packet and its rollover counter (RFC 3711, section 4.2).
+priv fn rtp_tag(key: [u8], packet: [u8], roc: u64) -> [u8; 10] {
+    let signed: Vec<u8> = std.slice.to_vec(packet)
+    signed.push_u32_be(roc.to_u32())
+    hmac_tag(key, signed)
+}
+
+/// Removes SRTP protection from one RTP packet and returns the RTP packet bytes. Verifies the
+/// 80-bit tag before accepting the packet index, its rollover counter or its replay status; a bad,
+/// replayed or too-old packet fails without changing the receiver state.
+pub fn Srtp.unprotect(mut s: Srtp, packet: [u8]) -> Vec<u8> fails { BadPacket } {
+    if packet.len() < 12 + SRTP_TAG_LEN || packet.len() > MAX_SRTP_PACKET { fail BadPacket {} }
+    let header_len = rtp_header_len(packet)?
+    if packet.len() < header_len + SRTP_TAG_LEN { fail BadPacket {} }
+    let seq = std.bytes.load_u16_be(packet, 2)
+    let ssrc = std.bytes.load_u32_be(packet, 8)
+    let roc = match find_received(s.received, ssrc) {
+        .Some(i) => guess_roc(s.received[i].max, seq) ?? fail BadPacket {},
+        .None => 0,
+    }
+    let tag_pos = packet.len() - SRTP_TAG_LEN
+    let expected = rtp_tag(s.rtp_auth, packet[0..tag_pos], roc)
+    if !std.crypto.ct_eq_fixed(packet[tag_pos..packet.len()], expected) { fail BadPacket {} }
+    let index = (roc << 16) | seq.to_u64()
+    if !note_received(mut s.received, ssrc, index) { fail BadPacket {} }
+    let plain: Vec<u8> = std.slice.to_vec(packet[0..tag_pos])
+    {
+        let payload = plain.slice_mut(header_len, plain.len())
+        aes128_cm_xor_in_place(s.rtp_cipher, make_iv(s.rtp_salt, ssrc, index), mut payload)
+    }
+    plain
+}
+
+/// Protects one RTCP compound packet, appending the SRTCP packet to `out`: the first eight bytes
+/// in clear, the rest encrypted, the E flag and 31-bit index, and the 80-bit tag. Fails when the
+/// packet header is not RTCP or the 31-bit index would wrap.
+pub fn Srtp.protect_rtcp(mut s: Srtp, packet: [u8], mut out: Vec<u8>) fails { BadPacket } {
+    if packet.len() < 8 || packet.len() > MAX_SRTP_PACKET || (packet[0] >> 6) != 2 { fail BadPacket {} }
+    if s.rtcp_send_index > RTCP_INDEX_MASK { fail BadPacket {} }
+    let index = s.rtcp_send_index
+    let ssrc = std.bytes.load_u32_be(packet, 4)
+    let iv = make_iv(s.rtcp_salt, ssrc, index.to_u64())
+    let mark = out.len()
+    out.push_bytes(packet[0..8])
+    out.push_bytes(packet[8..packet.len()])
+    {
+        let dst = out.slice_mut(mark + 8, out.len())
+        aes128_cm_xor_in_place(s.rtcp_cipher, iv, mut dst)
+    }
+    let trailer: [u8; 4] = [0; 4]
+    std.bytes.store_u32_be_slice(mut trailer, 0, 0x80000000 | index)
+    out.push_bytes(trailer)
+    let tag = hmac_tag(s.rtcp_auth, out.view_of()[mark..out.len()])
+    out.push_bytes(tag)
+    s.rtcp_send_index += 1
+}
+
+/// Removes SRTCP protection from one compound RTCP packet and returns the RTCP bytes. Verifies the
+/// 80-bit tag in constant time and keeps a separate 128-packet replay window for the 31-bit SRTCP
+/// index; failures leave the receiver state unchanged.
+pub fn Srtp.unprotect_rtcp(mut s: Srtp, packet: [u8]) -> Vec<u8> fails { BadPacket } {
+    if packet.len() < 8 + 4 + SRTP_TAG_LEN || packet.len() > MAX_SRTP_PACKET { fail BadPacket {} }
+    let tag_pos = packet.len() - SRTP_TAG_LEN
+    let trailer_pos = tag_pos - 4
+    let word = std.bytes.load_u32_be(packet, trailer_pos)
+    let encrypted = (word & 0x80000000) != 0
+    let index = (word & RTCP_INDEX_MASK).to_u64()
+    let expected = hmac_tag(s.rtcp_auth, packet[0..tag_pos])
+    if !std.crypto.ct_eq_fixed(packet[tag_pos..packet.len()], expected) { fail BadPacket {} }
+    let ssrc = std.bytes.load_u32_be(packet, 4)
+    if !note_received(mut s.received_rtcp, ssrc, index) { fail BadPacket {} }
+    let plain: Vec<u8> = std.slice.to_vec(packet[0..trailer_pos])
+    if encrypted {
+        let body = plain.slice_mut(8, plain.len())
+        aes128_cm_xor_in_place(s.rtcp_cipher, make_iv(s.rtcp_salt, ssrc, index), mut body)
+    }
+    plain
+}

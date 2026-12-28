@@ -1,0 +1,242 @@
+namespace rtc
+
+priv fn reorder_packet(ssrc: u32, seq: u16, ts: u32) -> RtpPacket {
+    let empty: Vec<u8> = []
+    RtpPacket {
+        payload_type: 111,
+        marker: false,
+        sequence: seq,
+        timestamp: ts,
+        ssrc,
+        payload: empty,
+    }
+}
+
+priv fn reorder_pop_slot(mut r: Reorder, now: u64) -> Slot fails { BadPacket } {
+    let .Some(slot) = r.pop(now) else { fail BadPacket {} }
+    slot
+}
+
+priv fn pop_packet(mut r: Reorder, now: u64) -> RtpPacket fails { BadPacket } {
+    let slot = reorder_pop_slot(mut r, now)?
+    let .Packet(packet) = slot else { fail BadPacket {} }
+    packet
+}
+
+priv fn pop_lost(mut r: Reorder, now: u64) -> u32 fails { BadPacket } {
+    let slot = reorder_pop_slot(mut r, now)?
+    let .Lost { timestamp } = slot else { fail BadPacket {} }
+    timestamp
+}
+
+priv fn reorder_empty(mut r: Reorder, now: u64) -> bool {
+    match r.pop(now) {
+        .None => true,
+        _ => false,
+    }
+}
+
+@overflow(wrap)
+priv fn reorder_ts(base: u32, step: u32) -> u32 { base + step }
+
+test "a packet whose turn it is comes out at once" {
+    let r = Reorder.new(10_000_000)
+    assert r.deadline() is .None
+    r.push(0, reorder_packet(1, 10, 1000))
+    assert r.deadline() is .None
+    let p = pop_packet(mut r, 0)?
+    assert p.sequence == 10 && p.timestamp == 1000
+    assert reorder_empty(mut r, 0)
+    assert r.deadline() is .None
+}
+
+test "a missing packet waits its full wait and gets an interpolated timestamp" {
+    let r = Reorder.new(10_000_000)
+    r.push(0, reorder_packet(1, 10, 1000))
+    assert pop_packet(mut r, 0)?.sequence == 10
+    r.push(5_000_000, reorder_packet(1, 12, 1320))
+    assert r.deadline() == .Some(15_000_000)
+    assert reorder_empty(mut r, 14_999_999)
+    assert pop_lost(mut r, 15_000_000)? == 1160
+    assert r.deadline() is .None
+    let p = pop_packet(mut r, 15_000_000)?
+    assert p.sequence == 12 && p.timestamp == 1320
+    assert reorder_empty(mut r, 15_000_000)
+}
+
+test "several missing packets are reported one after another once the wait is over" {
+    let r = Reorder.new(5)
+    r.push(0, reorder_packet(1, 20, 0))
+    assert pop_packet(mut r, 0)?.sequence == 20
+    r.push(1, reorder_packet(1, 23, 480))
+    assert r.deadline() == .Some(6)
+    assert reorder_empty(mut r, 5)
+    assert pop_lost(mut r, 6)? == 160
+    assert pop_lost(mut r, 6)? == 320
+    assert pop_packet(mut r, 6)?.sequence == 23
+}
+
+test "a late packet before its deadline comes out before the wait expires" {
+    let r = Reorder.new(10_000_000)
+    r.push(0, reorder_packet(1, 30, 0))
+    assert pop_packet(mut r, 0)?.sequence == 30
+    r.push(1_000_000, reorder_packet(1, 32, 320))
+    assert r.deadline() == .Some(11_000_000)
+    r.push(2_000_000, reorder_packet(1, 31, 160))
+    assert r.deadline() is .None
+    assert pop_packet(mut r, 2_000_000)?.sequence == 31
+    assert pop_packet(mut r, 2_000_000)?.sequence == 32
+}
+
+test "late and repeated packets are dropped" {
+    let r = Reorder.new(10)
+    r.push(0, reorder_packet(1, 5, 0))
+    assert pop_packet(mut r, 0)?.sequence == 5
+    r.push(1, reorder_packet(1, 4, 0))
+    assert reorder_empty(mut r, 1)
+    r.push(2, reorder_packet(1, 7, 320))
+    r.push(3, reorder_packet(1, 7, 320))
+    assert r.deadline() == .Some(12)
+    assert pop_lost(mut r, 12)? == 160
+    assert pop_packet(mut r, 12)?.sequence == 7
+    assert reorder_empty(mut r, 12)
+}
+
+test "the buffer holds at most sixty-four packets" {
+    let r = Reorder.new(1_000_000_000)
+    r.push(0, reorder_packet(1, 0, 0))
+    assert pop_packet(mut r, 0)?.sequence == 0
+    for seq in 1..=70 {
+        r.push(1, reorder_packet(1, seq.to_u16(), seq.to_u32() * 160))
+    }
+    for seq in 1..=64 {
+        let p = pop_packet(mut r, 1)?
+        assert p.sequence == seq.to_u16()
+    }
+    assert reorder_empty(mut r, 1)
+}
+
+test "a closer packet replaces the farthest when the buffer is full" {
+    let r = Reorder.new(1_000_000_000)
+    r.push(0, reorder_packet(1, 0, 0))
+    assert pop_packet(mut r, 0)?.sequence == 0
+    for seq in 2..=65 {
+        r.push(1, reorder_packet(1, seq.to_u16(), seq.to_u32() * 160))
+    }
+    r.push(2, reorder_packet(1, 1, 160))
+    assert pop_packet(mut r, 2)?.sequence == 1
+    for seq in 2..=64 {
+        assert pop_packet(mut r, 2)?.sequence == seq.to_u16()
+    }
+    assert reorder_empty(mut r, 2)
+}
+
+test "sequence numbers and timestamps wrap in order and in lost interpolation" {
+    let r = Reorder.new(10)
+    r.push(0, reorder_packet(1, 65534, 0xffffff00))
+    assert pop_packet(mut r, 0)?.sequence == 65534
+    r.push(1, reorder_packet(1, 65535, 0xffffffa0))
+    assert pop_packet(mut r, 1)?.sequence == 65535
+    r.push(2, reorder_packet(1, 0, 0x00000040))
+    assert pop_packet(mut r, 2)?.sequence == 0
+    r.push(3, reorder_packet(1, 1, 0x000000e0))
+    let last = pop_packet(mut r, 3)?
+    assert last.sequence == 1 && last.timestamp == 0x000000e0
+
+    let g = Reorder.new(10)
+    g.push(0, reorder_packet(2, 65534, 0xffffff00))
+    assert pop_packet(mut g, 0)?.sequence == 65534
+    g.push(1, reorder_packet(2, 0, 0x00000040))
+    assert pop_lost(mut g, 11)? == 0xffffffa0
+    assert pop_packet(mut g, 11)?.timestamp == 0x00000040
+}
+
+test "a jump of more than 1000 or a new source starts over" {
+    let r = Reorder.new(1000)
+    r.push(0, reorder_packet(1, 100, 0))
+    assert pop_packet(mut r, 0)?.sequence == 100
+    r.push(1, reorder_packet(1, 105, 800))
+    r.push(2, reorder_packet(1, 2000, 1600))
+    assert pop_packet(mut r, 2)?.sequence == 2000
+    assert reorder_empty(mut r, 2)
+
+    let s = Reorder.new(1000)
+    s.push(0, reorder_packet(1, 10, 0))
+    assert pop_packet(mut s, 0)?.ssrc == 1
+    s.push(1, reorder_packet(1, 12, 320))
+    s.push(2, reorder_packet(2, 50, 0))
+    let other = pop_packet(mut s, 2)?
+    assert other.ssrc == 2 && other.sequence == 50
+    assert reorder_empty(mut s, 2)
+    s.push(3, reorder_packet(1, 9, 0))
+    let back = pop_packet(mut s, 3)?
+    assert back.ssrc == 1 && back.sequence == 9
+}
+
+test "whatever the arrival order, packets come out in increasing order and at most once" {
+    verify.property(seed: 7, trials: 150) { mut t =>
+        let count = t.uint_span(2, 16)
+        let base = t.uint_span(0, 65535).to_u16()
+        let base_ts = t.uint_span(0, 0xffffffff).to_u32()
+        let order: Vec<u64> = []
+        for i in 0..count { order.push(i) }
+        for i in 1..count {
+            let j = t.uint_span(i, count - 1)
+            order.swap(i, j)
+        }
+        let max_wait = t.uint_span(0, 5_000_000)
+        let r = Reorder.new(max_wait)
+        let now: u64 = 0
+        let valid = true
+        let last_rel: i64 = -1
+        let emitted: u64 = 0
+        for k in 0..count {
+            let idx = order[k]
+            let seq = (base.to_u32() + idx.to_u32()).to_u16()
+            let ts = reorder_ts(base_ts, idx.to_u32() * 160)
+            now += t.uint_span(0, 2_000_000)
+            let p = reorder_packet(0xabcd, seq, ts)
+            r.push(now, move p)
+            let probe = now + t.uint_span(0, max_wait + 1)
+            match r.pop(probe) {
+                .Some(slot) => match slot {
+                    .Packet(packet) => {
+                        let rel = ((packet.sequence.to_u32() + 65536 - base.to_u32()) % 65536).to_i64()
+                        if rel <= last_rel || rel >= count.to_i64() { valid = false }
+                        last_rel = rel
+                        emitted += 1
+                    },
+                    .Lost { .. } => {},
+                },
+                .None => {},
+            }
+        }
+        let drain = now + max_wait + 10_000_000
+        for _ in 0..count + 4 {
+            match r.pop(drain) {
+                .Some(slot) => match slot {
+                    .Packet(packet) => {
+                        let rel = ((packet.sequence.to_u32() + 65536 - base.to_u32()) % 65536).to_i64()
+                        if rel <= last_rel || rel >= count.to_i64() { valid = false }
+                        last_rel = rel
+                        emitted += 1
+                    },
+                    .Lost { .. } => {},
+                },
+                .None => {},
+            }
+        }
+        valid && emitted <= count
+    }
+}
+
+test "a closer packet arriving later does not extend the wait for a missing packet" {
+    let r = Reorder.new(10)
+    r.push(0, reorder_packet(1, 10, 0))
+    assert pop_packet(mut r, 0)?.sequence == 10
+    r.push(0, reorder_packet(1, 13, 480))
+    assert r.deadline() == .Some(10)
+    r.push(9, reorder_packet(1, 12, 320))
+    assert r.deadline() == .Some(10)
+    let _ = pop_lost(mut r, 10)?
+}

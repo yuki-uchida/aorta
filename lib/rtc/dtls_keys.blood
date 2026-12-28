@@ -1,0 +1,186 @@
+/// DTLS 1.2 key derivation: PRF, extended master secret, verify data and SRTP keys.
+///
+/// The PRF is HMAC-SHA-256 (RFC 5246, section 5). Key material is passed in plain arrays and
+/// wiped with `std.mem.volatile_zero` by the caller or by the `wipe` methods.
+namespace rtc
+
+/// Length of a ClientHello or ServerHello random value in bytes.
+pub const RANDOM_LEN: u64 = 32
+/// Length of a Finished verify_data value for SHA-256 in bytes.
+pub const VERIFY_DATA_LEN: u64 = 12
+
+/// Fills `out` with the TLS 1.2 PRF output for `secret`, `label` and `seed` (RFC 5246, section 5).
+pub fn prf_sha256(secret: [u8], label: str, seed: [u8], mut out: [u8]) {
+    let label_bytes = std.bytes.of_str(label)
+    let a: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut a)
+    let block: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut block)
+    let first = std.crypto.HmacSha256.new(secret)
+    first.update(label_bytes)
+    first.update(seed)
+    a = first.finish()
+    let off: u64 = 0
+    while off < out.len() {
+        let body = std.crypto.HmacSha256.new(secret)
+        body.update(a)
+        body.update(label_bytes)
+        body.update(seed)
+        block = body.finish()
+        let take = std.num.min<u64>(32, out.len() - off)
+        let _ = std.slice.copy_bytes(mut out[off..off + take], block[0..take])
+        std.mem.volatile_zero(mut block)
+        let next = std.crypto.HmacSha256.new(secret)
+        next.update(a)
+        let next_a: [u8; 32] = next.finish()
+        std.mem.volatile_zero(mut a)
+        a = next_a
+        off += take
+    }
+}
+
+/// Derives the 48-byte extended master secret into `out` from the ECDHE shared secret and the
+/// handshake transcript hash through ClientKeyExchange (RFC 7627, section 4).
+pub fn extended_master_secret(
+    pre_master: [u8],
+    session_hash: [u8; 32],
+    mut out: [u8; 48],
+) requires pre_master.len() == 32 {
+    prf_sha256(pre_master, "extended master secret", session_hash, mut out)
+}
+
+/// The AES-128-GCM write keys and fixed nonces from the TLS 1.2 key block (RFC 5246, section 6.3;
+/// RFC 5288, section 3).
+@derive(Copy)
+pub struct KeyBlock {
+    priv keys: [u8; 32],
+    priv ivs: [u8; 8],
+}
+
+/// Derives the 40-byte AES-128-GCM key block: client write key, server write key, client write IV
+/// and server write IV (RFC 5246, section 6.3; RFC 5288, section 3).
+pub fn key_block(master: [u8], client_random: [u8; 32], server_random: [u8; 32]) -> KeyBlock {
+    let seed: [u8; 64] = [0u8; 64]
+    defer std.mem.volatile_zero(mut seed)
+    let _ = std.slice.copy_bytes(mut seed[0..32], server_random)
+    let _ = std.slice.copy_bytes(mut seed[32..64], client_random)
+    let raw: [u8; 40] = [0u8; 40]
+    defer std.mem.volatile_zero(mut raw)
+    prf_sha256(master, "key expansion", seed, mut raw)
+    let keys: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut keys)
+    for i in 0..32 { keys[i] = raw[i] }
+    let ivs: [u8; 8] = [0u8; 8]
+    defer std.mem.volatile_zero(mut ivs)
+    for i in 0..4 { ivs[i] = raw[32 + i]; ivs[4 + i] = raw[36 + i] }
+    KeyBlock { keys, ivs }
+}
+
+/// Copies the client write key out of `k`.
+pub fn KeyBlock.client_key(k: KeyBlock) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    let _ = std.slice.copy_bytes(mut out, k.keys[0..16])
+    out
+}
+
+/// Copies the server write key out of `k`.
+pub fn KeyBlock.server_key(k: KeyBlock) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    let _ = std.slice.copy_bytes(mut out, k.keys[16..32])
+    out
+}
+
+/// The 4-byte fixed nonce for records written by the client.
+pub fn KeyBlock.client_iv(k: KeyBlock) -> [u8; 4] {
+    let out: [u8; 4] = [0u8; 4]
+    let _ = std.slice.copy_bytes(mut out, k.ivs[0..4])
+    out
+}
+
+/// The 4-byte fixed nonce for records written by the server.
+pub fn KeyBlock.server_iv(k: KeyBlock) -> [u8; 4] {
+    let out: [u8; 4] = [0u8; 4]
+    let _ = std.slice.copy_bytes(mut out, k.ivs[4..8])
+    out
+}
+
+/// Wipes `k`'s keys and nonces.
+pub fn KeyBlock.wipe(mut k: KeyBlock) {
+    std.mem.volatile_zero(mut k.keys)
+    std.mem.volatile_zero(mut k.ivs)
+}
+
+/// The SRTP master keys and salts for both directions of a connection (RFC 5764, section 4.2).
+@derive(Copy)
+pub struct SrtpKeys {
+    priv keys: [u8; 32],
+    priv salts: [u8; 32],
+}
+
+/// Exports the 60 bytes of `EXTRACTOR-dtls_srtp` and splits them into client key, server key,
+/// client salt and server salt (RFC 5764, section 4.2).
+pub fn export_srtp_keys(master: [u8], client_random: [u8; 32], server_random: [u8; 32]) -> SrtpKeys {
+    let seed: [u8; 64] = [0u8; 64]
+    defer std.mem.volatile_zero(mut seed)
+    let _ = std.slice.copy_bytes(mut seed[0..32], client_random)
+    let _ = std.slice.copy_bytes(mut seed[32..64], server_random)
+    let raw: [u8; 60] = [0u8; 60]
+    defer std.mem.volatile_zero(mut raw)
+    prf_sha256(master, "EXTRACTOR-dtls_srtp", seed, mut raw)
+    let keys: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut keys)
+    for i in 0..32 { keys[i] = raw[i] }
+    let salts: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut salts)
+    for i in 0..14 {
+        salts[i] = raw[32 + i]
+        salts[14 + i] = raw[46 + i]
+    }
+    SrtpKeys { keys, salts }
+}
+
+/// Copies the client SRTP master key out of `k`.
+pub fn SrtpKeys.client_key(k: SrtpKeys) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    let _ = std.slice.copy_bytes(mut out, k.keys[0..16])
+    out
+}
+
+/// Copies the server SRTP master key out of `k`.
+pub fn SrtpKeys.server_key(k: SrtpKeys) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    let _ = std.slice.copy_bytes(mut out, k.keys[16..32])
+    out
+}
+
+/// Copies the client SRTP master salt out of `k`.
+pub fn SrtpKeys.client_salt(k: SrtpKeys) -> [u8; 14] {
+    let out: [u8; 14] = [0u8; 14]
+    let _ = std.slice.copy_bytes(mut out, k.salts[0..14])
+    out
+}
+
+/// Copies the server SRTP master salt out of `k`.
+pub fn SrtpKeys.server_salt(k: SrtpKeys) -> [u8; 14] {
+    let out: [u8; 14] = [0u8; 14]
+    let _ = std.slice.copy_bytes(mut out, k.salts[14..28])
+    out
+}
+
+/// Wipes `k`'s keys and salts.
+pub fn SrtpKeys.wipe(mut k: SrtpKeys) {
+    std.mem.volatile_zero(mut k.keys)
+    std.mem.volatile_zero(mut k.salts)
+}
+
+/// Writes the 12-byte Finished `verify_data` for the side named by `from_server` over
+/// `transcript_hash` (RFC 5246, section 7.4.9).
+pub fn finished_verify_data(
+    master: [u8],
+    from_server: bool,
+    transcript_hash: [u8; 32],
+    mut out: [u8; 12],
+) {
+    let label = if from_server { "server finished" } else { "client finished" }
+    prf_sha256(master, label, transcript_hash, mut out)
+}

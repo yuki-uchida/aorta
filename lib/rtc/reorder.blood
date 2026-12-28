@@ -1,0 +1,171 @@
+/// Puts received RTP packets into sequence order for a decoder.
+namespace rtc
+
+priv const MAX_BUFFERED: u64 = 64
+priv const MAX_JUMP: u16 = 1000
+
+/// One item for the decoder: a packet in order, or a missing packet's estimated timestamp.
+@derive(Eq, Show)
+pub enum Slot {
+    Packet(RtpPacket),
+    Lost { timestamp: u32 },
+}
+
+@derive(Eq, Show)
+priv struct Buffered {
+    priv seq: u16,
+    priv arrived_at: u64,
+    priv packet: RtpPacket,
+}
+
+/// A bounded reorder buffer for one RTP source.
+pub struct Reorder {
+    priv max_wait_ns: u64,
+    priv started: bool,
+    priv ssrc: u32,
+    priv expected: u16,
+    priv have_last: bool,
+    priv last_seq: u16,
+    priv last_ts: u32,
+    priv buffer: Vec<Buffered>,
+}
+
+/// Creates a reorder buffer that waits at most `max_wait_ns` for a missing packet after a later
+/// packet has arrived.
+pub fn Reorder.new(max_wait_ns: u64) -> Reorder {
+    Reorder {
+        max_wait_ns,
+        started: false,
+        ssrc: 0,
+        expected: 0,
+        have_last: false,
+        last_seq: 0,
+        last_ts: 0,
+        buffer: Vec.new(),
+    }
+}
+
+@overflow(wrap)
+priv fn seq_ahead(from: u16, to: u16) -> u16 { to - from }
+
+priv fn next_seq(seq: u16) -> u16 {
+    if seq == 65535 { 0 } else { seq + 1 }
+}
+
+priv fn Reorder.restart(mut r: Reorder, seq: u16, ssrc: u32) {
+    r.buffer.clear()
+    r.started = true
+    r.ssrc = ssrc
+    r.expected = seq
+    r.have_last = false
+    r.last_seq = seq
+    r.last_ts = 0
+}
+
+priv fn Reorder.index_of_seq(r: Reorder, seq: u16) -> Option<u64> {
+    for i in 0..r.buffer.len() {
+        if r.buffer[i].seq == seq { return .Some(i) }
+    }
+    .None
+}
+
+/// Index of the buffered packet closest after `expected`.
+priv fn Reorder.earliest(r: Reorder) -> Option<u64> {
+    let found: Option<u64> = .None
+    let best: u16 = 0xffff
+    for i in 0..r.buffer.len() {
+        let d = seq_ahead(r.expected, r.buffer[i].seq)
+        if d > 0 && d < best {
+            found = .Some(i)
+            best = d
+        }
+    }
+    found
+}
+
+/// Offers one received packet at time `now`. Late and duplicate packets are dropped; a new source
+/// or a forward jump of more than 1000 sequence numbers clears the buffer and starts again.
+pub fn Reorder.push(mut r: Reorder, now: u64, move packet: RtpPacket) {
+    let seq = packet.sequence
+    let ssrc = packet.ssrc
+    if !r.started || ssrc != r.ssrc {
+        r.restart(seq, ssrc)
+    } else {
+        let d = seq_ahead(r.expected, seq)
+        if d >= 32768 { return }
+        if d > MAX_JUMP {
+            r.restart(seq, ssrc)
+        } else if r.index_of_seq(seq) is .Some(_) {
+            return
+        }
+    }
+    let d = seq_ahead(r.expected, seq)
+    if r.buffer.len() >= MAX_BUFFERED {
+        let farthest: i64 = 0
+        let best: u16 = 0
+        for i in 0..r.buffer.len() {
+            let bd = seq_ahead(r.expected, r.buffer[i].seq)
+            if bd > best {
+                best = bd
+                farthest = i.to_i64()
+            }
+        }
+        if d >= best { return }
+        let _ = r.buffer.try_remove(farthest.to_u64())
+    }
+    r.buffer.push(Buffered { seq, arrived_at: now, packet })
+}
+
+/// Arrival time of the oldest packet currently buffered.
+priv fn Reorder.oldest_arrival(r: Reorder) -> Option<u64> {
+    if r.buffer.len() == 0 { return .None }
+    let oldest = r.buffer[0].arrived_at
+    for i in 1..r.buffer.len() {
+        if r.buffer[i].arrived_at < oldest { oldest = r.buffer[i].arrived_at }
+    }
+    .Some(oldest)
+}
+
+/// Returns the next packet, a `.Lost` slot once the wait for a missing packet is over, or `.None`
+/// when nothing is ready yet or no later packet has shown that one is missing.
+pub fn Reorder.pop(mut r: Reorder, now: u64) -> Option<Slot> {
+    if !r.started { return .None }
+    if r.index_of_seq(r.expected) is .Some(idx) {
+        let .Some(b) = r.buffer.try_remove(idx) else { return .None }
+        let seq = b.seq
+        let ts = b.packet.timestamp
+        let packet = b.packet
+        r.expected = next_seq(r.expected)
+        r.have_last = true
+        r.last_seq = seq
+        r.last_ts = ts
+        return .Some(.Packet(packet))
+    }
+    if r.buffer.len() == 0 { return .None }
+    let .Some(idx) = r.earliest() else { return .None }
+    let .Some(oldest) = r.oldest_arrival() else { return .None }
+    let wait = oldest.saturating_add(r.max_wait_ns)
+    if now < wait { return .None }
+    let timestamp = r.lost_timestamp(idx)
+    r.expected = next_seq(r.expected)
+    .Some(.Lost { timestamp })
+}
+
+@overflow(wrap)
+priv fn Reorder.lost_timestamp(r: Reorder, next: u64) -> u32 {
+    if !r.have_last { return r.buffer[next].packet.timestamp }
+    let target_offset = seq_ahead(r.last_seq, r.expected).to_u32()
+    let span_seq = seq_ahead(r.last_seq, r.buffer[next].seq).to_u32()
+    let span_ts = r.buffer[next].packet.timestamp - r.last_ts
+    let step = if span_seq == 0 { 0 } else { span_ts / span_seq }
+    r.last_ts + step * target_offset
+}
+
+/// When `pop` will next have to report a missing packet, if any.
+pub fn Reorder.deadline(r: Reorder) -> Option<u64> {
+    if !r.started || r.buffer.len() == 0 { return .None }
+    if r.index_of_seq(r.expected) is .Some(_) { return .None }
+    if r.earliest() is .None { return .None }
+    let .Some(oldest) = r.oldest_arrival() else { return .None }
+    .Some(oldest.saturating_add(r.max_wait_ns))
+}

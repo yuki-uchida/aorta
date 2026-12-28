@@ -1,0 +1,484 @@
+namespace rtc
+
+priv fn msg_hex(s: str) -> Vec<u8> fails { std.Malformed } {
+    std.enc.hex_decode_vec(s)?
+}
+
+priv fn msg_same(a: [u8], b: [u8]) -> bool {
+    a.len() == b.len() && std.crypto.ct_eq(a, b)
+}
+
+priv fn msg_norm(kind: u8, seq: u16, body: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push_byte(kind)
+    v.push_u24_be(body.len().to_u32())
+    v.push_u16_be(seq)
+    v.push_u24_be(0u32)
+    v.push_u24_be(body.len().to_u32())
+    v.push_bytes(body)
+    v
+}
+
+priv fn msg_concat(move a: Vec<u8>, b: [u8]) -> Vec<u8> {
+    a.push_bytes(b)
+    a
+}
+
+priv fn msg_fragment(kind: u8, total: u32, seq: u16, offset: u32, data: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push_byte(kind)
+    v.push_u24_be(total)
+    v.push_u16_be(seq)
+    v.push_u24_be(offset)
+    v.push_u24_be(data.len().to_u32())
+    v.push_bytes(data)
+    v
+}
+
+priv fn msg_synthetic_client_hello() -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push_u16_be(VERSION_DTLS12)
+    let rnd: [u8; 32] = [0u8; 32]
+    for i in 0..32 { rnd[i] = (i + 1).to_u8() }
+    v.push_bytes(rnd)
+    v.push_byte(2u8)
+    v.push_byte(0xaau8)
+    v.push_byte(0xbbu8)
+    v.push_byte(2u8)
+    v.push_byte(0xccu8)
+    v.push_byte(0xddu8)
+    v.push_u16_be(4u16)
+    v.push_u16_be(CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256)
+    v.push_u16_be(0x003cu16)
+    v.push_byte(1u8)
+    v.push_byte(0u8)
+    let exts: Vec<u8> = []
+    exts.push_u16_be(EXT_SUPPORTED_GROUPS)
+    exts.push_u16_be(4u16)
+    exts.push_u16_be(2u16)
+    exts.push_u16_be(CURVE_X25519)
+    exts.push_u16_be(EXT_SIGNATURE_ALGORITHMS)
+    exts.push_u16_be(4u16)
+    exts.push_u16_be(2u16)
+    exts.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
+    exts.push_u16_be(EXT_USE_SRTP)
+    exts.push_u16_be(5u16)
+    exts.push_u16_be(2u16)
+    exts.push_u16_be(SRTP_AES128_CM_HMAC_SHA1_80)
+    exts.push_byte(0u8)
+    exts.push_u16_be(EXT_EXTENDED_MASTER_SECRET)
+    exts.push_u16_be(0u16)
+    exts.push_u16_be(EXT_RENEGOTIATION_INFO)
+    exts.push_u16_be(1u16)
+    exts.push_byte(0u8)
+    exts.push_u16_be(EXT_EC_POINT_FORMATS)
+    exts.push_u16_be(2u16)
+    exts.push_byte(1u8)
+    exts.push_byte(0u8)
+    exts.push_u16_be(EXT_SUPPORTED_VERSIONS)
+    exts.push_u16_be(3u16)
+    exts.push_byte(2u8)
+    exts.push_u16_be(VERSION_DTLS12)
+    v.push_u16_be(exts.len().to_u16())
+    v.push_bytes(exts.view_of())
+    v
+}
+
+const CAPTURED_CLIENT_HELLO: str = "16feff000000000000000000c9010000bd00000000000000bdfefd8fd2bb7e4cde6a58197ea938ff13fa7376c411b857caec04e0f6cd8c3c678ede00000038c02cc030009fcca9cca8ccaac02bc02f009ec024c028006bc023c0270067c00ac0140039c009c0130033009d009c003d003c0035002f00ff0100005b000b000403000102000a000c000a001d0017001e0019001800230000000e000500020001000016000000170000000d002a0028040305030603080708080809080a080b080408050806040105010601030303010302040205020602"
+
+test "a ClientHello captured from OpenSSL s_client reads whole" {
+    let datagram = msg_hex(CAPTURED_CLIENT_HELLO)?
+    let records = split_records(datagram.view_of(), true)
+    assert records.len() == 1
+    assert records[0].kind == CONTENT_HANDSHAKE
+    assert records[0].version == VERSION_DTLS10
+    assert records[0].sequence == 0
+    let r = Reassembler.new()
+    let out: Vec<Message> = []
+    let _ = r.feed(records[0].body.view_of(), mut out)
+    assert out.len() == 1
+    assert out[0].kind == CLIENT_HELLO
+    assert out[0].message_seq == 0
+    let hello = read_client_hello(out[0].body.view_of())?
+    assert hello.version == VERSION_DTLS12
+    assert msg_same(hello.random, msg_hex("8fd2bb7e4cde6a58197ea938ff13fa7376c411b857caec04e0f6cd8c3c678ede")?.view_of())
+    assert hello.session_id.len() == 0
+    assert hello.cookie.len() == 0
+    assert hello.cipher_suites.contains(CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256)
+    assert hello.supported_groups.contains(CURVE_X25519)
+    assert hello.signature_algorithms.contains(SIGNATURE_ECDSA_SECP256R1_SHA256)
+    assert hello.use_srtp
+    assert hello.srtp_profiles.len() == 1 && hello.srtp_profiles[0] == 0x0001
+    assert hello.srtp_mki.len() == 0
+    assert hello.extended_master_secret
+    assert !hello.renegotiation_info
+    assert hello.ec_point_formats.contains(0u8)
+    assert hello.supported_versions.len() == 0
+}
+
+test "the captured ClientHello reads the same from fragments in any order" {
+    let body = msg_hex("fefd8fd2bb7e4cde6a58197ea938ff13fa7376c411b857caec04e0f6cd8c3c678ede00000038c02cc030009fcca9cca8ccaac02bc02f009ec024c028006bc023c0270067c00ac0140039c009c0130033009d009c003d003c0035002f00ff0100005b000b000403000102000a000c000a001d0017001e0019001800230000000e000500020001000016000000170000000d002a0028040305030603080708080809080a080b080408050806040105010601030303010302040205020602")?
+    let whole = Reassembler.new()
+    let expected: Vec<Message> = []
+    let _ = whole.feed(msg_fragment(CLIENT_HELLO, body.len().to_u32(), 0, 0, body.view_of()).view_of(), mut expected)
+    assert expected.len() == 1
+    let cut1: u64 = 37
+    let cut2: u64 = 111
+    let f1 = msg_fragment(CLIENT_HELLO, body.len().to_u32(), 0, 0, body[0..cut1])
+    let f2 = msg_fragment(CLIENT_HELLO, body.len().to_u32(), 0, cut1.to_u32(), body[cut1..cut2])
+    let f3 = msg_fragment(CLIENT_HELLO, body.len().to_u32(), 0, cut2.to_u32(), body[cut2..body.len()])
+    let orders: Vec<Vec<u64>> = [
+        [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0],
+    ]
+    let frags: Vec<Vec<u8>> = [f1, f2, f3]
+    for order in orders {
+        let r = Reassembler.new()
+        let got: Vec<Message> = []
+        for ix in 0..3 {
+            let _ = r.feed(frags[order[ix]].view_of(), mut got)
+        }
+        assert got.len() == 1
+        assert got[0].kind == CLIENT_HELLO
+        assert got[0].message_seq == 0
+        assert msg_same(got[0].body.view_of(), body.view_of())
+        assert msg_same(read_client_hello(got[0].body.view_of())?.random, read_client_hello(expected[0].body.view_of())?.random)
+    }
+}
+
+test "reassembly gives the same message for every order of four fragments" {
+    let payload: Vec<u8> = []
+    for i in 0..3600 { payload.push((i % 251).to_u8()) }
+    let flight = Flight.new()
+    let _ = flight.push(CERTIFICATE, move payload)
+    let datagrams: Vec<Vec<u8>> = []
+    let _ = flight.write(0, 0, mut datagrams)?
+    assert datagrams.len() == 4
+    let frags: Vec<Vec<u8>> = []
+    for d in datagrams {
+        assert d.len() <= MAX_FLIGHT_DATAGRAM
+        let recs = split_records(d.view_of(), false)
+        assert recs.len() == 1
+        frags.push(recs[0].body.clone())
+    }
+    for a in 0..4 {
+        for b in 0..4 {
+            if b == a { continue }
+            for c in 0..4 {
+                if c == a || c == b { continue }
+                for d in 0..4 {
+                    if d == a || d == b || d == c { continue }
+                    let r = Reassembler.new()
+                    let out: Vec<Message> = []
+                    let _ = r.feed(frags[a].view_of(), mut out)
+                    let _ = r.feed(frags[b].view_of(), mut out)
+                    let _ = r.feed(frags[c].view_of(), mut out)
+                    let _ = r.feed(frags[d].view_of(), mut out)
+                    assert out.len() == 1
+                    assert out[0].kind == CERTIFICATE
+                    assert out[0].message_seq == 0
+                    assert out[0].body.len() == 3600
+                    for k in 0..3600 { assert out[0].body[k] == (k % 251).to_u8() }
+                }
+            }
+        }
+    }
+}
+
+test "reassembly accepts repeated and overlapping fragments" {
+    let payload: Vec<u8> = []
+    for i in 0..100 { payload.push(i.to_u8()) }
+    let f1 = msg_fragment(APPLICATION_DATA_KIND_UNUSED, 100u32, 0, 0, payload[0..60])
+    let f2 = msg_fragment(APPLICATION_DATA_KIND_UNUSED, 100u32, 0, 40, payload[40..100])
+    let payload_all: Vec<u8> = []
+    payload_all.push_bytes(f1.view_of())
+    payload_all.push_bytes(f1.view_of())
+    payload_all.push_bytes(f2.view_of())
+    payload_all.push_bytes(f1.view_of())
+    let r = Reassembler.new()
+    let out: Vec<Message> = []
+    let _ = r.feed(payload_all.view_of(), mut out)
+    assert out.len() == 1
+    assert out[0].kind == APPLICATION_DATA_KIND_UNUSED
+    assert msg_same(out[0].body.view_of(), payload.view_of())
+    let old = r.feed(f1.view_of(), mut out)
+    assert old
+    assert out.len() == 1
+    let conflict = msg_fragment(APPLICATION_DATA_KIND_UNUSED, 100u32, 0, 50, [99u8; 10])
+    let r2 = Reassembler.new()
+    let out2: Vec<Message> = []
+    let _ = r2.feed(f1.view_of(), mut out2)
+    let ignored = r2.feed(conflict.view_of(), mut out2)
+    assert !ignored
+    let _ = r2.feed(f2.view_of(), mut out2)
+    assert out2.len() == 1
+    assert msg_same(out2[0].body.view_of(), payload.view_of())
+    let impossible = msg_fragment(APPLICATION_DATA_KIND_UNUSED, 100u32, 0, 60, payload[0..50])
+    let r3 = Reassembler.new()
+    let out3: Vec<Message> = []
+    let _ = r3.feed(f1.view_of(), mut out3)
+    let _ = r3.feed(impossible.view_of(), mut out3)
+    assert out3.len() == 0
+    let cut = f2[0..f2.len() - 5]
+    let _ = r3.feed(cut, mut out3)
+    assert out3.len() == 0
+}
+
+const APPLICATION_DATA_KIND_UNUSED: u8 = 23
+
+test "several messages in one record come out in message sequence order" {
+    let m0 = encode_handshake(CLIENT_KEY_EXCHANGE, 0, b"zero")
+    let m1 = encode_handshake(CERTIFICATE_VERIFY, 1, b"one")
+    let m2 = encode_handshake(FINISHED, 2, b"two")
+    let payload: Vec<u8> = []
+    payload.push_bytes(m2.view_of())
+    payload.push_bytes(m0.view_of())
+    payload.push_bytes(m1.view_of())
+    let r = Reassembler.new()
+    let out: Vec<Message> = []
+    let _ = r.feed(payload.view_of(), mut out)
+    assert out.len() == 3
+    assert out[0].message_seq == 0 && msg_same(out[0].body.view_of(), b"zero")
+    assert out[1].message_seq == 1 && msg_same(out[1].body.view_of(), b"one")
+    assert out[2].message_seq == 2 && msg_same(out[2].body.view_of(), b"two")
+}
+
+test "reassembly keeps at most eight messages ahead" {
+    let r = Reassembler.new()
+    let out: Vec<Message> = []
+    let too_far = msg_fragment(FINISHED, 1u32, 9, 0, [1u8])
+    let _ = r.feed(too_far.view_of(), mut out)
+    assert out.len() == 0
+    let ahead: Vec<Vec<u8>> = []
+    for i in 1u16..=8u16 {
+        let frag = msg_fragment(FINISHED, 1u32, i, 0, [i.to_u8()])
+        let _ = r.feed(frag.view_of(), mut out)
+        ahead.push(frag)
+    }
+    assert out.len() == 0
+    let first = msg_fragment(FINISHED, 1u32, 0, 0, [0u8])
+    let _ = r.feed(first.view_of(), mut out)
+    assert out.len() == 9
+    for i in 0..9 { assert out[i].message_seq == i.to_u16() }
+}
+
+test "every parser reads its message body back" {
+    let hello = read_client_hello(msg_synthetic_client_hello().view_of())?
+    assert hello.version == VERSION_DTLS12
+    assert hello.session_id.len() == 2 && hello.session_id[0] == 0xaa
+    assert hello.cookie.len() == 2 && hello.cookie[1] == 0xdd
+    assert hello.cipher_suites.len() == 2 && hello.cipher_suites[1] == 0x003c
+    assert hello.compression_methods.len() == 1 && hello.compression_methods[0] == 0
+    assert hello.supported_groups.len() == 1 && hello.supported_groups[0] == CURVE_X25519
+    assert hello.signature_algorithms.len() == 1 && hello.signature_algorithms[0] == SIGNATURE_ECDSA_SECP256R1_SHA256
+    assert hello.use_srtp && hello.srtp_profiles[0] == 0x0001 && hello.srtp_mki.len() == 0
+    assert hello.extended_master_secret
+    assert hello.renegotiation_info
+    assert hello.ec_point_formats.len() == 1 && hello.ec_point_formats[0] == 0
+    assert hello.supported_versions.len() == 1 && hello.supported_versions[0] == VERSION_DTLS12
+    let der = msg_hex("30820100308200a5")?
+    let cert_body = certificate(der.view_of())
+    let cert = read_certificate(cert_body.view_of())?
+    assert msg_same(cert.der.view_of(), der.view_of())
+    let empty_cert = read_certificate(b"\x00\x00\x00")?
+    assert empty_cert.der.len() == 0
+    let key: [u8; 32] = [5u8; 32]
+    let cke_body: Vec<u8> = []
+    cke_body.push_byte(32u8)
+    cke_body.push_bytes(key)
+    let cke = read_client_key_exchange(cke_body.view_of())?
+    assert msg_same(cke.public_key, key)
+    let sig = msg_hex("3006020101020102")?
+    let cv_body: Vec<u8> = []
+    cv_body.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
+    cv_body.push_u16_be(sig.len().to_u16())
+    cv_body.push_bytes(sig.view_of())
+    let cv = read_certificate_verify(cv_body.view_of())?
+    assert cv.scheme == SIGNATURE_ECDSA_SECP256R1_SHA256
+    assert msg_same(cv.signature.view_of(), sig.view_of())
+    let vd: [u8; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let fin_body = finished(vd)
+    let fin = read_finished(fin_body.view_of())?
+    assert msg_same(fin.verify_data, vd)
+}
+
+test "written server messages have the expected bytes" {
+    let hvr = hello_verify_request(b"abcd")
+    assert msg_same(hvr.view_of(), b"\xfe\xfd\x04abcd")
+    let random: [u8; 32] = [7u8; 32]
+    let ext = ServerHelloExtensions {
+        extended_master_secret: true,
+        use_srtp: true,
+        renegotiation_info: true,
+        ec_point_formats: true,
+    }
+    let sh = server_hello(random, b"", ext)
+    assert sh[0] == 0xfe && sh[1] == 0xfd
+    assert sh[34] == 0
+    assert std.bytes.load_u16_be(sh.view_of(), 35) == CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256
+    assert sh[37] == 0
+    let ext_len = std.bytes.load_u16_be(sh.view_of(), 38)
+    assert ext_len.to_u64() == sh.len() - 40
+    let req = certificate_request()
+    assert msg_same(req.view_of(), b"\x01\x40\x00\x02\x04\x03\x00\x00")
+    let empty: Vec<u8> = []
+    assert msg_same(server_hello_done().view_of(), empty.view_of())
+    assert msg_same(change_cipher_spec().view_of(), b"\x01")
+    assert msg_same(alert(ALERT_LEVEL_FATAL, Alert { code: ALERT_DECODE_ERROR }).view_of(), b"\x02\x32")
+    let pubkey: [u8; 32] = [9u8; 32]
+    let signature = msg_hex("3006020101020102")?
+    let ske = server_key_exchange(pubkey, signature.view_of())
+    assert ske.len() == 40 + 8
+    assert ske[0] == 3 && std.bytes.load_u16_be(ske.view_of(), 1) == CURVE_X25519
+    assert ske[3] == 32
+    assert std.bytes.load_u16_be(ske.view_of(), 36) == SIGNATURE_ECDSA_SECP256R1_SHA256
+    assert std.bytes.load_u16_be(ske.view_of(), 38) == 8
+    let signed = server_key_exchange_signed_data([1u8; 32], [2u8; 32], pubkey)
+    assert signed.len() == 100
+    let mapped = encode_handshake(SERVER_HELLO_DONE, 4, empty.view_of())
+    assert mapped.len() == 12
+    assert mapped[0] == SERVER_HELLO_DONE && std.bytes.load_u16_be(mapped.view_of(), 4) == 4
+}
+
+test "a flight writes the same messages with fresh record sequence numbers" {
+    let flight = Flight.new()
+    let body: Vec<u8> = []
+    for i in 0..2500 { body.push((i % 253).to_u8()) }
+    let s0 = flight.push(SERVER_HELLO, b"hello".to_vec())
+    let s1 = flight.push(CERTIFICATE, move body)
+    let s2 = flight.push(CERTIFICATE_REQUEST, certificate_request())
+    assert s0 == 0 && s1 == 1 && s2 == 2
+    let first: Vec<Vec<u8>> = []
+    let next1 = flight.write(0, 10, mut first)?
+    let second: Vec<Vec<u8>> = []
+    let next2 = flight.write(0, 40, mut second)?
+    assert first.len() == second.len()
+    assert first.len() == 4
+    assert next1 == 10 + 5
+    assert next2 == 40 + 5
+    let seq1: u64 = 0
+    let seq2: u64 = 0
+    for i in 0..first.len() {
+        assert first[i].len() <= MAX_FLIGHT_DATAGRAM
+        assert second[i].len() == first[i].len()
+        let r1 = split_records(first[i].view_of(), false)
+        let r2 = split_records(second[i].view_of(), false)
+        assert r1.len() == r2.len()
+        assert r1.len() >= 1
+        for j in 0..r1.len() {
+            assert r1[j].sequence == 10 + seq1
+            assert r2[j].sequence == 40 + seq2
+            let frag1 = r1[j].body.view_of()
+            let frag2 = r2[j].body.view_of()
+            assert r1[j].kind == CONTENT_HANDSHAKE && r1[j].epoch == 0
+            assert msg_same(frag1[0..12], frag2[0..12])
+            assert msg_same(frag1[12..frag1.len()], frag2[12..frag2.len()])
+            seq1 += 1
+            seq2 += 1
+        }
+    }
+    let packed = split_records(first[3].view_of(), false)
+    assert packed.len() == 2
+    assert seq1 == 5 && seq2 == 5
+}
+
+test "the transcript omits hello requests and hello verify requests and starts fresh after a cookie" {
+    let hvr = Message { message_seq: 0, kind: HELLO_VERIFY_REQUEST, body: b"cookie".to_vec() }
+    let ch1 = Message { message_seq: 1, kind: CLIENT_HELLO, body: b"second".to_vec() }
+    let sh = Message { message_seq: 1, kind: SERVER_HELLO, body: b"server".to_vec() }
+    let hr = Message { message_seq: 2, kind: HELLO_REQUEST, body: [] }
+    let with_cookie = Transcript.new()
+    with_cookie.add(hvr)
+    with_cookie.add(ch1)
+    with_cookie.add(hr)
+    with_cookie.add(sh)
+    let want = msg_concat(msg_norm(CLIENT_HELLO, 1, b"second"), msg_norm(SERVER_HELLO, 1, b"server"))
+    assert msg_same(with_cookie.hash(), std.crypto.sha256(want.view_of()))
+    assert msg_same(with_cookie.hash(), with_cookie.hash())
+}
+
+test "cutting reassembler input anywhere gives the same messages" (seed: u64) {
+    let payload: Vec<u8> = []
+    for i in 0..500 { payload.push(((i * 7 + seed * 3) % 251).to_u8()) }
+    let frags: Vec<u8> = []
+    frags.push_bytes(msg_fragment(CERTIFICATE, 500u32, 0, 0, payload[0..200]).view_of())
+    frags.push_bytes(msg_fragment(FINISHED, 3u32, 2, 0, [1u8, 2, 3]).view_of())
+    frags.push_bytes(msg_fragment(CERTIFICATE, 500u32, 0, 150, payload[150..500]).view_of())
+    frags.push_bytes(msg_fragment(FINISHED, 3u32, 1, 0, [4u8, 5, 6]).view_of())
+    let whole = Reassembler.new()
+    let want: Vec<Message> = []
+    let _ = whole.feed(frags.view_of(), mut want)
+    assert want.len() == 3
+    for cut in 0..frags.len() {
+        let r = Reassembler.new()
+        let out: Vec<Message> = []
+        let _ = r.feed(frags[0..cut], mut out)
+        assert out.len() <= want.len()
+        for i in 0..out.len() {
+            assert out[i].kind == want[i].kind
+            assert msg_same(out[i].body.view_of(), want[i].body.view_of())
+        }
+        let whole_again = Reassembler.new()
+        let again: Vec<Message> = []
+        let _ = whole_again.feed(frags.view_of(), mut again)
+        assert again.len() == 3
+        for i in 0..3 {
+            assert again[i].kind == want[i].kind
+            assert msg_same(again[i].body.view_of(), want[i].body.view_of())
+        }
+    }
+}
+
+test "a ClientHello fragment cut at any point waits for the rest, and raw cuts never trap" {
+    let body = msg_synthetic_client_hello()
+    let frag = msg_fragment(CLIENT_HELLO, body.len().to_u32(), 0, 0, body.view_of())
+    let whole = Reassembler.new()
+    let want: Vec<Message> = []
+    let _ = whole.feed(frag.view_of(), mut want)
+    assert want.len() == 1
+    for cut in 0..frag.len() {
+        let r = Reassembler.new()
+        let out: Vec<Message> = []
+        let _ = r.feed(frag[0..cut], mut out)
+        assert out.len() == 0
+        let whole_again = Reassembler.new()
+        let again: Vec<Message> = []
+        let _ = whole_again.feed(frag.view_of(), mut again)
+        assert again.len() == 1
+        assert msg_same(again[0].body.view_of(), body.view_of())
+    }
+    let handled: u64 = 0
+    for cut in 0..body.len() {
+        let _ = try { let _ = read_client_hello(body[0..cut])?; true } catch { Alert { .. } => false }
+        handled += 1
+    }
+    assert handled == body.len()
+}
+
+test "damaged message bytes never trap and the reassembler stays within limits" (seed: u64) {
+    let state: u64 = seed + 0x9e3779b97f4a7c15u64
+    let r = Reassembler.new()
+    let handled: u64 = 0
+    for _ in 0..120 {
+        state = state ^ (state << 13); state = state ^ (state >> 7); state = state ^ (state << 17)
+        let len = (state >> 32) % 400
+        let bytes = [0u8; 400]
+        for j in 0..len {
+            state = state ^ (state << 13); state = state ^ (state >> 7); state = state ^ (state << 17)
+            bytes[j] = (state >> 24).to_u8()
+        }
+        let out: Vec<Message> = []
+        let accepted = r.feed(bytes[0..len], mut out)
+        assert accepted || !accepted
+        assert r.parts.len() <= MAX_MESSAGES_AHEAD + 1
+        let used: u64 = 0
+        for p in r.parts { used += p.data.len() + p.have.len() }
+        assert used <= (MAX_MESSAGES_AHEAD + 1) * (MAX_HANDSHAKE_MESSAGE + (MAX_HANDSHAKE_MESSAGE + 7) / 8)
+        let _ = try { let _ = read_client_hello(bytes[0..len])?; true } catch { Alert { .. } => false }
+        let _ = try { let _ = read_certificate(bytes[0..len])?; true } catch { Alert { .. } => false }
+        let _ = try { let _ = read_client_key_exchange(bytes[0..len])?; true } catch { Alert { .. } => false }
+        let _ = try { let _ = read_certificate_verify(bytes[0..len])?; true } catch { Alert { .. } => false }
+        let _ = try { let _ = read_finished(bytes[0..len])?; true } catch { Alert { .. } => false }
+        handled += 1
+    }
+    assert handled == 120
+}

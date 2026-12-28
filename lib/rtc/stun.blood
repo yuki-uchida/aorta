@@ -1,0 +1,338 @@
+/// STUN binding requests and responses for ICE connectivity checks (RFC 8489).
+///
+/// The agent is the answering, controlled side: it authenticates binding requests with
+/// short-term credentials and writes binding responses. Datagrams from the network are parsed
+/// without trusting their lengths.
+namespace rtc
+
+priv const MAGIC_COOKIE: u32 = 0x2112_a442
+priv const TYPE_BINDING_REQUEST: u16 = 0x0001
+priv const TYPE_BINDING_SUCCESS: u16 = 0x0101
+priv const TYPE_BINDING_ERROR: u16 = 0x0111
+
+priv const ATTR_MAPPED_ADDRESS: u16 = 0x0001
+priv const ATTR_USERNAME: u16 = 0x0006
+priv const ATTR_MESSAGE_INTEGRITY: u16 = 0x0008
+priv const ATTR_ERROR_CODE: u16 = 0x0009
+priv const ATTR_UNKNOWN_ATTRIBUTES: u16 = 0x000a
+priv const ATTR_REALM: u16 = 0x0014
+priv const ATTR_NONCE: u16 = 0x0015
+priv const ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020
+priv const ATTR_PRIORITY: u16 = 0x0024
+priv const ATTR_USE_CANDIDATE: u16 = 0x0025
+priv const ATTR_FINGERPRINT: u16 = 0x8028
+priv const ATTR_ICE_CONTROLLED: u16 = 0x8029
+priv const ATTR_ICE_CONTROLLING: u16 = 0x802a
+
+priv const FINGERPRINT_XOR: u32 = 0x5354_554e
+priv const MAX_STUN_BYTES: u64 = 1500
+priv const MAX_UNKNOWN_ATTRS: u64 = 32
+
+/// Why a datagram is not an acceptable binding request.
+@derive(Eq, Show)
+pub enum BadStun {
+    /// The header or an attribute length is not well formed.
+    Malformed,
+    /// The message is STUN but not a binding request.
+    NotRequest,
+    /// The request has no USERNAME attribute.
+    NoUsername,
+    /// The USERNAME attribute names another call.
+    WrongUsername,
+    /// The request has no MESSAGE-INTEGRITY attribute.
+    NoIntegrity,
+    /// The MESSAGE-INTEGRITY value does not match the password.
+    BadIntegrity,
+    /// The FINGERPRINT value does not match the datagram.
+    BadFingerprint,
+    /// The request carries these unknown comprehension-required attributes (RFC 8489,
+    /// section 6.3.1.1); answer with 420 and list them in UNKNOWN-ATTRIBUTES.
+    UnknownAttributes(Vec<u16>),
+}
+
+/// An authenticated STUN binding request.
+@derive(Copy, Eq, Show)
+pub struct BindingRequest {
+    pub transaction: [u8; 12],
+    pub use_candidate: bool,
+    /// The request has ICE-CONTROLLED: the peer claims the controlled role, which we also hold
+    /// as an ICE-lite agent, so it needs a 487 Role Conflict response (RFC 8445, section 7.3.1.1).
+    pub is_controlled: bool,
+}
+
+/// Whether `datagram` has the STUN header: two leading zero bits and the magic cookie.
+pub fn is_stun(datagram: [u8]) -> bool {
+    if datagram.len < 20 { return false }
+    (datagram[0] & 0xc0) == 0 && std.bytes.load_u32_be(datagram, 4) == MAGIC_COOKIE
+}
+
+/// The USERNAME of a binding request, before its MESSAGE-INTEGRITY is checked, so that one UDP
+/// port can route the datagram to the right call. Returns `.None` for anything malformed.
+pub fn stun_username(datagram: [u8]) -> Option<str> {
+    let d = datagram
+    if d.len > MAX_STUN_BYTES || !is_stun(d) || std.bytes.load_u16_be(d, 0) != TYPE_BINDING_REQUEST { return .None }
+    let body_len: u64 = std.bytes.load_u16_be(d, 2).to_u64()
+    if (body_len & 3u64) != 0 || d.len != 20 + body_len { return .None }
+    let at: u64 = 20
+    while at < d.len {
+        if d.len - at < 4 { return .None }
+        let kind: u16 = std.bytes.load_u16_be(d, at)
+        let len: u64 = std.bytes.load_u16_be(d, at + 2).to_u64()
+        let padded: u64 = ((len + 3) >> 2) << 2
+        if padded > d.len - at - 4 { return .None }
+        if kind == ATTR_USERNAME {
+            let value = d[at + 4..at + 4 + len]
+            let text = std.bytes.to_str(value) catch {
+                std.Malformed { .. } => return .None,
+            }
+            return .Some(text)
+        }
+        at = at + 4 + padded
+    }
+    .None
+}
+
+/// Checks a STUN binding request for `username` and `password` (RFC 8489, section 9.1.3).
+///
+/// FINGERPRINT is required to be correct when present and last. Attributes after
+/// MESSAGE-INTEGRITY other than FINGERPRINT are ignored.
+pub fn read_binding_request(datagram: [u8], username: str, password: str) -> BindingRequest fails { BadStun } {
+    let d = datagram
+    if d.len > MAX_STUN_BYTES || !is_stun(d) { fail .Malformed }
+    if std.bytes.load_u16_be(d, 0) != TYPE_BINDING_REQUEST { fail .NotRequest }
+    let body_len: u64 = std.bytes.load_u16_be(d, 2).to_u64()
+    if (body_len & 3u64) != 0 || d.len != 20 + body_len { fail .Malformed }
+    let transaction: [u8; 12] = [
+        d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16], d[17], d[18], d[19],
+    ]
+    let expected: [u8] = username
+    let at: u64 = 20
+    let seen_username = false
+    let username_ok = false
+    let seen_integrity = false
+    let integrity_at: u64 = 0
+    let seen_fingerprint = false
+    let fingerprint_at: u64 = 0
+    let after_integrity = false
+    let use_candidate = false
+    let is_controlled = false
+    let is_controlling = false
+    let has_unknown = false
+    while at < d.len {
+        if d.len - at < 4 { fail .Malformed }
+        let kind: u16 = std.bytes.load_u16_be(d, at)
+        let len: u64 = std.bytes.load_u16_be(d, at + 2).to_u64()
+        let padded: u64 = ((len + 3) >> 2) << 2
+        if padded > d.len - at - 4 { fail .Malformed }
+        let value_at = at + 4
+        if kind == ATTR_MESSAGE_INTEGRITY {
+            if seen_integrity || len != 20 { fail .Malformed }
+            seen_integrity = true
+            integrity_at = at
+            after_integrity = true
+        } else if after_integrity {
+            if kind == ATTR_FINGERPRINT {
+                if seen_fingerprint || len != 4 || at + 4 + padded != d.len { fail .Malformed }
+                seen_fingerprint = true
+                fingerprint_at = at
+            }
+        } else if kind == ATTR_FINGERPRINT {
+            fail .Malformed
+        } else if kind == ATTR_USERNAME {
+            if seen_username || len != expected.len || !std.bytes.eq(d[value_at..value_at + len], expected) {
+                if seen_username { fail .Malformed }
+                username_ok = false
+            } else {
+                username_ok = true
+            }
+            seen_username = true
+        } else if kind == ATTR_USE_CANDIDATE {
+            if len != 0 { fail .Malformed }
+            use_candidate = true
+        } else if kind == ATTR_ICE_CONTROLLED {
+            if len != 8 { fail .Malformed }
+            is_controlled = true
+        } else if kind == ATTR_ICE_CONTROLLING {
+            if len != 8 { fail .Malformed }
+            is_controlling = true
+        } else if kind < 0x8000 && !is_known_required(kind) {
+            has_unknown = true
+        }
+        at = at + 4 + padded
+    }
+    if is_controlled && is_controlling { fail .Malformed }
+    if !seen_username { fail .NoUsername }
+    if !username_ok { fail .WrongUsername }
+    if !seen_integrity { fail .NoIntegrity }
+    if !verify_integrity(d, integrity_at, password) { fail .BadIntegrity }
+    if seen_fingerprint && !verify_fingerprint(d, fingerprint_at) { fail .BadFingerprint }
+    if has_unknown {
+        let unknown = collect_unknown(d, integrity_at)
+        if unknown.len() > 0 { fail .UnknownAttributes(move unknown) }
+    }
+    BindingRequest { transaction, use_candidate, is_controlled }
+}
+
+priv fn collect_unknown(d: [u8], end: u64) -> Vec<u16> {
+    let unknown: Vec<u16> = []
+    let at: u64 = 20
+    while at < end && unknown.len() < MAX_UNKNOWN_ATTRS {
+        if end - at < 4 { break }
+        let kind: u16 = std.bytes.load_u16_be(d, at)
+        let len: u64 = std.bytes.load_u16_be(d, at + 2).to_u64()
+        let padded: u64 = ((len + 3) >> 2) << 2
+        if padded > end - at - 4 { break }
+        if kind < 0x8000 && !is_known_required(kind) && !unknown.contains(kind) {
+            unknown.push(kind)
+        }
+        at = at + 4 + padded
+    }
+    unknown
+}
+
+priv fn is_known_required(kind: u16) -> bool {
+    kind == ATTR_MAPPED_ADDRESS
+        || kind == ATTR_USERNAME
+        || kind == ATTR_MESSAGE_INTEGRITY
+        || kind == ATTR_ERROR_CODE
+        || kind == ATTR_UNKNOWN_ATTRIBUTES
+        || kind == ATTR_REALM
+        || kind == ATTR_NONCE
+        || kind == ATTR_XOR_MAPPED_ADDRESS
+        || kind == ATTR_PRIORITY
+        || kind == ATTR_USE_CANDIDATE
+}
+
+/// Writes a binding success response with XOR-MAPPED-ADDRESS, MESSAGE-INTEGRITY and FINGERPRINT
+/// (RFC 8489, sections 6.3.1.1, 14.2, 14.5 and 14.7). Appends to `out`.
+pub fn write_binding_success(mut out: std.bytes.Bytes, transaction: [u8; 12], mapped: Addr, password: str) {
+    let start = out.len()
+    push_header(mut out, TYPE_BINDING_SUCCESS, transaction)
+    push_xor_mapped(mut out, transaction, mapped)
+    write_integrity_and_fingerprint(mut out, start, password)
+}
+
+/// Writes a 400, 401, 420 or 487 binding error response. MESSAGE-INTEGRITY is included only when
+/// `password` is `.Some`, because a request that failed authentication has no shared secret.
+/// FINGERPRINT is always written.
+pub fn write_binding_error(mut out: std.bytes.Bytes, transaction: [u8; 12], code: u16, password: Option<str>)
+    requires code == 400 || code == 401 || code == 420 || code == 487 {
+    let reason = match code {
+        400 => "Bad Request",
+        401 => "Unauthenticated",
+        420 => "Unknown Attribute",
+        _ => "Role Conflict",
+    }
+    write_error_with(mut out, transaction, code, reason, [], password)
+}
+
+/// Writes a 420 Unknown Attribute response that lists `unknown` in UNKNOWN-ATTRIBUTES
+/// (RFC 8489, section 14.13). Use this after `read_binding_request` fails with
+/// `BadStun.UnknownAttributes`.
+pub fn write_binding_error_unknown(mut out: std.bytes.Bytes, transaction: [u8; 12], unknown: [u16], password: Option<str>) {
+    write_error_with(mut out, transaction, 420, "Unknown Attribute", unknown, password)
+}
+
+priv fn write_error_with(mut out: std.bytes.Bytes, transaction: [u8; 12], code: u16, reason: str, unknown: [u16], password: Option<str>) {
+    let start = out.len()
+    push_header(mut out, TYPE_BINDING_ERROR, transaction)
+    let reason_bytes: [u8] = reason
+    let attr_len: u64 = 4 + reason_bytes.len
+    let padded: u64 = ((attr_len + 3) >> 2) << 2
+    out.push_u16_be(ATTR_ERROR_CODE)
+    out.push_u16_be(attr_len.to_u16())
+    out.push_u16_be(0)
+    out.push_byte((code / 100).to_u8())
+    out.push_byte((code % 100).to_u8())
+    out.push_bytes(reason_bytes)
+    for _ in 0..padded - attr_len { out.push_byte(0) }
+    if unknown.len() > 0 {
+        let list_len: u64 = unknown.len() * 2
+        let list_padded: u64 = ((list_len + 3) >> 2) << 2
+        out.push_u16_be(ATTR_UNKNOWN_ATTRIBUTES)
+        out.push_u16_be(list_len.to_u16())
+        for kind in unknown { out.push_u16_be(kind) }
+        for _ in 0..list_padded - list_len { out.push_byte(0) }
+    }
+    match password {
+        .Some(p) => write_integrity_and_fingerprint(mut out, start, p),
+        .None => write_fingerprint(mut out, start),
+    }
+}
+
+priv fn push_header(mut out: std.bytes.Bytes, msg_type: u16, transaction: [u8; 12]) {
+    out.push_u16_be(msg_type)
+    out.push_u16_be(0)
+    out.push_u32_be(MAGIC_COOKIE)
+    for i in 0..12 { out.push_byte(transaction[i]) }
+}
+
+priv fn push_xor_mapped(mut out: std.bytes.Bytes, transaction: [u8; 12], mapped: Addr) {
+    out.push_u16_be(ATTR_XOR_MAPPED_ADDRESS)
+    if mapped.is_v6 {
+        out.push_u16_be(20)
+        out.push_byte(0)
+        out.push_byte(2)
+    } else {
+        out.push_u16_be(8)
+        out.push_byte(0)
+        out.push_byte(1)
+    }
+    out.push_u16_be(mapped.port ^ 0x2112)
+    let mask: [u8; 16] = [
+        0x21, 0x12, 0xa4, 0x42,
+        transaction[0], transaction[1], transaction[2], transaction[3],
+        transaction[4], transaction[5], transaction[6], transaction[7],
+        transaction[8], transaction[9], transaction[10], transaction[11],
+    ]
+    if mapped.is_v6 {
+        for i in 0..16 { out.push_byte(mapped.ip[i] ^ mask[i]) }
+    } else {
+        for i in 0..4 { out.push_byte(mapped.ip[i] ^ mask[i]) }
+    }
+}
+
+priv fn write_integrity_and_fingerprint(mut out: std.bytes.Bytes, start: u64, password: str) {
+    let integrity_at = out.len()
+    let integrity_len: u64 = (integrity_at + 24) - (start + 20)
+    out.put_u16_be(start + 2, integrity_len.to_u16())
+    let key: [u8] = password
+    let tag: [u8; 20] = std.crypto.hmac_sha1(key, out.view_of()[start..integrity_at])
+    out.push_u16_be(ATTR_MESSAGE_INTEGRITY)
+    out.push_u16_be(20)
+    out.push_bytes(tag)
+    write_fingerprint(mut out, start)
+}
+
+priv fn write_fingerprint(mut out: std.bytes.Bytes, start: u64) {
+    let fingerprint_at = out.len()
+    let total_len: u64 = (fingerprint_at + 8) - (start + 20)
+    out.put_u16_be(start + 2, total_len.to_u16())
+    let crc: u32 = std.hash.crc32(out.view_of()[start..fingerprint_at]) ^ FINGERPRINT_XOR
+    out.push_u16_be(ATTR_FINGERPRINT)
+    out.push_u16_be(4)
+    out.push_u32_be(crc)
+}
+
+/// Validates MESSAGE-INTEGRITY at `integrity_at` with the length field pointing past it
+/// (RFC 8489, section 14.5). The input to HMAC is the message before the attribute itself.
+priv fn verify_integrity(d: [u8], integrity_at: u64, password: str) -> bool {
+    if integrity_at < 20 || integrity_at + 24 > d.len { return false }
+    let adjusted: u64 = integrity_at + 4
+    if adjusted > 0xffff { return false }
+    let prefix = std.bytes.Bytes.with_capacity(integrity_at)
+    prefix.push_bytes(d[0..20])
+    prefix.put_u16_be(2, adjusted.to_u16())
+    prefix.push_bytes(d[20..integrity_at])
+    let key: [u8] = password
+    std.crypto.hmac_sha1_verify(key, prefix.view_of(), d[integrity_at + 4..integrity_at + 24])
+}
+
+/// Validates FINGERPRINT at `fingerprint_at`, which must be the last attribute (RFC 8489,
+/// section 14.7).
+priv fn verify_fingerprint(d: [u8], fingerprint_at: u64) -> bool {
+    if fingerprint_at < 20 || fingerprint_at + 8 != d.len { return false }
+    let want: u32 = std.bytes.load_u32_be(d, fingerprint_at + 4) ^ FINGERPRINT_XOR
+    let got: u32 = std.hash.crc32(d[0..fingerprint_at])
+    got == want
+}

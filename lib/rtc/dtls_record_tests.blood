@@ -1,0 +1,217 @@
+namespace rtc
+
+priv fn rec_hex_vec(s: str) -> Vec<u8> fails { std.Malformed } {
+    std.enc.hex_decode_vec(s)?
+}
+
+priv fn rec_hex32(s: str) -> [u8; 32] fails { std.Malformed } {
+    let v = rec_hex_vec(s)?
+    let out: [u8; 32] = [0u8; 32]
+    if v.len() != 32 { fail std.Malformed { at: 0 } }
+    let _ = std.slice.copy_bytes(mut out, v.view_of())
+    out
+}
+
+test "is_dtls accepts the RFC 7983 record range" {
+    assert is_dtls([20u8])
+    assert is_dtls([63u8])
+    assert !is_dtls([19u8])
+    assert !is_dtls([64u8])
+    assert !is_dtls([])
+}
+
+test "split_records reads every field of two records" {
+    let wire = rec_hex_vec("16fefd000000000000000000040102030417fefd000100000000000900020a0b")?
+    let records = split_records(wire.view_of(), false)
+    assert records.len() == 2
+    assert records[0].kind == CONTENT_HANDSHAKE
+    assert records[0].version == VERSION_DTLS12
+    assert records[0].epoch == 0
+    assert records[0].sequence == 0
+    assert std.crypto.ct_eq(records[0].body.view_of(), rec_hex_vec("01020304")?.view_of())
+    assert records[1].kind == CONTENT_APPLICATION_DATA
+    assert records[1].epoch == 1
+    assert records[1].sequence == 9
+    assert std.crypto.ct_eq(records[1].body.view_of(), rec_hex_vec("0a0b")?.view_of())
+}
+
+test "a cut or oversized trailing record ends the datagram quietly" {
+    let good = rec_hex_vec("16fefd000000000000000000020102")?
+    let two = rec_hex_vec("16fefd00000000000000000002010216fefd00000000000000000002")?
+    assert split_records(two.view_of(), false).len() == 1
+    let oversized = rec_hex_vec("16fefd0000000000000000ffff")?
+    assert split_records(oversized.view_of(), false).len() == 0
+    let full = rec_hex_vec("16fefd00000000000000000002010200000000")?
+    let all: Vec<u8> = []
+    all.push_bytes(good.view_of())
+    all.push_byte(0u8)
+    all.push_byte(0u8)
+    assert split_records(all.view_of(), false).len() == 1
+    assert split_records(full.view_of(), false).len() == 1
+}
+
+test "DTLS 1.0 version is accepted only for an epoch-0 handshake record when allowed" {
+    let legacy = rec_hex_vec("16feff000000000000000000020102")?
+    assert split_records(legacy.view_of(), false).len() == 0
+    assert split_records(legacy.view_of(), true).len() == 1
+    let legacy_app = rec_hex_vec("17feff000000000000000000020102")?
+    assert split_records(legacy_app.view_of(), true).len() == 0
+    let legacy_epoch1 = rec_hex_vec("16feff000100000000000000020102")?
+    assert split_records(legacy_epoch1.view_of(), true).len() == 0
+}
+
+test "plain_record writes a ChangeCipherSpec record that splits back" {
+    let wire = plain_record(CONTENT_CHANGE_CIPHER_SPEC, 0, 7, b"\x01")
+    assert std.crypto.ct_eq(wire.view_of(), rec_hex_vec("14fefd0000000000000007000101")?.view_of())
+    let records = split_records(wire.view_of(), false)
+    assert records.len() == 1
+    assert records[0].kind == CONTENT_CHANGE_CIPHER_SPEC
+    assert records[0].epoch == 0
+    assert records[0].sequence == 7
+    assert std.crypto.ct_eq(records[0].body.view_of(), b"\x01")
+}
+
+test "seal matches the AES-128-GCM DTLS record vector from Node 24 OpenSSL" {
+    let key = rec_hex_vec("000102030405060708090a0b0c0d0e0f")?
+    let iv = rec_hex_vec("01020304")?
+    let key_arr: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let iv_arr: [u8; 4] = [1, 2, 3, 4]
+    let keys = RecordKeys.new(1, key_arr, iv_arr)
+    defer RecordKeys.wipe(mut keys)
+    let plain = std.bytes.of_str("hello")
+    let record = keys.seal(CONTENT_APPLICATION_DATA, plain.view_of())?
+    let want = "17fefd0001000000000000001d0001000000000000bb0cad7290fd46087721e4d97263c826102408056f"
+    assert std.crypto.ct_eq(record.view_of(), rec_hex_vec(want)?.view_of())
+    assert std.crypto.ct_eq(key.view_of(), rec_hex_vec("000102030405060708090a0b0c0d0e0f")?.view_of())
+    assert std.crypto.ct_eq(iv.view_of(), rec_hex_vec("01020304")?.view_of())
+}
+
+test "seal then open round trips and advances the sequence number" {
+    let tx = RecordKeys.new(1, [7u8; 16], [1u8, 2u8, 3u8, 4u8])
+    defer RecordKeys.wipe(mut tx)
+    let rx = RecordKeys.new(1, [7u8; 16], [1u8, 2u8, 3u8, 4u8])
+    defer RecordKeys.wipe(mut rx)
+    let first = tx.seal(CONTENT_HANDSHAKE, b"abc")?
+    let records = split_records(first.view_of(), false)
+    assert records.len() == 1
+    assert records[0].sequence == 0
+    assert std.crypto.ct_eq(rx.open(records[0])?, b"abc")
+    let second = tx.seal(CONTENT_APPLICATION_DATA, b"defg")?
+    let records2 = split_records(second.view_of(), false)
+    assert records2[0].sequence == 1
+    assert std.crypto.ct_eq(rx.open(records2[0])?, b"defg")
+}
+
+test "a replay is refused only while the window keeps it" {
+    let tx = RecordKeys.new(1, [9u8; 16], [4u8; 4])
+    defer RecordKeys.wipe(mut tx)
+    let rx = RecordKeys.new(1, [9u8; 16], [4u8; 4])
+    defer RecordKeys.wipe(mut rx)
+    let wire: Vec<Vec<u8>> = []
+    for i in 0..66 {
+        wire.push(tx.seal(CONTENT_APPLICATION_DATA, b"x")?)
+    }
+    let last = split_records(wire[65].view_of(), false)
+    assert std.crypto.ct_eq(rx.open(last[0])?, b"x")
+    let duplicate = try { let _ = rx.open(last[0])?; true } catch { OpenError.Replay => false, err => fail err }
+    assert !duplicate
+    let old = split_records(wire[1].view_of(), false)
+    let old_result = try { let _ = rx.open(old[0])?; true } catch { OpenError.Replay => false, err => fail err }
+    assert !old_result
+    let inside = split_records(wire[2].view_of(), false)
+    assert std.crypto.ct_eq(rx.open(inside[0])?, b"x")
+}
+
+test "a bad tag does not move the replay window" {
+    let tx = RecordKeys.new(1, [3u8; 16], [5u8; 4])
+    defer RecordKeys.wipe(mut tx)
+    let rx = RecordKeys.new(1, [3u8; 16], [5u8; 4])
+    defer RecordKeys.wipe(mut rx)
+    let wire = tx.seal(CONTENT_APPLICATION_DATA, b"payload")?
+    let damaged = wire.clone()
+    damaged[damaged.len() - 1] = damaged[damaged.len() - 1] ^ 1u8
+    let bad = split_records(damaged.view_of(), false)
+    let auth_failed = try { let _ = rx.open(bad[0])?; false } catch { OpenError.Auth => true, err => fail err }
+    assert auth_failed
+    let good = split_records(wire.view_of(), false)
+    assert std.crypto.ct_eq(rx.open(good[0])?, b"payload")
+}
+
+test "open rejects a wrong epoch and a truncated body" {
+    let rx = RecordKeys.new(2, [1u8; 16], [2u8; 4])
+    defer RecordKeys.wipe(mut rx)
+    let wrong_body = std.bytes.of_str("short")
+    let wrong = Record { kind: 23, version: VERSION_DTLS12, epoch: 1, sequence: 0, body: wrong_body }
+    let epoch_refused = try { let _ = rx.open(wrong)?; false } catch { OpenError.Epoch => true, err => fail err }
+    assert epoch_refused
+    let short = Record { kind: 23, version: VERSION_DTLS12, epoch: 2, sequence: 0, body: [] }
+    let short_refused = try { let _ = rx.open(short)?; false } catch { OpenError.Auth => true, err => fail err }
+    assert short_refused
+}
+
+test "rekey wipes the old key and accepts the new epoch" {
+    let tx = RecordKeys.new(1, [0x11u8; 16], [0u8; 4])
+    defer RecordKeys.wipe(mut tx)
+    tx.rekey(2, [0x22u8; 16], [9u8; 4])
+    assert tx.epoch() == 2
+    let rx = RecordKeys.new(2, [0x22u8; 16], [9u8; 4])
+    defer RecordKeys.wipe(mut rx)
+    let wire = tx.seal(CONTENT_APPLICATION_DATA, b"new")?
+    let records = split_records(wire.view_of(), false)
+    assert std.crypto.ct_eq(rx.open(records[0])?, b"new")
+}
+
+test "sealing stops before the 48-bit sequence number wraps" {
+    let keys = RecordKeys.new(1, [2u8; 16], [3u8; 4])
+    defer RecordKeys.wipe(mut keys)
+    keys.next_seq = MAX_RECORD_SEQUENCE
+    let last = keys.seal(CONTENT_APPLICATION_DATA, b"x")?
+    let records = split_records(last.view_of(), false)
+    assert records.len() == 1
+    assert records[0].sequence == MAX_RECORD_SEQUENCE
+    let refused = try { let _ = keys.seal(CONTENT_APPLICATION_DATA, b"x")?; false } catch { SealError.SequenceExhausted => true, err => fail err }
+    assert refused
+}
+
+test "seal and open match a real OpenSSL 3.1 DTLS 1.2 epoch-1 Finished record" {
+    let master = rec_hex_vec("9700A4A39B674D0287C6290FAA7D65CEDC87B77D75422788217DB083B3DE9EE1D40A3F2C9CA6CE282A7BF4F64BCC452B")?
+    let client_random = rec_hex32("83094361bb0c5ede8fac756b8c932536dcdd8f88fbf0eb09281398b8e7755592")?
+    let server_random = rec_hex32("cca76bf238aca0817304ed4a4fe58e533058c85f8cf52dae7918a7d4f9f3c09f")?
+    let kb = key_block(master.view_of(), client_random, server_random)
+    let wire = rec_hex_vec("16fefd000100000000000000300001000000000000b04ee97c93029deb2a996e7b79a746a30b00794b1b4c23d6a12372db20bab7fbaa7609aaf241d2c8")?
+    let records = split_records(wire.view_of(), false)
+    assert records.len() == 1
+    let plain = rec_hex_vec("1400000c000600000000000c8ed32b92876dfbf71b9b2742")?
+    let rx = RecordKeys.new(1, KeyBlock.server_key(kb), KeyBlock.server_iv(kb))
+    defer RecordKeys.wipe(mut rx)
+    let opened = rx.open(records[0])?
+    assert std.crypto.ct_eq(opened.view_of(), plain.view_of())
+    let tx = RecordKeys.new(1, KeyBlock.server_key(kb), KeyBlock.server_iv(kb))
+    defer RecordKeys.wipe(mut tx)
+    let sealed = tx.seal(CONTENT_HANDSHAKE, plain.view_of())?
+    assert std.crypto.ct_eq(sealed.view_of(), wire.view_of())
+    let wrong = RecordKeys.new(1, KeyBlock.client_key(kb), KeyBlock.client_iv(kb))
+    defer RecordKeys.wipe(mut wrong)
+    let refused = try { let _ = wrong.open(records[0])?; false } catch { OpenError.Auth => true, err => fail err }
+    assert refused
+    KeyBlock.wipe(mut kb)
+}
+
+test "damaged datagrams never trap and split only what is complete" {
+    let seed: u64 = 0x1234abcd
+    let state = seed
+    for _ in 0..200 {
+        state = state ^ (state << 13); state = state ^ (state >> 7); state = state ^ (state << 17)
+        let len = (state >> 32) % 80
+        let bytes = [0u8; 80]
+        for j in 0..len {
+            state = state ^ (state << 13); state = state ^ (state >> 7); state = state ^ (state << 17)
+            bytes[j] = (state >> 24).to_u8()
+        }
+        let records = split_records(bytes[0..len], false)
+        for r in records {
+            assert r.sequence <= MAX_RECORD_SEQUENCE
+            assert r.body.len() <= MAX_CIPHERTEXT_RECORD
+        }
+    }
+}

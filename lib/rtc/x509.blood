@@ -1,0 +1,356 @@
+/// Unaudited: this self-signed X.509 generator and DER reader have not been audited.
+///
+/// A self-signed ECDSA P-256 certificate identity for WebRTC (RFC 5280), its SDP fingerprint
+/// (RFC 8122), and a bounded reader that extracts a peer's P-256 public key from its
+/// certificate without trusting the certificate.
+namespace rtc
+
+priv const X509_MAX_CERT: u64 = 65_536u64
+
+priv const X509_HEX: [u8; 16] = b"0123456789ABCDEF"
+priv const X509_DIGITS: [u8; 10] = b"0123456789"
+
+priv const X509_VERSION_V3: [u8; 5] = b"\xa0\x03\x02\x01\x02"
+priv const X509_NAME_CN_RTC: [u8; 16] = b"\x30\x0e\x31\x0c\x30\x0a\x06\x03\x55\x04\x03\x0c\x03rtc"
+priv const X509_ALG_ECDSA_SHA256: [u8; 12] = b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02"
+priv const X509_SPKI_PREFIX: [u8; 26] = b"\x30\x59\x30\x13\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\x03\x42\x00"
+priv const X509_OID_EC_PUBLIC_KEY: [u8; 7] = b"\x2a\x86\x48\xce\x3d\x02\x01"
+priv const X509_OID_PRIME256V1: [u8; 8] = b"\x2a\x86\x48\xce\x3d\x03\x01\x07"
+
+/// A P-256 key and its self-signed X.509 v3 certificate.
+pub struct Identity {
+    priv key: P256Key
+    priv cert: Vec<u8>
+}
+
+priv fn x509_serial(entropy: [u8; 32]) -> [u8; 16] {
+    let prk: [u8; 32] = std.crypto.hkdf_sha256_extract(b"rtc/x509/serial", entropy)
+    let serial: [u8; 16] = [0u8; 16]
+    let _ = std.crypto.hkdf_sha256_expand_into(prk, b"rtc/x509/serial-number", mut serial) ?? ()
+    std.mem.volatile_zero(mut prk)
+    serial[0] = (serial[0] & 0x7fu8) | 0x40u8
+    serial
+}
+
+priv fn x509_push_len(mut out: std.bytes.Bytes, n: u64) {
+    if n < 128u64 {
+        out.push_byte(n.to_u8())
+    } else if n < 256u64 {
+        out.push_byte(0x81u8)
+        out.push_byte(n.to_u8())
+    } else if n < 65_536u64 {
+        out.push_byte(0x82u8)
+        out.push_byte((n >> 8u64).to_u8())
+        out.push_byte((n & 0xffu64).to_u8())
+    } else if n < 16_777_216u64 {
+        out.push_byte(0x83u8)
+        out.push_byte((n >> 16u64).to_u8())
+        out.push_byte(((n >> 8u64) & 0xffu64).to_u8())
+        out.push_byte((n & 0xffu64).to_u8())
+    } else {
+        out.push_byte(0x84u8)
+        out.push_byte((n >> 24u64).to_u8())
+        out.push_byte(((n >> 16u64) & 0xffu64).to_u8())
+        out.push_byte(((n >> 8u64) & 0xffu64).to_u8())
+        out.push_byte((n & 0xffu64).to_u8())
+    }
+}
+
+priv fn x509_pow10(width: u64) -> u64 {
+    let p: u64 = 1u64
+    let i: u64 = 0u64
+    while i < width {
+        p = p * 10u64
+        i = i + 1u64
+    }
+    p
+}
+
+priv fn x509_push_digits(mut out: std.bytes.Bytes, value: u64, width: u64) {
+    let p: u64 = x509_pow10(width)
+    let i: u64 = 0u64
+    while i < width {
+        p = p / 10u64
+        let digit: u64 = (value / p) % 10u64
+        out.push_byte(X509_DIGITS[digit])
+        i = i + 1u64
+    }
+}
+
+priv fn x509_digit_count(value: u64) -> u64 {
+    let v: u64 = value
+    let n: u64 = 1u64
+    while v >= 10u64 {
+        v = v / 10u64
+        n = n + 1u64
+    }
+    n
+}
+
+/// Formats a Unix timestamp as the ASN.1 time value (tag, text): UTCTime before 2050 and
+/// GeneralizedTime from then on (RFC 5280 section 4.1.2.5). The date comes from the days by Howard
+/// Hinnant's public-domain `civil_from_days`.
+priv fn x509_format_time(unix: u64) -> (u8, str) {
+    let days: u64 = unix / 86_400u64
+    let day_secs: u64 = unix % 86_400u64
+    let hour: u64 = day_secs / 3_600u64
+    let minute: u64 = (day_secs % 3_600u64) / 60u64
+    let second: u64 = day_secs % 60u64
+    let z: u64 = days + 719_468u64
+    let era: u64 = z / 146_097u64
+    let doe: u64 = z - era * 146_097u64
+    let yoe: u64 = (doe - doe / 1_460u64 + doe / 36_524u64 - doe / 146_096u64) / 365u64
+    let y: u64 = yoe + era * 400u64
+    let doy: u64 = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
+    let mp: u64 = (5u64 * doy + 2u64) / 153u64
+    let day: u64 = doy - (153u64 * mp + 2u64) / 5u64 + 1u64
+    let month: u64 = if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }
+    let year: u64 = if month <= 2u64 { y + 1u64 } else { y }
+    let b = std.bytes.Bytes.new()
+    let tag: u8 = if year < 2050u64 { 0x17u8 } else { 0x18u8 }
+    if tag == 0x17u8 {
+        x509_push_digits(mut b, year % 100u64, 2u64)
+    } else if year < 10_000u64 {
+        x509_push_digits(mut b, year, 4u64)
+    } else {
+        x509_push_digits(mut b, year, x509_digit_count(year))
+    }
+    x509_push_digits(mut b, month, 2u64)
+    x509_push_digits(mut b, day, 2u64)
+    x509_push_digits(mut b, hour, 2u64)
+    x509_push_digits(mut b, minute, 2u64)
+    x509_push_digits(mut b, second, 2u64)
+    b.push_byte('Z')
+    (tag, std.bytes.Bytes.into_str_lossy(move b))
+}
+
+priv fn x509_push_time(mut out: std.bytes.Bytes, unix: u64) {
+    let (tag, text) = x509_format_time(unix)
+    out.push_byte(tag)
+    x509_push_len(mut out, text.len())
+    out.push_str(text)
+}
+
+priv fn x509_build_tbs(key: P256Key, serial: [u8; 16], not_before: u64, not_after: u64) -> Vec<u8> {
+    let tbs = std.bytes.Bytes.with_capacity(256u64)
+    tbs.push_bytes(X509_VERSION_V3)
+    tbs.push_byte(0x02u8)
+    tbs.push_byte(16u8)
+    tbs.push_bytes(serial)
+    tbs.push_bytes(X509_ALG_ECDSA_SHA256)
+    tbs.push_bytes(X509_NAME_CN_RTC)
+    let times = std.bytes.Bytes.with_capacity(40u64)
+    x509_push_time(mut times, not_before)
+    x509_push_time(mut times, not_after)
+    tbs.push_byte(0x30u8)
+    x509_push_len(mut tbs, times.len())
+    tbs.push_bytes(times.view_of())
+    tbs.push_bytes(X509_NAME_CN_RTC)
+    tbs.push_bytes(X509_SPKI_PREFIX)
+    let point = P256Key.public(key)
+    tbs.push_bytes(point)
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_byte(0x30u8)
+    x509_push_len(mut out, tbs.len())
+    out.push_bytes(tbs.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn x509_build_certificate(tbs: [u8], sig: [u8]) -> Vec<u8> {
+    let body = std.bytes.Bytes.with_capacity(320u64)
+    body.push_bytes(tbs)
+    body.push_bytes(X509_ALG_ECDSA_SHA256)
+    body.push_byte(0x03u8)
+    x509_push_len(mut body, 1u64 + sig.len())
+    body.push_byte(0x00u8)
+    body.push_bytes(sig)
+    let out = std.bytes.Bytes.with_capacity(384u64)
+    out.push_byte(0x30u8)
+    x509_push_len(mut out, body.len())
+    out.push_bytes(body.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Creates a P-256 key and a self-signed X.509 v3 certificate valid from one day before
+/// `now_unix` to thirty days after it.
+pub fn Identity.new(entropy: [u8; 32], now_unix: u64) -> Identity {
+    let key = P256Key.new(entropy)
+    let serial = x509_serial(entropy)
+    let not_before: u64 = now_unix.saturating_sub(86_400u64)
+    let not_after: u64 = now_unix.saturating_add(2_592_000u64)
+    let tbs = x509_build_tbs(key, serial, not_before, not_after)
+    let digest = std.crypto.sha256(tbs.view_of())
+    let signature = P256Key.sign(key, digest)
+    let cert = x509_build_certificate(tbs.view_of(), signature.view_of())
+    Identity { key, cert }
+}
+
+/// The DER-encoded certificate.
+pub fn Identity.certificate(i: Identity) -> [u8] from { i } {
+    i.cert.view_of()
+}
+
+/// Signs a 32-byte digest with the identity's P-256 key; the result is a DER ECDSA signature.
+pub fn Identity.sign(i: Identity, digest: [u8; 32]) -> Vec<u8> {
+    P256Key.sign(i.key, digest)
+}
+
+/// The certificate's SHA-256 fingerprint in SDP form, upper-case hex pairs joined by colons.
+pub fn Identity.fingerprint(i: Identity) -> str {
+    fingerprint(i.cert.view_of())
+}
+
+/// The SHA-256 fingerprint as upper-case hex pairs joined by colons (RFC 8122 section 5).
+pub fn fingerprint(certificate: [u8]) -> str {
+    let digest = std.crypto.sha256(certificate)
+    let out = std.bytes.Bytes.with_capacity(95u64)
+    for i in 0..32u64 {
+        if i > 0u64 { out.push_byte(':') }
+        let v: u64 = digest[i].to_u64()
+        out.push_byte(X509_HEX[(v >> 4u64) & 15u64])
+        out.push_byte(X509_HEX[v & 15u64])
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Reads a DER TLV at `at` with the given tag inside `..end`, returning the content bounds.
+/// Lengths are bounded by `end`, long-form lengths must be minimal, and at most four length
+/// bytes are accepted.
+priv fn x509_read_tlv(cert: [u8], at: u64, end: u64, tag: u8) -> Option<(u64, u64)> {
+    if at >= end || cert[at] != tag || end - at < 2u64 { return .None }
+    let l0: u8 = cert[at + 1u64]
+    let len: u64 = 0u64
+    let content_start: u64 = 0u64
+    if l0 < 0x80u8 {
+        len = l0.to_u64()
+        content_start = at + 2u64
+    } else {
+        if l0 == 0x80u8 { return .None }
+        let n: u64 = (l0 & 0x7fu8).to_u64()
+        if n > 4u64 || end - (at + 2u64) < n { return .None }
+        if cert[at + 2u64] == 0u8 { return .None }
+        let k: u64 = 0u64
+        while k < n {
+            len = (len << 8u64) | cert[at + 2u64 + k].to_u64()
+            k = k + 1u64
+        }
+        if n == 1u64 && len < 128u64 { return .None }
+        content_start = at + 2u64 + n
+    }
+    if len > end - content_start { return .None }
+    .Some((content_start, content_start + len))
+}
+
+priv fn x509_oid_eq(cert: [u8], start: u64, end: u64, want: [u8]) -> bool {
+    if end - start != want.len() { return false }
+    let i: u64 = 0u64
+    while i < want.len() {
+        if cert[start + i] != want[i] { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+/// Finds the uncompressed P-256 public point in a DER certificate's subjectPublicKeyInfo,
+/// requiring the `id-ecPublicKey` and `prime256v1` object identifiers. Any byte string is
+/// accepted and answers `.Some` or `.None` without a trap; the certificate is not trusted.
+pub fn certificate_key(certificate: [u8]) -> Option<[u8; 65]> {
+    let total: u64 = certificate.len()
+    if total < 16u64 || total > X509_MAX_CERT { return .None }
+    let outer_opt = x509_read_tlv(certificate, 0u64, total, 0x30u8)
+    let .Some(outer) = outer_opt else { return .None }
+    let cert_start: u64 = outer.0
+    let cert_end: u64 = outer.1
+    if cert_end != total { return .None }
+    let tbs_opt = x509_read_tlv(certificate, cert_start, cert_end, 0x30u8)
+    let .Some(tbs) = tbs_opt else { return .None }
+    let tbs_start: u64 = tbs.0
+    let tbs_end: u64 = tbs.1
+    let sigalg_opt = x509_read_tlv(certificate, tbs_end, cert_end, 0x30u8)
+    let .Some(sigalg) = sigalg_opt else { return .None }
+    let sigval_opt = x509_read_tlv(certificate, sigalg.1, cert_end, 0x03u8)
+    let .Some(sigval) = sigval_opt else { return .None }
+    if sigval.1 != cert_end { return .None }
+    let at: u64 = tbs_start
+    if at >= tbs_end { return .None }
+    let is_v3: bool = false
+    if certificate[at] == 0xa0u8 {
+        let ver_opt = x509_read_tlv(certificate, at, tbs_end, 0xa0u8)
+        let .Some(ver) = ver_opt else { return .None }
+        let verint_opt = x509_read_tlv(certificate, ver.0, ver.1, 0x02u8)
+        let .Some(verint) = verint_opt else { return .None }
+        if verint.1 != ver.1 || verint.1 - verint.0 != 1u64 || certificate[verint.0] != 2u8 {
+            return .None
+        }
+        is_v3 = true
+        at = ver.1
+    }
+    let serial_opt = x509_read_tlv(certificate, at, tbs_end, 0x02u8)
+    let .Some(serial) = serial_opt else { return .None }
+    at = serial.1
+    let sig_opt = x509_read_tlv(certificate, at, tbs_end, 0x30u8)
+    let .Some(sig) = sig_opt else { return .None }
+    at = sig.1
+    let issuer_opt = x509_read_tlv(certificate, at, tbs_end, 0x30u8)
+    let .Some(issuer) = issuer_opt else { return .None }
+    at = issuer.1
+    let validity_opt = x509_read_tlv(certificate, at, tbs_end, 0x30u8)
+    let .Some(validity) = validity_opt else { return .None }
+    at = validity.1
+    let subject_opt = x509_read_tlv(certificate, at, tbs_end, 0x30u8)
+    let .Some(subject) = subject_opt else { return .None }
+    at = subject.1
+    let spki_opt = x509_read_tlv(certificate, at, tbs_end, 0x30u8)
+    let .Some(spki) = spki_opt else { return .None }
+    let alg_opt = x509_read_tlv(certificate, spki.0, spki.1, 0x30u8)
+    let .Some(alg) = alg_opt else { return .None }
+    let bits_opt = x509_read_tlv(certificate, alg.1, spki.1, 0x03u8)
+    let .Some(bits) = bits_opt else { return .None }
+    if bits.1 != spki.1 { return .None }
+    let oid1_opt = x509_read_tlv(certificate, alg.0, alg.1, 0x06u8)
+    let .Some(oid1) = oid1_opt else { return .None }
+    if !x509_oid_eq(certificate, oid1.0, oid1.1, X509_OID_EC_PUBLIC_KEY) { return .None }
+    let oid2_opt = x509_read_tlv(certificate, oid1.1, alg.1, 0x06u8)
+    let .Some(oid2) = oid2_opt else { return .None }
+    if oid2.1 != alg.1 || !x509_oid_eq(certificate, oid2.0, oid2.1, X509_OID_PRIME256V1) {
+        return .None
+    }
+    if bits.1 - bits.0 != 66u64 || certificate[bits.0] != 0x00u8 || certificate[bits.0 + 1u64] != 0x04u8 {
+        return .None
+    }
+    let at_tail: u64 = spki.1
+    if at_tail < tbs_end {
+        if !is_v3 { return .None }
+        if certificate[at_tail] == 0x81u8 {
+            let uid1_opt = x509_read_tlv(certificate, at_tail, tbs_end, 0x81u8)
+            let .Some(uid1) = uid1_opt else { return .None }
+            if uid1.1 == uid1.0 { return .None }
+            at_tail = uid1.1
+        }
+        if at_tail < tbs_end && certificate[at_tail] == 0x82u8 {
+            let uid2_opt = x509_read_tlv(certificate, at_tail, tbs_end, 0x82u8)
+            let .Some(uid2) = uid2_opt else { return .None }
+            if uid2.1 == uid2.0 { return .None }
+            at_tail = uid2.1
+        }
+        if at_tail < tbs_end && certificate[at_tail] == 0xa3u8 {
+            let ext_opt = x509_read_tlv(certificate, at_tail, tbs_end, 0xa3u8)
+            let .Some(ext) = ext_opt else { return .None }
+            let seq_opt = x509_read_tlv(certificate, ext.0, ext.1, 0x30u8)
+            let .Some(seq) = seq_opt else { return .None }
+            if seq.1 != ext.1 { return .None }
+            let e_at: u64 = seq.0
+            while e_at < seq.1 {
+                let e_opt = x509_read_tlv(certificate, e_at, seq.1, 0x30u8)
+                let .Some(e_tlv) = e_opt else { return .None }
+                e_at = e_tlv.1
+            }
+            at_tail = ext.1
+        }
+        if at_tail != tbs_end { return .None }
+    }
+    let key: [u8; 65] = [0u8; 65]
+    for i in 0..65u64 { key[i] = certificate[bits.0 + 1u64 + i] }
+    if p256_parse_public(key) is .None { return .None }
+    .Some(key)
+}

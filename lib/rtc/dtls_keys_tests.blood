@@ -1,0 +1,71 @@
+namespace rtc
+
+priv fn dtls_hex_vec(s: str) -> Vec<u8> fails { std.Malformed } {
+    std.enc.hex_decode_vec(s)?
+}
+
+priv fn hex32(s: str) -> [u8; 32] fails { std.Malformed } {
+    let v = dtls_hex_vec(s)?
+    let out: [u8; 32] = [0u8; 32]
+    if v.len() != 32 { fail std.Malformed { at: 0 } }
+    let _ = std.slice.copy_bytes(mut out, v.view_of())
+    out
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    a.len() == b.len() && std.crypto.ct_eq(a, b)
+}
+
+test "TLS 1.2 PRF with SHA-256 matches the published test vector" {
+    let secret = dtls_hex_vec("9bbe436ba940f017b17652849a71db35")?
+    let seed = dtls_hex_vec("a0ba9f936cda311827a6f796ffd5198c")?
+    let want = dtls_hex_vec("e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a6b301791e90d35c9c9a46b4e14baf9af0fa022f7077def17abfd3797c0564bab4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff70187347b66")?
+    let out: [u8; 100] = [0u8; 100]
+    prf_sha256(secret.view_of(), "test label", seed.view_of(), mut out)
+    assert same_bytes(out, want.view_of())
+}
+
+test "extended master secret matches OpenSSL 3.1" {
+    let pre = dtls_hex_vec("101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f")?
+    let session_hash = hex32("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff000102030405060708090a0b0c0d0e0f")?
+    let want = "dac6567a7cc7ac670fbe8cfaf532bf4d56d409d2d4934058baec00517480bd59e798f69f4786bc665a3cb4eb4bebc999"
+    let ms: [u8; 48] = [0u8; 48]
+    extended_master_secret(pre.view_of(), session_hash, mut ms)
+    assert same_bytes(ms, dtls_hex_vec(want)?.view_of())
+    std.mem.volatile_zero(mut ms)
+}
+
+test "key block matches OpenSSL 3.1 and splits into both directions" {
+    let master = dtls_hex_vec("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f")?
+    let client_random = hex32("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?
+    let server_random = hex32("202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")?
+    let kb = key_block(master.view_of(), client_random, server_random)
+    assert same_bytes(kb.client_key(), dtls_hex_vec("fbe0dbb71e9097fcfe644317a16d334f")?.view_of())
+    assert same_bytes(kb.server_key(), dtls_hex_vec("ac721a5f822730468a366a4ef2f22068")?.view_of())
+    assert same_bytes(kb.client_iv(), dtls_hex_vec("48092b65")?.view_of())
+    assert same_bytes(kb.server_iv(), dtls_hex_vec("ca8b00c3")?.view_of())
+    KeyBlock.wipe(mut kb)
+}
+
+test "SRTP keys match OpenSSL 3.1 and split into keys and salts" {
+    let master = dtls_hex_vec("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f")?
+    let client_random = hex32("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?
+    let server_random = hex32("202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")?
+    let keys = export_srtp_keys(master.view_of(), client_random, server_random)
+    assert same_bytes(keys.client_key(), dtls_hex_vec("8e013c52671eacea39eaee207db790a5")?.view_of())
+    assert same_bytes(keys.server_key(), dtls_hex_vec("6373aff2f0ac19779577bf709f3b3326")?.view_of())
+    assert same_bytes(keys.client_salt(), dtls_hex_vec("66e8401f9ec1843016a2d6a869f5")?.view_of())
+    assert same_bytes(keys.server_salt(), dtls_hex_vec("734a9e09d87736de2d152a026b9a")?.view_of())
+    SrtpKeys.wipe(mut keys)
+}
+
+test "Finished verify data for both sides matches OpenSSL 3.1" {
+    let master = dtls_hex_vec("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f")?
+    let transcript = hex32("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")?
+    let client: [u8; 12] = [0u8; 12]
+    finished_verify_data(master.view_of(), false, transcript, mut client)
+    assert same_bytes(client, dtls_hex_vec("4fe761ed27f88776c6a4d2f4")?.view_of())
+    let server: [u8; 12] = [0u8; 12]
+    finished_verify_data(master.view_of(), true, transcript, mut server)
+    assert same_bytes(server, dtls_hex_vec("05ce9518ee26366ca385223e")?.view_of())
+}

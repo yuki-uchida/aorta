@@ -1,0 +1,121 @@
+namespace rtc
+
+priv fn hex_vec(s: str) -> Vec<u8> {
+    std.enc.hex_decode_vec(s) ?? []
+}
+
+priv fn rtp_parse_fails(bytes: [u8]) -> bool {
+    let _ = read_rtp(bytes) catch {
+        BadPacket {} => return true,
+    }
+    false
+}
+
+priv fn rtp_parse_returns(bytes: [u8]) -> bool {
+    let _ = read_rtp(bytes) catch {
+        BadPacket {} => return true,
+    }
+    true
+}
+
+test "write_rtp and read_rtp keep every field of a simple packet" {
+    let packet = RtpPacket {
+        payload_type: 111,
+        marker: true,
+        sequence: 0x1234,
+        timestamp: 0x01020304,
+        ssrc: 0xdeadbeef,
+        payload: hex_vec("6869"),
+    }
+    let bytes: Vec<u8> = []
+    write_rtp(packet, mut bytes)
+    assert bytes == hex_vec("80ef123401020304deadbeef6869")
+    let back = read_rtp(bytes.view_of())?
+    assert back.payload_type == 111 && back.marker
+    assert back.sequence == 0x1234 && back.timestamp == 0x01020304 && back.ssrc == 0xdeadbeef
+    assert back.payload == hex_vec("6869")
+}
+
+test "read_rtp skips CSRC identifiers and a header extension" {
+    let packet: Vec<u8> = []
+    packet.push_bytes(hex_vec("92ef000100000002c0000001"))
+    packet.push_bytes(hex_vec("1111111122222222"))
+    packet.push_bytes(hex_vec("bede0001deadbeef"))
+    packet.push_bytes(hex_vec("616263"))
+    let back = read_rtp(packet.view_of())?
+    assert back.payload_type == 111 && back.marker
+    assert back.sequence == 1 && back.timestamp == 2 && back.ssrc == 0xc0000001
+    assert back.payload == hex_vec("616263")
+}
+
+test "read_rtp skips an RTP header extension" {
+    let packet = hex_vec("9000000100000002deadbeefbede00020001000200030004616263")
+    let back = read_rtp(packet.view_of())?
+    assert back.payload_type == 0 && !back.marker
+    assert back.sequence == 1 && back.timestamp == 2 && back.ssrc == 0xdeadbeef
+    assert back.payload == hex_vec("616263")
+}
+
+test "read_rtp removes padding and its count" {
+    let packet = hex_vec("a000000100000002deadbeef0102030002")
+    let back = read_rtp(packet.view_of())?
+    assert back.payload == hex_vec("010203")
+    let one = hex_vec("a000000100000002deadbeef01020301")
+    assert read_rtp(one.view_of())?.payload == hex_vec("010203")
+}
+
+test "read_rtp accepts a packet with an empty payload" {
+    let back = read_rtp(hex_vec("8000000100000002deadbeef").view_of())?
+    assert back.payload.len() == 0
+    assert rtp_parse_fails(hex_vec("a000000100000002deadbeef00ff").view_of())
+}
+
+test "read_rtp refuses malformed headers" {
+    let cases = [
+        "80",
+        "8100000100000002deadbeef",
+        "40ef123401020304deadbeef6869",
+        "8300000100000002deadbeef00000001",
+        "9100000100000002deadbeefbede",
+        "9100000100000002deadbeefbede0001616263",
+        "a000000100000002deadbeef",
+        "a000000100000002deadbeef01ff",
+        "a000000100000002deadbeef010200",
+    ]
+    for hex in cases {
+        let bytes = hex_vec(hex)
+        assert rtp_parse_fails(bytes.view_of())
+    }
+}
+
+test "is_rtcp splits RTP and RTCP by the reserved payload type range" {
+    assert !is_rtcp(hex_vec("8000000100000002deadbeef").view_of())
+    assert !is_rtcp(hex_vec("803f000100000002deadbeef").view_of())
+    assert is_rtcp(hex_vec("8040000100000002deadbeef").view_of())
+    assert is_rtcp(hex_vec("805f000100000002deadbeef").view_of())
+    assert !is_rtcp(hex_vec("8060000100000002deadbeef").view_of())
+    assert is_rtcp(hex_vec("81c80006").view_of())
+    assert is_rtcp(hex_vec("81cb0001").view_of())
+    assert !is_rtcp(hex_vec("80").view_of())
+    assert !is_rtcp(hex_vec("c800").view_of())
+}
+
+test "truncating an RTP packet never traps" {
+    let full = hex_vec("9000000100000002deadbeefbede00020001000200030004616263")
+    for cut in 0..=full.len() {
+        assert rtp_parse_returns(full[0..cut])
+    }
+    let header_only = hex_vec("8000123401020304deadbeef")
+    for cut in 0..header_only.len() {
+        assert rtp_parse_fails(header_only[0..cut])
+    }
+}
+
+test "random bytes never trap the RTP parser" {
+    verify.property(seed: 17, trials: 300) { mut t =>
+        let n = t.uint_span(0, 300)
+        let bytes: Vec<u8> = []
+        for _ in 0..n { bytes.push(std.Draw.draw<u8>(mut t)) }
+        rtp_parse_returns(bytes.view_of())
+    }
+}

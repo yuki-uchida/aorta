@@ -1,0 +1,480 @@
+namespace rtc
+
+priv fn rev_addr(last_octet: u8, port: u16) -> Addr {
+    Addr { is_v6: false, ip: [198, 51, 100, last_octet, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port }
+}
+
+priv struct RevSession {
+    server_identity: Identity,
+    server: DtlsServer,
+    client: TestClient,
+    addr: Addr,
+    record_seq: u64,
+    client_vd: [u8; 12],
+}
+
+/// Runs a DTLS 1.2 handshake up through ClientKeyExchange and CertificateVerify, returning
+/// both sides just before the client's Finished message.
+priv fn rev_handshake_until_finished(seed: u8) -> RevSession { rev_handshake(seed, false) }
+
+/// With `plain_finished`, the record of CertificateVerify also carries Finished, unencrypted.
+priv fn rev_handshake(seed: u8, plain_finished: bool) -> RevSession {
+    let id_entropy: [u8; 32] = [seed; 32]
+    let server_entropy: [u8; 32] = [seed.wrapping_add(1); 32]
+    let client_entropy: [u8; 32] = [seed.wrapping_add(2); 32]
+    let server_identity = Identity.new(id_entropy, 1_700_000_000u64)
+    let client = srv_client_new(id_entropy, client_entropy)
+    let fp = srv_client_fingerprint(client)
+    let server = DtlsServer.new(fp, server_entropy, 0)
+    let addr = rev_addr(1, 50000)
+
+    let ch0 = srv_hello_body(client, [], ClientOptions {})
+    let (d0, n0) = srv_flight_datagrams(CLIENT_HELLO, 0, ch0.view_of(), 0, 0)
+    let out0: Vec<Vec<u8>> = []
+    let p0 = server.receive(0, server_identity, addr, d0[0].view_of(), mut out0)
+    assert p0 == DtlsProgress.Nothing
+    let hvr_msgs: Vec<Message> = []
+    srv_client_feed_server(mut client, out0, mut hvr_msgs)
+    let hvr = hvr_msgs[0].body.view_of()
+    let cookie_len = hvr[2].to_u64()
+    let cookie = std.slice.to_vec(hvr[3..3 + cookie_len])
+
+    let ch1 = srv_hello_body(client, cookie.view_of(), ClientOptions {})
+    client.transcript = Transcript.new()
+    client.transcript.add(Message { message_seq: 1, kind: CLIENT_HELLO, body: ch1.clone() })
+    let (d1, n1) = srv_flight_datagrams(CLIENT_HELLO, 1, ch1.view_of(), 0, n0)
+    client.epoch0_seq = n1
+    let out1: Vec<Vec<u8>> = []
+    for dg in d1 {
+        assert server.receive(0, server_identity, addr, dg.view_of(), mut out1) == DtlsProgress.Nothing
+    }
+    let server_msgs: Vec<Message> = []
+    srv_client_feed_server(mut client, out1, mut server_msgs)
+    assert srv_absorb_server_flight(mut client, server_msgs.view_of(), .None)
+
+    let cert_body = certificate(Identity.certificate(client.identity))
+    client.transcript.add(Message { message_seq: 2, kind: CERTIFICATE, body: cert_body.clone() })
+    let (cert_dgs, cert_next) = srv_flight_datagrams(CERTIFICATE, 2, cert_body.view_of(), 0, client.epoch0_seq)
+    client.epoch0_seq = cert_next
+
+    let cke_body: Vec<u8> = []
+    cke_body.push_byte(32u8)
+    cke_body.push_bytes(client.ephemeral_public)
+    client.transcript.add(Message { message_seq: 3, kind: CLIENT_KEY_EXCHANGE, body: cke_body.clone() })
+    let (cke_dgs, cke_next) = srv_flight_datagrams(CLIENT_KEY_EXCHANGE, 3, cke_body.view_of(), 0, client.epoch0_seq)
+    client.epoch0_seq = cke_next
+
+    let session_hash = client.transcript.hash()
+    let pre_master = std.crypto.x25519_shared(client.ephemeral_private, client.server_ephemeral) catch {
+        std.crypto.X25519Error.LowOrderPoint => [0u8; 32],
+    }
+    extended_master_secret(pre_master, session_hash, mut client.master)
+    let cv_digest = client.transcript.hash()
+    let cv_sig = Identity.sign(client.identity, cv_digest)
+    let cv_body: Vec<u8> = []
+    cv_body.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
+    cv_body.push_u16_be(cv_sig.len().to_u16())
+    cv_body.push_bytes(cv_sig.view_of())
+    client.transcript.add(Message { message_seq: 4, kind: CERTIFICATE_VERIFY, body: cv_body.clone() })
+    let before = client.transcript.hash()
+    let client_vd: [u8; 12] = [0u8; 12]
+    finished_verify_data(client.master, false, before, mut client_vd)
+    let last_messages = encode_handshake(CERTIFICATE_VERIFY, 4, cv_body.view_of())
+    if plain_finished { last_messages.push_bytes(encode_handshake(FINISHED, 5, finished(client_vd).view_of()).view_of()) }
+    let cv_record = rev_build_epoch0_record(VERSION_DTLS12, client.epoch0_seq, last_messages.view_of())
+    client.epoch0_seq += 1
+    let kb = key_block(client.master, client.random, client.server_random)
+    client.client_keys = RecordKeys.new(1, KeyBlock.client_key(kb), KeyBlock.client_iv(kb))
+    client.server_keys = RecordKeys.new(1, KeyBlock.server_key(kb), KeyBlock.server_iv(kb))
+    KeyBlock.wipe(mut kb)
+    client.has_keys = true
+
+    let flight_out: Vec<Vec<u8>> = []
+    for d in move cert_dgs {
+        assert server.receive(0, server_identity, addr, d.view_of(), mut flight_out) == DtlsProgress.Nothing
+    }
+    for d in move cke_dgs {
+        assert server.receive(0, server_identity, addr, d.view_of(), mut flight_out) == DtlsProgress.Nothing
+    }
+    assert server.receive(0, server_identity, addr, cv_record.view_of(), mut flight_out) == DtlsProgress.Nothing
+    let rec_seq = client.epoch0_seq
+    RevSession { server_identity, server, client, addr, record_seq: rec_seq, client_vd }
+}
+
+priv fn rev_build_epoch0_record(version: u16, seq: u64, body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_byte(CONTENT_HANDSHAKE)
+    out.push_u16_be(version)
+    out.push_u16_be(0u16)
+    out.push_u16_be((seq >> 32).to_u16())
+    out.push_u32_be(seq.to_u32())
+    out.push_u16_be(body.len().to_u16())
+    out.push_bytes(body)
+    out
+}
+
+priv fn rev_fragment(kind: u8, total: u64, message_seq: u16, offset: u64, data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_byte(kind)
+    out.push_u24_be(total.to_u32())
+    out.push_u16_be(message_seq)
+    out.push_u24_be(offset.to_u32())
+    out.push_u24_be(data.len().to_u32())
+    out.push_bytes(data)
+    out
+}
+
+test "an unencrypted epoch 0 Finished must not complete the DTLS handshake" {
+    let s = rev_handshake_until_finished(11)
+    let fin_msg = encode_handshake(FINISHED, 5, finished(s.client_vd).view_of())
+    let plain_fin = rev_build_epoch0_record(VERSION_DTLS12, s.record_seq, fin_msg.view_of())
+    let out: Vec<Vec<u8>> = []
+    let p = s.server.receive(0, s.server_identity, s.addr, plain_fin.view_of(), mut out)
+    assert p == DtlsProgress.Nothing
+}
+
+test "an unencrypted Finished right behind CertificateVerify is dropped and the encrypted one connects" {
+    let s = rev_handshake(12, true)
+    let message = encode_handshake(FINISHED, 5, finished(s.client_vd).view_of())
+    let wire = s.client.client_keys.seal(CONTENT_HANDSHAKE, message.view_of())?
+    let out: Vec<Vec<u8>> = []
+    assert s.server.receive(0, s.server_identity, s.addr, wire.view_of(), mut out) == DtlsProgress.Connected
+}
+
+test "an unencrypted epoch 0 Finished with wrong verify_data must not abort the handshake" {
+    let s = rev_handshake_until_finished(21)
+    let bad_vd: [u8; 12] = [0xaa; 12]
+    let fin_msg = encode_handshake(FINISHED, 5, finished(bad_vd).view_of())
+    let plain_fin = rev_build_epoch0_record(VERSION_DTLS12, s.record_seq, fin_msg.view_of())
+    let out: Vec<Vec<u8>> = []
+    let p = s.server.receive(0, s.server_identity, s.addr, plain_fin.view_of(), mut out)
+    assert p == DtlsProgress.Nothing
+}
+
+test "an unencrypted epoch 0 fragment for seq 5 sent before CertificateVerify must not block encrypted Finished" {
+    let id_entropy: [u8; 32] = [31u8; 32]
+    let server_entropy: [u8; 32] = [32u8; 32]
+    let client_entropy: [u8; 32] = [33u8; 32]
+    let server_identity = Identity.new(id_entropy, 1_700_000_000u64)
+    let client = srv_client_new(id_entropy, client_entropy)
+    let fp = srv_client_fingerprint(client)
+    let server = DtlsServer.new(fp, server_entropy, 0)
+    let addr = rev_addr(2, 50000)
+
+    let ch0 = srv_hello_body(client, [], ClientOptions {})
+    let (d0, n0) = srv_flight_datagrams(CLIENT_HELLO, 0, ch0.view_of(), 0, 0)
+    let out0: Vec<Vec<u8>> = []
+    assert server.receive(0, server_identity, addr, d0[0].view_of(), mut out0) == DtlsProgress.Nothing
+    let hvr_msgs: Vec<Message> = []
+    srv_client_feed_server(mut client, out0, mut hvr_msgs)
+    let hvr = hvr_msgs[0].body.view_of()
+    let cookie = std.slice.to_vec(hvr[3..3 + hvr[2].to_u64()])
+
+    let ch1 = srv_hello_body(client, cookie.view_of(), ClientOptions {})
+    client.transcript = Transcript.new()
+    client.transcript.add(Message { message_seq: 1, kind: CLIENT_HELLO, body: ch1.clone() })
+    let (d1, n1) = srv_flight_datagrams(CLIENT_HELLO, 1, ch1.view_of(), 0, n0)
+    client.epoch0_seq = n1
+    let out1: Vec<Vec<u8>> = []
+    for dg in d1 {
+        assert server.receive(0, server_identity, addr, dg.view_of(), mut out1) == DtlsProgress.Nothing
+    }
+    let server_msgs: Vec<Message> = []
+    srv_client_feed_server(mut client, out1, mut server_msgs)
+    assert srv_absorb_server_flight(mut client, server_msgs.view_of(), .None)
+
+    // Inject one bogus unencrypted epoch-0 fragment for message_seq 5 (Finished) before CertificateVerify.
+    let poison_frag = rev_fragment(FINISHED, 12, 5, 0, b"\xff")
+    let poison_rec = rev_build_epoch0_record(VERSION_DTLS12, client.epoch0_seq, poison_frag.view_of())
+    client.epoch0_seq += 1
+    let poison_out: Vec<Vec<u8>> = []
+    assert server.receive(0, server_identity, addr, poison_rec.view_of(), mut poison_out) == DtlsProgress.Nothing
+
+    // Now send the real client flight including the valid encrypted epoch-1 Finished.
+    let flight = srv_flight_data(mut client, 0)
+    let final_out: Vec<Vec<u8>> = []
+    let final_progress: DtlsProgress = .Nothing
+    for dg in move flight {
+        let p = server.receive(0, server_identity, addr, dg.view_of(), mut final_out)
+        if p != .Nothing { final_progress = p }
+    }
+    assert final_progress == DtlsProgress.Connected
+}
+
+test "a DTLS 1.0 Certificate record packed behind a DTLS 1.2 ClientHello in one datagram must be ignored" {
+    let id_entropy: [u8; 32] = [41u8; 32]
+    let server_entropy: [u8; 32] = [42u8; 32]
+    let client_entropy: [u8; 32] = [43u8; 32]
+    let server_identity = Identity.new(id_entropy, 1_700_000_000u64)
+    let client = srv_client_new(id_entropy, client_entropy)
+    let fp = srv_client_fingerprint(client)
+    let server = DtlsServer.new(fp, server_entropy, 0)
+    let addr = rev_addr(3, 50000)
+
+    let ch0 = srv_hello_body(client, [], ClientOptions {})
+    let (d0, n0) = srv_flight_datagrams(CLIENT_HELLO, 0, ch0.view_of(), 0, 0)
+    let out0: Vec<Vec<u8>> = []
+    assert server.receive(0, server_identity, addr, d0[0].view_of(), mut out0) == DtlsProgress.Nothing
+    let hvr_msgs: Vec<Message> = []
+    srv_client_feed_server(mut client, out0, mut hvr_msgs)
+    let hvr = hvr_msgs[0].body.view_of()
+    let cookie = std.slice.to_vec(hvr[3..3 + hvr[2].to_u64()])
+
+    let ch1 = srv_hello_body(client, cookie.view_of(), ClientOptions {})
+    let ch1_msg = encode_handshake(CLIENT_HELLO, 1, ch1.view_of())
+    let ch1_rec = rev_build_epoch0_record(VERSION_DTLS12, n0, ch1_msg.view_of())
+    // Pack a bogus DTLS 1.0 (0xFEFF) Certificate record right after the DTLS 1.2 ClientHello.
+    let bad_cert_msg = encode_handshake(CERTIFICATE, 2, b"\x00\x00\x00")
+    let legacy_cert_rec = rev_build_epoch0_record(VERSION_DTLS10, n0 + 1, bad_cert_msg.view_of())
+    let packed: Vec<u8> = []
+    packed.push_bytes(ch1_rec.view_of())
+    packed.push_bytes(legacy_cert_rec.view_of())
+
+    let out: Vec<Vec<u8>> = []
+    let p = server.receive(0, server_identity, addr, packed.view_of(), mut out)
+    // The DTLS 1.0 Certificate record must be rejected at split_records time, not parsed into an alert.
+    assert p == DtlsProgress.Nothing
+}
+
+test "a tiny old-sequence handshake header in Hello must not amplify into a full HelloVerifyRequest" {
+    let id_entropy: [u8; 32] = [51u8; 32]
+    let server_entropy: [u8; 32] = [52u8; 32]
+    let client_entropy: [u8; 32] = [53u8; 32]
+    let server_identity = Identity.new(id_entropy, 1_700_000_000u64)
+    let client = srv_client_new(id_entropy, client_entropy)
+    let fp = srv_client_fingerprint(client)
+    let server = DtlsServer.new(fp, server_entropy, 0)
+    let addr = rev_addr(4, 50000)
+
+    let ch0 = srv_hello_body(client, [], ClientOptions {})
+    let (d0, n0) = srv_flight_datagrams(CLIENT_HELLO, 0, ch0.view_of(), 0, 0)
+    let out0: Vec<Vec<u8>> = []
+    assert server.receive(0, server_identity, addr, d0[0].view_of(), mut out0) == DtlsProgress.Nothing
+    assert out0.len() == 1
+
+    // A 25-byte record: the 13-byte record header and a 12-byte handshake header without data.
+    let tiny_msg = rev_fragment(CLIENT_HELLO, 0, 0, 0, b"")
+    let tiny_rec = rev_build_epoch0_record(VERSION_DTLS12, n0, tiny_msg.view_of())
+    let out1: Vec<Vec<u8>> = []
+    assert server.receive(0, server_identity, addr, tiny_rec.view_of(), mut out1) == DtlsProgress.Nothing
+    let sent_bytes: u64 = 0
+    for dg in out1 { sent_bytes += dg.len() }
+    assert sent_bytes <= tiny_rec.len()
+}
+
+priv fn rev_dtls13_only_hello(random: [u8; 32], cookie: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push_u16_be(VERSION_DTLS12)
+    v.push_bytes(random)
+    v.push_byte(0u8)
+    v.push_byte(cookie.len().to_u8())
+    v.push_bytes(cookie)
+    v.push_u16_be(2u16)
+    v.push_u16_be(CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256)
+    v.push_byte(1u8)
+    v.push_byte(0u8)
+    let exts: Vec<u8> = []
+    exts.push_u16_be(EXT_SUPPORTED_GROUPS)
+    exts.push_u16_be(4u16)
+    exts.push_u16_be(2u16)
+    exts.push_u16_be(CURVE_X25519)
+    exts.push_u16_be(EXT_SIGNATURE_ALGORITHMS)
+    exts.push_u16_be(4u16)
+    exts.push_u16_be(2u16)
+    exts.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
+    exts.push_u16_be(EXT_EXTENDED_MASTER_SECRET)
+    exts.push_u16_be(0u16)
+    exts.push_u16_be(EXT_USE_SRTP)
+    exts.push_u16_be(5u16)
+    exts.push_u16_be(2u16)
+    exts.push_u16_be(SRTP_AES128_CM_HMAC_SHA1_80)
+    exts.push_byte(0u8)
+    // Offer only DTLS 1.3 (0xFEFC), NOT DTLS 1.2 (0xFEFD).
+    exts.push_u16_be(EXT_SUPPORTED_VERSIONS)
+    exts.push_u16_be(3u16)
+    exts.push_byte(2u8)
+    exts.push_u16_be(0xfefcu16)
+    v.push_u16_be(exts.len().to_u16())
+    v.push_bytes(exts.view_of())
+    v
+}
+
+test "a DTLS 1.3-only ClientHello without DTLS 1.2 in supported_versions must fail with protocol_version" {
+    let id_entropy: [u8; 32] = [61u8; 32]
+    let server_entropy: [u8; 32] = [62u8; 32]
+    let client_entropy: [u8; 32] = [63u8; 32]
+    let server_identity = Identity.new(id_entropy, 1_700_000_000u64)
+    let client = srv_client_new(id_entropy, client_entropy)
+    let fp = srv_client_fingerprint(client)
+    let server = DtlsServer.new(fp, server_entropy, 0)
+    let addr = rev_addr(5, 50000)
+
+    let ch0 = rev_dtls13_only_hello(client.random, b"")
+    let (d0, n0) = srv_flight_datagrams(CLIENT_HELLO, 0, ch0.view_of(), 0, 0)
+    let out0: Vec<Vec<u8>> = []
+    assert server.receive(0, server_identity, addr, d0[0].view_of(), mut out0) == DtlsProgress.Nothing
+    let hvr_msgs: Vec<Message> = []
+    srv_client_feed_server(mut client, out0, mut hvr_msgs)
+    let hvr = hvr_msgs[0].body.view_of()
+    let cookie = std.slice.to_vec(hvr[3..3 + hvr[2].to_u64()])
+
+    let ch1 = rev_dtls13_only_hello(client.random, cookie.view_of())
+    let (d1, _) = srv_flight_datagrams(CLIENT_HELLO, 1, ch1.view_of(), 0, n0)
+    let out1: Vec<Vec<u8>> = []
+    let p1 = server.receive(0, server_identity, addr, d1[0].view_of(), mut out1)
+    assert p1 == DtlsProgress.Closed { failed: true }
+}
+
+test "damaged and random DTLS datagrams never trap across Hello, Handshake and Connected" {
+    let id_entropy: [u8; 32] = [81u8; 32]
+    let server_identity = Identity.new(id_entropy, 1_700_000_000u64)
+    let addr = rev_addr(10, 50000)
+    verify.property(name: "dtls_fuzz", seed: 0xd715_c0deu64, trials: 120u64, shrink_replays: 60u64) { mut t =>
+        let phase = t.pick(3u64)
+        let dg_bytes = t.bytes(200u64)
+        let out: Vec<Vec<u8>> = []
+        if phase == 0 {
+            let server = DtlsServer.new([82u8; 32], [83u8; 32], 0)
+            let _ = server.receive(0, server_identity, addr, dg_bytes.view_of(), mut out)
+        } else if phase == 1 {
+            let s = rev_handshake_until_finished(84)
+            let _ = s.server.receive(0, s.server_identity, s.addr, dg_bytes.view_of(), mut out)
+        } else {
+            let s = rev_handshake_until_finished(85)
+            let fin_msg = encode_handshake(FINISHED, 5, finished(s.client_vd).view_of())
+            let fin_wire = s.client.client_keys.seal(CONTENT_HANDSHAKE, fin_msg.view_of()) catch {
+                SealError.SequenceExhausted => Vec.new<u8>(),
+                SealError.Crypto => Vec.new<u8>(),
+            }
+            let _ = s.server.receive(0, s.server_identity, s.addr, fin_wire.view_of(), mut out)
+            let _ = s.server.receive(0, s.server_identity, s.addr, dg_bytes.view_of(), mut out)
+        }
+        true
+    }
+}
+
+/// What a server answers to the client's ClientHello with its cookie when `fake` arrives in the
+/// client's name between its two halves.
+priv fn rev_flight_after(seed: u8, fake: fn([u8]) -> Vec<Vec<u8>>) -> Vec<Message> {
+    let identity = Identity.new([seed; 32], 1_700_000_000)
+    let client = srv_client_new([seed; 32], [seed + 1; 32])
+    let server = DtlsServer.new(srv_client_fingerprint(client), [seed + 2; 32], 0)
+    let addr = rev_addr(seed, 50001)
+    let hello = srv_hello_body(client, [], ClientOptions {})
+    let (first, sent) = srv_flight_datagrams(CLIENT_HELLO, 0, hello.view_of(), 0, 0)
+    let out: Vec<Vec<u8>> = []
+    assert server.receive(0, identity, addr, first[0].view_of(), mut out) == DtlsProgress.Nothing
+    let asked: Vec<Message> = []
+    srv_client_feed_server(mut client, out, mut asked)
+    let request = asked[0].body.view_of()
+    let again = srv_hello_body(client, request[3..3 + request[2].to_u64()], ClientOptions {})
+    let half = again.len() / 2
+    let one = rev_fragment(CLIENT_HELLO, again.len(), 1, 0, again[..half])
+    let two = rev_fragment(CLIENT_HELLO, again.len(), 1, half, again[half..])
+    let record = rev_build_epoch0_record(VERSION_DTLS12, sent, one.view_of())
+    let ignored: Vec<Vec<u8>> = []
+    assert server.receive(0, identity, addr, record.view_of(), mut ignored) == DtlsProgress.Nothing
+    for message in fake(hello.view_of()) {
+        let record = rev_build_epoch0_record(VERSION_DTLS12, 9, message.view_of())
+        assert server.receive(0, identity, addr, record.view_of(), mut ignored) == DtlsProgress.Nothing
+    }
+    let record = rev_build_epoch0_record(VERSION_DTLS12, sent + 1, two.view_of())
+    let flight: Vec<Vec<u8>> = []
+    assert server.receive(0, identity, addr, record.view_of(), mut flight) == DtlsProgress.Nothing
+    let answer: Vec<Message> = []
+    srv_client_feed_server(mut client, flight, mut answer)
+    answer
+}
+
+test "a whole ClientHello in the client's name does not take the place of the one with the cookie" {
+    let answer = rev_flight_after(101, |hello| [encode_handshake(CLIENT_HELLO, 1, hello)])
+    assert answer.len() > 0 && answer[0].kind == SERVER_HELLO
+}
+
+test "parts of other ClientHellos do not keep out the one with the cookie" {
+    let answer = rev_flight_after(104, |hello| [
+        rev_fragment(CLIENT_HELLO, hello.len(), 0, 0, hello[..20]),
+        rev_fragment(CLIENT_HELLO, 9, 1, 0, hello[..3]),
+        rev_fragment(CLIENT_HELLO, 3000, 900, 0, hello[..20]),
+    ])
+    assert answer.len() > 0 && answer[0].kind == SERVER_HELLO
+}
+
+test "a datagram full of ClientHellos gets one HelloVerifyRequest" {
+    let identity = Identity.new([107; 32], 1_700_000_000)
+    let client = srv_client_new([107; 32], [108; 32])
+    let server = DtlsServer.new(srv_client_fingerprint(client), [109; 32], 0)
+    let hello = srv_hello_body(client, [], ClientOptions {})
+    let several: Vec<u8> = []
+    for seq in 0..3u16 { several.push_bytes(encode_handshake(CLIENT_HELLO, seq, hello.view_of()).view_of()) }
+    let datagram: Vec<u8> = []
+    for seq in 0..3u64 {
+        datagram.push_bytes(rev_build_epoch0_record(VERSION_DTLS12, seq, several.view_of()).view_of())
+    }
+    let out: Vec<Vec<u8>> = []
+    assert server.receive(0, identity, rev_addr(107, 50001), datagram.view_of(), mut out) == DtlsProgress.Nothing
+    assert out.len() == 1
+}
+
+priv fn rev_epoch1_junk(seq: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_byte(CONTENT_APPLICATION_DATA)
+    out.push_u16_be(VERSION_DTLS12)
+    out.push_u16_be(1)
+    out.push_u16_be(0)
+    out.push_u32_be(seq.to_u32())
+    out.push_u16_be(32)
+    for _ in 0..32 { out.push_byte(0x42) }
+    out
+}
+
+test "records that are no handshake do not take the place of a Finished that came early" {
+    let id_entropy: [u8; 32] = [121u8; 32]
+    let server_entropy: [u8; 32] = [122u8; 32]
+    let client_entropy: [u8; 32] = [123u8; 32]
+    let server_identity = Identity.new(id_entropy, 1_700_000_000u64)
+    let client = srv_client_new(id_entropy, client_entropy)
+    let fp = srv_client_fingerprint(client)
+    let server = DtlsServer.new(fp, server_entropy, 0)
+    let addr = rev_addr(3, 50003)
+
+    let ch0 = srv_hello_body(client, [], ClientOptions {})
+    let (d0, n0) = srv_flight_datagrams(CLIENT_HELLO, 0, ch0.view_of(), 0, 0)
+    let out0: Vec<Vec<u8>> = []
+    assert server.receive(0, server_identity, addr, d0[0].view_of(), mut out0) == DtlsProgress.Nothing
+    let hvr_msgs: Vec<Message> = []
+    srv_client_feed_server(mut client, out0, mut hvr_msgs)
+    let hvr = hvr_msgs[0].body.view_of()
+    let cookie = std.slice.to_vec(hvr[3..3 + hvr[2].to_u64()])
+
+    let ch1 = srv_hello_body(client, cookie.view_of(), ClientOptions {})
+    client.transcript = Transcript.new()
+    client.transcript.add(Message { message_seq: 1, kind: CLIENT_HELLO, body: ch1.clone() })
+    let (d1, n1) = srv_flight_datagrams(CLIENT_HELLO, 1, ch1.view_of(), 0, n0)
+    client.epoch0_seq = n1
+    let out1: Vec<Vec<u8>> = []
+    for dg in d1 {
+        assert server.receive(0, server_identity, addr, dg.view_of(), mut out1) == DtlsProgress.Nothing
+    }
+    let server_msgs: Vec<Message> = []
+    srv_client_feed_server(mut client, out1, mut server_msgs)
+    assert srv_absorb_server_flight(mut client, server_msgs.view_of(), .None)
+
+    for i in 0..8u64 {
+        let junk = rev_epoch1_junk(i)
+        let out_j: Vec<Vec<u8>> = []
+        assert server.receive(0, server_identity, addr, junk.view_of(), mut out_j) == DtlsProgress.Nothing
+    }
+
+    // The Finished is the last datagram of the flight, and arrives first.
+    let flight = srv_flight_data(mut client, 0)
+    let last_idx = flight.len() - 1
+    let out_f: Vec<Vec<u8>> = []
+    assert server.receive(0, server_identity, addr, flight[last_idx].view_of(), mut out_f) == DtlsProgress.Nothing
+    let progress: DtlsProgress = .Nothing
+    for i in 0..last_idx {
+        let p = server.receive(0, server_identity, addr, flight[i].view_of(), mut out_f)
+        if p != .Nothing { progress = p }
+    }
+    assert progress == DtlsProgress.Connected
+}

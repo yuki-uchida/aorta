@@ -1,0 +1,72 @@
+/// RTP packets (RFC 3550, section 5.1).
+namespace rtc
+
+/// Bytes that are not a well-formed packet for the protocol.
+@derive(Copy, Eq, Show)
+pub struct BadPacket {}
+
+/// One RTP data packet with its fixed header fields and payload.
+@derive(Eq, Show)
+pub struct RtpPacket {
+    pub payload_type: u8,
+    pub marker: bool,
+    pub sequence: u16,
+    pub timestamp: u32,
+    pub ssrc: u32,
+    pub payload: Vec<u8>,
+}
+
+/// Reads an RTP packet. CSRC identifiers and one header extension are skipped, and padding is
+/// removed from the payload. Refuses anything that is not a complete RTP version 2 packet.
+pub fn read_rtp(bytes: [u8]) -> RtpPacket fails { BadPacket } {
+    if bytes.len() < 12 || (bytes[0] >> 6) != 2 { fail BadPacket {} }
+    let cc = (bytes[0] & 0x0f).to_u64()
+    let header = 12 + cc * 4
+    if bytes.len() < header { fail BadPacket {} }
+    if (bytes[0] & 0x10) != 0 {
+        if bytes.len() - header < 4 { fail BadPacket {} }
+        let words = std.bytes.load_u16_be(bytes, header + 2).to_u64()
+        let ext = 4 + words * 4
+        if bytes.len() - header < ext { fail BadPacket {} }
+        header += ext
+    }
+    let end = bytes.len()
+    let payload_end = if (bytes[0] & 0x20) != 0 {
+        if end <= header { fail BadPacket {} }
+        let pad = bytes[end - 1].to_u64()
+        if pad == 0 || pad > end - header { fail BadPacket {} }
+        end - pad
+    } else {
+        end
+    }
+    let payload: Vec<u8> = []
+    if payload_end > header { payload.push_bytes(bytes[header..payload_end]) }
+    RtpPacket {
+        payload_type: bytes[1] & 0x7f,
+        marker: (bytes[1] & 0x80) != 0,
+        sequence: std.bytes.load_u16_be(bytes, 2),
+        timestamp: std.bytes.load_u32_be(bytes, 4),
+        ssrc: std.bytes.load_u32_be(bytes, 8),
+        payload,
+    }
+}
+
+/// Appends one RTP packet with no CSRC list, extension or padding.
+pub fn write_rtp(packet: RtpPacket, mut out: Vec<u8>) requires packet.payload_type < 128 {
+    let header: [u8; 12] = [0; 12]
+    header[0] = 0x80
+    header[1] = (if packet.marker { 0x80 } else { 0 }) | packet.payload_type
+    std.bytes.store_u16_be_slice(mut header, 2, packet.sequence)
+    std.bytes.store_u32_be_slice(mut header, 4, packet.timestamp)
+    std.bytes.store_u32_be_slice(mut header, 8, packet.ssrc)
+    out.push_bytes(header)
+    out.push_bytes(packet.payload.view_of())
+}
+
+/// Whether a datagram is RTCP rather than RTP when both share one port (RFC 5761, section 4):
+/// the second octet's low seven bits are a payload type in 64..=95.
+pub fn is_rtcp(bytes: [u8]) -> bool {
+    if bytes.len() < 2 || (bytes[0] >> 6) != 2 { return false }
+    let pt = bytes[1] & 0x7f
+    pt >= 64 && pt <= 95
+}

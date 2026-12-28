@@ -1,0 +1,260 @@
+namespace rtc
+
+priv const REQUEST_HEX: str = "000100582112a442b7e7a701bc34d686fa87dfae802200105354554e207465737420636c69656e74002400046e0001ff80290008932ff9b151263b36000600096576746a3a68367659202020000800149aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a280280004e57a3bcf"
+priv const RESPONSE4_HEX: str = "0101003c2112a442b7e7a701bc34d686fa87dfae8022000b7465737420766563746f7220002000080001a147e112a643000800142b91f599fd9e90c38c7489f92af9ba53f06be7d780280004c07d4c96"
+priv const RESPONSE6_HEX: str = "010100482112a442b7e7a701bc34d686fa87dfae8022000b7465737420766563746f7220002000140002a1470113a9faa5d3f179bc25f4b5bed2b9d900080014a382954e4be67bf11784c97c8292c275bfe3ed4180280004c8fb0b4c"
+priv const USERNAME: str = "evtj:h6vY"
+priv const PASSWORD: str = "VOkJxbRl1RmTxUk/WvJxBt"
+
+priv fn unhex(s: str) -> Vec<u8> {
+    std.text.from_hex(s) catch { std.Malformed { .. } => [] }
+}
+
+priv fn request_transaction() -> [u8; 12] {
+    [0xb7, 0xe7, 0xa7, 0x01, 0xbc, 0x34, 0xd6, 0x86, 0xfa, 0x87, 0xdf, 0xae]
+}
+
+priv fn request_is_accepted(d: [u8]) -> bool {
+    match try read_binding_request(d, USERNAME, PASSWORD) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+/// The RFC 5769 sample request is authenticated and carries ICE-CONTROLLED (section 2.1).
+test "the RFC 5769 sample request is accepted" {
+    let req = unhex(REQUEST_HEX)
+    assert is_stun(req)
+    assert stun_username(req) == .Some("evtj:h6vY")
+    let br = read_binding_request(req, USERNAME, PASSWORD)?
+    assert br.transaction == request_transaction()
+    assert !br.use_candidate
+    assert br.is_controlled
+}
+
+test "a wrong username or password is refused" {
+    let req = unhex(REQUEST_HEX)
+    let wrong_user = match try read_binding_request(req, "evtj:other", PASSWORD) {
+        .Ok(_) => false,
+        .Err(e) => e is .WrongUsername,
+    }
+    assert wrong_user
+    let wrong_password = match try read_binding_request(req, USERNAME, "wrong password") {
+        .Ok(_) => false,
+        .Err(e) => e is .BadIntegrity,
+    }
+    assert wrong_password
+}
+
+/// Flipping any one bit of the request before FINGERPRINT breaks its framing, username or
+/// MESSAGE-INTEGRITY; the sample request's FINGERPRINT starts at offset 100.
+test "one changed bit anywhere in the signed part is refused" {
+    let req = unhex(REQUEST_HEX)
+    for i in 0..100 {
+        for bit in 0..8 {
+            let bad = req.clone()
+            bad[i] = bad[i] ^ (1u64 << bit).to_u8()
+            assert !request_is_accepted(bad)
+        }
+    }
+}
+
+/// The MESSAGE-INTEGRITY and FINGERPRINT of both RFC 5769 sample responses match.
+test "the RFC 5769 sample responses carry valid MESSAGE-INTEGRITY and FINGERPRINT" {
+    let v4 = unhex(RESPONSE4_HEX)
+    assert verify_integrity(v4, 48, PASSWORD)
+    assert verify_fingerprint(v4, 72)
+    let v6 = unhex(RESPONSE6_HEX)
+    assert verify_integrity(v6, 60, PASSWORD)
+    assert verify_fingerprint(v6, 84)
+}
+
+test "the RFC 5769 sample responses use the XOR-MAPPED-ADDRESS encoding we write" {
+    let v4 = unhex(RESPONSE4_HEX)
+    let out4 = std.bytes.Bytes.new()
+    let mapped4 = Addr { is_v6: false, ip: [192, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 32853 }
+    push_xor_mapped(mut out4, request_transaction(), mapped4)
+    assert std.bytes.eq(out4.view_of(), v4[36..48])
+    let v6 = unhex(RESPONSE6_HEX)
+    let out6 = std.bytes.Bytes.new()
+    let mapped6 = Addr {
+        is_v6: true,
+        ip: [0x20, 0x01, 0x0d, 0xb8, 0x12, 0x34, 0x56, 0x78, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77],
+        port: 32853,
+    }
+    push_xor_mapped(mut out6, request_transaction(), mapped6)
+    assert std.bytes.eq(out6.view_of(), v6[36..60])
+}
+
+test "our binding success response is signed and fingerprinted for IPv4 and IPv6" {
+    let tx = request_transaction()
+    let mapped4 = Addr { is_v6: false, ip: [192, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 32853 }
+    let out4 = std.bytes.Bytes.new()
+    write_binding_success(mut out4, tx, mapped4, PASSWORD)
+    let d4 = out4.view_of()
+    assert is_stun(d4)
+    assert std.bytes.load_u16_be(d4, 0) == TYPE_BINDING_SUCCESS
+    assert verify_integrity(d4, 32, PASSWORD)
+    assert verify_fingerprint(d4, d4.len - 8)
+    let mapped6 = Addr {
+        is_v6: true,
+        ip: [0x20, 0x01, 0x0d, 0xb8, 0x12, 0x34, 0x56, 0x78, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77],
+        port: 32853,
+    }
+    let out6 = std.bytes.Bytes.new()
+    write_binding_success(mut out6, tx, mapped6, PASSWORD)
+    let d6 = out6.view_of()
+    assert std.bytes.load_u16_be(d6, 0) == TYPE_BINDING_SUCCESS
+    assert verify_integrity(d6, 44, PASSWORD)
+    assert verify_fingerprint(d6, d6.len - 8)
+}
+
+test "binding errors carry their code, reason and optional MESSAGE-INTEGRITY" {
+    let tx = request_transaction()
+    let codes: [[u16; 2]; 4] = [[400, 1], [401, 0], [420, 1], [487, 1]]
+    for row in codes {
+        let code = row[0]
+        let signed = row[1] == 1
+        let out = std.bytes.Bytes.new()
+        if signed {
+            write_binding_error(mut out, tx, code, .Some(PASSWORD))
+        } else {
+            write_binding_error(mut out, tx, code, .None)
+        }
+        let d = out.view_of()
+        assert is_stun(d)
+        assert std.bytes.load_u16_be(d, 0) == TYPE_BINDING_ERROR
+        let attr_len = std.bytes.load_u16_be(d, 22).to_u64()
+        let reason = std.bytes.to_str(d[28..24 + attr_len])?
+        let matched = match code {
+            400 => reason == "Bad Request",
+            401 => reason == "Unauthenticated",
+            420 => reason == "Unknown Attribute",
+            _ => reason == "Role Conflict",
+        }
+        assert matched
+        assert verify_fingerprint(d, d.len - 8)
+        if signed {
+            assert verify_integrity(d, 20 + 4 + attr_len + (4 - attr_len % 4) % 4, PASSWORD)
+        } else {
+            assert !verify_integrity(d, 20 + 4 + attr_len + (4 - attr_len % 4) % 4, PASSWORD)
+        }
+    }
+}
+
+test "420 lists the unknown comprehension-required attributes" {
+    let tx = request_transaction()
+    let unknown: [u16] = [0x0033, 0x0044]
+    let out = std.bytes.Bytes.new()
+    write_binding_error_unknown(mut out, tx, unknown, .Some(PASSWORD))
+    let d = out.view_of()
+    assert verify_fingerprint(d, d.len - 8)
+    assert std.bytes.find(d, 0, d.len, b"\x00\x0a\x00\x04\x00\x33\x00\x44") < d.len
+}
+
+test "unknown comprehension-required attributes are reported for a 420" {
+    // Append an unknown attribute 0x0033 before MESSAGE-INTEGRITY of a request we sign ourselves.
+    let tx = request_transaction()
+    let out = std.bytes.Bytes.new()
+    push_header(mut out, TYPE_BINDING_REQUEST, tx)
+    let user: [u8] = USERNAME
+    out.push_u16_be(ATTR_USERNAME)
+    out.push_u16_be(user.len.to_u16())
+    out.push_bytes(user)
+    for _ in 0..3 { out.push_byte(0) }
+    out.push_u16_be(0x0033)
+    out.push_u16_be(0)
+    let start: u64 = 0
+    write_integrity_and_fingerprint(mut out, start, PASSWORD)
+    let d = out.view_of()
+    let result = try read_binding_request(d, USERNAME, PASSWORD)
+    let reported = match result {
+        .Ok(_) => false,
+        .Err(e) => match e {
+            .UnknownAttributes(list) => list.len() == 1 && list[0] == 0x0033,
+            _ => false,
+        },
+    }
+    assert reported
+}
+
+/// Input may be cut anywhere, flipped or random; every parser must return instead of trapping.
+test "damaged and cut STUN datagrams never trap" {
+    let req = unhex(REQUEST_HEX)
+    verify.property(name: "stun_damaged", seed: 0x51a7_3e11u64, trials: 80u64, shrink_replays: 80u64) { mut t =>
+        let mode: u64 = t.pick(4u64)
+        let dg: Vec<u8> = if mode == 0 {
+            let n: u64 = t.pick(req.len() + 1)
+            req.slice(0, n)
+        } else if mode == 1 {
+            let v = req.clone()
+            let i: u64 = t.pick(v.len())
+            let bit: u64 = t.pick(8u64)
+            v[i] = v[i] ^ (1u64 << bit).to_u8()
+            v
+        } else if mode == 2 {
+            t.bytes(80u64)
+        } else {
+            let v = req.clone()
+            let i: u64 = t.pick(v.len())
+            v[i] = t.pick(256u64).to_u8()
+            v
+        }
+        let _ = is_stun(dg)
+        let _ = stun_username(dg)
+        let _ = request_is_accepted(dg)
+        true
+    }
+}
+
+test "an unsigned datagram full of unknown attributes is refused quickly" {
+    let out = std.bytes.Bytes.with_capacity(65536)
+    push_header(mut out, TYPE_BINDING_REQUEST, request_transaction())
+    // 16000 distinct 0-length comprehension-required attributes (64000 bytes).
+    for i in 0..16000u64 {
+        let kind: u16 = (0x0100u64 + i).to_u16()
+        out.push_u16_be(kind)
+        out.push_u16_be(0u16)
+    }
+    out.put_u16_be(2, (16000u64 * 4u64).to_u16())
+    let dg = out.view_of()
+    // The fastest of five, because the computer may be busy with something else.
+    let fastest = u64.MAX
+    for _ in 0..5 {
+        let started = std.perf.now_ns()
+        assert !request_is_accepted(dg)
+        fastest = std.num.min(fastest, std.perf.now_ns() - started)
+    }
+    assert fastest < 10_000_000
+}
+
+test "a signed request reports at most 32 unknown attributes and an unsigned one fails auth first" {
+    let tx = request_transaction()
+    let out = std.bytes.Bytes.new()
+    push_header(mut out, TYPE_BINDING_REQUEST, tx)
+    let user: [u8] = USERNAME
+    out.push_u16_be(ATTR_USERNAME)
+    out.push_u16_be(user.len.to_u16())
+    out.push_bytes(user)
+    for _ in 0..3 { out.push_byte(0) }
+    for i in 0..40u64 {
+        out.push_u16_be((0x0100u64 + i).to_u16())
+        out.push_u16_be(0u16)
+    }
+    let start: u64 = 0
+    write_integrity_and_fingerprint(mut out, start, PASSWORD)
+    let d = out.view_of()
+    let unsigned_err = match try read_binding_request(d, USERNAME, "wrong password") {
+        .Ok(_) => false,
+        .Err(e) => e is .BadIntegrity,
+    }
+    assert unsigned_err
+    let capped = match try read_binding_request(d, USERNAME, PASSWORD) {
+        .Ok(_) => false,
+        .Err(e) => match e {
+            .UnknownAttributes(list) => list.len() == 32 && list[0] == 0x0100 && list[31] == 0x011f,
+            _ => false,
+        },
+    }
+    assert capped
+}

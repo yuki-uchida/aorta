@@ -1,0 +1,817 @@
+/// Browser side of one WebRTC call, for testing `Peer` and apps without a network.
+/// Implements ICE binding checks, DTLS 1.2 (checking certificate fingerprint, ServerKeyExchange
+/// signature and Finished), SRTP both ways, and encrypted alerts. Not for production use.
+namespace rtc
+
+priv fn srv_derive(entropy: [u8; 32], label: str) -> [u8; 32] {
+    let seed: Vec<u8> = []
+    seed.push_bytes(entropy)
+    seed.push_bytes(std.bytes.of_str(label).view_of())
+    std.crypto.sha256(seed.view_of())
+}
+
+priv fn srv_same(a: [u8], b: [u8]) -> bool {
+    a.len() == b.len() && std.crypto.ct_eq(a, b)
+}
+
+@derive(Copy)
+priv struct ClientOptions {
+    ems: bool = true,
+    use_srtp: bool = true,
+    scsv: bool = false,
+    tls13: bool = false,
+    padding: u64 = 0,
+}
+
+priv struct TestClient {
+    identity: Identity,
+    random: [u8; 32],
+    ephemeral_private: [u8; 32],
+    ephemeral_public: [u8; 32],
+    reassembler: Reassembler,
+    transcript: Transcript,
+    server_random: [u8; 32],
+    server_public: [u8; 65],
+    server_ephemeral: [u8; 32],
+    master: [u8; 48],
+    client_keys: RecordKeys,
+    server_keys: RecordKeys,
+    epoch0_seq: u64,
+    has_keys: bool,
+    client_finished_message: Vec<u8>,
+    client_vd: [u8; 12],
+}
+
+priv fn srv_client_new(id_entropy: [u8; 32], entropy: [u8; 32]) -> TestClient {
+    let identity = Identity.new(id_entropy, 1_700_000_000u64)
+    let random = srv_derive(entropy, "client-random")
+    let eph = srv_derive(entropy, "client-ephemeral")
+    let eph_public = std.crypto.x25519_public(eph)
+    TestClient {
+        identity,
+        random,
+        ephemeral_private: eph,
+        ephemeral_public: eph_public,
+        reassembler: Reassembler.new(),
+        transcript: Transcript.new(),
+        server_random: [0u8; 32],
+        server_public: [0u8; 65],
+        server_ephemeral: [0u8; 32],
+        master: [0u8; 48],
+        client_keys: RecordKeys.new(1, [0u8; 16], [0u8; 4]),
+        server_keys: RecordKeys.new(1, [0u8; 16], [0u8; 4]),
+        epoch0_seq: 0,
+        has_keys: false,
+        client_finished_message: [],
+        client_vd: [0u8; 12],
+    }
+}
+
+priv fn srv_client_fingerprint(c: TestClient) -> [u8; 32] {
+    std.crypto.sha256(Identity.certificate(c.identity))
+}
+
+priv fn srv_hello_body(c: TestClient, cookie: [u8], opts: ClientOptions) -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push_u16_be(VERSION_DTLS12)
+    v.push_bytes(c.random)
+    v.push_byte(0u8)
+    v.push_byte(cookie.len().to_u8())
+    v.push_bytes(cookie)
+    let suites: Vec<u16> = []
+    suites.push(CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256)
+    suites.push(0x003cu16)
+    if opts.scsv { suites.push(0x00ffu16) }
+    v.push_u16_be((suites.len() * 2).to_u16())
+    for s in suites { v.push_u16_be(s) }
+    v.push_byte(1u8)
+    v.push_byte(0u8)
+    let exts: Vec<u8> = []
+    exts.push_u16_be(EXT_SUPPORTED_GROUPS)
+    exts.push_u16_be(4u16)
+    exts.push_u16_be(2u16)
+    exts.push_u16_be(CURVE_X25519)
+    exts.push_u16_be(EXT_SIGNATURE_ALGORITHMS)
+    exts.push_u16_be(4u16)
+    exts.push_u16_be(2u16)
+    exts.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
+    exts.push_u16_be(EXT_EC_POINT_FORMATS)
+    exts.push_u16_be(2u16)
+    exts.push_byte(1u8)
+    exts.push_byte(0u8)
+    if opts.ems {
+        exts.push_u16_be(EXT_EXTENDED_MASTER_SECRET)
+        exts.push_u16_be(0u16)
+    }
+    if opts.use_srtp {
+        exts.push_u16_be(EXT_USE_SRTP)
+        exts.push_u16_be(5u16)
+        exts.push_u16_be(2u16)
+        exts.push_u16_be(SRTP_AES128_CM_HMAC_SHA1_80)
+        exts.push_byte(0u8)
+    }
+    if opts.scsv {
+        exts.push_u16_be(EXT_RENEGOTIATION_INFO)
+        exts.push_u16_be(1u16)
+        exts.push_byte(0u8)
+    }
+    if opts.tls13 {
+        exts.push_u16_be(EXT_SUPPORTED_VERSIONS)
+        exts.push_u16_be(5u16)
+        exts.push_byte(4u8)
+        exts.push_u16_be(0x0304u16)
+        exts.push_u16_be(VERSION_DTLS12)
+    }
+    if opts.padding > 0 {
+        exts.push_u16_be(0x0033u16)
+        exts.push_u16_be(opts.padding.to_u16())
+        for i in 0..opts.padding { exts.push_byte((i % 251).to_u8()) }
+    }
+    v.push_u16_be(exts.len().to_u16())
+    v.push_bytes(exts.view_of())
+    v
+}
+
+priv fn srv_flight_datagrams(kind: u8, seq: u16, body: [u8], epoch: u16, first_record_seq: u64) -> (Vec<Vec<u8>>, u64) {
+    let flight = Flight.starting_at(seq)
+    let _ = flight.push(kind, std.slice.to_vec(body))
+    let out: Vec<Vec<u8>> = []
+    let next = flight.write(epoch, first_record_seq, mut out) catch {
+        SealError.SequenceExhausted => first_record_seq,
+        SealError.Crypto => first_record_seq,
+    }
+    (out, next)
+}
+
+priv fn srv_client_feed_server(mut c: TestClient, datagrams: Vec<Vec<u8>>, mut out: Vec<Message>) {
+    for dg in datagrams {
+        let records = split_records(dg.view_of(), false)
+        for rec in move records {
+            if rec.epoch == 0 && rec.kind == CONTENT_HANDSHAKE {
+                let _ = c.reassembler.feed(rec.body.view_of(), mut out)
+            } else if rec.epoch == 1 && rec.kind == CONTENT_HANDSHAKE {
+                let plain = dtls_open_quiet(mut c.server_keys, rec)
+                let .Some(bytes) = plain else { continue }
+                let _ = c.reassembler.feed(bytes.view_of(), mut out)
+            }
+        }
+    }
+}
+
+priv fn srv_parse_server_hello(body: [u8]) -> (u16, [u8; 32], Vec<u16>) {
+    let r = std.bytes.Reader.new(body)
+    let version = r.u16_be() ?? 0u16
+    let rnd_bytes = r.take(32) ?? b""
+    let rnd: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut rnd, rnd_bytes)
+    let sid_len = r.u8() ?? 0u8
+    let _ = r.take(sid_len.to_u64())
+    let _cipher = r.u16_be() ?? 0u16
+    let _ = r.u8()
+    let types: Vec<u16> = []
+    if r.remaining() >= 2 {
+        let ext_len_b = r.take(2) ?? b""
+        let ext_len = std.bytes.load_u16_be(ext_len_b, 0).to_u64()
+        let ext_bytes = r.take(ext_len) ?? b""
+        let er = std.bytes.Reader.new(ext_bytes)
+        while !er.is_empty() {
+            let t = er.u16_be() ?? 0u16
+            let l = er.u16_be() ?? 0u16
+            let _ = er.take(l.to_u64())
+            types.push(t)
+        }
+    }
+    (version, rnd, types)
+}
+
+priv fn srv_parse_ske(body: [u8]) -> Option<([u8; 32], Vec<u8>)> {
+    if body.len() < 40 { return .None }
+    let sig_len = std.bytes.load_u16_be(body, 38).to_u64()
+    if body.len() - 40 < sig_len { return .None }
+    let key: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut key, body[4..36])
+    let sig = std.slice.to_vec(body[40..40 + sig_len])
+    .Some((key, sig))
+}
+
+priv fn srv_absorb_server_flight(mut c: TestClient, msgs: [Message], expected_fp: Option<[u8; 32]>) -> bool {
+    if msgs.len() != 5 { return false }
+    if msgs[0].kind != SERVER_HELLO || msgs[0].message_seq != 1 { return false }
+    let sh = srv_parse_server_hello(msgs[0].body.view_of())
+    if sh.0 != VERSION_DTLS12 || srv_same(sh.1[24..32], b"DOWNGRD\x01") { return false }
+    c.server_random = sh.1
+    c.transcript.add(msgs[0].clone())
+    if msgs[1].kind != CERTIFICATE || msgs[1].message_seq != 2 { return false }
+    let cert = read_certificate(msgs[1].body.view_of()) catch { Alert { .. } => return false }
+    if expected_fp is .Some(want) {
+        let got = std.crypto.sha256(cert.der.view_of())
+        if !srv_same(got, want) { return false }
+    }
+    let Some(pub_key) = certificate_key(cert.der.view_of()) else { return false }
+    c.server_public = pub_key
+    c.transcript.add(msgs[1].clone())
+    if msgs[2].kind != SERVER_KEY_EXCHANGE || msgs[2].message_seq != 3 { return false }
+    let Some(ske) = srv_parse_ske(msgs[2].body.view_of()) else { return false }
+    c.server_ephemeral = ske.0
+    let signed = server_key_exchange_signed_data(c.random, c.server_random, c.server_ephemeral)
+    let digest = std.crypto.sha256(signed.view_of())
+    if !p256_verify(pub_key, digest, ske.1.view_of()) { return false }
+    c.transcript.add(msgs[2].clone())
+    if msgs[3].kind != CERTIFICATE_REQUEST || msgs[3].message_seq != 4 { return false }
+    c.transcript.add(msgs[3].clone())
+    if msgs[4].kind != SERVER_HELLO_DONE || msgs[4].message_seq != 5 { return false }
+    c.transcript.add(msgs[4].clone())
+    true
+}
+
+priv fn srv_flight_data(mut c: TestClient, mutation: u8) -> Vec<Vec<u8>> {
+    let flight: Vec<Vec<u8>> = []
+    let cert_body = if mutation == 2 { certificate(b"") } else { certificate(Identity.certificate(c.identity)) }
+    if mutation != 3 {
+        c.transcript.add(Message { message_seq: 2, kind: CERTIFICATE, body: cert_body.clone() })
+        let (d, n) = srv_flight_datagrams(CERTIFICATE, 2, cert_body.view_of(), 0, c.epoch0_seq)
+        c.epoch0_seq = n
+        for x in move d { flight.push(x) }
+    } else {
+        c.epoch0_seq = srv_flight_datagrams(CERTIFICATE, 2, cert_body.view_of(), 0, c.epoch0_seq).1
+    }
+    let cke_body: Vec<u8> = []
+    cke_body.push_byte(32u8)
+    cke_body.push_bytes(c.ephemeral_public)
+    let cke_seq: u16 = if mutation == 3 { 2 } else { 3 }
+    if mutation == 3 {
+        c.transcript.add(Message { message_seq: 2, kind: CLIENT_KEY_EXCHANGE, body: cke_body.clone() })
+    } else {
+        c.transcript.add(Message { message_seq: 3, kind: CLIENT_KEY_EXCHANGE, body: cke_body.clone() })
+    }
+    let (d_cke, n_cke) = srv_flight_datagrams(CLIENT_KEY_EXCHANGE, cke_seq, cke_body.view_of(), 0, c.epoch0_seq)
+    c.epoch0_seq = n_cke
+    for x in move d_cke { flight.push(x) }
+    let session_hash = c.transcript.hash()
+    let pre_master = std.crypto.x25519_shared(c.ephemeral_private, c.server_ephemeral) catch { std.crypto.X25519Error.LowOrderPoint => [0u8; 32] }
+    extended_master_secret(pre_master, session_hash, mut c.master)
+    let cv_digest = c.transcript.hash()
+    let ca_seq: u16 = if mutation == 3 { 3 } else { 4 }
+    if mutation == 5 {
+        let (d_bad, n_bad) = srv_flight_datagrams(FINISHED, ca_seq, b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", 0, c.epoch0_seq)
+        c.epoch0_seq = n_bad
+        for x in move d_bad { flight.push(x) }
+        return flight
+    }
+    let signer = if mutation == 1 { Identity.new([0x77u8; 32], 1_700_000_000u64) } else { c.identity }
+    let cv_sig = Identity.sign(signer, cv_digest)
+    let cv_body: Vec<u8> = []
+    cv_body.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
+    cv_body.push_u16_be(cv_sig.len().to_u16())
+    cv_body.push_bytes(cv_sig.view_of())
+    if mutation != 3 {
+        c.transcript.add(Message { message_seq: 4, kind: CERTIFICATE_VERIFY, body: cv_body.clone() })
+    }
+    let (d_cv, n_cv) = srv_flight_datagrams(CERTIFICATE_VERIFY, ca_seq, cv_body.view_of(), 0, c.epoch0_seq)
+    c.epoch0_seq = n_cv
+    for x in move d_cv { flight.push(x) }
+    let before = c.transcript.hash()
+    let client_vd: [u8; 12] = [0u8; 12]
+    finished_verify_data(c.master, false, before, mut client_vd)
+    let used_vd = if mutation == 4 {
+        let flipped: [u8; 12] = [client_vd[0] ^ 1u8, client_vd[1], client_vd[2], client_vd[3], client_vd[4], client_vd[5], client_vd[6], client_vd[7], client_vd[8], client_vd[9], client_vd[10], client_vd[11]]
+        flipped
+    } else { client_vd }
+    c.client_vd = client_vd
+    c.transcript.add(Message { message_seq: 5, kind: FINISHED, body: finished(client_vd) })
+    let kb = key_block(c.master, c.random, c.server_random)
+    c.client_keys = RecordKeys.new(1, KeyBlock.client_key(kb), KeyBlock.client_iv(kb))
+    c.server_keys = RecordKeys.new(1, KeyBlock.server_key(kb), KeyBlock.server_iv(kb))
+    KeyBlock.wipe(mut kb)
+    c.has_keys = true
+    let ccs = plain_record(CONTENT_CHANGE_CIPHER_SPEC, 0, c.epoch0_seq, change_cipher_spec())
+    c.epoch0_seq += 1
+    let msg = encode_handshake(FINISHED, 5, finished(used_vd).view_of())
+    c.client_finished_message = encode_handshake(FINISHED, 5, finished(client_vd).view_of())
+    let fin = c.client_keys.seal(CONTENT_HANDSHAKE, msg.view_of()) catch {
+        SealError.SequenceExhausted => Vec.new<u8>(),
+        SealError.Crypto => Vec.new<u8>(),
+    }
+    flight.push(ccs)
+    flight.push(fin)
+    flight
+}
+
+priv fn srv_verify_server_finished(c: TestClient, msg: Message) -> bool {
+    if msg.kind != FINISHED || msg.message_seq != 6 { return false }
+    let fin = read_finished(msg.body.view_of()) catch { Alert { .. } => return false }
+    let expected: [u8; 12] = [0u8; 12]
+    finished_verify_data(c.master, true, c.transcript.hash(), mut expected)
+    srv_same(fin.verify_data, expected)
+}
+
+@derive(Copy, Eq)
+priv enum BrowserState {
+    Idle,
+    StunSent,
+    WaitHvr,
+    WaitServerFlight,
+    WaitFinished,
+    Connected,
+    Closed,
+    Failed,
+}
+
+priv struct BrowserMedia {
+    priv tx: Srtp,
+    priv rx: Srtp,
+}
+
+/// Browser side of one WebRTC call, for testing `Peer` and apps without a network.
+/// Verifies the server's certificate fingerprint, ServerKeyExchange signature and Finished
+/// message before marking itself connected. Not for production use.
+pub struct FakeBrowser {
+    priv client: TestClient,
+    priv state: BrowserState,
+    priv addr: Addr,
+    priv server_addr: Addr,
+    priv remote_ufrag: str,
+    priv remote_password: str,
+    priv server_ufrag: str,
+    priv server_password: str,
+    priv server_fingerprint: [u8; 32],
+    priv codec: Codec,
+    priv codec_pt: u8,
+    priv server_msgs: Vec<Message>,
+    priv media: Option<BrowserMedia>,
+    priv ssrc: u32,
+    priv seq: u16,
+    priv ts: u32,
+    priv started_rtp: bool,
+    priv heard: Vec<Vec<u8>>,
+    priv rng: u64,
+}
+
+priv const FB_HEX: [u8; 16] = b"0123456789abcdef"
+
+priv fn fb_hex_str(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
+    for b in bytes {
+        out.push_byte(FB_HEX[(b.to_u64() >> 4) & 15])
+        out.push_byte(FB_HEX[b.to_u64() & 15])
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn fb_push_attr(mut b: std.bytes.Bytes, kind: u16, value: [u8]) {
+    b.push_u16_be(kind)
+    b.push_u16_be(value.len().to_u16())
+    b.push_bytes(value)
+    let pad = (4 - value.len() % 4) % 4
+    for _ in 0..pad { b.push_byte(0) }
+}
+
+priv fn fb_stun_request(
+    local_ufrag: str,
+    remote_ufrag: str,
+    password: str,
+    tx_seed: u64,
+    use_candidate: bool,
+) -> Vec<u8> {
+    let username = local_ufrag.clone()
+    username.push(":")
+    username.push(remote_ufrag)
+    let b = std.bytes.Bytes.new()
+    b.push_u16_be(0x0001)
+    b.push_u16_be(0)
+    b.push_u32_be(0x2112_a442)
+    let s = tx_seed
+    for _ in 0..12 {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        b.push_byte((s >> 56).to_u8())
+    }
+    let user: [u8] = username
+    fb_push_attr(mut b, 0x0006, user)
+    let pri: [u8; 4] = [0; 4]
+    std.bytes.store_u32_be_slice(mut pri, 0, 0x6e00_01ff)
+    fb_push_attr(mut b, 0x0024, pri)
+    let tie: [u8; 8] = [0; 8]
+    std.bytes.store_u64_be_slice(mut tie, 0, tx_seed)
+    fb_push_attr(mut b, 0x802a, tie)
+    if use_candidate { fb_push_attr(mut b, 0x0025, b"") }
+    let integrity_at = b.len()
+    b.put_u16_be(2, (integrity_at + 24 - 20).to_u16())
+    let key: [u8] = password
+    let tag = std.crypto.hmac_sha1(key, b.view_of()[0..integrity_at])
+    b.push_u16_be(0x0008)
+    b.push_u16_be(20)
+    b.push_bytes(tag)
+    let fp_at = b.len()
+    b.put_u16_be(2, (fp_at + 8 - 20).to_u16())
+    let crc = std.hash.crc32(b.view_of()[0..fp_at]) ^ 0x5354_554e
+    b.push_u16_be(0x8028)
+    b.push_u16_be(4)
+    b.push_u32_be(crc)
+    b.into_vec()
+}
+
+priv fn fb_stun_success(d: [u8]) -> bool {
+    if d.len() < 28 || std.bytes.load_u16_be(d, 0) != 0x0101 { return false }
+    let fp_at = d.len() - 8
+    if std.bytes.load_u16_be(d, fp_at) != 0x8028 { return false }
+    let want = std.bytes.load_u32_be(d, fp_at + 4) ^ 0x5354_554e
+    std.hash.crc32(d[0..fp_at]) == want
+}
+
+priv fn fb_parse_candidate_addr(value: str) -> Option<Addr> {
+    let parts = value.split(" ")
+    if parts.len() < 6 { return .None }
+    let parsed = std.sys.IpAddr.parse(parts[4]) catch { std.Malformed { .. } => return .None }
+    let port_u64 = std.num.parse_u64(parts[5]) catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    if port_u64 > 65535 { return .None }
+    let ip: [u8; 16] = [0; 16]
+    let is_v6 = match parsed {
+        .V4(v4) => {
+            let oct = v4.octets()
+            for i in 0..4 { ip[i] = oct[i] }
+            false
+        },
+        .V6(v6) => {
+            let oct = v6.octets()
+            for i in 0..16 { ip[i] = oct[i] }
+            true
+        },
+    }
+    .Some(Addr { is_v6, ip, port: port_u64.to_u16() })
+}
+
+priv fn fb_after(line: str, prefix_len: u64) -> str {
+    let tail: view str = line[prefix_len..]
+    tail.to_owned()
+}
+
+priv fn fb_join_lines(lines: Vec<str>) -> str {
+    let b = std.text.Builder.with_capacity(768)
+    for i in 0..lines.len() {
+        if i > 0 { b.push_str("\r\n") }
+        b.push_str(lines[i])
+    }
+    b.push_str("\r\n")
+    b.finish()
+}
+
+/// Creates a fake browser bound to `addr`, deriving its certificate, DTLS secrets, ICE
+/// credentials and RTP sequence numbers from `entropy`.
+pub fn FakeBrowser.new(entropy: [u8; 32], addr: Addr) -> FakeBrowser {
+    let id_entropy = srv_derive(entropy, "browser-identity")
+    let dtls_entropy = srv_derive(entropy, "browser-dtls")
+    let ice_bytes = srv_derive(entropy, "browser-ice")
+    let rtp_bytes = srv_derive(entropy, "browser-rtp")
+    let client = srv_client_new(id_entropy, dtls_entropy)
+    let default_server = Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 50000 }
+    FakeBrowser {
+        client,
+        state: .Idle,
+        addr,
+        server_addr: default_server,
+        remote_ufrag: fb_hex_str(ice_bytes[0..4]),
+        remote_password: fb_hex_str(ice_bytes[4..16]),
+        server_ufrag: "",
+        server_password: "",
+        server_fingerprint: [0u8; 32],
+        codec: .G722,
+        codec_pt: 9,
+        server_msgs: [],
+        media: .None,
+        ssrc: std.bytes.load_u32_le(rtp_bytes, 0) | 1,
+        seq: std.bytes.load_u16_le(rtp_bytes, 4) & 0x7fff,
+        ts: std.bytes.load_u32_le(rtp_bytes, 6) & 0x7fff_ffff,
+        started_rtp: false,
+        heard: [],
+        rng: std.bytes.load_u64_le(rtp_bytes, 10),
+    }
+}
+
+/// Builds a Chrome-style SDP offer with Opus, G.722, PCMU, PCMA and telephone-event.
+pub fn FakeBrowser.offer(b: FakeBrowser) -> str {
+    let fp = Identity.fingerprint(b.client.identity)
+    fb_join_lines([
+        "v=0",
+        "o=- 4611731400430051336 2 IN IP4 127.0.0.1",
+        "s=-",
+        "t=0 0",
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111 9 0 8 101",
+        "c=IN IP4 0.0.0.0",
+        "a=ice-ufrag:${b.remote_ufrag}",
+        "a=ice-pwd:${b.remote_password}",
+        "a=fingerprint:sha-256 ${fp}",
+        "a=setup:actpass",
+        "a=mid:0",
+        "a=sendrecv",
+        "a=rtcp-mux",
+        "a=rtpmap:111 opus/48000/2",
+        "a=rtpmap:9 G722/8000",
+        "a=rtpmap:0 PCMU/8000",
+        "a=rtpmap:8 PCMA/8000",
+        "a=rtpmap:101 telephone-event/8000",
+    ])
+}
+
+/// Builds an SDP offer offering only `codec`.
+pub fn FakeBrowser.offer_codec(b: FakeBrowser, codec: Codec) -> str {
+    let fp = Identity.fingerprint(b.client.identity)
+    let (pt, name) = match codec {
+        .G722 => ("9", "G722"),
+        .Pcmu => ("0", "PCMU"),
+        .Pcma => ("8", "PCMA"),
+    }
+    fb_join_lines([
+        "v=0",
+        "o=- 4611731400430051336 2 IN IP4 127.0.0.1",
+        "s=-",
+        "t=0 0",
+        "m=audio 9 UDP/TLS/RTP/SAVPF ${pt}",
+        "c=IN IP4 0.0.0.0",
+        "a=ice-ufrag:${b.remote_ufrag}",
+        "a=ice-pwd:${b.remote_password}",
+        "a=fingerprint:sha-256 ${fp}",
+        "a=setup:actpass",
+        "a=mid:0",
+        "a=sendrecv",
+        "a=rtcp-mux",
+        "a=rtpmap:${pt} ${name}/8000",
+    ])
+}
+
+/// Reads the server's SDP answer for its ICE credentials, certificate fingerprint, codec and
+/// candidate address.
+pub fn FakeBrowser.accept(mut b: FakeBrowser, sdp: str) fails { BadOffer } {
+    let has_ufrag = false
+    let has_pwd = false
+    let has_fp = false
+    for line in sdp.split("\r\n") {
+        if line.starts_with("a=ice-ufrag:") {
+            b.server_ufrag = fb_after(line, 12)
+            has_ufrag = true
+        } else if line.starts_with("a=ice-pwd:") {
+            b.server_password = fb_after(line, 10)
+            has_pwd = true
+        } else if line.starts_with("a=fingerprint:") {
+            let val: [u8] = fb_after(line, 14)
+            if parse_fingerprint(val)? is .Some(fp) {
+                b.server_fingerprint = fp
+                has_fp = true
+            }
+        } else if line.starts_with("a=candidate:") {
+            if fb_parse_candidate_addr(fb_after(line, 12)) is .Some(addr) {
+                b.server_addr = addr
+            }
+        } else if line.starts_with("a=rtpmap:") {
+            let parts = fb_after(line, 9).split(" ")
+            if parts.len() >= 2 {
+                let enc = parts[1]
+                if enc.starts_with("G722/") {
+                    b.codec_pt = (std.num.parse_u64(parts[0]) ?? 9).to_u8()
+                    b.codec = .G722
+                } else if enc.starts_with("PCMU/") {
+                    b.codec_pt = (std.num.parse_u64(parts[0]) ?? 0).to_u8()
+                    b.codec = .Pcmu
+                } else if enc.starts_with("PCMA/") {
+                    b.codec_pt = (std.num.parse_u64(parts[0]) ?? 8).to_u8()
+                    b.codec = .Pcma
+                }
+            }
+        }
+    }
+    if !has_ufrag { fail BadOffer { why: "answer has no a=ice-ufrag" } }
+    if !has_pwd { fail BadOffer { why: "answer has no a=ice-pwd" } }
+    if !has_fp { fail BadOffer { why: "answer has no a=fingerprint:sha-256" } }
+}
+
+priv fn FakeBrowser.send_stun(mut b: FakeBrowser, use_candidate: bool, mut out: Vec<Transmit>) {
+    b.rng = b.rng.wrapping_add(1)
+    let bytes = fb_stun_request(b.server_ufrag, b.remote_ufrag, b.server_password, b.rng, use_candidate)
+    out.push(Transmit { to: b.server_addr, bytes })
+}
+
+priv fn FakeBrowser.push_dgs(b: FakeBrowser, move dgs: Vec<Vec<u8>>, mut out: Vec<Transmit>) {
+    for bytes in move dgs { out.push(Transmit { to: b.server_addr, bytes }) }
+}
+
+/// Sends a nominated STUN binding request to start ICE; the DTLS ClientHello follows once the
+/// STUN success response arrives.
+pub fn FakeBrowser.start(mut b: FakeBrowser, now: u64, mut out: Vec<Transmit>) {
+    let _ = now
+    if b.state != .Idle { return }
+    b.send_stun(true, mut out)
+    b.state = .StunSent
+}
+
+priv fn FakeBrowser.handle_dtls(mut b: FakeBrowser, datagram: [u8], mut out: Vec<Transmit>) {
+    if b.state == .Closed || b.state == .Failed { return }
+    let records = split_records(datagram, false)
+    for rec in move records {
+        if rec.kind == CONTENT_ALERT {
+            if b.state == .Connected && rec.epoch == 1 {
+                if dtls_open_quiet(mut b.client.server_keys, rec) is .Some(plain) && plain.len() >= 2 {
+                    b.state = if plain[1] == ALERT_CLOSE_NOTIFY { .Closed } else { .Failed }
+                    b.media = .None
+                }
+            } else if rec.epoch == 0 && rec.body.len() >= 2 {
+                b.state = .Failed
+                b.media = .None
+            }
+            return
+        }
+        if rec.kind != CONTENT_HANDSHAKE { continue }
+        let msgs: Vec<Message> = []
+        if rec.epoch == 0 {
+            let _ = b.client.reassembler.feed(rec.body.view_of(), mut msgs)
+        } else if rec.epoch == 1 && b.client.has_keys {
+            let Some(plain) = dtls_open_quiet(mut b.client.server_keys, rec) else { continue }
+            let _ = b.client.reassembler.feed(plain.view_of(), mut msgs)
+        }
+        for msg in move msgs {
+            if b.state == .WaitHvr && msg.kind == HELLO_VERIFY_REQUEST {
+                let hvr = msg.body.view_of()
+                if hvr.len() < 3 || std.bytes.load_u16_be(hvr, 0) != VERSION_DTLS12 {
+                    b.state = .Failed
+                    return
+                }
+                let cookie_len = hvr[2].to_u64()
+                if hvr.len() - 3 < cookie_len {
+                    b.state = .Failed
+                    return
+                }
+                let ch1 = srv_hello_body(b.client, hvr[3..3 + cookie_len], ClientOptions {})
+                b.client.transcript = Transcript.new()
+                b.client.transcript.add(Message { message_seq: 1, kind: CLIENT_HELLO, body: ch1.clone() })
+                let (dgs, next) = srv_flight_datagrams(CLIENT_HELLO, 1, ch1.view_of(), 0, b.client.epoch0_seq)
+                b.client.epoch0_seq = next
+                b.push_dgs(move dgs, mut out)
+                b.state = .WaitServerFlight
+            } else if b.state == .WaitServerFlight {
+                let is_done = msg.kind == SERVER_HELLO_DONE
+                b.server_msgs.push(msg)
+                if is_done {
+                    let received = std.mem.replace<Vec<Message>>(mut b.server_msgs, [])
+                    if !srv_absorb_server_flight(mut b.client, received.view_of(), .Some(b.server_fingerprint)) {
+                        b.state = .Failed
+                        return
+                    }
+                    let flight = srv_flight_data(mut b.client, 0)
+                    b.push_dgs(move flight, mut out)
+                    b.state = .WaitFinished
+                }
+            } else if b.state == .WaitFinished && msg.kind == FINISHED {
+                if !srv_verify_server_finished(b.client, msg) {
+                    b.state = .Failed
+                    return
+                }
+                let keys = export_srtp_keys(b.client.master, b.client.random, b.client.server_random)
+                std.mem.volatile_zero(mut b.client.master)
+                b.media = .Some(BrowserMedia {
+                    tx: Srtp.new(keys.client_key(), keys.client_salt()),
+                    rx: Srtp.new(keys.server_key(), keys.server_salt()),
+                })
+                b.state = .Connected
+            }
+        }
+    }
+}
+
+priv fn FakeBrowser.take_media(mut b: FakeBrowser) -> Option<BrowserMedia> {
+    std.mem.replace<Option<BrowserMedia>>(mut b.media, .None)
+}
+
+/// Feeds one datagram from the server into the browser's ICE, DTLS and SRTP state.
+pub fn FakeBrowser.receive(mut b: FakeBrowser, now: u64, datagram: [u8], mut out: Vec<Transmit>) {
+    let _ = now
+    if datagram.len() == 0 || b.state == .Closed || b.state == .Failed { return }
+    let first = datagram[0]
+    if first <= 3 {
+        if fb_stun_success(datagram) && b.state == .StunSent {
+            let ch0 = srv_hello_body(b.client, [], ClientOptions {})
+            let (dgs, next) = srv_flight_datagrams(CLIENT_HELLO, 0, ch0.view_of(), 0, b.client.epoch0_seq)
+            b.client.epoch0_seq = next
+            b.push_dgs(move dgs, mut out)
+            b.state = .WaitHvr
+        }
+    } else if first >= 20 && first <= 63 {
+        b.handle_dtls(datagram, mut out)
+    } else if first >= 128 && first <= 191 && !is_rtcp(datagram) {
+        let Some(media) = b.take_media() else { return }
+        let plain = try media.rx.unprotect(datagram)
+        b.media = .Some(media)
+        if plain is .Ok(bytes) {
+            if (try read_rtp(bytes.view_of())) is .Ok(pkt) && pkt.payload_type == b.codec_pt {
+                b.heard.push(pkt.payload)
+            }
+        }
+    }
+}
+
+/// True once the browser completed DTLS and verified the server's fingerprint, signature and
+/// Finished message.
+pub fn FakeBrowser.connected(b: FakeBrowser) -> bool { b.state == .Connected }
+
+/// True if the browser rejected the server or received a fatal alert.
+pub fn FakeBrowser.failed(b: FakeBrowser) -> bool { b.state == .Failed }
+
+/// The codec negotiated in the server's SDP answer.
+pub fn FakeBrowser.codec(b: FakeBrowser) -> Codec { b.codec }
+
+/// The RTP payload type number negotiated in the server's SDP answer.
+pub fn FakeBrowser.codec_pt(b: FakeBrowser) -> u8 { b.codec_pt }
+
+/// The browser's current source address.
+pub fn FakeBrowser.addr(b: FakeBrowser) -> Addr { b.addr }
+
+/// The server's candidate address parsed from the answer SDP.
+pub fn FakeBrowser.server_addr(b: FakeBrowser) -> Addr { b.server_addr }
+
+/// Sends one SRTP-protected RTP packet with `payload` and advances sequence and timestamp.
+pub fn FakeBrowser.send(mut b: FakeBrowser, payload: [u8], mut out: Vec<Transmit>) {
+    let Some(media) = b.take_media() else { return }
+    let body: Vec<u8> = []
+    body.push_bytes(payload)
+    let plain: Vec<u8> = []
+    write_rtp(
+        RtpPacket {
+            payload_type: b.codec_pt,
+            marker: !b.started_rtp,
+            sequence: b.seq,
+            timestamp: b.ts,
+            ssrc: b.ssrc,
+            payload: body,
+        },
+        mut plain,
+    )
+    let wire: Vec<u8> = []
+    let ok = try {
+        media.tx.protect(plain.view_of(), mut wire)?
+        true
+    } catch { BadPacket {} => false }
+    b.media = .Some(media)
+    if ok {
+        out.push(Transmit { to: b.server_addr, bytes: wire })
+        b.started_rtp = true
+        b.seq = if b.seq == 65535 { 0 } else { b.seq + 1 }
+        b.ts = b.ts.wrapping_add(payload.len().to_u32())
+    }
+}
+
+/// Advances sequence and timestamp without sending a packet, simulating packet loss.
+pub fn FakeBrowser.skip_packet(mut b: FakeBrowser) {
+    b.started_rtp = true
+    b.seq = if b.seq == 65535 { 0 } else { b.seq + 1 }
+    b.ts = b.ts.wrapping_add(160)
+}
+
+/// Takes all RTP payloads decoded from the server since the previous call.
+pub fn FakeBrowser.take_heard(mut b: FakeBrowser) -> Vec<Vec<u8>> {
+    std.mem.replace<Vec<Vec<u8>>>(mut b.heard, [])
+}
+
+/// Moves the browser to `addr` and sends a nominated STUN binding request from the new address.
+pub fn FakeBrowser.move_to(mut b: FakeBrowser, addr: Addr, mut out: Vec<Transmit>) {
+    b.addr = addr
+    b.send_stun(true, mut out)
+}
+
+/// Sends an encrypted DTLS close_notify alert and drops SRTP keys.
+pub fn FakeBrowser.close(mut b: FakeBrowser, mut out: Vec<Transmit>) {
+    if b.state != .Connected { return }
+    let body = alert(ALERT_LEVEL_WARNING, Alert { code: ALERT_CLOSE_NOTIFY })
+    let wire = b.client.client_keys.seal(CONTENT_ALERT, body.view_of()) catch {
+        SealError.SequenceExhausted => Vec.new<u8>(),
+        SealError.Crypto => Vec.new<u8>(),
+    }
+    if wire.len() > 0 { out.push(Transmit { to: b.server_addr, bytes: wire }) }
+    b.media = .None
+    b.state = .Closed
+}
+
+/// Sends an encrypted DTLS fatal alert with `code` and drops SRTP keys.
+pub fn FakeBrowser.send_fatal(mut b: FakeBrowser, code: u8, mut out: Vec<Transmit>) {
+    if b.state != .Connected { return }
+    let body = alert(ALERT_LEVEL_FATAL, Alert { code })
+    let wire = b.client.client_keys.seal(CONTENT_ALERT, body.view_of()) catch {
+        SealError.SequenceExhausted => Vec.new<u8>(),
+        SealError.Crypto => Vec.new<u8>(),
+    }
+    if wire.len() > 0 { out.push(Transmit { to: b.server_addr, bytes: wire }) }
+    b.media = .None
+    b.state = .Failed
+}
+
+/// Sends an encrypted SRTCP BYE for the browser's SSRC.
+pub fn FakeBrowser.send_bye(mut b: FakeBrowser, mut out: Vec<Transmit>) {
+    let Some(media) = b.take_media() else { return }
+    let plain: Vec<u8> = []
+    write_bye(b.ssrc, "fake-browser", [b.ssrc], mut plain)
+    let wire: Vec<u8> = []
+    let ok = try {
+        media.tx.protect_rtcp(plain.view_of(), mut wire)?
+        true
+    } catch { BadPacket {} => false }
+    b.media = .Some(media)
+    if ok { out.push(Transmit { to: b.server_addr, bytes: wire }) }
+}

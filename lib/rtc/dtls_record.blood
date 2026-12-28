@@ -1,0 +1,241 @@
+/// DTLS 1.2 record layer: datagram framing and AES-128-GCM protection (RFC 6347, section 4.1;
+/// RFC 5246, section 6.2.3.3; RFC 5288, section 3).
+namespace rtc
+
+/// Content type of a ChangeCipherSpec record.
+pub const CONTENT_CHANGE_CIPHER_SPEC: u8 = 20
+/// Content type of an Alert record.
+pub const CONTENT_ALERT: u8 = 21
+/// Content type of a Handshake record.
+pub const CONTENT_HANDSHAKE: u8 = 22
+/// Content type of an ApplicationData record.
+pub const CONTENT_APPLICATION_DATA: u8 = 23
+/// DTLS 1.0 wire version, accepted only on a first ClientHello (RFC 6347, section 4.1).
+pub const VERSION_DTLS10: u16 = 0xfeff
+/// DTLS 1.2 wire version.
+pub const VERSION_DTLS12: u16 = 0xfefd
+/// Byte length of a DTLS record header.
+pub const RECORD_HEADER_LEN: u64 = 13
+/// Largest plaintext record fragment (RFC 5246, section 6.2.1).
+pub const MAX_PLAINTEXT_RECORD: u64 = 16_384
+/// Largest protected record body: plaintext plus the 2048-byte expansion allowed by RFC 5246,
+/// section 6.2.3.
+pub const MAX_CIPHERTEXT_RECORD: u64 = MAX_PLAINTEXT_RECORD + 2048
+/// Largest 48-bit record sequence number.
+pub const MAX_RECORD_SEQUENCE: u64 = (1u64 << 48) - 1
+
+/// A record split out of a received datagram.
+@derive(Eq, Show)
+pub struct Record {
+    pub kind: u8,
+    pub version: u16,
+    pub epoch: u16,
+    pub sequence: u64,
+    pub body: Vec<u8>,
+}
+
+/// Whether a datagram starts with a DTLS record content type (RFC 7983, section 5).
+pub fn is_dtls(datagram: [u8]) -> bool {
+    datagram.len() > 0 && datagram[0] >= 20 && datagram[0] <= 63
+}
+
+/// Splits `datagram` into records until a cut, oversized or wrong-version record ends the
+/// datagram quietly. `allow_legacy_client_hello` permits version 0xFEFF on epoch-0 handshake
+/// records, as allowed only for the first ClientHello (RFC 6347, section 4.1).
+pub fn split_records(datagram: [u8], allow_legacy_client_hello: bool) -> Vec<Record> {
+    let out: Vec<Record> = []
+    let at: u64 = 0
+    while datagram.len() - at >= RECORD_HEADER_LEN {
+        let kind: u8 = datagram[at]
+        if kind < 20 || kind > 63 { break }
+        let version = std.bytes.load_u16_be(datagram, at + 1)
+        let epoch = std.bytes.load_u16_be(datagram, at + 3)
+        let seq_hi = std.bytes.load_u16_be(datagram, at + 5)
+        let seq_lo = std.bytes.load_u32_be(datagram, at + 7)
+        let sequence: u64 = (seq_hi.to_u64() << 32) | seq_lo.to_u64()
+        let len = std.bytes.load_u16_be(datagram, at + 11).to_u64()
+        if len > MAX_CIPHERTEXT_RECORD { break }
+        if datagram.len() - at - RECORD_HEADER_LEN < len { break }
+        let legacy_ok = allow_legacy_client_hello && epoch == 0 && kind == CONTENT_HANDSHAKE
+        if !(version == VERSION_DTLS12 || (version == VERSION_DTLS10 && legacy_ok)) { break }
+        let body_start = at + RECORD_HEADER_LEN
+        let body: Vec<u8> = std.slice.to_vec(datagram[body_start..body_start + len])
+        out.push(Record { kind, version, epoch, sequence, body })
+        at = body_start + len
+    }
+    out
+}
+
+/// Why a received record could not be opened.
+@derive(Copy, Eq, Show)
+pub enum OpenError {
+    /// The epoch does not match the keys.
+    Epoch,
+    /// The sequence number was already received or is older than the 64-record window.
+    Replay,
+    /// The authentication tag did not verify, the body was truncated, or the key was absent.
+    Auth,
+}
+
+/// Why a record could not be written.
+@derive(Copy, Eq, Show)
+pub enum SealError {
+    /// The 48-bit record sequence number has reached its end.
+    SequenceExhausted,
+    /// The key could not be used, which cannot happen for a 16-byte key.
+    Crypto,
+}
+
+/// The write or read keys of one direction in one epoch.
+///
+/// Ordinary data so it can live inside a peer; call [[RecordKeys.wipe]] when the connection ends,
+/// and [[RecordKeys.rekey]] wipes the previous key before installing new ones.
+pub struct RecordKeys {
+    priv key: std.crypto.AesGcmKey,
+    priv iv: [u8; 4],
+    priv epoch: u16,
+    priv next_seq: u64,
+    priv top: u64,
+    priv window: u64,
+    priv have_top: bool,
+}
+
+/// Creates keys for one direction and epoch. `key` is the 16-byte AES-128 write key and `iv`
+/// the 4-byte fixed nonce from the key block (RFC 5288, section 3).
+pub fn RecordKeys.new(epoch: u16, key: [u8; 16], iv: [u8; 4]) -> RecordKeys {
+    let aead: std.crypto.AesGcmKey = std.crypto.AesGcmKey.new(key) ?? std.crypto.Wipe.wipe_blank()
+    RecordKeys { key: aead, iv, epoch, next_seq: 0, top: 0, window: 0, have_top: false }
+}
+
+/// The epoch these keys belong to.
+pub fn RecordKeys.epoch(k: RecordKeys) -> u16 { k.epoch }
+
+/// Wipes the previous key, installs new keys for `epoch` and resets both record sequence
+/// counters.
+pub fn RecordKeys.rekey(mut k: RecordKeys, epoch: u16, key: [u8; 16], iv: [u8; 4]) {
+    let fresh: std.crypto.AesGcmKey = std.crypto.AesGcmKey.new(key) ?? std.crypto.Wipe.wipe_blank()
+    let old = std.mem.replace<std.crypto.AesGcmKey>(mut k.key, fresh)
+    old.wipe()
+    std.mem.volatile_zero(mut k.iv)
+    k.iv = iv
+    k.epoch = epoch
+    k.next_seq = 0
+    k.top = 0
+    k.window = 0
+    k.have_top = false
+}
+
+/// Wipes the key and fixed nonce of `k` and clears its record counters.
+pub fn RecordKeys.wipe(mut k: RecordKeys) {
+    k.key.wipe()
+    std.mem.volatile_zero(mut k.iv)
+    k.epoch = 0
+    k.next_seq = 0
+    k.top = 0
+    k.window = 0
+    k.have_top = false
+}
+
+priv fn put_sequence_be48(mut out: std.bytes.Bytes, seq: u64) {
+    out.push_u16_be((seq >> 32).to_u16())
+    out.push_u32_be(seq.to_u32())
+}
+
+priv fn put_sequence_be48_slice(mut dst: [u8], at: u64, seq: u64) {
+    std.bytes.store_u16_be_slice(mut dst, at, (seq >> 32).to_u16())
+    std.bytes.store_u32_be_slice(mut dst, at + 2, seq.to_u32())
+}
+
+/// Writes one unfragmented, unencrypted DTLS 1.2 record, for ChangeCipherSpec and Alert
+/// messages sent before encryption starts.
+pub fn plain_record(kind: u8, epoch: u16, sequence: u64, body: [u8]) -> Vec<u8>
+    requires sequence <= MAX_RECORD_SEQUENCE && body.len() <= MAX_PLAINTEXT_RECORD {
+    let out = std.bytes.Bytes.with_capacity(RECORD_HEADER_LEN + body.len())
+    out.push_byte(kind)
+    out.push_u16_be(VERSION_DTLS12)
+    out.push_u16_be(epoch)
+    put_sequence_be48(mut out, sequence)
+    out.push_u16_be(body.len().to_u16())
+    out.push_bytes(body)
+    out.into_vec()
+}
+
+/// Encrypts `plain` into one DTLS record of `kind` in the keys' epoch. Uses the 8-byte explicit
+/// nonce `epoch || sequence` and the 13-byte DTLS additional data (RFC 5288, section 3;
+/// RFC 6347, section 4.1.2.6). Fails before the 48-bit sequence number would wrap.
+pub fn RecordKeys.seal(mut k: RecordKeys, kind: u8, plain: [u8]) -> Vec<u8> fails { SealError }
+    requires plain.len() <= MAX_PLAINTEXT_RECORD {
+    if k.next_seq > MAX_RECORD_SEQUENCE { fail SealError.SequenceExhausted }
+    let body_len: u64 = 8 + plain.len() + 16
+    let nonce: [u8; 12] = [0u8; 12]
+    let aad: [u8; 13] = [0u8; 13]
+    let _ = std.slice.copy_bytes(mut nonce[0..4], k.iv)
+    std.bytes.store_u16_be_slice(mut nonce, 4, k.epoch)
+    put_sequence_be48_slice(mut nonce, 6, k.next_seq)
+    std.bytes.store_u16_be_slice(mut aad, 0, k.epoch)
+    put_sequence_be48_slice(mut aad, 2, k.next_seq)
+    aad[8] = kind
+    std.bytes.store_u16_be_slice(mut aad, 9, VERSION_DTLS12)
+    std.bytes.store_u16_be_slice(mut aad, 11, plain.len().to_u16())
+    let out = std.bytes.Bytes.with_capacity(RECORD_HEADER_LEN + body_len)
+    out.push_byte(kind)
+    out.push_u16_be(VERSION_DTLS12)
+    out.push_u16_be(k.epoch)
+    put_sequence_be48(mut out, k.next_seq)
+    out.push_u16_be(body_len.to_u16())
+    out.push_u16_be(k.epoch)
+    put_sequence_be48(mut out, k.next_seq)
+    let marker = out.len()
+    out.resize(marker + plain.len() + 16, 0u8)
+    {
+        let dst = out.slice_mut(marker, out.len())
+        k.key.seal_into(nonce, aad, plain, mut dst) catch { _ => { fail SealError.Crypto } }
+    }
+    k.next_seq += 1
+    out.into_vec()
+}
+
+/// Opens one received encrypted record and appends its plaintext. The replay window of 64 moves
+/// only after the tag verifies (RFC 6347, section 4.1.2.6).
+pub fn RecordKeys.open(mut k: RecordKeys, r: Record) -> Vec<u8> fails { OpenError } {
+    if r.epoch != k.epoch { fail OpenError.Epoch }
+    if r.body.len() < 8 + 16 { fail OpenError.Auth }
+    if r.sequence > MAX_RECORD_SEQUENCE { fail OpenError.Auth }
+    if k.have_top && r.sequence <= k.top {
+        let behind = k.top - r.sequence
+        if behind >= 64 { fail OpenError.Replay }
+        if ((k.window >> behind) & 1) != 0 { fail OpenError.Replay }
+    }
+    let body_len: u64 = r.body.len()
+    let plain_len = body_len - 24
+    if plain_len > MAX_PLAINTEXT_RECORD { fail OpenError.Auth }
+    let aad: [u8; 13] = [0u8; 13]
+    let nonce: [u8; 12] = [0u8; 12]
+    std.bytes.store_u16_be_slice(mut aad, 0, r.epoch)
+    put_sequence_be48_slice(mut aad, 2, r.sequence)
+    aad[8] = r.kind
+    std.bytes.store_u16_be_slice(mut aad, 9, r.version)
+    std.bytes.store_u16_be_slice(mut aad, 11, plain_len.to_u16())
+    let _ = std.slice.copy_bytes(mut nonce[0..4], k.iv)
+    let body = r.body.view_of()
+    let _ = std.slice.copy_bytes(mut nonce[4..12], body[0..8])
+    if k.key.is_wiped() { fail OpenError.Auth }
+    let plain = std.bytes.Bytes.new()
+    k.key.open(nonce, aad, body[8..body_len], mut plain) catch { _ => { fail OpenError.Auth } }
+    if k.have_top {
+        if r.sequence > k.top {
+            let step = r.sequence - k.top
+            k.window = if step >= 64 { 0u64 } else { k.window << step }
+            k.window = k.window | 1u64
+            k.top = r.sequence
+        } else {
+            let behind = k.top - r.sequence
+            k.window = k.window | (1u64 << behind)
+        }
+    } else {
+        k.have_top = true
+        k.top = r.sequence
+        k.window = 1u64
+    }
+    plain.into_vec()
+}

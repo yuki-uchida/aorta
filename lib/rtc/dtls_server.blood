@@ -1,0 +1,534 @@
+/// The server side of a DTLS 1.2 handshake (RFC 6347), without sockets, clock or randomness.
+namespace rtc
+
+/// What changed in a call to `receive` or `tick`.
+@derive(Copy, Eq, Show)
+pub enum DtlsProgress {
+    Nothing,
+    Connected,
+    Closed { failed: bool },
+}
+
+/// A DTLS 1.2 server handshake for one peer.
+pub struct DtlsServer {
+    priv peer_fingerprint: [u8; 32],
+    priv entropy: [u8; 32],
+    priv cookie_key: [u8; 32],
+    priv started_at: u64,
+    priv alive: bool,
+    priv reassembler: Reassembler,
+    priv flight: Flight,
+    priv record_seq: u64,
+    priv resend: Option<Resend>,
+    priv state: State,
+    priv transcript: Transcript,
+    priv client_random: [u8; 32],
+    priv server_random: [u8; 32],
+    priv next_seq: u16,
+    priv early: Vec<Record>,
+    priv early_bytes: u64,
+    priv private: [u8; 32],
+    priv peer_public: [u8; 65],
+    priv master: [u8; 48],
+    priv client_keys: RecordKeys,
+    priv server_keys: RecordKeys,
+}
+
+@derive(Copy)
+priv struct Resend {
+    at: u64,
+    interval: u64,
+}
+
+@derive(Copy, Eq)
+priv enum Phase {
+    Certificate,
+    KeyExchange,
+    CertificateVerify,
+    Finished,
+}
+
+priv enum State {
+    Hello,
+    Handshake { phase: Phase },
+    Connected { server_finished: Vec<u8>, srtp: SrtpKeys },
+    Closed,
+}
+
+priv const RETRY_START: u64 = 500_000_000
+priv const RETRY_MAX: u64 = 4_000_000_000
+priv const TIMEOUT_NS: u64 = 30_000_000_000
+priv const MAX_EARLY_RECORDS: u64 = 8
+priv const MAX_EARLY_BYTES: u64 = 8192
+priv const COOKIE_LEN: u64 = 32
+
+/// Creates a server that will only accept `peer_fingerprint` (the SHA-256 of the peer's DER
+/// certificate) and derives its secrets from `entropy`.
+pub fn DtlsServer.new(peer_fingerprint: [u8; 32], entropy: [u8; 32], now: u64) -> DtlsServer {
+    let cookie_key: [u8; 32] = [0u8; 32]
+    dtls_derive(entropy, "rtc/dtls/cookie", mut cookie_key)
+    DtlsServer {
+        peer_fingerprint, entropy, cookie_key, started_at: now, alive: true,
+        reassembler: Reassembler.new(), flight: Flight.new(), record_seq: 0,
+        resend: .None, state: .Hello, transcript: Transcript.new(),
+        client_random: [0u8; 32], server_random: [0u8; 32], next_seq: 0,
+        early: [], early_bytes: 0, private: [0u8; 32], peer_public: [0u8; 65],
+        master: [0u8; 48], client_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]),
+        server_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]),
+    }
+}
+
+/// When the caller should call `tick`, if anything is scheduled.
+pub fn DtlsServer.deadline(s: DtlsServer) -> Option<u64> {
+    if !s.alive { return .None }
+    let expiry = s.started_at.saturating_add(TIMEOUT_NS)
+    match s.resend {
+        .Some(r) => .Some(std.num.min<u64>(r.at, expiry)),
+        .None => .Some(expiry),
+    }
+}
+
+/// The exported SRTP keys, once the handshake has connected.
+pub fn DtlsServer.srtp_keys(s: DtlsServer) -> Option<SrtpKeys> {
+    match s.state {
+        .Connected { srtp, .. } => .Some(srtp),
+        _ => .None,
+    }
+}
+
+/// Closes the connection, sends close_notify when connected, and wipes secrets.
+pub fn DtlsServer.close(mut s: DtlsServer, mut out: Vec<Vec<u8>>) {
+    if dtls_connected(s.state) {
+        let body = alert(ALERT_LEVEL_WARNING, Alert { code: ALERT_CLOSE_NOTIFY })
+        let wire = s.server_keys.seal(CONTENT_ALERT, body.view_of()) catch {
+            SealError.SequenceExhausted => Vec.new<u8>(),
+            SealError.Crypto => Vec.new<u8>(),
+        }
+        if wire.len() > 0 { out.push(wire) }
+    }
+    dtls_wipe(mut s)
+    s.state = .Closed
+    s.alive = false
+    s.resend = .None
+}
+
+priv fn dtls_wipe(mut s: DtlsServer) {
+    std.mem.volatile_zero(mut s.entropy)
+    std.mem.volatile_zero(mut s.cookie_key)
+    std.mem.volatile_zero(mut s.private)
+    std.mem.volatile_zero(mut s.master)
+    RecordKeys.wipe(mut s.client_keys)
+    RecordKeys.wipe(mut s.server_keys)
+}
+
+priv fn dtls_finish(mut s: DtlsServer, failed: bool) -> DtlsProgress {
+    dtls_wipe(mut s)
+    s.state = .Closed
+    s.alive = false
+    s.resend = .None
+    .Closed { failed }
+}
+
+priv fn dtls_derive(entropy: [u8; 32], label: str, mut out: [u8]) {
+    let prk: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut prk)
+    std.crypto.hkdf_sha256_extract_into(b"", entropy, mut prk)
+    let info = std.bytes.of_str(label)
+    std.crypto.hkdf_sha256_expand_into(prk, info.view_of(), mut out) catch {
+        std.crypto.HkdfError.OutputTooLong => std.mem.volatile_zero(mut out),
+    }
+}
+
+priv fn dtls_cookie(cookie_key: [u8; 32], from: Addr, ch: ClientHello) -> [u8; 32] {
+    let data: Vec<u8> = []
+    data.push_byte(if from.is_v6 { 1u8 } else { 0u8 })
+    data.push_bytes(from.ip)
+    data.push_u16_be(from.port)
+    data.push_bytes(ch.random)
+    data.push_u16_be(ch.cipher_suites.len().to_u16())
+    for suite in ch.cipher_suites { data.push_u16_be(suite) }
+    std.crypto.hmac_sha256(cookie_key, data.view_of())
+}
+
+priv fn dtls_cookie_ok(cookie_key: [u8; 32], from: Addr, ch: ClientHello) -> bool {
+    let expected = dtls_cookie(cookie_key, from, ch)
+    ch.cookie.len() == COOKIE_LEN && std.crypto.ct_eq(ch.cookie, expected)
+}
+
+priv fn dtls_accepts(ch: ClientHello) -> bool {
+    ch.cipher_suites.contains(CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256)
+        && ch.supported_groups.contains(CURVE_X25519)
+        && ch.signature_algorithms.contains(SIGNATURE_ECDSA_SECP256R1_SHA256)
+        && ch.extended_master_secret && ch.use_srtp
+        && ch.srtp_profiles.contains(SRTP_AES128_CM_HMAC_SHA1_80)
+        && ch.compression_methods.contains(0u8)
+}
+
+priv fn dtls_write_flight(f: Flight, epoch: u16, first_record_seq: u64, mut out: Vec<Vec<u8>>) -> Option<u64> {
+    let next = f.write(epoch, first_record_seq, mut out) catch {
+        SealError.SequenceExhausted => return .None,
+        SealError.Crypto => return .None,
+    }
+    .Some(next)
+}
+
+priv fn dtls_open_quiet(mut keys: RecordKeys, record: Record) -> Option<Vec<u8>> {
+    let plain = keys.open(record) catch {
+        OpenError.Epoch => return .None,
+        OpenError.Replay => return .None,
+        OpenError.Auth => return .None,
+    }
+    .Some(plain)
+}
+
+priv fn dtls_state_hello(state: State) -> bool { match state { .Hello => true, _ => false } }
+priv fn dtls_state_closed(state: State) -> bool { match state { .Closed => true, _ => false } }
+priv fn dtls_connected(state: State) -> bool { match state { .Connected { .. } => true, _ => false } }
+priv fn dtls_phase(state: State) -> Phase {
+    match state { .Handshake { phase } => phase, _ => .Certificate }
+}
+
+priv fn dtls_hvr(mut s: DtlsServer, cookie: [u8; 32], mut out: Vec<Vec<u8>>) {
+    let flight = Flight.new()
+    let body = hello_verify_request(cookie)
+    let _ = flight.push(HELLO_VERIFY_REQUEST, move body)
+    s.record_seq = dtls_write_flight(flight, 0, s.record_seq, mut out) ?? s.record_seq
+}
+
+priv fn dtls_resend(mut s: DtlsServer, now: u64, mut out: Vec<Vec<u8>>) {
+    let next = dtls_write_flight(s.flight, 0, s.record_seq, mut out) ?? s.record_seq
+    s.record_seq = next
+    let interval = match s.resend {
+        .Some(r) => if r.interval >= RETRY_MAX / 2 { RETRY_MAX } else { r.interval * 2 },
+        .None => RETRY_START,
+    }
+    s.resend = .Some(Resend { at: now.saturating_add(interval), interval })
+}
+
+priv fn dtls_resend_final(mut s: DtlsServer, mut out: Vec<Vec<u8>>) {
+    let .Connected { server_finished, .. } = s.state else { return }
+    let wire = s.server_keys.seal(CONTENT_HANDSHAKE, server_finished.view_of()) catch {
+        SealError.SequenceExhausted => Vec.new<u8>(),
+        SealError.Crypto => Vec.new<u8>(),
+    }
+    if wire.len() > 0 {
+        out.push(plain_record(CONTENT_CHANGE_CIPHER_SPEC, 0, s.record_seq, change_cipher_spec()))
+        s.record_seq += 1
+        out.push(wire)
+    }
+}
+
+priv fn dtls_build_flight(
+    mut s: DtlsServer, now: u64, identity: Identity, ch: ClientHello, message: Message,
+    mut out: Vec<Vec<u8>>,
+) -> bool {
+    dtls_derive(s.entropy, "rtc/dtls/server-random", mut s.server_random)
+    dtls_derive(s.entropy, "rtc/dtls/ephemeral-x25519", mut s.private)
+    let public = std.crypto.x25519_public(s.private)
+    s.transcript = Transcript.new()
+    s.transcript.add(message)
+    s.client_random = ch.random
+    s.reassembler = Reassembler.starting_at(message.message_seq.wrapping_add(1))
+    let flight = Flight.starting_at(1)
+    let exts = ServerHelloExtensions {
+        extended_master_secret: true, use_srtp: true,
+        renegotiation_info: ch.renegotiation_info || ch.cipher_suites.contains(0x00ffu16),
+        ec_point_formats: ch.ec_point_formats.len() > 0,
+    }
+    let body = server_hello(s.server_random, b"", exts)
+    let seq = flight.push(SERVER_HELLO, move body.clone())
+    s.transcript.add(Message { message_seq: seq, kind: SERVER_HELLO, body })
+    let body = certificate(Identity.certificate(identity))
+    let seq = flight.push(CERTIFICATE, move body.clone())
+    s.transcript.add(Message { message_seq: seq, kind: CERTIFICATE, body })
+    let signed = server_key_exchange_signed_data(ch.random, s.server_random, public)
+    let signature = Identity.sign(identity, std.crypto.sha256(signed.view_of()))
+    let body = server_key_exchange(public, signature.view_of())
+    let seq = flight.push(SERVER_KEY_EXCHANGE, move body.clone())
+    s.transcript.add(Message { message_seq: seq, kind: SERVER_KEY_EXCHANGE, body })
+    let body = certificate_request()
+    let seq = flight.push(CERTIFICATE_REQUEST, move body.clone())
+    s.transcript.add(Message { message_seq: seq, kind: CERTIFICATE_REQUEST, body })
+    let body = server_hello_done()
+    let seq = flight.push(SERVER_HELLO_DONE, move body.clone())
+    s.transcript.add(Message { message_seq: seq, kind: SERVER_HELLO_DONE, body })
+    let Some(next_record_seq) = dtls_write_flight(flight, 0, s.record_seq, mut out) else { return false }
+    s.flight = flight
+    s.record_seq = next_record_seq
+    s.next_seq = seq.wrapping_add(1)
+    s.peer_public = [0u8; 65]
+    s.master = [0u8; 48]
+    s.early = []
+    s.early_bytes = 0
+    s.resend = .Some(Resend { at: now.saturating_add(RETRY_START), interval: RETRY_START })
+    s.state = .Handshake { phase: .Certificate }
+    std.mem.volatile_zero(mut s.entropy)
+    std.mem.volatile_zero(mut s.cookie_key)
+    true
+}
+
+/// Answers one message of a client that has not proved its address. Without our cookie it gets a
+/// new one at most: anybody could have sent it, so it changes nothing.
+priv fn dtls_handle_hello(
+    mut s: DtlsServer, now: u64, identity: Identity, from: Addr, message: Message,
+    mut out: Vec<Vec<u8>>,
+) fails { Alert } {
+    if message.kind != CLIENT_HELLO { return }
+    let ch = read_client_hello(message.body.view_of()) catch { Alert { .. } => return }
+    let cookie_key = s.cookie_key
+    if !dtls_cookie_ok(cookie_key, from, ch) {
+        dtls_hvr(mut s, dtls_cookie(cookie_key, from, ch), mut out)
+        return
+    }
+    let offers_1_2 = ch.supported_versions.is_empty() || ch.supported_versions.contains(VERSION_DTLS12)
+    if ch.version != VERSION_DTLS12 || !offers_1_2 { fail Alert { code: ALERT_PROTOCOL_VERSION } }
+    if !dtls_accepts(ch) { fail Alert { code: ALERT_HANDSHAKE_FAILURE } }
+    if !dtls_build_flight(mut s, now, identity, ch, message, mut out) {
+        fail Alert { code: ALERT_INTERNAL_ERROR }
+    }
+}
+
+priv fn dtls_step_certificate(mut s: DtlsServer, message: Message) fails { Alert } {
+    if message.kind != CERTIFICATE { fail Alert { code: ALERT_UNEXPECTED_MESSAGE } }
+    let cert = read_certificate(message.body.view_of())?
+    if cert.der.len() == 0 { fail Alert { code: ALERT_HANDSHAKE_FAILURE } }
+    let fingerprint = std.crypto.sha256(cert.der.view_of())
+    if !std.crypto.ct_eq(fingerprint, s.peer_fingerprint) { fail Alert { code: ALERT_BAD_CERTIFICATE } }
+    s.peer_public = certificate_key(cert.der.view_of()) ?? fail Alert { code: ALERT_BAD_CERTIFICATE }
+    s.transcript.add(message)
+    s.state = .Handshake { phase: .KeyExchange }
+}
+
+priv fn dtls_step_key_exchange(mut s: DtlsServer, message: Message) fails { Alert } {
+    if message.kind != CLIENT_KEY_EXCHANGE { fail Alert { code: ALERT_UNEXPECTED_MESSAGE } }
+    let cke = read_client_key_exchange(message.body.view_of())?
+    let shared: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut shared)
+    let ok: bool = true
+    std.crypto.x25519_shared_into(s.private, cke.public_key, mut shared) catch {
+        std.crypto.X25519Error.LowOrderPoint => { ok = false },
+    }
+    if !ok { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    s.transcript.add(message)
+    let session_hash = s.transcript.hash()
+    extended_master_secret(shared, session_hash, mut s.master)
+    std.mem.volatile_zero(mut s.private)
+    s.state = .Handshake { phase: .CertificateVerify }
+}
+
+priv fn dtls_step_certificate_verify(
+    mut s: DtlsServer, message: Message, mut queue: std.VecDeque<Message>,
+) fails { Alert } {
+    if message.kind != CERTIFICATE_VERIFY { fail Alert { code: ALERT_UNEXPECTED_MESSAGE } }
+    let cv = read_certificate_verify(message.body.view_of())?
+    let digest = s.transcript.hash()
+    if !p256_verify(s.peer_public, digest, cv.signature.view_of()) {
+        fail Alert { code: ALERT_DECRYPT_ERROR }
+    }
+    s.transcript.add(message)
+    let kb = key_block(s.master, s.client_random, s.server_random)
+    s.client_keys = RecordKeys.new(1, KeyBlock.client_key(kb), KeyBlock.client_iv(kb))
+    s.server_keys = RecordKeys.new(1, KeyBlock.server_key(kb), KeyBlock.server_iv(kb))
+    KeyBlock.wipe(mut kb)
+    // Only Finished is left, and it has to come encrypted. Forget what came in the clear.
+    queue.clear()
+    s.reassembler = Reassembler.starting_at(message.message_seq.wrapping_add(1))
+    let early = std.mem.replace<Vec<Record>>(mut s.early, [])
+    s.early_bytes = 0
+    for rec in move early {
+        let plain = dtls_open_quiet(mut s.client_keys, rec)
+        let .Some(bytes) = plain else { continue }
+        let late: Vec<Message> = []
+        let _ = s.reassembler.feed(bytes.view_of(), mut late)
+        for m in move late { queue.push_back(m) }
+    }
+    s.state = .Handshake { phase: .Finished }
+}
+
+priv fn dtls_step_finished(
+    mut s: DtlsServer, message: Message, mut out: Vec<Vec<u8>>,
+) -> DtlsProgress fails { Alert } {
+    if message.kind != FINISHED { fail Alert { code: ALERT_UNEXPECTED_MESSAGE } }
+    let fin = read_finished(message.body.view_of())?
+    let before = s.transcript.hash()
+    let expected: [u8; 12] = [0u8; 12]
+    finished_verify_data(s.master, false, before, mut expected)
+    if !std.crypto.ct_eq(expected, fin.verify_data) { fail Alert { code: ALERT_DECRYPT_ERROR } }
+    s.transcript.add(message)
+    let after = s.transcript.hash()
+    let server_vd: [u8; 12] = [0u8; 12]
+    finished_verify_data(s.master, true, after, mut server_vd)
+    let server_finished = encode_handshake(FINISHED, s.next_seq, finished(server_vd).view_of())
+    let srtp = export_srtp_keys(s.master, s.client_random, s.server_random)
+    std.mem.volatile_zero(mut s.master)
+    let wire = s.server_keys.seal(CONTENT_HANDSHAKE, server_finished.view_of()) catch {
+        SealError.SequenceExhausted => Vec.new<u8>(),
+        SealError.Crypto => Vec.new<u8>(),
+    }
+    if wire.len() > 0 {
+        out.push(plain_record(CONTENT_CHANGE_CIPHER_SPEC, 0, s.record_seq, change_cipher_spec()))
+        s.record_seq += 1
+        out.push(wire)
+    }
+    s.state = .Connected { server_finished, srtp }
+    s.flight = Flight.new()
+    s.resend = .None
+    s.alive = false
+    .Connected
+}
+
+priv fn dtls_step_message(
+    mut s: DtlsServer, message: Message, mut out: Vec<Vec<u8>>, mut queue: std.VecDeque<Message>,
+) -> DtlsProgress fails { Alert } {
+    match dtls_phase(s.state) {
+        .Certificate => dtls_step_certificate(mut s, message)?,
+        .KeyExchange => dtls_step_key_exchange(mut s, message)?,
+        .CertificateVerify => dtls_step_certificate_verify(mut s, message, mut queue)?,
+        .Finished => return dtls_step_finished(mut s, message, mut out)?,
+    }
+    .Nothing
+}
+
+priv fn dtls_feed_messages(
+    mut s: DtlsServer, payload: [u8], mut out: Vec<Vec<u8>>, mut queue: std.VecDeque<Message>,
+) -> DtlsProgress fails { Alert } {
+    let messages: Vec<Message> = []
+    let _ = s.reassembler.feed(payload, mut messages)
+    for m in move messages { queue.push_back(m) }
+    let progress: DtlsProgress = .Nothing
+    while queue.len() > 0 {
+        if dtls_state_closed(s.state) { break }
+        let msg = queue.pop_front() ?? break
+        let p = dtls_step_message(mut s, msg, mut out, mut queue)?
+        match p {
+            .Nothing => {},
+            _ => { progress = p; break },
+        }
+    }
+    progress
+}
+
+/// Keeps an encrypted handshake record that overtook the messages its key depends on.
+priv fn dtls_buffer_early(mut s: DtlsServer, move record: Record) {
+    if record.kind != CONTENT_HANDSHAKE { return }
+    let size = record.body.len()
+    if s.early.len() < MAX_EARLY_RECORDS && s.early_bytes + size <= MAX_EARLY_BYTES {
+        s.early.push(record)
+        s.early_bytes += size
+    }
+}
+
+/// Until a ClientHello returns our cookie. What follows a ClientHello that we answered is dropped:
+/// the client cannot have more to say before it has our answer, and a datagram full of them would
+/// make us send more than came in.
+priv fn dtls_record_in_hello(
+    mut s: DtlsServer, now: u64, identity: Identity, from: Addr, record: Record,
+    mut out: Vec<Vec<u8>>,
+) fails { Alert } {
+    if record.epoch != 0 || record.kind != CONTENT_HANDSHAKE { return }
+    let messages: Vec<Message> = []
+    s.reassembler.feed_any(record.body.view_of(), mut messages)
+    let sent = out.len()
+    for message in move messages {
+        dtls_handle_hello(mut s, now, identity, from, message, mut out)?
+        if out.len() > sent { return }
+    }
+}
+
+priv fn dtls_record_in_handshake(
+    mut s: DtlsServer, move record: Record, mut out: Vec<Vec<u8>>,
+) -> DtlsProgress fails { Alert } {
+    let queue = std.VecDeque.new<Message>()
+    if dtls_phase(s.state) != .Finished {
+        if record.epoch == 0 && record.kind == CONTENT_HANDSHAKE {
+            return dtls_feed_messages(mut s, record.body.view_of(), mut out, mut queue)?
+        }
+        if record.epoch == 1 { dtls_buffer_early(mut s, move record) }
+        return .Nothing
+    }
+    let Some(plain) = dtls_open_quiet(mut s.client_keys, record) else { return .Nothing }
+    if record.kind != CONTENT_HANDSHAKE { return .Nothing }
+    dtls_feed_messages(mut s, plain.view_of(), mut out, mut queue)?
+}
+
+priv fn dtls_record_when_connected(
+    mut s: DtlsServer, record: Record, mut out: Vec<Vec<u8>>,
+) -> DtlsProgress {
+    if record.epoch != 1 { return .Nothing }
+    let Some(plain) = dtls_open_quiet(mut s.client_keys, record) else { return .Nothing }
+    if record.kind == CONTENT_ALERT && plain.len() >= 2 {
+        if plain[1] == ALERT_CLOSE_NOTIFY { return dtls_finish(mut s, false) }
+        if plain[0] == ALERT_LEVEL_FATAL { return dtls_finish(mut s, true) }
+    }
+    if record.kind == CONTENT_HANDSHAKE {
+        let messages: Vec<Message> = []
+        // The client repeats its last flight when ours got lost (RFC 6347, section 4.2.4).
+        if s.reassembler.feed(plain.view_of(), mut messages) { dtls_resend_final(mut s, mut out) }
+    }
+    .Nothing
+}
+
+priv fn dtls_handle_record(
+    mut s: DtlsServer, now: u64, identity: Identity, from: Addr, move record: Record,
+    mut out: Vec<Vec<u8>>,
+) -> DtlsProgress fails { Alert } {
+    if dtls_state_closed(s.state) { return .Nothing }
+    if dtls_state_hello(s.state) {
+        dtls_record_in_hello(mut s, now, identity, from, record, mut out)?
+        return .Nothing
+    }
+    if record.version != VERSION_DTLS12 { return .Nothing }
+    if dtls_connected(s.state) { return dtls_record_when_connected(mut s, record, mut out) }
+    dtls_record_in_handshake(mut s, move record, mut out)?
+}
+
+priv fn dtls_receive_inner(
+    mut s: DtlsServer, now: u64, identity: Identity, from: Addr, datagram: [u8],
+    mut out: Vec<Vec<u8>>,
+) -> DtlsProgress fails { Alert } {
+    if dtls_state_closed(s.state) { return .Nothing }
+    let sent = out.len()
+    let records = split_records(datagram, dtls_state_hello(s.state))
+    let progress: DtlsProgress = .Nothing
+    for rec in move records {
+        let p = dtls_handle_record(mut s, now, identity, from, move rec, mut out)?
+        match p {
+            .Nothing => {},
+            _ => progress = p,
+        }
+        match progress {
+            .Connected | .Closed { .. } => break,
+            .Nothing => {},
+        }
+        if dtls_state_hello(s.state) && out.len() > sent { break }
+    }
+    progress
+}
+
+/// Accepts one datagram from the peer and appends outgoing datagrams to `out`.
+pub fn DtlsServer.receive(
+    mut s: DtlsServer, now: u64, identity: Identity, from: Addr, datagram: [u8],
+    mut out: Vec<Vec<u8>>,
+) -> DtlsProgress {
+    if dtls_state_closed(s.state) { return .Nothing }
+    let result = dtls_receive_inner(mut s, now, identity, from, datagram, mut out) catch {
+        Alert { code } => {
+            out.push(plain_record(CONTENT_ALERT, 0, s.record_seq, alert(ALERT_LEVEL_FATAL, Alert { code })))
+            return dtls_finish(mut s, true)
+        },
+    }
+    result
+}
+
+/// Fires the expiry and handshake resend timers: the first wait is 500 ms, then doubling up to
+/// 4 s; 30 s after `new` the handshake closes with failure.
+pub fn DtlsServer.tick(mut s: DtlsServer, now: u64, mut out: Vec<Vec<u8>>) -> DtlsProgress {
+    if !s.alive { return .Nothing }
+    if now >= s.started_at.saturating_add(TIMEOUT_NS) { return dtls_finish(mut s, true) }
+    let due = match s.resend {
+        .Some(r) => now >= r.at,
+        .None => false,
+    }
+    if due { dtls_resend(mut s, now, mut out) }
+    .Nothing
+}
