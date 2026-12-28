@@ -196,15 +196,6 @@ priv fn srv_error_type(req: u16) -> u16 {
     }
 }
 
-priv fn srv_success_type(req: u16) -> u16 {
-    match req {
-        0x0003 => 0x0103,
-        0x0004 => 0x0104,
-        0x0008 => 0x0108,
-        _ => 0x0109,
-    }
-}
-
 priv fn FakeTurn.allows(s: FakeTurn, addr: Addr) -> bool {
     s.permissions.any(|p| tnt_ip_eq(p, addr))
 }
@@ -338,6 +329,10 @@ priv fn FakeTurn.handle(mut s: FakeTurn, now: u64, packet: [u8], mut replies: Ve
         return
     }
     if problem != 0 { return }
+    if m.msg_type != TURN_TYPE_ALLOCATE_REQUEST && !s.allocated {
+        s.reply_error(m.msg_type, m.tx, 437, mut replies)
+        return
+    }
     match m.msg_type {
         TURN_TYPE_ALLOCATE_REQUEST => {
             if !tnt_asks_for(m, s.relayed) { s.bad += 1; return }
@@ -383,15 +378,13 @@ priv fn FakeTurn.handle(mut s: FakeTurn, now: u64, packet: [u8], mut replies: Ve
                 s.reply_error(m.msg_type, m.tx, 403, mut replies)
                 return
             }
-            if !s.allows(peer) { s.permissions.push(peer) }
-            let i = s.channels.len()
-            while i > 0 {
-                i -= 1
-                if s.channels[i].channel == channel || s.channels[i].addr == peer {
-                    let _ = s.channels.try_remove(i)
-                }
+            // A channel stays with its peer, and a peer with its channel (RFC 8656, section 12.2).
+            if s.channels.any(|c| (c.channel == channel) != (c.addr == peer)) {
+                s.reply_error(m.msg_type, m.tx, 400, mut replies)
+                return
             }
-            s.channels.push(SrvChannel { channel, addr: peer })
+            if !s.allows(peer) { s.permissions.push(peer) }
+            if s.channel_for(peer) is .None { s.channels.push(SrvChannel { channel, addr: peer }) }
             let out = std.bytes.Bytes.new()
             push_header(mut out, 0x0109, m.tx)
             srv_append_signed(mut out, s)
@@ -768,6 +761,33 @@ test "a 403 to one peer affects only that peer" {
     let before = net.server.sent.len()
     net.send(good, "again")
     assert net.server.sent.len() > before && net.server.sent.any(|s| std.bytes.eq(s.bytes, "again"))
+    assert net.server.bad == 0
+}
+
+test "a server that has lost the allocation is found out with the next permission" {
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    net.send(tnt_addr(9, 9000), "one")
+    net.send(tnt_addr(9, 9000), "two")
+    net.server.allocated = false
+    net.clear_events()
+    net.advance(240 * TNT_SEC)
+    assert net.events == [.Failed { code: 437 }]
+    assert net.client.deadline() is .None
+}
+
+test "a channel that the server refuses is asked for again only after the next permission" {
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    let peer = tnt_addr(9, 9000)
+    net.server.channels.push(SrvChannel { channel: 0x4fff, addr: peer })
+    for _ in 0..50 { net.send(peer, "word") }
+    assert net.server.saw_send_indication == 50
+    assert net.server.requests.count(|kind| kind == TURN_TYPE_CHANNEL_REQUEST) == 1
+    net.advance(240 * TNT_SEC)
+    for _ in 0..50 { net.send(peer, "word") }
+    assert net.server.saw_send_indication == 100
+    assert net.server.requests.count(|kind| kind == TURN_TYPE_CHANNEL_REQUEST) == 2
     assert net.server.bad == 0
 }
 

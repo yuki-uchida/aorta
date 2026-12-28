@@ -821,6 +821,8 @@ pub fn Turn.receive(mut t: Turn, now: u64, packet: [u8], mut out: Vec<Vec<u8>>) 
 
     if is_error {
         let code = parsed.error ?? 0
+        // Allocation Mismatch: the server has lost our allocation, so nothing we send gets anywhere.
+        if code == 437 { return t.fatal(code) }
         match kind {
             .Allocate | .Refresh => return t.fatal(code),
             .Permission { peer } => {
@@ -839,10 +841,8 @@ pub fn Turn.receive(mut t: Turn, now: u64, packet: [u8], mut out: Vec<Vec<u8>>) 
             },
             .ChannelBind { peer, .. } => {
                 let at = t.peer_index(peer) ?? return .Nothing
-                if code == 403 {
+                if code == 403 || t.peers[at].channel_state == .Binding {
                     t.peers[at].channel_state = .Denied
-                } else if t.peers[at].channel_state == .Binding {
-                    t.peers[at].channel_state = .Unbound
                 } else if t.peers[at].channel_state == .Bound {
                     t.peers[at].channel_refresh_at = t.peers[at].channel_until
                 }
@@ -880,6 +880,8 @@ pub fn Turn.receive(mut t: Turn, now: u64, packet: [u8], mut out: Vec<Vec<u8>>) 
             t.peers[at].permission_until = now.saturating_add(TURN_PERMISSION_NS)
             t.peers[at].permission_refresh_at = now.saturating_add(TURN_PERMISSION_REFRESH_NS)
             t.peers[at].permission_used = false
+            // Not with every packet, but now and then we ask again for a channel that was refused.
+            if t.peers[at].channel_state == .Denied { t.peers[at].channel_state = .Unbound }
             t.flush_peer(now, at, mut out)
             .Nothing
         },

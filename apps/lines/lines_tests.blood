@@ -92,15 +92,31 @@ test "a connection no call takes ends after ten seconds, and one a call uses sta
     assert io.take_requests() == [evloop.Request.Abort { conn: 78 }]
 }
 
-test "there is a limit to the connections" {
+test "there is a limit to the connections of calls" {
     let l = plain_lines()
     let io = evloop.Io.for_test(0)
-    for conn in 1..=64 { l.accepted(conn, mut io) }
+    for conn in 1..=64 { l.accepted(conn, mut io); l.claimed(stand_in(conn), 0) }
     assert io.take_requests().is_empty()
     l.accepted(65, mut io)
     assert io.take_requests() == [evloop.Request.Abort { conn: 65 }]
     l.send([rtc.Transmit { to: rtc_address(socket(5, 443), .Tcp), bytes: [5] }], mut io)
     assert io.take_requests().is_empty()
+}
+
+test "the oldest connection that no call uses makes room for a new one" {
+    let l = plain_lines()
+    let io = evloop.Io.for_test(0)
+    let arrived: Vec<Arrival> = []
+    for conn in 1..=64 { l.accepted(conn, mut io) }
+    l.claimed(stand_in(1), 0)
+    l.accepted(65, mut io)
+    assert io.take_requests() == [evloop.Request.Abort { conn: 2 }]
+    assert !l.received(2, [0, 1, 1], mut io, mut arrived)
+    assert l.closed(2, 0) is .None
+    assert l.received(1, [0, 1, 1], mut io, mut arrived)
+    assert l.received(65, [0, 1, 1], mut io, mut arrived)
+    l.send([rtc.Transmit { to: rtc_address(socket(5, 443), .Tcp), bytes: [5] }], mut io)
+    assert io.take_requests()[0] == .Abort { conn: 3 }
 }
 
 test "what the TURN server says is not for the calls" {

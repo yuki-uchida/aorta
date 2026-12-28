@@ -47,8 +47,16 @@ test "a length-prefixed packet comes back out exactly as it went in" {
     let d = Deframer.new(.LengthPrefix)
     let out: Vec<Vec<u8>> = []
     d.push(wire, mut out)?
-    assert out.len() == 3
-    assert std.bytes.eq(out[0], "first") && out[1].is_empty() && std.bytes.eq(out[2], "a longer packet with bytes")
+    assert out == [std.bytes.of_str("first"), std.bytes.of_str("a longer packet with bytes")]
+}
+
+test "a stream of nothing but empty packets gives none" {
+    let d = Deframer.new(.LengthPrefix)
+    let out: Vec<Vec<u8>> = []
+    d.push(Vec.filled<u8>(65_537, 0), mut out)?
+    assert out.is_empty()
+    d.push([1, 7], mut out)?
+    assert out == [[7]]
 }
 
 test "the same length-prefixed stream cut at every point gives the same packets" {
@@ -56,7 +64,7 @@ test "the same length-prefixed stream cut at every point gives the same packets"
     frame("one", mut wire)
     frame("two packets", mut wire)
     frame("", mut wire)
-    let wanted: Vec<Vec<u8>> = [std.bytes.of_str("one"), std.bytes.of_str("two packets"), []]
+    let wanted: Vec<Vec<u8>> = [std.bytes.of_str("one"), std.bytes.of_str("two packets")]
     for cut in 0..=wire.len() { assert fram_feed(.LengthPrefix, wire, [cut])? == wanted }
     let byte_by_byte: Vec<u64> = []
     for i in 1..wire.len() { byte_by_byte.push(i) }
@@ -91,7 +99,7 @@ test "a zero-length ChannelData message and a ChannelData length of one are both
     assert out[2] == tail
 }
 
-test "a length-prefixed stream cut in random places gives the same packets" {
+test "a length-prefixed stream cut in random places gives the same packets, without the empty ones" {
     verify.property(name: "framing_chunks", seed: 0x51a7_3e11u64, trials: 80u64, shrink_replays: 80u64) { mut t =>
         let wire: Vec<u8> = []
         let wanted: Vec<Vec<u8>> = []
@@ -100,7 +108,7 @@ test "a length-prefixed stream cut in random places gives the same packets" {
             let len = t.pick(50)
             let packet = t.bytes(len)
             frame(packet, mut wire)
-            wanted.push(packet)
+            if !packet.is_empty() { wanted.push(packet) }
         }
         let d = Deframer.new(.LengthPrefix)
         let got: Vec<Vec<u8>> = []

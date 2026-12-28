@@ -22,6 +22,8 @@ priv struct Stream {
     /// What the calls know the other end by.
     peer: rtc.Addr,
     frames: rtc.Deframer,
+    /// A call has taken a datagram from it.
+    in_call: bool,
     ends_at: u64,
 }
 
@@ -50,7 +52,7 @@ pub fn Lines.reach(l: Lines) -> rtc.Reach {
 
 /// A client connected to our TCP address.
 pub fn Lines.accepted(mut l: Lines, conn: u64, mut io: evloop.Io) {
-    if l.streams.len() >= MAX_STREAMS { io.abort(conn); return }
+    if !l.has_room(mut io) { io.abort(conn); return }
     l.open(conn, stand_in(conn), io.now)
 }
 
@@ -88,6 +90,7 @@ pub fn Lines.datagram(mut l: Lines, from: std.sys.SocketAddr, bytes: [u8], mut i
 /// A call took a datagram from `from`, so its connection may stay open for another while.
 pub fn Lines.claimed(mut l: Lines, from: rtc.Addr, now: u64) {
     let .Some(i) = l.streams.find_index(|s| s.peer == from) else { return }
+    l.streams[i].in_call = true
     l.streams[i].ends_at = now.saturating_add(QUIET_NS)
 }
 
@@ -122,7 +125,16 @@ pub fn Lines.tick(mut l: Lines, mut io: evloop.Io) {
 
 priv fn Lines.open(mut l: Lines, conn: u64, peer: rtc.Addr, now: u64) {
     let frames = rtc.Deframer.new(.LengthPrefix)
-    l.streams.push(Stream { conn, peer, frames, ends_at: now.saturating_add(UNCLAIMED_NS) })
+    l.streams.push(Stream { conn, peer, frames, in_call: false, ends_at: now.saturating_add(UNCLAIMED_NS) })
+}
+
+/// Whether there is room for one more connection. The oldest that no call uses gives up its place, or
+/// strangers who connect and say nothing could keep every call out.
+priv fn Lines.has_room(mut l: Lines, mut io: evloop.Io) -> bool {
+    if l.streams.len() < MAX_STREAMS { return true }
+    let .Some(i) = l.streams.find_index(|s| !s.in_call) else { return false }
+    io.abort(l.streams[i].conn)
+    l.streams.try_remove(i) is .Some(_)
 }
 
 priv fn Lines.send_stream(mut l: Lines, to: rtc.Addr, bytes: [u8], mut io: evloop.Io) {
@@ -132,7 +144,7 @@ priv fn Lines.send_stream(mut l: Lines, to: rtc.Addr, bytes: [u8], mut io: evloo
         io.send(l.streams[i].conn, framed)
         return
     }
-    if is_stand_in(to) || l.streams.len() >= MAX_STREAMS { return }
+    if is_stand_in(to) || !l.has_room(mut io) { return }
     let conn = io.connect(socket_address(to))
     l.open(conn, to, io.now)
     io.send(conn, framed)

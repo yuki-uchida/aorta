@@ -34,19 +34,23 @@ pub fn Deframer.new(kind: StreamKind) -> Deframer {
     Deframer { kind, pending: std.bytes.Bytes.new() }
 }
 
-/// Appends the packets completed by `bytes` to `packets` and keeps the beginning of the next one.
+/// Appends the packets completed by `bytes` to `packets` and keeps the beginning of the next one. Leaves
+/// out empty ones, or a peer could make us handle one for every two bytes that it sends.
 pub fn Deframer.push(mut d: Deframer, bytes: [u8], mut packets: Vec<Vec<u8>>) fails { BadFraming } {
     d.pending.push_bytes(bytes)
+    let at: u64 = 0
     loop {
+        let rest = d.pending.view_of()[at..]
         let found = match d.kind {
-            .LengthPrefix => prefixed_frame(d.pending.view_of()),
-            .Turn => turn_frame(d.pending.view_of())?,
+            .LengthPrefix => prefixed_frame(rest),
+            .Turn => turn_frame(rest)?,
         }
-        let .Some(f) = found else { return }
-        if d.pending.len() < f.next { return }
-        packets.push(std.slice.to_vec(d.pending.view_of()[f.start..f.end]))
-        d.pending.consume(f.next)
+        let .Some(f) = found else { break }
+        if rest.len < f.next { break }
+        if f.end > f.start { packets.push(std.slice.to_vec(rest[f.start..f.end])) }
+        at += f.next
     }
+    d.pending.consume(at)
 }
 
 priv fn prefixed_frame(stream: [u8]) -> Option<Frame> {
