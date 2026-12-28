@@ -71,11 +71,8 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
     let billion: i64 = 1_000_000_000
     let now_unix: u64 = if wall > 0 { (wall / billion).to_u64() } else { 0 }
     let desk = call.RtcDesk.new(identity_entropy, now_unix)
-    let octets = reachable.octets()
-    let raw = [0u8; 16]
-    for i in 0..4 { raw[i] = octets[i] }
-    let address = rtc.Addr { is_v6: false, ip: raw, port: udp_port }
-    let server = Server.new(bound, move desk, address, call_seed)
+    let ways = lines.Lines.new(std.sys.SocketAddr.v4(reachable, udp_port), .None, .None, call_seed)
+    let server = Server.new(bound, move desk, move ways, call_seed)
     let line = "http://127.0.0.1:${bound}/\n"
     std.sys.Stdio.write_out(std.bytes.of_str(line)) catch {
         std.sys.IoError { .. } => {

@@ -28,6 +28,7 @@ test "settings use the documented defaults" {
     assert s.tts_rate == 24000
     assert s.language == ""
     assert s.address == ""
+    assert s.tcp_port is .None && s.turn is .None
 }
 
 test "settings parse every option in both spellings" {
@@ -42,6 +43,9 @@ test "settings parse every option in both spellings" {
         "--tts-rate", "16000",
         "--language=en",
         "--address", "127.0.0.1",
+        "--tcp-port", "443",
+        "--turn", "turn:192.0.2.1:3478?transport=tcp",
+        "--turn-user=me",
     ])?
     assert s.port == 9001
     assert s.flows == "my flows"
@@ -54,6 +58,13 @@ test "settings parse every option in both spellings" {
     assert s.tts_rate == 16000
     assert s.language == "en"
     assert s.address == "127.0.0.1"
+    assert s.tcp_port == .Some(443)
+    assert s.turn == .Some(TurnServer { at: std.sys.SocketAddr.parse("192.0.2.1:3478")?, over_tcp: true })
+    assert s.turn_user == "me"
+    for plain in ["192.0.2.1:3478", "turn:192.0.2.1:3478", "turn:192.0.2.1:3478?transport=udp"] {
+        let read = settings_of(["--turn", plain.clone(), "--turn-user", "me"])?
+        assert read.turn == .Some(TurnServer { at: std.sys.SocketAddr.parse("192.0.2.1:3478")?, over_tcp: false })
+    }
 }
 
 test "stt and tts follow --ai unless they are given explicitly" {
@@ -95,6 +106,10 @@ test "settings mistakes are one English line each" {
     assert error_of(["--tts", "http://example.com/x"]).contains("--tts")
     assert error_of(["--language", ""]).contains("empty")
     assert error_of(["--address", "not-an-ip"]).contains("IP address")
+    assert error_of(["--tcp-port", "65536"]).contains("0 to 65535")
+    assert error_of(["--turn", "turn:turn.example:3478", "--turn-user", "me"]).contains("turn:192.0.2.1:3478")
+    assert error_of(["--turn", "turn:192.0.2.1:3478"]).contains("--turn-user")
+    assert error_of(["--turn-user", "me"]).contains("--turn")
     assert error_of(["--unknown", "1"]).contains("Unknown")
     assert error_of(["extra"]).contains("Unexpected")
 }

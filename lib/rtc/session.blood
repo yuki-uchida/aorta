@@ -1,0 +1,395 @@
+/// The offers and answers of one call (RFC 3264, RFC 8829): what this side wants, what both sides have
+/// agreed on, and an offer of ours that waits for its answer. It reads and writes text and knows nothing
+/// of the packets.
+namespace rtc
+
+/// Most audio tracks in one call, whichever side made them.
+priv const MAX_TRACKS: u64 = 16
+/// The payload types we give our codecs, in the order we like them, unless the call uses others already.
+priv const OUR_FORMATS: [Format; 4] = [
+    Format { codec: .Opus, number: 111 },
+    Format { codec: .G722, number: 9 },
+    Format { codec: .Pcmu, number: 0 },
+    Format { codec: .Pcma, number: 8 },
+]
+priv const FIRST_DYNAMIC: u8 = 96
+priv const OUR_MID_EXTENSION: u8 = 1
+priv const ICE_ALPHABET: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// The call has no room for one more.
+@derive(Copy, Eq, Show)
+pub struct TooMany {}
+
+/// An answer to send, and what it makes the call.
+pub struct Settled {
+    pub sdp: str,
+    pub agreement: Agreement,
+}
+
+pub struct Session {
+    priv secret: [u8; 32],
+    priv fingerprint: [u8; 32],
+    priv id: u64,
+    priv version: u64,
+    priv reach: Reach,
+    /// The audio tracks we want, agreed or not.
+    priv tracks: Vec<Wanted>,
+    priv next_track: u64,
+    priv wants_data: bool,
+    /// We can be reached elsewhere than our login in use says.
+    priv restarting: bool,
+    /// How many logins of ours there have been.
+    priv logins: u64,
+    priv next_mid: u64,
+    /// The first payload type each codec had in this call.
+    priv numbers: Vec<Format>,
+    /// Payload types that anyone has used for anything.
+    priv taken: [bool; 128],
+    /// Our side of the last description that both sides agreed on.
+    priv lines: Vec<Line>,
+    priv agreed: Option<Agreement>,
+    priv open: Option<OpenOffer>,
+}
+
+@derive(Copy)
+priv struct Wanted {
+    track: u64,
+    direction: Direction,
+}
+
+/// An offer of ours without its answer.
+priv struct OpenOffer {
+    sdp: str,
+    lines: Vec<Line>,
+    login: IceLogin,
+    /// Its login is as new as our address.
+    restarts: bool,
+}
+
+pub fn Session.new(secret: [u8; 32], fingerprint: [u8; 32], move reach: Reach) -> Session {
+    Session {
+        secret, fingerprint, id: std.bytes.load_u64_be(derive(secret, "session", 0), 0) >> 1, version: 0, reach,
+        tracks: [], next_track: 0, wants_data: false, restarting: false, logins: 0, next_mid: 0, numbers: [],
+        taken: [false; 128], lines: [], agreed: .None, open: .None,
+    }
+}
+
+/// Wants one more audio track, which goes in `direction` seen from here.
+pub fn Session.add_audio(mut s: Session, direction: Direction) -> u64 fails { TooMany } {
+    if s.tracks.len() == MAX_TRACKS { fail TooMany {} }
+    s.add_track(direction)
+}
+
+/// Wants the section that data channels need.
+pub fn Session.add_data(mut s: Session) { s.wants_data = true }
+
+/// We can be reached elsewhere now, so the next offer gets a new login (RFC 8445, section 9).
+pub fn Session.restart(mut s: Session, move reach: Reach) {
+    s.reach = reach
+    s.restarting = true
+    if std.mem.replace<Option<OpenOffer>>(mut s.open, .None) is .Some(open) {
+        open.restarts = false
+        s.open = .Some(open)
+    }
+}
+
+/// Whether something is wanted that the last agreement doesn't have.
+pub fn Session.needs_offer(s: Session) -> bool {
+    s.open is .Some(_) || (s.restarting && s.agreed is .Some(_)) || s.lacks_data(s.lines)
+        || s.tracks.any(|t| !has_track(s.lines, t.track))
+}
+
+/// The name of our side in RTCP.
+pub fn Session.cname(s: Session) -> str { cname_of(s.id) }
+
+/// Answers an offer, the first or a later one, and drops an offer of ours that is open. After a failure
+/// all is as before.
+pub fn Session.answer(mut s: Session, offer: str) -> Settled fails { BadSdp } {
+    let theirs = read_description(offer)?
+    s.check_places(theirs.sections)?
+    let used = s.choose(theirs)
+    let (remote, ice, dtls_client) = s.meet(theirs.link(used)?, false, theirs.flaw())?
+    // From here on nothing fails.
+    let local = s.login_for(remote.login)
+    s.note_numbers(theirs.sections)
+    let lines: Vec<Line> = []
+    for i in 0..used.len() { lines.push(s.answer_section(theirs.sections[i], used[i], i)) }
+    let mid_extension = shared_extension(theirs.sections, used)
+    let sdp = s.write(lines, local, if dtls_client { .Active } else { .Passive }, ice, mid_extension)
+    let agreement = settle(lines, theirs.sections, local, remote, ice, dtls_client, mid_extension)
+    s.keep(s.lines.clone(), lines, agreement.clone())
+    Settled { sdp, agreement }
+}
+
+/// An offer with all that is agreed and all that is wanted. The same text comes until it is answered.
+pub fn Session.offer(mut s: Session) -> str {
+    if s.open is .Some(open) { return open.sdp.clone() }
+    let lines = s.lines.clone()
+    for i in 0..lines.len() {
+        if lines[i].says is .Audio(audio) { lines[i].says = .Audio(s.offered_voice(audio.track)) }
+    }
+    for track in s.tracks.map(|t| t.track) {
+        if !has_track(lines, track) { s.add_line("audio", "UDP/TLS/RTP/SAVPF", .Audio(s.offered_voice(track)), mut lines) }
+    }
+    if s.lacks_data(lines) { s.add_line("application", "UDP/DTLS/SCTP", .Data, mut lines) }
+    let ice: IceRole = .Controlling
+    let mid_extension: Option<u8> = .Some(OUR_MID_EXTENSION)
+    let login: Option<IceLogin> = .None
+    if s.agreed is .Some(agreed) {
+        ice = agreed.ice
+        mid_extension = .Some(agreed.mid_extension ?? OUR_MID_EXTENSION)
+        if !s.restarting { login = .Some(agreed.local.clone()) }
+    }
+    let login = login ?? s.new_login()
+    let sdp = s.write(lines, login, .ActPass, ice, mid_extension)
+    s.open = .Some(OpenOffer { sdp: sdp.clone(), lines, login, restarts: true })
+    sdp
+}
+
+/// Takes the answer to the open offer, or gives nothing when there is none. After a failure the offer is
+/// still open.
+pub fn Session.accept(mut s: Session, answer: str) -> Option<Agreement> fails { BadSdp } {
+    let open = s.open.clone() ?? return .None
+    let theirs = read_description(answer)?
+    let used = match_answer(open.lines, mut theirs)?
+    let (remote, ice, dtls_client) = s.meet(theirs.link(used)?, true, "the answer refuses everything")?
+    // From here on nothing fails.
+    let lines = open.lines.clone()
+    for i in 0..lines.len() { lines[i].follow_answer(theirs.sections[i], used[i]) }
+    s.note_numbers(theirs.sections)
+    let agreement = settle(lines, theirs.sections, open.login.clone(), remote, ice, dtls_client, shared_extension(theirs.sections, used))
+    if open.restarts { s.restarting = false }
+    s.keep(open.lines, lines, agreement.clone())
+    .Some(agreement)
+}
+
+/// Keeps a new agreement. What the other side refuses is not wanted any more, or we would ask for ever.
+priv fn Session.keep(mut s: Session, before: [Line], move now: Vec<Line>, move agreement: Agreement) {
+    for i in 0..before.len {
+        match before[i].says {
+            .Audio(audio) => if !has_track(now, audio.track) { s.tracks.retain(|t| t.track != audio.track) },
+            .Data => if !(now[i].says is .Data) { s.wants_data = false },
+            .Refused { .. } => {},
+        }
+    }
+    s.lines = now
+    s.agreed = .Some(agreement)
+    s.open = .None
+}
+
+/// Sections never change their place, and only a refused one may become another (RFC 3264, section 8).
+priv fn Session.check_places(s: Session, theirs: [Section]) fails { BadSdp } {
+    if theirs.len < s.lines.len() { fail BadSdp { why: "the offer has fewer sections than the last one" } }
+    for i in 0..s.lines.len() {
+        if s.lines[i].says is .Refused { .. } || theirs[i].refused { continue }
+        if theirs[i].kind != s.lines[i].kind || theirs[i].mid != s.lines[i].mid {
+            fail BadSdp { why: "the offer changes the order of its sections" }
+        }
+    }
+}
+
+/// Which sections of an offer we accept. They all share one transport, so without a group it is only one.
+priv fn Session.choose(s: Session, theirs: Description) -> Vec<bool> {
+    let room = MAX_TRACKS - s.tracks.len()
+    let has_data = false
+    let used: Vec<bool> = []
+    for i in 0..theirs.sections.len() {
+        let section = theirs.sections[i]
+        let is_new = section.kind == "audio" && s.track_at(i) is .None
+        let is_data = section.kind == "application"
+        let together = if theirs.bundle.is_empty() { !used.contains(true) } else { theirs.bundle.contains(section.mid) }
+        let fits = together && section.flaw() is .None && !(is_new && room == 0) && !(is_data && has_data)
+        if fits && is_new { room -= 1 }
+        if fits && is_data { has_data = true }
+        used.push(fits)
+    }
+    used
+}
+
+/// Which sections an answer accepts. It has to have those of the offer (RFC 3264, section 6).
+priv fn match_answer(ours: [Line], mut theirs: Description) -> Vec<bool> fails { BadSdp } {
+    if theirs.sections.len() != ours.len { fail BadSdp { why: "the answer has not as many sections as the offer" } }
+    // With one section there is no doubt which one it is.
+    if ours.len == 1 && theirs.sections[0].mid.is_empty() { theirs.sections[0].mid = ours[0].mid.clone() }
+    let used: Vec<bool> = []
+    for i in 0..ours.len {
+        let section = theirs.sections[i]
+        used.push(!section.refused && !(ours[i].says is .Refused { .. }))
+        if !used[i] { continue }
+        if section.kind != ours[i].kind || section.mid != ours[i].mid {
+            fail BadSdp { why: "the answer changes the sections of the offer" }
+        }
+        if section.flaw() is .Some(why) { fail BadSdp { why } }
+        if used[..i].any(|u| u) && !theirs.bundle.contains(section.mid) {
+            fail BadSdp { why: "the answer wants more than one transport" }
+        }
+    }
+    used
+}
+
+/// The other side, our role in ICE, and whether we are the DTLS client. The first agreement settles the
+/// roles for the whole call. `nothing` is why there is no `link`.
+priv fn Session.meet(s: Session, move link: Option<Link>, answered: bool, nothing: str) -> (Remote, IceRole, bool) fails { BadSdp } {
+    let .Some(Link { remote, setup }) = link else {
+        let .Some(agreed) = s.agreed else { fail BadSdp { why: nothing.clone() } }
+        return (agreed.remote.clone(), agreed.ice, agreed.dtls_client)
+    }
+    if answered && setup != .Some(.Active) && setup != .Some(.Passive) {
+        fail BadSdp { why: "the answer has neither a=setup:active nor a=setup:passive" }
+    }
+    if s.agreed is .Some(agreed) {
+        if remote.fingerprint != agreed.remote.fingerprint { fail BadSdp { why: "the SDP changes the DTLS certificate" } }
+        let ours: Setup = if agreed.dtls_client { .Active } else { .Passive }
+        if setup == .Some(ours) { fail BadSdp { why: "the SDP changes the DTLS roles" } }
+        return (remote, agreed.ice, agreed.dtls_client)
+    }
+    let ice: IceRole = if answered || remote.lite {
+        .Controlling
+    } else if s.reach.mapped is .Some(_) || s.reach.relay is .Some(_) {
+        // Behind such an address nothing comes in before we have sent something.
+        .Controlled
+    } else {
+        .Lite
+    }
+    (remote, ice, setup == .Some(.Passive))
+}
+
+priv fn Session.answer_section(mut s: Session, theirs: Section, used: bool, at: u64) -> Line {
+    let says: Says = if !used {
+        .Refused { formats: theirs.formats.clone() }
+    } else if theirs.kind == "application" {
+        .Data
+    } else {
+        let track = s.track_at(at) ?? s.add_track(.SendRecv)
+        let format = theirs.codecs()[0]
+        .Audio(Voice {
+            track, ssrc: s.ssrc_of(track), direction: our_direction(theirs.direction, s.direction_of(track)), codecs: [format],
+            telephone_event: theirs.telephone_event(format.codec),
+        })
+    }
+    Line { kind: theirs.kind.clone(), protocol: theirs.protocol.clone(), mid: theirs.mid.clone(), says }
+}
+
+/// What our `lines` and the sections of the other side make together.
+priv fn settle(
+    lines: [Line], theirs: [Section], move local: IceLogin, move remote: Remote, ice: IceRole, dtls_client: bool, mid_extension: Option<u8>,
+) -> Agreement {
+    let tracks: Vec<AgreedTrack> = []
+    let data: Option<DataSection> = .None
+    let carrier: Option<str> = if lines.find_index(|l| !(l.says is .Refused { .. })) is .Some(i) { .Some(lines[i].mid.clone()) } else { .None }
+    for i in 0..lines.len {
+        match lines[i].says {
+            .Refused { .. } => {},
+            .Data => data = .Some(DataSection { port: theirs[i].sctp_port ?? SCTP_PORT, max_message: theirs[i].max_message }),
+            .Audio(audio) => {
+                let event: Vec<u8> = []
+                if audio.telephone_event is .Some(number) { event.push(number) }
+                tracks.push(AgreedTrack {
+                    track: audio.track, mid: lines[i].mid.clone(), name: theirs[i].stream.clone(), ssrc: audio.ssrc,
+                    send: if sends(audio.direction) { .Some(theirs[i].codecs()[0]) } else { .None },
+                    receive: if receives(audio.direction) { audio.codecs.clone() } else { [] },
+                    silent: event, sources: theirs[i].sources.clone(),
+                })
+            },
+        }
+    }
+    Agreement { local, remote, ice, dtls_client, carrier, tracks, data, mid_extension }
+}
+
+/// The number of the mid extension, if all used audio sections have it.
+priv fn shared_extension(theirs: [Section], used: [bool]) -> Option<u8> {
+    let found: Vec<Option<u8>> = []
+    for i in 0..theirs.len { if used[i] && theirs[i].kind == "audio" { found.push(theirs[i].mid_extension) } }
+    if found.is_empty() || found.any(|n| n != found[0]) { .None } else { found[0] }
+}
+
+priv fn Session.write(
+    mut s: Session, lines: [Line], login: IceLogin, setup: Setup, ice: IceRole, mid_extension: Option<u8>,
+) -> str {
+    s.version += 1
+    let outline = Outline {
+        session: s.id, version: s.version, lite: ice == .Lite, login: login.clone(), fingerprint: s.fingerprint, setup, reach: s.reach.clone(), mid_extension,
+    }
+    write_description(outline, lines)
+}
+
+/// Our login for an answer: the one in use, unless the other side starts ICE again.
+priv fn Session.login_for(mut s: Session, theirs: IceLogin) -> IceLogin {
+    if s.agreed is .Some(agreed) && agreed.remote.login == theirs { return agreed.local.clone() }
+    s.restarting = false
+    s.new_login()
+}
+
+priv fn Session.new_login(mut s: Session) -> IceLogin {
+    let random = derive(s.secret, "login", s.logins)
+    s.logins += 1
+    let text = ""
+    for byte in random { text.push_byte(ICE_ALPHABET[(byte & 63).to_u64()] & 0x7f) }
+    IceLogin { ufrag: text[0..8].clone(), password: text[8..32].clone() }
+}
+
+/// Marks the payload types of the other side as used.
+priv fn Session.note_numbers(mut s: Session, theirs: [Section]) {
+    for section in theirs {
+        for text in section.formats { if number_in(text, 127) is .Some(number) { s.taken[number] = true } }
+        for format in section.codecs() { if !s.numbers.any(|n| n.codec == format.codec) { s.numbers.push(format) } }
+    }
+}
+
+/// Our number for a codec in an offer: the one it has in this call, else `usual`, else a free one.
+priv fn Session.number_for(mut s: Session, usual: Format) -> u8 {
+    if s.numbers.find_index(|n| n.codec == usual.codec) is .Some(i) { return s.numbers[i].number }
+    let number = usual.number
+    if s.taken[number.to_u64()] {
+        number = FIRST_DYNAMIC
+        while number < 127 && s.taken[number.to_u64()] { number += 1 }
+    }
+    s.taken[number.to_u64()] = true
+    s.numbers.push(Format { codec: usual.codec, number })
+    number
+}
+
+/// A track as we offer it: with every codec.
+priv fn Session.offered_voice(mut s: Session, track: u64) -> Voice {
+    let codecs: Vec<Format> = []
+    for usual in OUR_FORMATS { codecs.push(Format { codec: usual.codec, number: s.number_for(usual) }) }
+    Voice { track, ssrc: s.ssrc_of(track), direction: s.direction_of(track), codecs, telephone_event: .None }
+}
+
+/// Adds a section to an offer, in the place of a refused one if there is one (RFC 8829, section 5.2.2).
+priv fn Session.add_line(mut s: Session, move kind: str, move protocol: str, move says: Says, mut lines: Vec<Line>) {
+    while lines.any(|l| l.mid == "${s.next_mid}") { s.next_mid += 1 }
+    let line = Line { kind, protocol, mid: "${s.next_mid}", says }
+    s.next_mid += 1
+    if lines.find_index(|l| l.says is .Refused { .. }) is .Some(i) { lines[i] = line } else { lines.push(line) }
+}
+
+priv fn Session.add_track(mut s: Session, direction: Direction) -> u64 {
+    let track = s.next_track
+    s.next_track += 1
+    s.tracks.push(Wanted { track, direction })
+    track
+}
+
+priv fn Session.direction_of(s: Session, track: u64) -> Direction {
+    let i = s.tracks.find_index(|t| t.track == track) ?? return .Inactive
+    s.tracks[i].direction
+}
+
+/// The track of section `at` in the last agreement.
+priv fn Session.track_at(s: Session, at: u64) -> Option<u64> {
+    if at < s.lines.len() && s.lines[at].says is .Audio(audio) { .Some(audio.track) } else { .None }
+}
+
+priv fn has_track(lines: [Line], track: u64) -> bool {
+    lines.any(|line| match line.says { .Audio(audio) => audio.track == track, _ => false })
+}
+
+priv fn Session.lacks_data(s: Session, lines: [Line]) -> bool { s.wants_data && !lines.any(|line| line.says is .Data) }
+
+priv fn Session.ssrc_of(s: Session, track: u64) -> u32 { std.bytes.load_u32_be(derive(s.secret, "ssrc", track), 0) }
+
+/// Random bytes for one purpose.
+priv fn derive(secret: [u8; 32], purpose: str, count: u64) -> [u8; 32] {
+    std.crypto.hmac_sha256(secret, std.bytes.of_str("$purpose $count"))
+}

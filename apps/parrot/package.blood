@@ -10,5 +10,6 @@ Package {
         Dep { name: "sound" }
         Dep { name: "rtc" }
         Dep { name: "call" }
+        Dep { name: "lines", caps: [.Clock, .Net] }
     ]
 }

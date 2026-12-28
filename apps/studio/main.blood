@@ -5,7 +5,9 @@ namespace studio_app
 priv const MAX_SESSIONS: u64 = 16
 priv const MAX_INCOMING: u64 = 64
 priv const MAX_FETCH_CONNS: u64 = 64
-priv const MAX_CONNS: u64 = MAX_INCOMING + MAX_FETCH_CONNS
+priv const MAX_CONNS: u64 = MAX_INCOMING + MAX_FETCH_CONNS + lines.MAX_STREAMS + 1
+/// Which of our listeners is the one for HTTP. The other one takes the TCP connections of calls.
+priv const HTTP_LISTENER: u64 = 0
 priv const REQUEST_TIMEOUT_NS: u64 = 10_000_000_000
 priv const MAX_REQUEST_HEAD: u64 = 16_384
 priv const MAX_REQUEST_BODY: u64 = studio.MAX_JSON_BYTES
@@ -53,7 +55,7 @@ pub struct Studio {
     priv settings: Settings,
     priv key: Option<str>,
     priv port: u16,
-    priv rtc_addr: std.sys.SocketAddr,
+    priv lines: lines.Lines,
     priv desk: call.RtcDesk,
     priv rng_key: [u8; 32],
     priv rng_counter: u64,
@@ -62,13 +64,13 @@ pub struct Studio {
     priv ready: Vec<ReadyReply>,
 }
 
-/// Builds the app for `settings`; `port` is the bound HTTP port, `rtc_addr` is the bound UDP
-/// address advertised in WebRTC answers, and `api_key` is only the environment's `STUDIO_AI_KEY`.
+/// Builds the app for `settings`; `port` is the bound HTTP port, calls go over `lines`, and `api_key` is
+/// only the environment's `STUDIO_AI_KEY`.
 pub fn Studio.new(
     settings: Settings,
     api_key: Option<str>,
     port: u16,
-    rtc_addr: std.sys.SocketAddr,
+    move lines: lines.Lines,
     desk_entropy: [u8; 32],
     rng_seed: [u8; 32],
     now_unix: u64,
@@ -77,7 +79,7 @@ pub fn Studio.new(
         settings: settings.clone(),
         key: api_key.clone(),
         port,
-        rtc_addr,
+        lines,
         desk: call.RtcDesk.new(desk_entropy, now_unix),
         rng_key: rng_seed,
         rng_counter: 0,
@@ -160,6 +162,10 @@ priv fn start_fetch(
 
 impl evloop.App for Studio {
     fn accepted(mut a: Self, conn: u64, listener: u64, mut io: evloop.Io) {
+        if listener != HTTP_LISTENER {
+            a.lines.accepted(conn, mut io)
+            return
+        }
         if incoming_count(a) + a.file_jobs.len() + a.ready.len() >= MAX_INCOMING {
             io.abort(conn)
             return
@@ -190,6 +196,11 @@ impl evloop.App for Studio {
     }
 
     fn received(mut a: Self, conn: u64, bytes: [u8], mut io: evloop.Io) {
+        let arrived: Vec<lines.Arrival> = []
+        if a.lines.received(conn, bytes, mut io, mut arrived) {
+            hear_calls(mut a, arrived, mut io)
+            return
+        }
         let .Some(entry) = take_conn(mut a, conn) else { return }
         let Connection { conn: id, state } = move entry
         match move state {
@@ -223,6 +234,7 @@ impl evloop.App for Studio {
     }
 
     fn closed(mut a: Self, conn: u64, mut io: evloop.Io) {
+        if a.lines.closed(conn, io.now) is .Some(gone) { a.desk.forget(io.now, gone) }
         let .Some(entry) = take_conn(mut a, conn) else { return }
         let Connection { conn: id, state } = move entry
         match move state {
@@ -242,16 +254,15 @@ impl evloop.App for Studio {
     }
 
     fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
-        let dgrams: Vec<rtc.Transmit> = []
-        let events: Vec<call.DeskEvent> = []
-        a.desk.receive(io.now, to_rtc_addr(from), bytes, mut dgrams, mut events)
-        send_dgrams(dgrams, mut io)
-        handle_desk_events(mut a, move events, mut io)
+        let arrived: Vec<lines.Arrival> = []
+        a.lines.datagram(from, bytes, mut io, mut arrived)
+        hear_calls(mut a, arrived, mut io)
     }
 
     fn deadline(a: Self) -> Option<u64> {
         if a.ready.len() > 0 { return .Some(0) }
         let best: Option<u64> = a.desk.deadline()
+        if a.lines.deadline() is .Some(at) { best = min_at(best, at) }
         for entry in a.conns {
             let due: Option<u64> = match entry.state {
                 .Reading { started, .. } => .Some(started.saturating_add(REQUEST_TIMEOUT_NS)),
@@ -270,11 +281,12 @@ impl evloop.App for Studio {
             send_now(conn, reply, mut io)
         }
         let now: u64 = io.now
+        a.lines.tick(mut io)
         if a.desk.deadline() is .Some(due) && now >= due {
             let dgrams: Vec<rtc.Transmit> = []
             let events: Vec<call.DeskEvent> = []
             a.desk.tick(now, mut dgrams, mut events)
-            send_dgrams(dgrams, mut io)
+            a.lines.send(dgrams, mut io)
             handle_desk_events(mut a, move events, mut io)
         }
         let due_conns: Vec<u64> = []
@@ -421,13 +433,18 @@ priv fn drop_session_fetches(mut s: Studio, owner: u64, mut io: evloop.Io) {
 priv fn close_rtc_call(mut s: Studio, now: u64, call_id: u64, mut io: evloop.Io) {
     let dgrams: Vec<rtc.Transmit> = []
     s.desk.close(now, call_id, mut dgrams)
-    send_dgrams(dgrams, mut io)
+    s.lines.send(dgrams, mut io)
 }
 
-priv fn send_dgrams(dgrams: Vec<rtc.Transmit>, mut io: evloop.Io) {
-    for t in dgrams {
-        io.send_to(to_socket_addr(t.to), t.bytes.view_of())
+/// Hands datagrams to their calls and sends what those answer.
+priv fn hear_calls(mut s: Studio, arrived: [lines.Arrival], mut io: evloop.Io) {
+    let dgrams: Vec<rtc.Transmit> = []
+    let events: Vec<call.DeskEvent> = []
+    for one in arrived {
+        if s.desk.receive(io.now, one.from, one.bytes, mut dgrams, mut events) { s.lines.claimed(one.from, io.now) }
     }
+    s.lines.send(dgrams, mut io)
+    handle_desk_events(mut s, move events, mut io)
 }
 
 priv fn fetch_finished(events: Vec<Fetched>) -> bool {
@@ -493,8 +510,8 @@ priv fn on_offer(mut a: Studio, conn: u64, session_id: str, offer: str, language
     let dgrams: Vec<rtc.Transmit> = []
     let answered = try {
         match old_call {
-            .Some(old) => a.desk.replace(io.now, old, offer, to_rtc_addr(a.rtc_addr), entropy, mut dgrams)?,
-            .None => a.desk.answer(io.now, offer, to_rtc_addr(a.rtc_addr), entropy)?,
+            .Some(old) => a.desk.replace(io.now, old, offer, a.lines.reach(), entropy, mut dgrams)?,
+            .None => a.desk.answer(io.now, offer, a.lines.reach(), entropy)?,
         }
     } catch {
         rtc.BadSdp { why } => {
@@ -508,7 +525,7 @@ priv fn on_offer(mut a: Studio, conn: u64, session_id: str, offer: str, language
             return
         },
     }
-    send_dgrams(dgrams, mut io)
+    a.lines.send(dgrams, mut io)
     send_now(conn, sdp_reply(answered.sdp), mut io)
     // The voice comes back once the new call connects.
     let wants: Vec<Want> = []
@@ -644,7 +661,7 @@ priv fn finish_talk_step(
                 for frame in frames {
                     a.desk.send(io.now, call_id, frame, mut dgrams)
                 }
-                send_dgrams(dgrams, mut io)
+                a.lines.send(dgrams, mut io)
             },
             .None => if ws_audio {
                 for frame in frames { line.send(frame, mut out) }
@@ -725,32 +742,6 @@ priv fn run_file_job(store: FlowStore, move job: FileJob) -> Reply needs { std.s
     }
 }
 
-priv fn to_rtc_addr(addr: std.sys.SocketAddr) -> rtc.Addr {
-    let ip: [u8; 16] = [0; 16]
-    match addr {
-        .V4 { ip: v4, port } => {
-            let o = v4.octets()
-            for i in 0..4 { ip[i] = o[i] }
-            rtc.Addr { is_v6: false, ip, port }
-        },
-        .V6 { ip: v6, port, .. } => {
-            let o = v6.octets()
-            for i in 0..16 { ip[i] = o[i] }
-            rtc.Addr { is_v6: true, ip, port }
-        },
-    }
-}
-
-priv fn to_socket_addr(addr: rtc.Addr) -> std.sys.SocketAddr {
-    if addr.is_v6 {
-        let ip = std.sys.Ipv6Addr.from_octets(addr.ip)
-        std.sys.SocketAddr.v6(ip, addr.port)
-    } else {
-        let o: [u8; 4] = [addr.ip[0], addr.ip[1], addr.ip[2], addr.ip[3]]
-        std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets(o), addr.port)
-    }
-}
-
 priv fn pick_rtc_ip(settings: Settings) -> std.sys.IpAddr needs { std.sys.Net } {
     if !settings.address.is_empty() {
         let parsed = std.sys.IpAddr.parse(settings.address) catch {
@@ -807,11 +798,24 @@ priv fn serve(settings: Settings) -> u8
             return 1
         },
     }
+    let lines_seed = std.crypto.hmac_sha256(rng_seed, b"lines")
     let wall = std.time.wall_ns()
     let now_unix: u64 = if wall > 0 { (wall / 1_000_000_000).to_u64() } else { 1_700_000_000 }
     let rtc_ip = pick_rtc_ip(settings)
+    let turn: Option<lines.RelayServer> = .None
+    if settings.turn is .Some(server) {
+        let password = std.sys.Env.var("STUDIO_TURN_PASSWORD") ?? ""
+        if password.is_empty() {
+            std.sys.Stdio.eprintln("studio_app: --turn needs the password in the environment variable STUDIO_TURN_PASSWORD")
+            return 2
+        }
+        let login = rtc.TurnLogin { username: settings.turn_user.clone(), password }
+        turn = .Some(lines.RelayServer { at: server.at, over_tcp: server.over_tcp, login })
+    }
+    let listen: Vec<std.sys.SocketAddr> = [std.sys.SocketAddr.localhost(settings.port)]
+    if settings.tcp_port is .Some(tcp_port) { listen.push(std.sys.SocketAddr.from_ip(rtc_ip, tcp_port)) }
     let config: evloop.Config = evloop.Config {
-        listen: [std.sys.SocketAddr.localhost(settings.port)],
+        listen,
         udp: .Some(std.sys.SocketAddr.from_ip(rtc_ip, 0)),
         max_conns: MAX_CONNS,
     };
@@ -832,10 +836,12 @@ priv fn serve(settings: Settings) -> u8
             return 1
         },
     };
-    let rtc_addr = std.sys.SocketAddr.from_ip(rtc_ip, udp_port)
+    let ports = l.ports()
+    let tcp: Option<std.sys.SocketAddr> = if ports.len() > 1 { .Some(std.sys.SocketAddr.from_ip(rtc_ip, ports[1])) } else { .None }
+    let ways = lines.Lines.new(std.sys.SocketAddr.from_ip(rtc_ip, udp_port), tcp, turn, lines_seed)
     print_out("http://127.0.0.1:$port/\n")
     let store: FlowStore = FlowStore.new(settings.flows)
-    let studio: Studio = Studio.new(settings, key, port, rtc_addr, desk_entropy, rng_seed, now_unix)
+    let studio: Studio = Studio.new(settings, key, port, move ways, desk_entropy, rng_seed, now_unix)
     loop {
         let jobs: Vec<FileJob> = studio.take_file_jobs()
         for job in move jobs {

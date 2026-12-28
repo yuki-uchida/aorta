@@ -14,7 +14,8 @@ pub fn rtc_address(at: std.sys.SocketAddr, via: rtc.Via) -> rtc.Addr {
     }
 }
 
-priv fn socket_address(a: rtc.Addr) -> std.sys.SocketAddr {
+/// The socket address of `a`, whatever way it is reached.
+pub fn socket_address(a: rtc.Addr) -> std.sys.SocketAddr {
     if a.is_v6 { return std.sys.SocketAddr.v6(std.sys.Ipv6Addr.from_octets(a.ip), a.port) }
     let octets: [u8; 4] = [a.ip[0], a.ip[1], a.ip[2], a.ip[3]]
     std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets(octets), a.port)

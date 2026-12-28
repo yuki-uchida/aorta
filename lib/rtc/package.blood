@@ -1,4 +1,4 @@
-/// `rtc`: the answering end of a WebRTC audio call. No sockets, no clock, no random source.
+/// `rtc`: one end of a WebRTC call, with audio tracks and data channels. No sockets, no clock, no random source.
 Package {
     name: "rtc"
     version: "0.1.0"

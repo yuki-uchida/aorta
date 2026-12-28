@@ -74,7 +74,7 @@ pub struct Server {
     priv port: u16,
     priv slots: Vec<Slot>,
     priv desk: call.RtcDesk,
-    priv address: rtc.Addr,
+    priv lines: lines.Lines,
     priv call_seed: [u8; 32],
     priv call_counter: u64,
     priv rtc_calls: Vec<RtcCall>,
@@ -89,14 +89,14 @@ impl evloop.App for Server {
     fn tick(mut a: Self, mut io: evloop.Io) { Server.tick(mut a, mut io) }
 }
 
-/// A server that answers for `port`, serves the page and owns `desk` with the advertised RTC
-/// `address` and a key `call_seed` for deriving per-call entropy.
-pub fn Server.new(port: u16, move desk: call.RtcDesk, address: rtc.Addr, call_seed: [u8; 32]) -> Server {
+/// A server that answers for `port` and serves the page. Its calls go over `lines`, and `call_seed` gives
+/// each of them its own entropy.
+pub fn Server.new(port: u16, move desk: call.RtcDesk, move lines: lines.Lines, call_seed: [u8; 32]) -> Server {
     Server {
         port,
         slots: [],
         desk,
-        address,
+        lines,
         call_seed,
         call_counter: 0,
         rtc_calls: [],
@@ -171,14 +171,15 @@ pub fn Server.closed(mut s: Server, conn: u64, mut io: evloop.Io) {
     let _ = s.slots.swap_remove(i) catch { std.NotFound { .. } => return }
 }
 
-/// Routes one UDP datagram to the WebRTC desk and queues every reply datagram.
+/// Hands a UDP datagram to the calls and sends what they answer.
 pub fn Server.datagram(mut s: Server, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
-    let .Some(rtc_from) = socket_to_rtc(from) else { return }
+    let arrived: Vec<lines.Arrival> = []
+    s.lines.datagram(from, bytes, mut io, mut arrived)
     let transmits: Vec<rtc.Transmit> = []
     let events: Vec<call.DeskEvent> = []
-    s.desk.receive(io.now, rtc_from, bytes, mut transmits, mut events)
+    for one in arrived { let _ = s.desk.receive(io.now, one.from, one.bytes, mut transmits, mut events) }
     s.dispatch_desk(io.now, move events, mut transmits)
-    send_transmits(mut io, move transmits)
+    s.lines.send(transmits, mut io)
 }
 
 /// The earliest HTTP, conversation, Parrot or desk deadline.
@@ -270,7 +271,7 @@ pub fn Server.tick(mut s: Server, mut io: evloop.Io) {
             s.rtc_calls.push(RtcCall { call, conversation: conv })
         }
     }
-    send_transmits(mut io, move transmits)
+    s.lines.send(transmits, mut io)
 }
 
 priv fn Server.slot_of(s: Server, conn: u64) -> Option<u64> {
@@ -370,7 +371,7 @@ priv fn Server.answer_offer(mut s: Server, conn: u64, request: web.Request, mut 
         },
     }
     let entropy = s.next_entropy()
-    let answered = s.desk.answer(io.now, offer, s.address, entropy) catch {
+    let answered = s.desk.answer(io.now, offer, s.lines.reach(), entropy) catch {
         rtc.BadSdp { why } => {
             reply_text(conn, 400, why, mut io)
             return
@@ -437,13 +438,6 @@ priv fn reply_text(conn: u64, status: u16, text: str, mut io: evloop.Io) {
     io.close(conn)
 }
 
-
-priv fn send_transmits(mut io: evloop.Io, move transmits: Vec<rtc.Transmit>) {
-    for item in move transmits {
-        io.send_to(rtc_to_socket(item.to), item.bytes.view_of())
-    }
-}
-
 priv fn derive_entropy(seed: [u8; 32], counter: u64) -> [u8; 64] {
     let first = [0u8; 9]
     let second = [0u8; 9]
@@ -457,27 +451,6 @@ priv fn derive_entropy(seed: [u8; 32], counter: u64) -> [u8; 64] {
     for i in 0..32 { out[i] = a[i] }
     for i in 0..32 { out[32 + i] = b[i] }
     out
-}
-
-priv fn socket_to_rtc(from: std.sys.SocketAddr) -> Option<rtc.Addr> {
-    match from {
-        .V4 { ip, port } => {
-            let octets = ip.octets()
-            let raw = [0u8; 16]
-            for i in 0..4 { raw[i] = octets[i] }
-            .Some(rtc.Addr { is_v6: false, ip: raw, port })
-        },
-        .V6 { .. } => .None,
-    }
-}
-
-priv fn rtc_to_socket(a: rtc.Addr) -> std.sys.SocketAddr {
-    if a.is_v6 {
-        std.sys.SocketAddr.v6(std.sys.Ipv6Addr.from_octets(a.ip), a.port)
-    } else {
-        let octets: [u8; 4] = [a.ip[0], a.ip[1], a.ip[2], a.ip[3]]
-        std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets(octets), a.port)
-    }
 }
 
 priv fn slot_due(slot: Slot, now: u64) -> bool {

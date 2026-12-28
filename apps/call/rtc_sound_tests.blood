@@ -12,12 +12,12 @@ priv fn rs_tone(count: u64, start: u64) -> Vec<f32> {
 test "each codec encodes 320 samples to 160 bytes and decodes back to 320" {
     let codecs: [rtc.Codec; 3] = [.G722, .Pcmu, .Pcma]
     for k in 0..3 {
-        let coder = RtcSound.new(codecs[k])
+        let coder = RtcSound.new()
         let payload = std.bytes.Bytes.new()
-        coder.encode(rs_tone(320, 0), mut payload)
+        coder.encode(codecs[k], rs_tone(320, 0), mut payload)
         assert payload.len() == 160
         let out: Vec<f32> = []
-        coder.decode(payload, mut out)
+        coder.decode(codecs[k], payload, mut out)
         assert out.len() == 320
     }
 }
@@ -25,15 +25,15 @@ test "each codec encodes 320 samples to 160 bytes and decodes back to 320" {
 test "a stream of 20 ms frames keeps the payload size fixed for every codec" {
     let codecs: [rtc.Codec; 3] = [.G722, .Pcmu, .Pcma]
     for k in 0..3 {
-        let coder = RtcSound.new(codecs[k])
+        let coder = RtcSound.new()
         let payloads = std.bytes.Bytes.new()
         let decoded: Vec<f32> = []
         for f in 0..10 {
             let frame = rs_tone(320, f * 320)
-            coder.encode(frame, mut payloads)
+            coder.encode(codecs[k], frame, mut payloads)
             assert payloads.len() == 160 * (f + 1)
             let payload = payloads.view_of()[(f * 160)..(f + 1) * 160]
-            coder.decode(payload, mut decoded)
+            coder.decode(codecs[k], payload, mut decoded)
             assert decoded.len() == 320 * (f + 1)
         }
     }
@@ -42,13 +42,13 @@ test "a stream of 20 ms frames keeps the payload size fixed for every codec" {
 test "a lost packet is 20 ms fading from the last frame to silence" {
     let codecs: [rtc.Codec; 3] = [.G722, .Pcmu, .Pcma]
     for k in 0..3 {
-        let coder = RtcSound.new(codecs[k])
+        let coder = RtcSound.new()
         let payload = std.bytes.Bytes.new()
-        coder.encode(rs_tone(320, 0), mut payload)
+        coder.encode(codecs[k], rs_tone(320, 0), mut payload)
         let out: Vec<f32> = []
-        coder.decode(payload, mut out)
+        coder.decode(codecs[k], payload, mut out)
         assert out.len() == 320
-        coder.decode(payload, mut out)
+        coder.decode(codecs[k], payload, mut out)
         assert out.len() == 640
         let start = out.len()
         coder.lost(mut out)

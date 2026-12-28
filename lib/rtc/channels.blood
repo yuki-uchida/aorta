@@ -128,14 +128,17 @@ pub fn Channels.receive(mut c: Channels, now: u64, packet: [u8], mut out: Vec<Ve
             .Arrived(message) => c.hear(now, message, mut events),
             .TheyReset { streams } => c.follow_reset(streams, mut events),
             .WeReset { stream } => c.half_closed(stream, true),
-            .Ended => {
-                for channel in move std.mem.replace<Vec<DataChannel>>(mut c.channels, []) {
-                    if !(channel.stage is .Closing { .. }) { events.push(.Closed { channel: channel.id }) }
-                }
-            },
+            .Ended => c.end(mut events),
         }
     }
     c.sctp.transmit(now, mut out)
+}
+
+/// The association is gone, and every channel with it.
+pub fn Channels.end(mut c: Channels, mut events: Vec<ChannelEvent>) {
+    for channel in move std.mem.replace<Vec<DataChannel>>(mut c.channels, []) {
+        if !(channel.stage is .Closing { .. }) { events.push(.Closed { channel: channel.id }) }
+    }
 }
 
 /// When to call `tick`.

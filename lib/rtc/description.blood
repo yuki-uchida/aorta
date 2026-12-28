@@ -1,0 +1,564 @@
+/// An SDP description as WebRTC writes it (RFC 8866, RFC 8829), read from text and written to text.
+/// It says what is there; `Session` decides what to make of it.
+namespace rtc
+
+priv const MAX_SECTIONS: u64 = 32
+priv const MAX_FORMATS: u64 = 128
+priv const MAX_LINES: u64 = 1000
+priv const MAX_BYTES: u64 = 65_536
+priv const MAX_SDP_SOURCES: u64 = 64
+/// Most candidates that are read for each address family.
+priv const MAX_SDP_CANDIDATES: u64 = 16
+/// What a peer takes that doesn't say it (RFC 8841, section 6.1).
+priv const DEFAULT_MAX_MESSAGE: u64 = 65_536
+priv const MID_EXTENSION: str = "urn:ietf:params:rtp-hdrext:sdes:mid"
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Codec {
+    Opus,
+    G722,
+    Pcmu,
+    Pcma,
+}
+
+/// Why an SDP description can't be used. `why` is one short sentence.
+@derive(Eq, Show)
+pub struct BadSdp {
+    pub why: str,
+}
+
+/// Which way audio goes, seen from the side that writes it.
+@derive(Copy, Eq, Show)
+pub enum Direction {
+    SendRecv,
+    SendOnly,
+    RecvOnly,
+    Inactive,
+}
+
+/// How to reach the other side and know that it is the one who wrote the SDP.
+@derive(Eq)
+pub struct Remote {
+    pub login: IceLogin,
+    /// SHA-256 of its DTLS certificate.
+    pub fingerprint: [u8; 32],
+    /// It only answers ICE checks, so the checks are ours to make.
+    pub lite: bool,
+    pub candidates: Vec<Addr>,
+}
+
+/// Which side starts the DTLS handshake (RFC 8842, section 5.1): the writer, the reader, or whoever the
+/// reader likes.
+@derive(Copy, Eq, Show)
+priv enum Setup { Active, Passive, ActPass }
+
+@derive(Copy, Eq, Show)
+priv enum Encoding { Audio(Codec), TelephoneEvent, Other }
+
+/// What one `a=rtpmap` line says about a payload type.
+@derive(Copy, Eq, Show)
+priv struct Mapping { number: u8, encoding: Encoding, clock: u64 }
+
+/// One media section. What the session part says counts for each section that doesn't say it.
+pub struct Section {
+    priv kind: str = "",
+    priv protocol: str = "",
+    priv formats: Vec<str> = [],
+    /// Port 0, and not only because the section is bundled with another.
+    priv refused: bool = false,
+    priv mid: str = "",
+    priv direction: Direction = .SendRecv,
+    priv ufrag: Option<str> = .None,
+    priv password: Option<str> = .None,
+    priv fingerprint: Option<[u8; 32]> = .None,
+    priv setup: Option<Setup> = .None,
+    priv candidates: Vec<Addr> = [],
+    priv rtcp_mux: bool = false,
+    priv mappings: Vec<Mapping> = [],
+    priv mid_extension: Option<u8> = .None,
+    /// From `a=ssrc`.
+    priv sources: Vec<u32> = [],
+    /// The stream in `a=msid`.
+    priv stream: str = "",
+    priv sctp_port: Option<u16> = .None,
+    priv max_message: u64 = DEFAULT_MAX_MESSAGE,
+}
+
+pub struct Description {
+    priv lite: bool,
+    /// The mids of the first `a=group:BUNDLE`.
+    priv bundle: Vec<str>,
+    priv sections: Vec<Section>,
+}
+
+/// How the other side can be reached, as the section says that speaks for all.
+priv struct Link {
+    remote: Remote,
+    setup: Option<Setup>,
+}
+
+priv fn sends(d: Direction) -> bool { d == .SendRecv || d == .SendOnly }
+
+priv fn receives(d: Direction) -> bool { d == .SendRecv || d == .RecvOnly }
+
+/// Our direction when the other side writes `theirs` and we want no more than `wanted`.
+priv fn our_direction(theirs: Direction, wanted: Direction) -> Direction {
+    let out = receives(theirs) && sends(wanted)
+    let back = sends(theirs) && receives(wanted)
+    if out && back { .SendRecv } else if out { .SendOnly } else if back { .RecvOnly } else { .Inactive }
+}
+
+/// Reads a description. Lines we don't know are skipped.
+priv fn read_description(sdp: str) -> Description fails { BadSdp } {
+    let bytes: [u8] = sdp
+    if bytes.len > MAX_BYTES { fail BadSdp { why: "the SDP is larger than 64 KiB" } }
+    let session = Section {}
+    let sections: Vec<Section> = []
+    let lite = false
+    let bundle: Option<Vec<str>> = .None
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < bytes.len {
+        let start = at
+        let end = std.bytes.next_line(bytes, mut at)
+        count += 1
+        if count > MAX_LINES { fail BadSdp { why: "the SDP has more than 1000 lines" } }
+        if end - start < 2 || bytes[start + 1] != '=' || bytes[start] < 'a' || bytes[start] > 'z' {
+            fail BadSdp { why: "the SDP has a malformed line" }
+        }
+        let value = std.bytes.to_str(bytes[start + 2..end]) catch {
+            std.Malformed { .. } => fail BadSdp { why: "the SDP has text that is not UTF-8" },
+        }
+        if bytes[start] == 'm' {
+            if sections.len() == MAX_SECTIONS { fail BadSdp { why: "the SDP has more than 32 sections" } }
+            let section = session.clone()
+            section.read_media(value)?
+            sections.push(section)
+            continue
+        }
+        if bytes[start] != 'a' { continue }
+        let (name, rest) = split_at(value, ':')
+        if sections.len() > 0 {
+            sections[sections.len() - 1].read_attribute(name, rest)?
+        } else if name == "ice-lite" {
+            lite = true
+        } else if name == "group" {
+            if bundle is .None { bundle = read_bundle(rest)? }
+        } else {
+            session.read_attribute(name, rest)?
+        }
+    }
+    for i in 1..sections.len() {
+        let mid = sections[i].mid.clone()
+        if !mid.is_empty() && sections[..i].any(|s| s.mid == mid) { fail BadSdp { why: "the SDP gives two sections the same a=mid" } }
+    }
+    Description { lite, bundle: bundle ?? [], sections }
+}
+
+/// The text before and after the first `mark`.
+priv fn split_at(text: str, mark: u8) -> (str, str) {
+    let bytes: [u8] = text
+    let at = std.bytes.find_byte(bytes, 0, bytes.len, mark)
+    if at == bytes.len { return (text.clone(), "") }
+    (text[0..at].clone(), text[at + 1..text.len()].clone())
+}
+
+priv fn read_bundle(value: str) -> Option<Vec<str>> fails { BadSdp } {
+    let words = value.split(" ")
+    if words[0] != "BUNDLE" { return .None }
+    if words.len() > MAX_SECTIONS + 1 || !words.all(|w| is_token(w)) { fail BadSdp { why: "the SDP has a malformed a=group" } }
+    .Some(std.slice.to_vec(words[1..]))
+}
+
+priv fn Section.read_media(mut s: Section, value: str) fails { BadSdp } {
+    let words = value.split(" ")
+    if words.len() < 4 { fail BadSdp { why: "the SDP has a malformed m= line" } }
+    if words.len() - 3 > MAX_FORMATS { fail BadSdp { why: "the SDP has more than 128 formats" } }
+    if !is_token(words[0]) { fail BadSdp { why: "the SDP has a malformed media kind" } }
+    if !words[2].split("/").all(|part| is_token(part)) { fail BadSdp { why: "the SDP has a malformed protocol" } }
+    let port = number_in(words[1], 65535) ?? fail BadSdp { why: "the SDP has a malformed m= port" }
+    let formats = std.slice.to_vec(words[3..])
+    if !formats.all(|f| is_token(f)) { fail BadSdp { why: "the SDP has a malformed format" } }
+    s.kind = words[0].clone()
+    s.protocol = words[2].clone()
+    s.refused = port == 0
+    s.formats = formats
+}
+
+priv fn Section.read_attribute(mut s: Section, name: str, value: str) fails { BadSdp } {
+    match name {
+        "ice-ufrag" => s.ufrag = .Some(read_ice_text(value, 4) ?? fail BadSdp { why: "the SDP has a malformed a=ice-ufrag" }),
+        "ice-pwd" => s.password = .Some(read_ice_text(value, 22) ?? fail BadSdp { why: "the SDP has a malformed a=ice-pwd" }),
+        "fingerprint" => if read_fingerprint(value)? is .Some(hash) { s.fingerprint = .Some(hash) },
+        "setup" => s.setup = .Some(read_setup(value)?),
+        "rtcp-mux" => s.rtcp_mux = true,
+        // Port 0 of such a section only says that it has no address of its own (RFC 9143, section 6).
+        "bundle-only" => s.refused = false,
+        "mid" => {
+            if !is_token(value) { fail BadSdp { why: "the SDP has a malformed a=mid" } }
+            s.mid = value.clone()
+        },
+        "candidate" => if read_candidate(value) is .Some(addr) { s.add_candidate(addr) },
+        "sendrecv" => s.direction = .SendRecv,
+        "sendonly" => s.direction = .SendOnly,
+        "recvonly" => s.direction = .RecvOnly,
+        "inactive" => s.direction = .Inactive,
+        "rtpmap" => {
+            let mapping = read_mapping(value) ?? fail BadSdp { why: "the SDP has a malformed a=rtpmap" }
+            s.mappings.push(mapping)
+        },
+        "extmap" => if read_mid_extension(value) is .Some(number) { s.mid_extension = .Some(number) },
+        "ssrc" => {
+            let source = number_in(split_at(value, ' ').0, 0xffff_ffff) ?? fail BadSdp { why: "the SDP has a malformed a=ssrc" }
+            let source = source.to_u32()
+            if !s.sources.contains(source) && s.sources.len() < MAX_SDP_SOURCES { s.sources.push(source) }
+        },
+        "msid" => s.stream = split_at(value, ' ').0,
+        "sctp-port" => {
+            let port = number_in(value, 65535) ?? fail BadSdp { why: "the SDP has a malformed a=sctp-port" }
+            // Zero closes the association (RFC 8841, section 5.1).
+            s.sctp_port = if port == 0 { .None } else { .Some(port.to_u16()) }
+        },
+        "max-message-size" => {
+            let size = number_in(value, u64.MAX) ?? fail BadSdp { why: "the SDP has a malformed a=max-message-size" }
+            // Zero means any size (RFC 8841, section 6.1).
+            s.max_message = if size == 0 { u64.MAX } else { size }
+        },
+        _ => {},
+    }
+}
+
+/// IPv4 and IPv6 are counted apart, because a call uses only one of them.
+priv fn Section.add_candidate(mut s: Section, addr: Addr) {
+    let family = s.candidates.filter(|c| c.is_v6 == addr.is_v6)
+    if family.len() < MAX_SDP_CANDIDATES && !family.contains(addr) { s.candidates.push(addr) }
+}
+
+/// The audio codecs of the section that we know, in the order of its formats.
+pub fn Section.codecs(s: Section) -> Vec<Format> {
+    let found: Vec<Format> = []
+    for text in s.formats {
+        let number = (number_in(text, 127) ?? continue).to_u8()
+        let codec: Option<Codec> = if s.mappings.find_index(|m| m.number == number) is .Some(i) {
+            match s.mappings[i].encoding { .Audio(codec) => .Some(codec), _ => .None }
+        } else {
+            // These numbers need no a=rtpmap (RFC 3551, section 6).
+            match number { 0 => .Some(.Pcmu), 8 => .Some(.Pcma), 9 => .Some(.G722), _ => .None }
+        }
+        if codec is .Some(codec) { found.push(Format { codec, number }) }
+    }
+    found
+}
+
+/// The number of telephone events with the clock of `codec` (RFC 4733, section 2.1).
+pub fn Section.telephone_event(s: Section, codec: Codec) -> Option<u8> {
+    let clock = clock_of(codec).to_u64()
+    let i = s.mappings.find_index(|m| m.encoding == .TelephoneEvent && m.clock == clock) ?? return .None
+    let number = s.mappings[i].number
+    if s.formats.contains("${number}") { .Some(number) } else { .None }
+}
+
+/// What makes the section useless to us.
+pub fn Section.flaw(s: Section) -> Option<str> {
+    if s.refused { return .Some("the SDP has no active section that we can use") }
+    if s.mid.is_empty() { return .Some("the SDP has a section without a=mid") }
+    match (s.kind, s.protocol) {
+        ("audio", "UDP/TLS/RTP/SAVPF" | "UDP/TLS/RTP/SAVP") => {
+            if s.codecs().is_empty() { .Some("the SDP has no audio codec that we know") } else { .None }
+        },
+        ("application", "UDP/DTLS/SCTP" | "TCP/DTLS/SCTP") => {
+            if s.sctp_port is .None { .Some("the SDP has no a=sctp-port for its data channels") } else { .None }
+        },
+        ("audio" | "application", _) => .Some("the SDP has a protocol other than DTLS with SRTP or SCTP"),
+        _ => .Some("the SDP has neither audio nor data channels"),
+    }
+}
+
+/// Why no section is of use: what is wrong with the audio, if there is any.
+pub fn Description.flaw(d: Description) -> str {
+    if d.sections.is_empty() { return "the SDP has no sections" }
+    let i = d.sections.find_index(|s| s.kind == "audio") ?? 0
+    d.sections[i].flaw() ?? "the SDP has nothing that we can use"
+}
+
+pub fn Section.has_transport(s: Section) -> bool {
+    !s.refused && s.ufrag is .Some(_) && s.password is .Some(_) && s.fingerprint is .Some(_)
+}
+
+/// What the used sections say about their one transport, or nothing if none is used. One section speaks
+/// for all: the first of the group that is used and has everything (RFC 9143, section 7.2), or if there is
+/// none, the first that has everything.
+pub fn Description.link(d: Description, used: [bool]) -> Option<Link> fails { BadSdp } {
+    let first = used.find_index(|u| u) ?? return .None
+    let group: Vec<u64> = [first]
+    if d.bundle.contains(d.sections[first].mid) {
+        group = []
+        for mid in d.bundle { if d.sections.find_index(|s| s.mid == mid) is .Some(i) { group.push(i) } }
+    }
+    if group.any(|i| used[i] && d.sections[i].kind == "audio") && !group.any(|i| d.sections[i].rtcp_mux) {
+        fail BadSdp { why: "the SDP has no a=rtcp-mux" }
+    }
+    let whole = group.filter(|i| d.sections[i].has_transport())
+    let at = whole.find_index(|i| used[i]) ?? 0
+    let speaker = d.sections[if whole.is_empty() { first } else { whole[at] }]
+    let .Some(ufrag) = speaker.ufrag else { fail BadSdp { why: "the SDP has no a=ice-ufrag" } }
+    let .Some(password) = speaker.password else { fail BadSdp { why: "the SDP has no a=ice-pwd" } }
+    let .Some(fingerprint) = speaker.fingerprint else { fail BadSdp { why: "the SDP has no sha-256 fingerprint" } }
+    .Some(Link {
+        remote: Remote { login: IceLogin { ufrag: ufrag.clone(), password: password.clone() }, fingerprint, lite: d.lite, candidates: speaker.candidates.clone() },
+        setup: speaker.setup,
+    })
+}
+
+priv fn number_in(text: str, max: u64) -> Option<u64> {
+    let bytes: [u8] = text
+    if bytes.len == 0 || bytes.len > 20 { return .None }
+    for c in bytes { if c < '0' || c > '9' { return .None } }
+    let value = std.num.parse_u64(text) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if value > max { .None } else { .Some(value) }
+}
+
+/// A token of RFC 8866, section 9: printable ASCII without separators.
+priv fn is_token(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len == 0 { return false }
+    for c in bytes {
+        if c <= 0x20 || c >= 0x7f || std.bytes.find_byte(b"\"(),/:;<=>?@[\\]", 0, 15, c) < 15 { return false }
+    }
+    true
+}
+
+/// The characters of a login (RFC 8839, section 5.4).
+priv fn read_ice_text(text: str, least: u64) -> Option<str> {
+    let bytes: [u8] = text
+    if bytes.len < least || bytes.len > 256 { return .None }
+    for c in bytes {
+        let fits = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/'
+        if !fits { return .None }
+    }
+    .Some(text.clone())
+}
+
+priv fn read_setup(value: str) -> Setup fails { BadSdp } {
+    match std.text.ascii_lower_str(value) {
+        "active" => .Active,
+        "passive" => .Passive,
+        "actpass" => .ActPass,
+        _ => fail BadSdp { why: "the SDP has an unknown a=setup value" },
+    }
+}
+
+/// The SHA-256 fingerprint, or nothing for one made another way (RFC 8122, section 5).
+priv fn read_fingerprint(value: str) -> Option<[u8; 32]> fails { BadSdp } {
+    let (hash, text) = split_at(value, ' ')
+    if hash.is_empty() || text.is_empty() { fail BadSdp { why: "the SDP has a malformed a=fingerprint" } }
+    if !std.text.eq_ignore_ascii_case(hash, "sha-256") { return .None }
+    let hex: [u8] = text
+    let out: [u8; 32] = [0; 32]
+    let good = hex.len == 95
+    for i in 0..32 {
+        if !good { break }
+        let high = std.enc.hex_nibble(hex[i * 3])
+        let low = std.enc.hex_nibble(hex[i * 3 + 1])
+        good = (i == 0 || hex[i * 3 - 1] == ':') && high is .Some(_) && low is .Some(_)
+        out[i] = (high ?? 0) << 4 | (low ?? 0)
+    }
+    if !good { fail BadSdp { why: "the SDP has a malformed sha-256 fingerprint" } }
+    .Some(out)
+}
+
+/// Reads `111 opus/48000/2`.
+priv fn read_mapping(value: str) -> Option<Mapping> {
+    let (number, encoding) = split_at(value, ' ')
+    let number = number_in(number, 127) ?? return .None
+    let parts = encoding.split("/")
+    if parts.len() < 2 || parts.len() > 3 || !is_token(parts[0]) { return .None }
+    let clock = number_in(parts[1], u64.MAX) ?? return .None
+    let channels = if parts.len() == 3 { number_in(parts[2], u64.MAX) ?? return .None } else { 1 }
+    // G.722 has 16000 samples a second, but its clock is written as 8000 (RFC 3551, section 4.5.2).
+    let encoding: Encoding = match (std.text.ascii_lower_str(parts[0]), clock, channels) {
+        ("opus", 48000, 2) => .Audio(.Opus),
+        ("g722", 8000, 1) => .Audio(.G722),
+        ("pcmu", 8000, 1) => .Audio(.Pcmu),
+        ("pcma", 8000, 1) => .Audio(.Pcma),
+        ("telephone-event", _, 1) => .TelephoneEvent,
+        _ => .Other,
+    }
+    .Some(Mapping { number: number.to_u8(), encoding, clock })
+}
+
+/// The number of the header extension with the mid, if this is it (RFC 8285, section 5). We can write
+/// numbers up to 14.
+priv fn read_mid_extension(value: str) -> Option<u8> {
+    let words = value.split(" ")
+    if words.len() < 2 || !std.text.eq_ignore_ascii_case(words[1], MID_EXTENSION) { return .None }
+    let number = number_in(split_at(words[0], '/').0, 14) ?? return .None
+    if number == 0 { .None } else { .Some(number.to_u8()) }
+}
+
+/// The address in an `a=candidate` value, if we can use it: component 1, over UDP or to a port that takes
+/// TCP connections (RFC 6544, section 4.5), and not a host name such as the `.local` ones of RFC 8828.
+pub fn read_candidate(value: str) -> Option<Addr> {
+    let words = value.split(" ")
+    if words.len() < 8 || words[1] != "1" { return .None }
+    let via: Via = match std.text.ascii_lower_str(words[2]) {
+        "udp" => .Udp,
+        "tcp" => {
+            let i = words.find_index(|w| w == "tcptype") ?? return .None
+            if i + 1 == words.len() || words[i + 1] != "passive" { return .None }
+            .Tcp
+        },
+        _ => return .None,
+    }
+    let port = number_in(words[5], 65535) ?? return .None
+    if port == 0 { return .None }
+    let ip = std.sys.IpAddr.parse(words[4]) catch { std.Malformed { .. } => return .None }
+    let out: [u8; 16] = [0; 16]
+    match ip {
+        .V4(v4) => { let _ = std.slice.copy_bytes(mut out, v4.octets()) },
+        .V6(v6) => { let _ = std.slice.copy_bytes(mut out, v6.octets()) },
+    }
+    .Some(Addr { via, is_v6: ip is .V6(_), ip: out, port: port.to_u16() })
+}
+
+/// One section as we write it.
+pub struct Line {
+    priv kind: str,
+    priv protocol: str,
+    priv mid: str,
+    priv says: Says,
+}
+
+priv enum Says {
+    /// Keeps its place with port 0 (RFC 3264, section 6).
+    Refused { formats: Vec<str> },
+    Audio(Voice),
+    Data,
+}
+
+/// What we say about an audio track of ours.
+priv struct Voice {
+    track: u64,
+    ssrc: u32,
+    direction: Direction,
+    codecs: Vec<Format>,
+    telephone_event: Option<u8>,
+}
+
+/// What all sections of a description of ours have in common.
+priv struct Outline {
+    session: u64,
+    version: u64,
+    lite: bool,
+    login: IceLogin,
+    fingerprint: [u8; 32],
+    setup: Setup,
+    reach: Reach,
+    mid_extension: Option<u8>,
+}
+
+/// The name of our side in RTCP and SDP.
+priv fn cname_of(session: u64) -> str { "rtc-$session" }
+
+/// Writes an offer or an answer in which all sections that aren't refused share one transport
+/// (RFC 9143).
+priv fn write_description(o: Outline, lines: [Line]) -> str {
+    let family = if o.reach.udp.is_v6 { "IP6 ::" } else { "IP4 0.0.0.0" }
+    let out = "v=0\r\no=- ${o.session} ${o.version} IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+    if o.lite { out.push("a=ice-lite\r\n") }
+    out.push("a=group:BUNDLE")
+    for line in lines { if !(line.says is .Refused { .. }) { out.push(" ${line.mid}") } }
+    out.push("\r\n")
+    for line in lines {
+        let port: u64 = if line.says is .Refused { .. } { 0 } else { 9 }
+        out.push("m=${line.kind} $port ${line.protocol} ${std.text.join(line.formats(), " ")}\r\nc=IN $family\r\n")
+        if !line.mid.is_empty() { out.push("a=mid:${line.mid}\r\n") }
+        match line.says {
+            .Refused { .. } => {},
+            .Audio(audio) => { o.write_transport(mut out); o.write_voice(audio, mut out) },
+            .Data => {
+                o.write_transport(mut out)
+                out.push("a=sctp-port:$SCTP_PORT\r\na=max-message-size:$MAX_MESSAGE\r\n")
+            },
+        }
+    }
+    out
+}
+
+priv fn Outline.write_transport(o: Outline, mut out: str) {
+    let setup = match o.setup { .Active => "active", .Passive => "passive", .ActPass => "actpass" }
+    out.push("a=ice-ufrag:${o.login.ufrag}\r\na=ice-pwd:${o.login.password}\r\n")
+    out.push("a=fingerprint:sha-256 ${fingerprint_text(o.fingerprint)}\r\na=setup:$setup\r\n")
+    // Priorities as in RFC 8445, section 5.1.2: what goes the most direct way first, and UDP before TCP.
+    write_candidate(1, "udp", 126, o.reach.udp, "host", mut out)
+    if o.reach.tcp is .Some(at) { write_candidate(2, "tcp", 125, at, "host tcptype passive", mut out) }
+    let related = if o.reach.udp.is_v6 { "raddr :: rport 0" } else { "raddr 0.0.0.0 rport 0" }
+    if o.reach.mapped is .Some(at) { write_candidate(3, "udp", 100, at, "srflx $related", mut out) }
+    if o.reach.relay is .Some(at) { write_candidate(4, "udp", 0, at, "relay $related", mut out) }
+    out.push("a=end-of-candidates\r\n")
+}
+
+priv fn write_candidate(foundation: u64, over: str, preference: u64, at: Addr, kind: str, mut out: str) {
+    let priority = preference << 24 | 65535 << 8 | 255
+    out.push("a=candidate:$foundation 1 $over $priority ${at.host()} ${at.port} typ $kind\r\n")
+}
+
+priv fn Outline.write_voice(o: Outline, audio: Voice, mut out: str) {
+    let direction = match audio.direction {
+        .SendRecv => "sendrecv", .SendOnly => "sendonly", .RecvOnly => "recvonly", .Inactive => "inactive",
+    }
+    out.push("a=rtcp-mux\r\na=$direction\r\na=ptime:20\r\n")
+    for format in audio.codecs {
+        let name = match format.codec {
+            .Opus => "opus/48000/2", .G722 => "G722/8000", .Pcmu => "PCMU/8000", .Pcma => "PCMA/8000",
+        }
+        out.push("a=rtpmap:${format.number} $name\r\n")
+    }
+    if audio.telephone_event is .Some(number) {
+        out.push("a=rtpmap:$number telephone-event/${clock_of(audio.codecs[0].codec)}\r\na=fmtp:$number 0-15\r\n")
+    }
+    if o.mid_extension is .Some(number) { out.push("a=extmap:$number $MID_EXTENSION\r\n") }
+    if sends(audio.direction) {
+        let name = cname_of(o.session)
+        out.push("a=ssrc:${audio.ssrc} cname:$name\r\na=msid:$name audio${audio.track}\r\n")
+    }
+}
+
+/// Makes of an offered line what the answer leaves of it.
+pub fn Line.follow_answer(mut line: Line, theirs: Section, used: bool) {
+    if !used {
+        line.says = .Refused { formats: line.formats() }
+    } else if line.says is .Audio(offered) {
+        let audio = offered.clone()
+        audio.direction = our_direction(theirs.direction, audio.direction)
+        line.says = .Audio(audio)
+    }
+}
+
+pub fn Line.formats(line: Line) -> Vec<str> {
+    match line.says {
+        .Refused { formats } => formats.clone(),
+        .Data => ["webrtc-datachannel"],
+        .Audio(audio) => {
+            let numbers = audio.codecs.map(|f| "${f.number}")
+            if audio.telephone_event is .Some(number) { numbers.push("$number") }
+            numbers
+        },
+    }
+}
+
+priv fn fingerprint_text(hash: [u8; 32]) -> str {
+    let out = ""
+    for i in 0..32 {
+        if i > 0 { out.push(":") }
+        out.push_byte(std.enc.hex_digit_upper((hash[i] >> 4).to_u64()) & 0x7f)
+        out.push_byte(std.enc.hex_digit_upper((hash[i] & 15).to_u64()) & 0x7f)
+    }
+    out
+}
+
+/// The IP address as text.
+priv fn Addr.host(a: Addr) -> str {
+    if a.is_v6 { return "${std.sys.Ipv6Addr.from_octets(a.ip)}" }
+    "${a.ip[0]}.${a.ip[1]}.${a.ip[2]}.${a.ip[3]}"
+}

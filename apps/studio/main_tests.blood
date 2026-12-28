@@ -19,8 +19,8 @@ data: [DONE]
 priv const TEST_WS_KEY: str = "dGhlIHNhbXBsZSBub25jZQ=="
 
 priv fn new_test_studio(settings: Settings, api_key: Option<str>) -> Studio {
-    let rtc_addr = std.sys.SocketAddr.localhost(50000)
-    Studio.new(settings, api_key, 8080, rtc_addr, [1u8; 32], [2u8; 32], 1_700_000_000)
+    let ways = lines.Lines.new(std.sys.SocketAddr.localhost(50000), .Some(std.sys.SocketAddr.localhost(50001)), .None, [3u8; 32])
+    Studio.new(settings, api_key, 8080, move ways, [1u8; 32], [2u8; 32], 1_700_000_000)
 }
 
 priv fn raw_request(method: str, target: str, host: str, extra: Vec<web.Header>, body: [u8]) -> Vec<u8> {
@@ -187,7 +187,7 @@ priv fn open_talk(mut app: Studio, conn: u64, mut io: evloop.Io) -> str {
 }
 
 priv fn pump_rtc(mut app: Studio, mut browser: rtc.FakeBrowser, mut io: evloop.Io, mut from_browser: Vec<rtc.Transmit>, max_rounds: u64) {
-    let browser_addr = to_socket_addr(browser.addr())
+    let browser_addr = lines.socket_address(browser.addr())
     let rounds: u64 = 0
     while rounds < max_rounds {
         for d in from_browser {
@@ -209,12 +209,12 @@ priv fn pump_rtc(mut app: Studio, mut browser: rtc.FakeBrowser, mut io: evloop.I
 
 priv fn encode_browser_audio(codec: rtc.Codec, samples: [f32]) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
-    let coder = call.RtcSound.new(codec)
+    let coder = call.RtcSound.new()
     let at: u64 = 0
     while at < samples.len() {
         let take = std.num.min(320, samples.len() - at)
         let frame = std.bytes.Bytes.new()
-        coder.encode(samples[at..at + take], mut frame)
+        coder.encode(codec, samples[at..at + take], mut frame)
         out.push(frame.into_vec())
         at += take
     }
@@ -446,7 +446,7 @@ test "an offer with a wrong session number is refused with 404" {
     let app = new_test_studio(Settings { port: 8080 }, .None)
     let io = evloop.Io.for_test(100)
     let _ = open_talk(mut app, 1, mut io)
-    let browser = rtc.FakeBrowser.new([9u8; 32], rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 51000 })
+    let browser = rtc.FakeBrowser.new([9u8; 32], rtc.Addr { ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 51000 })
     let offer = browser.offer()
     app.accepted(2, 0, mut io)
     app.received(2, raw_request("POST", "/api/offer", "localhost:8080", [
@@ -482,7 +482,7 @@ test "a full WebRTC voice conversation runs with FakeBrowser and scripted AI fet
     let start_texts = ws_texts_for(io.take_requests(), 1)
     assert texts_contain(start_texts, "\"type\":\"listen\"")
 
-    let browser = rtc.FakeBrowser.new([7u8; 32], rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 52000 })
+    let browser = rtc.FakeBrowser.new([7u8; 32], rtc.Addr { ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 52000 })
     let offer = browser.offer()
     app.accepted(2, 0, mut io)
     app.received(2, raw_request("POST", "/api/offer", "localhost:8080", [
@@ -506,7 +506,7 @@ test "a full WebRTC voice conversation runs with FakeBrowser and scripted AI fet
     for payload in encoded {
         let dg: Vec<rtc.Transmit> = []
         browser.send(payload.view_of(), mut dg)
-        for d in dg { app.datagram(to_socket_addr(browser.addr()), d.bytes.view_of(), mut io) }
+        for d in dg { app.datagram(lines.socket_address(browser.addr()), d.bytes.view_of(), mut io) }
         io.now += 20_000_000
         let reqs = io.take_requests()
         if stt_conn == 0 {
@@ -691,13 +691,13 @@ test "a session joins again even when all 16 calls are taken" {
         assert sid.len() == 32
         if i == 1 { first_sid = sid.clone() }
         let seed: [u8; 32] = [i.to_u8(); 32]
-        let addr = rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 51000 + i.to_u16() }
+        let addr = rtc.Addr { ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 51000 + i.to_u16() }
         let browser = rtc.FakeBrowser.new(seed, addr)
         let reqs = post_offer(mut app, 100 + i, sid, browser.offer(), mut io)
         assert http_reply_text(reqs, 100 + i).starts_with("HTTP/1.1 200 OK")
     }
 
-    let retry_browser = rtc.FakeBrowser.new([99u8; 32], rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 52000 })
+    let retry_browser = rtc.FakeBrowser.new([99u8; 32], rtc.Addr { ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 52000 })
     let retry_reqs = post_offer(mut app, 200, first_sid, retry_browser.offer(), mut io)
     assert http_reply_text(retry_reqs, 200).starts_with("HTTP/1.1 200 OK")
 }
@@ -709,7 +709,7 @@ test "after joining again the voice waits for the new call" {
     app.received(1, ws_client_text(start_msg(FLOW_LISTEN_SAY, "{}", false)), mut io)
     let _ = io.take_requests()
 
-    let b1 = rtc.FakeBrowser.new([7u8; 32], rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 52001 })
+    let b1 = rtc.FakeBrowser.new([7u8; 32], rtc.Addr { ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 52001 })
     let r1 = post_offer(mut app, 2, sid, b1.offer(), mut io)
     assert http_reply_text(r1, 2).starts_with("HTTP/1.1 200 OK")
     b1.accept(http_reply_body(r1, 2))?
@@ -719,7 +719,7 @@ test "after joining again the voice waits for the new call" {
     assert b1.connected()
 
     // Replace the connected call with a second offer that never completes DTLS.
-    let b2 = rtc.FakeBrowser.new([8u8; 32], rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 52002 })
+    let b2 = rtc.FakeBrowser.new([8u8; 32], rtc.Addr { ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 52002 })
     let r2 = post_offer(mut app, 3, sid, b2.offer(), mut io)
     assert http_reply_text(r2, 3).starts_with("HTTP/1.1 200 OK")
 
@@ -899,19 +899,18 @@ test "DeskFull in English says too many calls are open" {
     let io = evloop.Io.for_test(100)
     let sid = open_talk_lang(mut app, 1, "en", mut io)
     assert sid.len() == 32
-    let addr = to_rtc_addr(app.rtc_addr)
     let entropy: [u8; 64] = [3u8; 64]
     for i in 0..16 {
         let seed: [u8; 32] = [i.to_u8() + 1; 32]
-        let browser_addr = rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 50000 + i.to_u16() }
+        let browser_addr = rtc.Addr { ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 50000 + i.to_u16() }
         let browser = rtc.FakeBrowser.new(seed, browser_addr)
-        let answered = app.desk.answer(io.now, browser.offer(), addr, entropy) catch {
+        let answered = app.desk.answer(io.now, browser.offer(), app.lines.reach(), entropy) catch {
             rtc.BadSdp { .. } => { assert false; call.Call { call: 0, sdp: "" } },
             call.DeskFull {} => { assert false; call.Call { call: 0, sdp: "" } },
         }
         let _ = answered
     }
-    let browser2 = rtc.FakeBrowser.new([88u8; 32], rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 51000 })
+    let browser2 = rtc.FakeBrowser.new([88u8; 32], rtc.Addr { ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 51000 })
     app.accepted(2, 0, mut io)
     app.received(2, raw_request("POST", "/api/offer", "localhost:8080", [
         web.Header { name: "Origin", value: "http://localhost:8080" },

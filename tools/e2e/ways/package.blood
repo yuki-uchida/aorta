@@ -1,0 +1,11 @@
+/// Test-only: the ways in and out of the call tools, read from their command lines.
+Package {
+    name: "ways"
+    version: "0.1.0"
+    caps: [.Clock, .Net]
+    deps: [
+        Dep { name: "evloop", caps: [.Clock, .Net] }
+        Dep { name: "rtc" }
+        Dep { name: "lines", caps: [.Clock, .Net] }
+    ]
+}

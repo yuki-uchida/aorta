@@ -1,0 +1,558 @@
+namespace rtc
+
+priv const THEIR_PRINT: str = "00:01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F"
+priv const HERE: Reach = Reach { udp: Addr { ip: [192, 0, 2, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 50000 } }
+priv const THERE: Addr = Addr { ip: [198, 51, 100, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 4000 }
+
+priv fn new_session(seed: u8) -> Session { Session.new([seed; 32], [seed + 100; 32], HERE.clone()) }
+
+priv fn text_of(lines: Vec<str>) -> str { "${std.text.join(lines, "\r\n")}\r\n" }
+
+priv fn all(parts: Vec<str>) -> str { std.text.join(parts, "") }
+
+/// The first lines of a browser's description, with a BUNDLE group.
+priv fn head(group: str) -> str {
+    text_of(["v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0", if group.is_empty() { "a=group:BUNDLE" } else { "a=group:BUNDLE $group" }])
+}
+
+/// What a browser repeats in each section.
+priv fn transport(mid: str, ufrag: str) -> str {
+    text_of([
+        "c=IN IP4 0.0.0.0", "a=rtcp:9 IN IP4 0.0.0.0", "a=candidate:1 1 udp 2130706431 198.51.100.7 4000 typ host generation 0",
+        "a=ice-ufrag:$ufrag", "a=ice-pwd:${ufrag}0123456789012345678901", "a=ice-options:trickle",
+        "a=fingerprint:sha-256 $THEIR_PRINT", "a=setup:actpass", "a=mid:$mid",
+    ])
+}
+
+/// An audio section of Chrome.
+priv fn audio(mid: str, ufrag: str) -> str {
+    all(["m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0 8 13 110 126\r\n${transport(mid, ufrag)}", text_of([
+        "a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level", "a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid", "a=sendrecv",
+        "a=msid:stream$mid track$mid", "a=rtcp-mux", "a=rtcp-rsize", "a=rtpmap:111 opus/48000/2", "a=rtcp-fb:111 transport-cc",
+        "a=fmtp:111 minptime=10;useinbandfec=1", "a=rtpmap:63 red/48000/2", "a=fmtp:63 111/111", "a=rtpmap:9 G722/8000",
+        "a=rtpmap:0 PCMU/8000", "a=rtpmap:8 PCMA/8000", "a=rtpmap:13 CN/8000", "a=rtpmap:110 telephone-event/48000",
+        "a=rtpmap:126 telephone-event/8000", "a=ssrc:77$mid cname:abc", "a=ssrc:77$mid msid:stream$mid track$mid",
+    ])])
+}
+
+priv fn video(mid: str, ufrag: str) -> str {
+    all(["m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n${transport(mid, ufrag)}", text_of([
+        "a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid", "a=sendrecv", "a=rtcp-mux", "a=rtpmap:96 VP8/90000",
+        "a=rtpmap:97 rtx/90000", "a=ssrc-group:FID 5 6", "a=ssrc:5 cname:abc", "a=ssrc:6 cname:abc",
+    ])])
+}
+
+priv fn data(mid: str, ufrag: str) -> str {
+    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n${transport(mid, ufrag)}a=sctp-port:5000\r\na=max-message-size:262144\r\n"
+}
+
+priv fn refusal(kind: str, mid: str) -> str { "m=$kind 0 UDP/TLS/RTP/SAVPF 0\r\nc=IN IP4 0.0.0.0\r\na=inactive\r\na=mid:$mid\r\n" }
+
+/// Why `Session.answer` refuses an offer, after which the session has to be as before.
+priv fn refused_offer(mut s: Session, offer: str) -> str {
+    let version = s.version
+    match try s.answer(offer) {
+        .Ok(_) => "",
+        .Err(e) => { assert s.version == version; e.why },
+    }
+}
+
+test "a browser gets its audio and its data channels but no video" {
+    let s = new_session(1)
+    let settled = s.answer(all([head("0 1 2"), audio("0", "abcd"), video("1", "abcd"), data("2", "abcd")]))?
+    let login = settled.agreement.local.clone()
+    let ours = text_of([
+        "a=ice-ufrag:${login.ufrag}", "a=ice-pwd:${login.password}", "a=fingerprint:sha-256 ${fingerprint_text([101; 32])}",
+        "a=setup:passive", "a=candidate:1 1 udp 2130706431 192.0.2.34 50000 typ host", "a=end-of-candidates",
+    ])
+    let ssrc = settled.agreement.tracks[0].ssrc
+    let name = s.cname()
+    assert settled.sdp == all([text_of([
+        "v=0", "o=- ${s.id} 1 IN IP4 127.0.0.1", "s=-", "t=0 0", "a=ice-lite", "a=group:BUNDLE 0 2",
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111 110", "c=IN IP4 0.0.0.0", "a=mid:0",
+    ]), ours.clone(), text_of([
+        "a=rtcp-mux", "a=sendrecv", "a=ptime:20", "a=rtpmap:111 opus/48000/2", "a=rtpmap:110 telephone-event/48000",
+        "a=fmtp:110 0-15", "a=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid", "a=ssrc:$ssrc cname:$name", "a=msid:$name audio0",
+        "m=video 0 UDP/TLS/RTP/SAVPF 96 97", "c=IN IP4 0.0.0.0", "a=mid:1",
+        "m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "c=IN IP4 0.0.0.0", "a=mid:2",
+    ]), ours, "a=sctp-port:5000\r\na=max-message-size:262144\r\n"])
+
+    let opus = Format { codec: .Opus, number: 111 }
+    assert settled.agreement == Agreement {
+        local: login, ice: .Lite, dtls_client: false, carrier: .Some("0"), mid_extension: .Some(4),
+        remote: Remote {
+            login: IceLogin { ufrag: "abcd", password: "abcd0123456789012345678901" }, lite: false, candidates: [THERE],
+            fingerprint: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31],
+        },
+        tracks: [AgreedTrack {
+            track: 0, mid: "0", name: "stream0", ssrc, send: .Some(opus), receive: [opus], silent: [110], sources: [770],
+        }],
+        data: .Some(DataSection { port: 5000, max_message: 262_144 }),
+    }
+    assert !s.needs_offer()
+}
+
+test "sections keep their place when the video comes first" {
+    let s = new_session(1)
+    let answer = read_description(s.answer(all([head("1 0"), video("1", "abcd"), audio("0", "abcd")]))?.sdp)?
+    assert answer.sections.map(|x| x.kind.clone()) == ["video", "audio"]
+    assert answer.sections.map(|x| x.refused) == [true, false]
+    assert answer.bundle == ["0"]
+}
+
+test "a section with port 0 that is only bundled is a live one" {
+    let s = new_session(1)
+    let second = all([audio("1", "abcd").replace("m=audio 9 ", "m=audio 0 "), "a=bundle-only\r\n"])
+    assert s.answer(all([head("0 1"), audio("0", "abcd"), second]))?.agreement.tracks.map(|t| t.mid.clone()) == ["0", "1"]
+}
+
+test "the first section of the group that we use speaks for the transport" {
+    // Some servers write the login only once, others put candidates only into the first section.
+    let bare = "m=audio 9 UDP/TLS/RTP/SAVP 0\r\na=mid:1\r\na=rtcp-mux\r\n"
+    let s = new_session(1)
+    let agreed = s.answer(all([head("0 1"), video("0", "abcd"), bare]))?.agreement
+    assert agreed.remote.login.ufrag == "abcd" && agreed.remote.candidates == [THERE]
+    assert agreed.tracks[0].send == .Some(Format { codec: .Pcmu, number: 0 })
+
+    let s = new_session(1)
+    assert s.answer(all([head("0 1"), video("0", "abcd"), audio("1", "efgh")]))?.agreement.remote.login.ufrag == "efgh"
+}
+
+test "without a group only one section can be used" {
+    let s = new_session(1)
+    let offer = all([head(""), audio("0", "abcd"), audio("1", "efgh")]).replace("a=group:BUNDLE\r\n", "")
+    let settled = s.answer(offer)?
+    assert settled.agreement.tracks.len() == 1
+    assert read_description(settled.sdp)?.sections.map(|x| x.refused) == [false, true]
+}
+
+test "the answer takes the first codec of the offer that we know" {
+    for (formats, want) in [("9 0 111", "9"), ("0 9", "0"), ("63 8 0", "8"), ("63 111 9", "111")] {
+        let s = new_session(1)
+        let settled = s.answer(all([head("0"), audio("0", "abcd").replace("SAVPF 111 63 9 0 8 13 110 126", "SAVPF $formats")]))?
+        assert "${settled.agreement.tracks[0].receive[0].number}" == want
+        assert settled.sdp.contains("m=audio 9 UDP/TLS/RTP/SAVPF $want\r\n")
+    }
+}
+
+test "telephone events have the clock of the codec" {
+    let s = new_session(1)
+    let offer = all([head("0"), audio("0", "abcd").replace("SAVPF 111 63 9 0 8 13 110 126", "SAVPF 9 110 126")])
+    let settled = s.answer(offer)?
+    assert settled.sdp.contains("SAVPF 9 126\r\n") && settled.sdp.contains("a=rtpmap:126 telephone-event/8000\r\n")
+    assert settled.agreement.tracks[0].silent == [126]
+}
+
+test "audio goes only where both sides want it" {
+    for (theirs, ours, out, back) in [
+        ("sendrecv", "sendrecv", true, true), ("sendonly", "recvonly", false, true), ("recvonly", "sendonly", true, false),
+        ("inactive", "inactive", false, false),
+    ] {
+        let s = new_session(1)
+        let settled = s.answer(all([head("0"), audio("0", "abcd").replace("a=sendrecv", "a=$theirs")]))?
+        assert settled.sdp.contains("a=$ours\r\n")
+        assert settled.sdp.contains("a=msid:") == out
+        let track = settled.agreement.tracks[0]
+        assert track.send.is_some() == out && !track.receive.is_empty() == back
+    }
+    // Our own track that only sends stays so when the other side would send too.
+    let (a, b) = (new_session(1), new_session(2))
+    let track = a.add_audio(.SendOnly)?
+    let settled = b.answer(a.offer())?
+    assert settled.agreement.tracks[0].send is .None
+    let agreed = a.accept(settled.sdp)?.get()?
+    assert agreed.tracks[0].track == track && agreed.tracks[0].send.is_some() && agreed.tracks[0].receive.is_empty()
+    // Also when the other side asks next.
+    let _ = b.add_audio(.SendRecv)?
+    let settled = a.answer(b.offer())?
+    assert settled.agreement.tracks[0].send.is_some() && settled.agreement.tracks[0].receive.is_empty()
+}
+
+test "our part in ICE follows from the first agreement and stays" {
+    let offer = all([head("0"), audio("0", "abcd")])
+    let lite = offer.replace("t=0 0\r\n", "t=0 0\r\na=ice-lite\r\n")
+    let mapped = Reach { udp: HERE.udp, mapped: .Some(THERE) }
+    let relayed = Reach { udp: HERE.udp, relay: .Some(Addr { via: .Relay, ip: THERE.ip, port: 9 }) }
+    for (reach, sdp, role) in [
+        (HERE.clone(), offer.clone(), IceRole.Lite), (HERE.clone(), lite.clone(), IceRole.Controlling),
+        (mapped.clone(), offer.clone(), IceRole.Controlled), (relayed, offer.clone(), IceRole.Controlled),
+        (mapped, lite, IceRole.Controlling),
+    ] {
+        let s = Session.new([1; 32], [2; 32], reach.clone())
+        let settled = s.answer(sdp)?
+        assert settled.agreement.ice == role
+        assert settled.sdp.contains("a=ice-lite") == (role == .Lite)
+        assert s.offer().contains("a=ice-lite") == (role == .Lite)
+    }
+    let (a, b) = (new_session(1), new_session(2))
+    let _ = a.add_audio(.SendRecv)?
+    assert a.accept(b.answer(a.offer())?.sdp)?.get()?.ice == .Controlling
+    // Now the other one asks, and the parts stay the same.
+    let _ = b.add_audio(.SendRecv)?
+    let settled = a.answer(b.offer())?
+    assert settled.agreement.ice == .Controlling
+    assert b.accept(settled.sdp)?.get()?.ice == .Lite
+}
+
+test "every way to reach us is a candidate" {
+    let reach = Reach {
+        udp: HERE.udp, mapped: .Some(Addr { ip: THERE.ip, port: 1 }), tcp: .Some(Addr { via: .Tcp, ip: HERE.udp.ip, port: 2 }),
+        relay: .Some(Addr { via: .Relay, ip: THERE.ip, port: 3 }),
+    }
+    let s = Session.new([1; 32], [2; 32], reach)
+    let sdp = s.answer(all([head("0"), audio("0", "abcd")]))?.sdp
+    assert sdp.contains(text_of([
+        "a=candidate:1 1 udp 2130706431 192.0.2.34 50000 typ host",
+        "a=candidate:2 1 tcp 2113929215 192.0.2.34 2 typ host tcptype passive",
+        "a=candidate:3 1 udp 1694498815 198.51.100.7 1 typ srflx raddr 0.0.0.0 rport 0",
+        "a=candidate:4 1 udp 16777215 198.51.100.7 3 typ relay raddr 0.0.0.0 rport 0",
+    ]))
+    // The other side doesn't read the relay as a way that needs our TURN server.
+    assert read_description(sdp)?.sections[0].candidates.map(|c| (c.via, c.port)) == [(Via.Udp, 50000), (.Tcp, 2), (.Udp, 1), (.Udp, 3)]
+
+    let v6 = Reach { udp: Addr { is_v6: true, ip: [0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], port: 5 } }
+    let s = Session.new([1; 32], [2; 32], v6)
+    let sdp = s.answer(all([head("0"), audio("0", "abcd")]))?.sdp
+    assert sdp.contains("c=IN IP6 ::\r\n") && sdp.contains(" 2001:db8::1 5 typ host\r\n")
+}
+
+test "tracks come and go in later offers, and the place of one that left is used again" {
+    // This is how the subscriber connection of LiveKit works.
+    let s = new_session(1)
+    let first = s.answer(all([head("0"), data("0", "abcd")]))?.agreement
+    assert first.tracks.is_empty()
+
+    let two = s.answer(all([head("0 1 2"), data("0", "abcd"), audio("1", "abcd"), audio("2", "abcd")]))?.agreement
+    assert two.local == first.local
+    assert two.tracks.map(|t| (t.track, t.mid.clone())) == [(0u64, "1"), (1, "2")]
+    assert two.tracks[0].ssrc != two.tracks[1].ssrc
+
+    let one = s.answer(all([head("0 2"), data("0", "abcd"), refusal("audio", "1"), audio("2", "abcd")]))?.agreement
+    assert one.tracks == [two.tracks[1].clone()]
+
+    let next = s.answer(all([head("0 5 2"), data("0", "abcd"), audio("5", "abcd"), audio("2", "abcd")]))?.agreement
+    assert next.tracks.map(|t| (t.track, t.mid.clone())) == [(2u64, "5"), (1, "2")]
+    assert next.tracks[1] == one.tracks[0]
+}
+
+test "a call goes on when an offer leaves nothing in it" {
+    let s = new_session(1)
+    let first = s.answer(all([head("0"), audio("0", "abcd")]))?.agreement
+    let empty = s.answer(all([head(""), refusal("audio", "0")]))?
+    assert empty.agreement.tracks.is_empty() && empty.agreement.remote == first.remote && empty.agreement.local == first.local
+    assert empty.sdp.contains("m=audio 0 ")
+    assert !s.needs_offer()
+    assert s.answer(all([head("1"), audio("1", "abcd")]))?.agreement.tracks[0].track == 1
+}
+
+test "a later offer that breaks the rules is refused, and the call goes on" {
+    let s = new_session(1)
+    let good = all([head("0 1"), audio("0", "abcd"), data("1", "abcd")])
+    let first = s.answer(good)?.agreement
+    for (bad, why) in [
+        (all([head("0"), audio("0", "abcd")]), "the offer has fewer sections than the last one"),
+        (all([head("1 0"), data("1", "abcd"), audio("0", "abcd")]), "the offer changes the order of its sections"),
+        (all([head("0 7"), audio("0", "abcd"), data("7", "abcd")]), "the offer changes the order of its sections"),
+        (all([head("0 1"), video("0", "abcd"), data("1", "abcd")]), "the offer changes the order of its sections"),
+        (good.replace(THEIR_PRINT, "FF${THEIR_PRINT[2..]}"), "the SDP changes the DTLS certificate"),
+        (good.replace("a=setup:actpass", "a=setup:passive"), "the SDP changes the DTLS roles"),
+        ("nonsense", "the SDP has a malformed line"),
+    ] {
+        assert refused_offer(mut s, bad) == why
+    }
+    assert s.answer(good)?.agreement == first
+}
+
+test "a new login starts ICE again, and only then" {
+    let s = new_session(1)
+    let first = s.answer(all([head("0"), audio("0", "abcd")]))?.agreement
+    assert s.answer(all([head("0"), audio("0", "abcd")]))?.agreement.local == first.local
+    let again = s.answer(all([head("0"), audio("0", "efgh")]))?.agreement
+    assert again.remote.login.ufrag == "efgh" && again.local != first.local
+    assert again.tracks == first.tracks
+}
+
+test "an offer of ours has every codec, and names the same track in the answer" {
+    let s = new_session(1)
+    assert !s.needs_offer()
+    let track = s.add_audio(.SendRecv)?
+    s.add_data()
+    assert s.needs_offer()
+    let offer = s.offer()
+    assert offer.contains("a=group:BUNDLE 0 1\r\n") && offer.contains("a=setup:actpass\r\n") && !offer.contains("a=ice-lite")
+    assert offer.contains("m=audio 9 UDP/TLS/RTP/SAVPF 111 9 0 8\r\n")
+    assert offer.contains("m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n")
+    assert offer.contains("a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid\r\n")
+    assert s.offer() == offer
+
+    let answer = (all([head("0 1"), audio("0", "abcd").replace("SAVPF 111 63 9 0 8 13 110 126", "SAVPF 0 111"), data("1", "abcd")]))
+        .replace("a=setup:actpass", "a=setup:active").replace("a=extmap:4", "a=extmap:1")
+    let agreed = s.accept(answer)?.get()?
+    assert agreed.ice == .Controlling && !agreed.dtls_client && agreed.mid_extension == .Some(1)
+    assert agreed.data == .Some(DataSection { port: 5000, max_message: 262_144 })
+    assert agreed.tracks[0].track == track
+    // The other side likes PCMU most, and may still send whatever we offered.
+    assert agreed.tracks[0].send == .Some(Format { codec: .Pcmu, number: 0 })
+    assert agreed.tracks[0].receive == [
+        Format { codec: .Opus, number: 111 }, Format { codec: .G722, number: 9 }, Format { codec: .Pcmu, number: 0 },
+        Format { codec: .Pcma, number: 8 },
+    ]
+    assert !s.needs_offer()
+    assert s.accept(answer)? is .None
+}
+
+test "an answer that can't be used leaves the offer open" {
+    let s = new_session(1)
+    let _ = s.add_audio(.SendRecv)?
+    let offer = s.offer()
+    let good = all([head("0"), audio("0", "abcd")]).replace("a=setup:actpass", "a=setup:passive")
+    for (bad, why) in [
+        (all([good.clone(), audio("1", "abcd")]), "the answer has not as many sections as the offer"),
+        (good.replace("m=audio", "m=video"), "the answer changes the sections of the offer"),
+        (good.replace("a=mid:0", "a=mid:1"), "the answer changes the sections of the offer"),
+        (good.replace("a=setup:passive", "a=setup:actpass"), "the answer has neither a=setup:active nor a=setup:passive"),
+        (good.replace("SAVPF 111 63 9 0 8 13 110 126", "SAVPF 63 13"), "the SDP has no audio codec that we know"),
+        (good.replace("UDP/TLS/RTP/SAVPF", "RTP/AVP"), "the SDP has a protocol other than DTLS with SRTP or SCTP"),
+        (good.replace("a=rtcp-mux\r\n", ""), "the SDP has no a=rtcp-mux"),
+        (good.replace("a=ice-ufrag", "a=x"), "the SDP has no a=ice-ufrag"),
+        (good.replace("a=ice-pwd", "a=x"), "the SDP has no a=ice-pwd"),
+        (good.replace("a=fingerprint", "a=x"), "the SDP has no sha-256 fingerprint"),
+        (all([head(""), refusal("audio", "0")]), "the answer refuses everything"),
+    ] {
+        match try s.accept(bad) { .Ok(_) => assert false, .Err(e) => assert e.why == why }
+        assert s.offer() == offer
+    }
+    let agreed = s.accept(good.replace("a=mid:0\r\n", ""))?.get()?
+    assert agreed.dtls_client && agreed.tracks[0].mid == "0"
+}
+
+test "an answer to several sections has to put them on one transport" {
+    let s = new_session(1)
+    let _ = s.add_audio(.SendRecv)?
+    let _ = s.add_audio(.SendRecv)?
+    let _ = s.offer()
+    let both = all([audio("0", "abcd"), audio("1", "efgh")]).replace("a=setup:actpass", "a=setup:passive")
+    match try s.accept(all([head("0"), both.clone()])) { .Ok(_) => assert false, .Err(e) => assert e.why == "the answer wants more than one transport" }
+    match try s.accept(all([head("0 1"), both.replace("a=mid:0\r\n", "")])) { .Ok(_) => assert false, .Err(e) => assert e.why == "the answer changes the sections of the offer" }
+    assert s.accept(all([head("0 1"), both]))?.get()?.tracks.len() == 2
+}
+
+test "the names of sections in packets need one number for all of them" {
+    let s = new_session(1)
+    let other = audio("1", "abcd").replace("a=extmap:4 ", "a=extmap:5 ")
+    let settled = s.answer(all([head("0 1"), audio("0", "abcd"), other]))?
+    assert settled.agreement.mid_extension is .None && !settled.sdp.contains("a=extmap:")
+}
+
+test "what the other side refuses is not asked for again" {
+    let s = new_session(1)
+    let kept = s.add_audio(.SendRecv)?
+    let _ = s.add_audio(.SendRecv)?
+    s.add_data()
+    let _ = s.offer()
+    let answer = all([head("0"), audio("0", "abcd"), refusal("audio", "1"), refusal("application", "2")]).replace("actpass", "passive")
+    let agreed = s.accept(answer)?.get()?
+    assert agreed.tracks.map(|t| t.track) == [kept] && agreed.data is .None
+    assert !s.needs_offer()
+    // The next offer takes the place of a refused section under a name that was not there before.
+    let next = s.add_audio(.SendRecv)?
+    let offer = read_description(s.offer())?
+    assert offer.sections.map(|x| (x.mid.clone(), x.refused)) == [("0", false), ("3", false), ("2", true)]
+    assert offer.bundle == ["0", "3"] && next == 2
+}
+
+test "an offer keeps the numbers that the call has given to a codec" {
+    let s = new_session(1)
+    let theirs = all([head("0"), audio("0", "abcd").replace("111", "109").replace("SAVPF 109 63", "SAVPF 109 111")])
+    let _ = s.answer(theirs)?
+    let _ = s.add_audio(.SendRecv)?
+    let offer = read_description(s.offer())?
+    for section in offer.sections { assert section.formats == ["109", "9", "0", "8"] && section.mid_extension == .Some(4) }
+
+    // 111 is something else in this call, so Opus gets a free number.
+    let s = new_session(1)
+    let _ = s.answer(all([head("0"), audio("0", "abcd").replace("opus/48000/2", "other/48000/2")]))?
+    let _ = s.add_audio(.SendRecv)?
+    assert read_description(s.offer())?.sections[1].formats == ["96", "9", "0", "8"]
+}
+
+test "when both sides ask at once, the one that answers asks again later" {
+    let (a, b) = (new_session(1), new_session(2))
+    let _ = a.add_audio(.SendRecv)?
+    let _ = b.add_audio(.SendRecv)?
+    let lost = a.offer()
+    let settled = a.answer(b.offer())?
+    let agreed = b.accept(settled.sdp)?.get()?
+    assert agreed.tracks.len() == 1 && settled.agreement.tracks.len() == 1
+    assert a.needs_offer() && !b.needs_offer()
+    let again = a.offer()
+    assert again != lost
+    let settled = b.answer(again)?
+    assert settled.agreement.tracks.len() == 2
+    assert a.accept(settled.sdp)?.get()?.tracks.len() == 2
+    assert !a.needs_offer() && !b.needs_offer()
+}
+
+test "a new address makes the next offer start ICE again" {
+    let (a, b) = (new_session(1), new_session(2))
+    let _ = a.add_audio(.SendRecv)?
+    let first = a.accept(b.answer(a.offer())?.sdp)?.get()?
+    let elsewhere = Reach { udp: Addr { ip: THERE.ip, port: 7 } }
+    a.restart(elsewhere.clone())
+    assert a.needs_offer()
+    let offer = a.offer()
+    assert offer.contains(" 198.51.100.7 7 typ host")
+    let settled = b.answer(offer)?
+    let second = a.accept(settled.sdp)?.get()?
+    assert second.local != first.local && second.remote.login != first.remote.login && second.tracks == first.tracks
+    assert !a.needs_offer()
+
+    // We move again while an offer is on its way: that one doesn't have the new address.
+    a.add_data()
+    let on_its_way = a.offer()
+    a.restart(HERE.clone())
+    assert a.offer() == on_its_way
+    assert a.accept(b.answer(on_its_way)?.sdp)?.get()?.local == second.local
+    assert a.needs_offer()
+    assert a.offer().contains(" 192.0.2.34 50000 typ host")
+
+    // An offer from the other side that starts ICE again does it as well.
+    b.restart(elsewhere)
+    assert a.answer(b.offer())?.sdp.contains(" 192.0.2.34 50000 typ host")
+    assert !a.needs_offer()
+
+    // Before the first agreement there is nothing to start again.
+    let fresh = new_session(3)
+    fresh.restart(HERE.clone())
+    assert !fresh.needs_offer()
+}
+
+test "a call has room for 16 tracks, one data section and 32 sections" {
+    let s = new_session(1)
+    let mids: Vec<str> = []
+    let sections = ""
+    for i in 0..18 {
+        mids.push("$i")
+        sections.push(audio("$i", "abcd"))
+    }
+    for i in 18..20 { mids.push("$i"); sections.push(data("$i", "abcd")) }
+    let settled = s.answer(all([head(std.text.join(mids, " ")), sections]))?
+    assert settled.agreement.tracks.len() == 16
+    assert read_description(settled.sdp)?.sections.filter(|x| x.kind == "application").map(|x| x.refused) == [false, true]
+    match try s.add_audio(.SendRecv) { .Ok(_) => assert false, .Err(TooMany {}) => {} }
+
+    let s = new_session(1)
+    for _ in 0..15 { let _ = s.add_audio(.SendRecv)? }
+    assert s.answer(all([head("0 1"), audio("0", "abcd"), audio("1", "abcd")]))?.agreement.tracks.len() == 1
+
+    let many = ""
+    for i in 0..31 { many.push(refusal("video", "v$i")) }
+    let s = new_session(1)
+    assert s.answer(all([head("0"), audio("0", "abcd"), many.clone()]))?.agreement.tracks.len() == 1
+    assert refused_offer(mut s, all([head("0"), audio("0", "abcd"), many, refusal("video", "x")])) == "the SDP has more than 32 sections"
+    // There is no place left, but a refused one.
+    let _ = s.add_audio(.SendRecv)?
+    assert read_description(s.offer())?.sections.len() == 32
+}
+
+test "an offer without anything for us is refused with the reason" {
+    let good = all([head("0"), audio("0", "abcd")])
+    for (bad, why) in [
+        (head(""), "the SDP has no sections"),
+        (all([head("0"), video("0", "abcd")]), "the SDP has neither audio nor data channels"),
+        (all([head(""), refusal("audio", "0")]), "the SDP has no active section that we can use"),
+        (good.replace("a=mid:0\r\n", ""), "the SDP has a section without a=mid"),
+        (good.replace("SAVPF 111 63 9 0 8 13 110 126", "SAVPF 63 13"), "the SDP has no audio codec that we know"),
+        (good.replace("UDP/TLS/RTP/SAVPF", "RTP/AVP"), "the SDP has a protocol other than DTLS with SRTP or SCTP"),
+        (good.replace("a=rtcp-mux\r\n", ""), "the SDP has no a=rtcp-mux"),
+        (good.replace("a=fingerprint:sha-256", "a=fingerprint:sha-1"), "the SDP has no sha-256 fingerprint"),
+        (all([head("0"), data("0", "abcd").replace("a=sctp-port:5000\r\n", "")]), "the SDP has no a=sctp-port for its data channels"),
+    ] {
+        let s = new_session(1)
+        assert refused_offer(mut s, bad) == why
+        assert !s.needs_offer()
+        let _ = s.answer(good)?
+    }
+}
+
+/// Checks that two agreements are the two sides of the same one.
+priv fn assert_same(a: Agreement, b: Agreement) {
+    assert a.local == b.remote.login && b.local == a.remote.login
+    assert a.dtls_client != b.dtls_client && a.mid_extension == b.mid_extension && a.data.is_some() == b.data.is_some()
+    assert a.ice != b.ice && (a.ice == .Controlling || b.ice == .Controlling)
+    assert a.tracks.len() == b.tracks.len()
+    for i in 0..a.tracks.len() {
+        assert a.tracks[i].mid == b.tracks[i].mid
+        for (from, to) in [(a.tracks[i].clone(), b.tracks[i].clone()), (b.tracks[i].clone(), a.tracks[i].clone())] {
+            assert from.send.is_some() == !to.receive.is_empty()
+            if from.send is .Some(format) { assert to.receive.contains(format) && to.sources == [from.ssrc] }
+        }
+    }
+}
+
+test "two sides that want anything at any time end up with the same call" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let sides = [new_session(1), new_session(2)]
+    let agreed = false
+    let directions: [Direction; 4] = [.SendRecv, .SendOnly, .RecvOnly, .Inactive]
+    for step in 0..60 {
+        let i = rng.next() % 2
+        match rng.next() % 6 {
+            0 => { let _ = try sides[i].add_audio(directions[rng.next() % 4]) },
+            1 => if rng.next() % 4 == 0 { sides[i].add_data() },
+            2 => if agreed { sides[i].restart(Reach { udp: Addr { ip: THERE.ip, port: 1 + (step + 1).to_u16() } }) },
+            _ => {},
+        }
+        if step < 50 && rng.next() % 2 == 0 { continue }
+        // Side `i` asks if it wants something. Now and then the other one has asked as well and gives way.
+        if !sides[i].needs_offer() { continue }
+        if rng.next() % 3 == 0 && sides[1 - i].needs_offer() { let _ = sides[1 - i].offer() }
+        let offer = sides[i].offer()
+        let settled = sides[1 - i].answer(offer)?
+        let mine = sides[i].accept(settled.sdp)?.get()?
+        assert_same(mine, settled.agreement)
+        agreed = true
+    }
+    for _ in 0..3 {
+        for i in 0..2 {
+            if !sides[i].needs_offer() { continue }
+            let offer = sides[i].offer()
+            let settled = sides[1 - i].answer(offer)?
+            let _ = sides[i].accept(settled.sdp)?
+        }
+    }
+    assert !sides[0].needs_offer() && !sides[1].needs_offer()
+}
+
+test "damaged descriptions never trap, and what is accepted can be read back" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let whole = all([head("0 1 2 3"), audio("0", "abcd"), video("1", "abcd"), data("2", "abcd"), audio("3", "abcd")])
+    for _ in 0..25 {
+        let bytes = std.slice.to_vec(std.bytes.of_str(whole))
+        for _ in 0..rng.next() % 4 {
+            let at = rng.next() % bytes.len()
+            match rng.next() % 3 {
+                0 => bytes[at] = (rng.next() >> 57).to_u8(),
+                1 => bytes.truncate(at + 1),
+                _ => {
+                    // A piece of the text turns up elsewhere.
+                    let from = rng.next() % bytes.len()
+                    for k in 0..std.num.min<u64>(rng.next() % 300, bytes.len() - std.num.max<u64>(at, from)) { bytes[at + k] = bytes[from + k] }
+                },
+            }
+        }
+        let text = std.text.from_utf8_lossy(bytes)
+        let s = new_session(1)
+        match try s.answer(text) {
+            .Ok(settled) => assert read_description(settled.sdp)?.sections.len() == read_description(text)?.sections.len(),
+            .Err(_) => {},
+        }
+        let _ = try s.answer(text)
+        let s = new_session(3)
+        for _ in 0..2 { let _ = s.add_audio(.SendRecv)? }
+        s.add_data()
+        let _ = s.offer()
+        let _ = try s.accept(text)
+        assert read_description(s.offer())?.sections.len() >= 3
+    }
+}

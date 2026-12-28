@@ -418,35 +418,6 @@ priv fn fb_stun_success(d: [u8]) -> bool {
     std.hash.crc32(d[0..fp_at]) == want
 }
 
-priv fn fb_parse_candidate_addr(value: str) -> Option<Addr> {
-    let parts = value.split(" ")
-    if parts.len() < 6 { return .None }
-    let parsed = std.sys.IpAddr.parse(parts[4]) catch { std.Malformed { .. } => return .None }
-    let port_u64 = std.num.parse_u64(parts[5]) catch {
-        std.Malformed { .. } | std.Overflow { .. } => return .None,
-    }
-    if port_u64 > 65535 { return .None }
-    let ip: [u8; 16] = [0; 16]
-    let is_v6 = match parsed {
-        .V4(v4) => {
-            let oct = v4.octets()
-            for i in 0..4 { ip[i] = oct[i] }
-            false
-        },
-        .V6(v6) => {
-            let oct = v6.octets()
-            for i in 0..16 { ip[i] = oct[i] }
-            true
-        },
-    }
-    .Some(Addr { is_v6, ip, port: port_u64.to_u16() })
-}
-
-priv fn fb_after(line: str, prefix_len: u64) -> str {
-    let tail: view str = line[prefix_len..]
-    tail.to_owned()
-}
-
 priv fn fb_join_lines(lines: Vec<str>) -> str {
     let b = std.text.Builder.with_capacity(768)
     for i in 0..lines.len() {
@@ -465,7 +436,7 @@ pub fn FakeBrowser.new(entropy: [u8; 32], addr: Addr) -> FakeBrowser {
     let ice_bytes = srv_derive(entropy, "browser-ice")
     let rtp_bytes = srv_derive(entropy, "browser-rtp")
     let client = srv_client_new(id_entropy, dtls_entropy)
-    let default_server = Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 50000 }
+    let default_server = Addr { ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 50000 }
     FakeBrowser {
         client,
         state: .Idle,
@@ -489,7 +460,7 @@ pub fn FakeBrowser.new(entropy: [u8; 32], addr: Addr) -> FakeBrowser {
     }
 }
 
-/// Builds a Chrome-style SDP offer with Opus, G.722, PCMU, PCMA and telephone-event.
+/// Builds an offer as Chrome writes it, but with G.722 before Opus.
 pub fn FakeBrowser.offer(b: FakeBrowser) -> str {
     let fp = Identity.fingerprint(b.client.identity)
     fb_join_lines([
@@ -497,7 +468,7 @@ pub fn FakeBrowser.offer(b: FakeBrowser) -> str {
         "o=- 4611731400430051336 2 IN IP4 127.0.0.1",
         "s=-",
         "t=0 0",
-        "m=audio 9 UDP/TLS/RTP/SAVPF 111 9 0 8 101",
+        "m=audio 9 UDP/TLS/RTP/SAVPF 9 111 0 8 101",
         "c=IN IP4 0.0.0.0",
         "a=ice-ufrag:${b.remote_ufrag}",
         "a=ice-pwd:${b.remote_password}",
@@ -518,10 +489,10 @@ pub fn FakeBrowser.offer(b: FakeBrowser) -> str {
 pub fn FakeBrowser.offer_codec(b: FakeBrowser, codec: Codec) -> str {
     let fp = Identity.fingerprint(b.client.identity)
     let (pt, name) = match codec {
-        .Opus => ("111", "opus"),
-        .G722 => ("9", "G722"),
-        .Pcmu => ("0", "PCMU"),
-        .Pcma => ("8", "PCMA"),
+        .Opus => ("111", "opus/48000/2"),
+        .G722 => ("9", "G722/8000"),
+        .Pcmu => ("0", "PCMU/8000"),
+        .Pcma => ("8", "PCMA/8000"),
     }
     fb_join_lines([
         "v=0",
@@ -537,53 +508,21 @@ pub fn FakeBrowser.offer_codec(b: FakeBrowser, codec: Codec) -> str {
         "a=mid:0",
         "a=sendrecv",
         "a=rtcp-mux",
-        "a=rtpmap:${pt} ${name}/8000",
+        "a=rtpmap:${pt} ${name}",
     ])
 }
 
-/// Reads the server's SDP answer for its ICE credentials, certificate fingerprint, codec and
-/// candidate address.
+/// Reads the server's SDP answer for its login, certificate, address and codec.
 pub fn FakeBrowser.accept(mut b: FakeBrowser, sdp: str) fails { BadSdp } {
-    let has_ufrag = false
-    let has_pwd = false
-    let has_fp = false
-    for line in sdp.split("\r\n") {
-        if line.starts_with("a=ice-ufrag:") {
-            b.server_ufrag = fb_after(line, 12)
-            has_ufrag = true
-        } else if line.starts_with("a=ice-pwd:") {
-            b.server_password = fb_after(line, 10)
-            has_pwd = true
-        } else if line.starts_with("a=fingerprint:") {
-            let val: [u8] = fb_after(line, 14)
-            if parse_fingerprint(val)? is .Some(fp) {
-                b.server_fingerprint = fp
-                has_fp = true
-            }
-        } else if line.starts_with("a=candidate:") {
-            if fb_parse_candidate_addr(fb_after(line, 12)) is .Some(addr) {
-                b.server_addr = addr
-            }
-        } else if line.starts_with("a=rtpmap:") {
-            let parts = fb_after(line, 9).split(" ")
-            if parts.len() >= 2 {
-                let enc = parts[1]
-                if enc.starts_with("G722/") {
-                    b.codec_pt = (std.num.parse_u64(parts[0]) ?? 9).to_u8()
-                    b.codec = .G722
-                } else if enc.starts_with("PCMU/") {
-                    b.codec_pt = (std.num.parse_u64(parts[0]) ?? 0).to_u8()
-                    b.codec = .Pcmu
-                } else if enc.starts_with("PCMA/") {
-                    b.codec_pt = (std.num.parse_u64(parts[0]) ?? 8).to_u8()
-                    b.codec = .Pcma
-                }
-            }
-        }
-    }
-    if !has_ufrag { fail BadSdp { why: "answer has no a=ice-ufrag" } }
-    if !has_pwd { fail BadSdp { why: "answer has no a=ice-pwd" } }
-    if !has_fp { fail BadSdp { why: "answer has no a=fingerprint:sha-256" } }
+    let answer = read_description(sdp)?
+    let .Some(link) = answer.link(answer.sections.map(|s| s.flaw() is .None))? else { fail BadSdp { why: answer.flaw() } }
+    b.server_ufrag = link.remote.login.ufrag.clone()
+    b.server_password = link.remote.login.password.clone()
+    b.server_fingerprint = link.remote.fingerprint
+    if link.remote.candidates.len() > 0 { b.server_addr = link.remote.candidates[0] }
+    let format = answer.sections[0].codecs()[0]
+    b.codec = format.codec
+    b.codec_pt = format.number
 }
 
 priv fn FakeBrowser.send_stun(mut b: FakeBrowser, use_candidate: bool, mut out: Vec<Transmit>) {

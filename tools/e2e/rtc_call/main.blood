@@ -1,5 +1,6 @@
-/// Posts an offer to `http://127.0.0.1:PORT/PATH` (as in WHIP, RFC 9725), sends a 440 Hz tone and says
-/// what came back. The last line on stdout is JSON for the tests to read.
+/// Posts an offer to `http://127.0.0.1:PORT/PATH` (as in WHIP, RFC 9725), sends a tone on every track and
+/// says what came back. Later offers go to the `Location` of the first answer. The last line on stdout is
+/// JSON for the tests to read.
 namespace rtc_call
 
 priv const FRAME_NS: u64 = 20_000_000
@@ -8,186 +9,299 @@ priv const MAX_ANSWER: u64 = 65_536
 /// One second of samples, which is enough to measure the pitch.
 priv const MAX_HEARD: u64 = 16_000
 
+/// What the command line asks for.
+priv struct Plan {
+    port: u16,
+    target: str,
+    direction: rtc.Direction,
+    seconds: u64,
+    tracks: u64 = 1,
+    /// Send a message on a data channel every second.
+    data: bool = false,
+    /// Seconds after connecting at which one more track is added.
+    more_at: Option<u64> = .None,
+    /// Seconds after connecting at which ICE starts again.
+    restart_at: Option<u64> = .None,
+    ways: ways.Ways = ways.Ways {},
+}
+
+/// One audio track: the tone that goes out and what comes in.
+priv struct Voice {
+    track: u64,
+    hz: u64,
+    sound: call.RtcSound,
+    codec: Option<rtc.Codec>,
+    sent: u64,
+    packets: u64,
+    lost: u64,
+    heard: Vec<f32>,
+}
+
+/// An offer on its way, and what has come of its answer.
+priv struct Post {
+    conn: u64,
+    offer: str,
+    reader: web.ResponseReader,
+    status: u16,
+    answer: Vec<u8>,
+}
+
 pub struct Caller {
+    priv plan: Plan,
     priv identity: rtc.Identity,
     priv peer: rtc.Peer,
-    priv offer: str,
-    priv port: u16,
-    priv dialed: bool,
-    priv target: str,
-    priv reader: web.ResponseReader,
-    priv answer: Vec<u8>,
-    priv status: u16,
-    priv sound: Option<call.RtcSound>,
+    priv lines: lines.Lines,
+    priv voices: Vec<Voice>,
+    priv post: Option<Post>,
+    priv location: Option<str>,
+    priv connected_at: Option<u64>,
     priv next_frame: u64,
+    priv channel: Option<u16>,
+    priv next_message: u64,
+    priv messages: u64,
+    priv via: Option<rtc.Via>,
     priv ends_at: u64,
-    priv seconds: u64,
-    priv sent: u64,
-    priv payloads: u64,
-    priv lost: u64,
-    priv heard: Vec<f32>,
     priv ended: bool,
     /// What `main` prints between two turns of the loop.
-    pub lines: Vec<str>,
+    pub said: Vec<str>,
 }
 
 impl evloop.App for Caller {
-    fn connected(mut a: Self, conn: u64, mut io: evloop.Io) { Caller.post(mut a, conn, mut io) }
-    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: evloop.Io) { Caller.read(mut a, bytes, mut io) }
+    fn connected(mut a: Self, conn: u64, mut io: evloop.Io) { a.send_offer(conn, mut io) }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: evloop.Io) {
+        let arrived: Vec<lines.Arrival> = []
+        if a.lines.received(conn, bytes, mut io, mut arrived) { a.hear(arrived, mut io) } else { a.read(conn, bytes, mut io) }
+        a.negotiate(mut io)
+    }
     fn closed(mut a: Self, conn: u64, mut io: evloop.Io) {
-        if a.next_frame == std.u64.MAX { a.end("no whole answer to the offer, status ${a.status}", mut io) }
+        if a.lines.closed(conn, io.now) is .Some(gone) { a.peer.forget(io.now, gone) }
+        if a.post is .Some(post) && post.conn == conn { a.end("no whole answer to the offer, status ${post.status}", mut io) }
     }
     fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
-        let .V4 { ip, port } = from else { return }
-        let events: Vec<rtc.PeerEvent> = []
-        let out: Vec<rtc.Transmit> = []
-        a.peer.receive(io.now, a.identity, address_of(ip, port), bytes, mut out, mut events)
-        a.take(move events, move out, mut io)
+        let arrived: Vec<lines.Arrival> = []
+        a.lines.datagram(from, bytes, mut io, mut arrived)
+        a.hear(arrived, mut io)
+        a.negotiate(mut io)
     }
     fn deadline(a: Self) -> Option<u64> {
-        if !a.dialed { return .Some(0) }
         if a.ended { return .None }
-        let next = std.num.min<u64>(a.next_frame, a.ends_at)
-        .Some(match a.peer.deadline() { .Some(at) => std.num.min<u64>(at, next), .None => next })
+        if a.ends_at == 0 { return .Some(0) }
+        let best = std.num.min<u64>(a.next_frame, a.ends_at)
+        if a.peer.deadline() is .Some(at) { best = std.num.min<u64>(best, at) }
+        if a.lines.deadline() is .Some(at) { best = std.num.min<u64>(best, at) }
+        .Some(best)
     }
-    fn tick(mut a: Self, mut io: evloop.Io) { Caller.run_timers(mut a, mut io) }
+    fn tick(mut a: Self, mut io: evloop.Io) { a.run_timers(mut io) }
 }
 
-priv fn Caller.post(mut c: Caller, conn: u64, mut io: evloop.Io) {
+/// Posts the next offer once the last one is answered and the TURN server has given us an address.
+priv fn Caller.negotiate(mut c: Caller, mut io: evloop.Io) {
+    if c.ended || c.post is .Some(_) { return }
+    // Every address that we know before the first answer belongs into the first offer.
+    if c.next_frame == u64.MAX {
+        if c.plan.ways.turn is .Some(_) && c.lines.reach().relay is .None { return }
+        c.peer.restart(io.now, c.lines.reach())
+    }
+    if !c.peer.needs_offer() { return }
+    let offer = c.peer.offer()
+    let conn = io.connect(std.sys.SocketAddr.localhost(c.plan.port))
+    c.post = .Some(Post { conn, offer, reader: web.ResponseReader.new(16384), status: 0, answer: [] })
+}
+
+priv fn Caller.send_offer(mut c: Caller, conn: u64, mut io: evloop.Io) {
+    let .Some(post) = c.post else { return }
+    if post.conn != conn { return }
+    let target = c.location ?? c.plan.target
     let headers = [web.Header { name: "Content-Type", value: "application/sdp" }]
     let out = std.bytes.Bytes.new()
-    web.write_request(mut out, "POST", "127.0.0.1:${c.port}", c.target, headers, c.offer) catch {
+    web.write_request(mut out, "POST", "127.0.0.1:${c.plan.port}", target, headers, post.offer) catch {
         web.BadHeader { name } => { c.end("can't write ${name}", mut io); return },
     }
     io.send(conn, out.view_of())
 }
 
-priv fn Caller.read(mut c: Caller, bytes: [u8], mut io: evloop.Io) {
+priv fn Caller.read(mut c: Caller, conn: u64, bytes: [u8], mut io: evloop.Io) {
+    let .Some(post) = std.mem.replace<Option<Post>>(mut c.post, .None) else { return }
+    if post.conn != conn { c.post = .Some(post); return }
     let events: Vec<web.ResponseEvent> = []
-    c.reader.receive(bytes, mut events) catch {
+    post.reader.receive(bytes, mut events) catch {
         web.BadResponse { .. } => { c.end("bad HTTP response", mut io); return },
     }
     for event in move events {
         match move event {
-            .Head { status, .. } => c.status = status,
-            .Body(part) => {
-                if c.answer.len() + part.len() > MAX_ANSWER { c.end("the answer is too long", mut io); return }
-                c.answer.push_bytes(part.view_of())
+            .Head { status, headers } => {
+                post.status = status
+                if headers.find_index(|h| std.text.eq_ignore_ascii_case(h.name, "location")) is .Some(i) {
+                    c.location = .Some(headers[i].value.clone())
+                }
             },
-            .End => c.accept(mut io),
+            .Body(part) => {
+                if post.answer.len() + part.len() > MAX_ANSWER { c.end("the answer is too long", mut io); return }
+                post.answer.push_bytes(part)
+            },
+            .End => { c.accept(post, mut io); return },
         }
     }
+    c.post = .Some(post)
 }
 
-priv fn Caller.accept(mut c: Caller, mut io: evloop.Io) {
-    let text = std.bytes.to_str(c.answer.view_of()) catch {
+priv fn Caller.accept(mut c: Caller, post: Post, mut io: evloop.Io) {
+    io.close(post.conn)
+    let text = std.bytes.to_str(post.answer) catch {
         std.Malformed { .. } => { c.end("the answer is not UTF-8", mut io); return },
     }
-    if c.status > 299 { c.end("HTTP ${c.status} ${text}", mut io); return }
-    c.lines.push(text.clone())
-    c.peer.accept(io.now, text) catch {
-        rtc.BadSdp { why } => { c.end(why, mut io); return },
-    }
-    c.next_frame = io.now
+    if post.status > 299 { c.end("HTTP ${post.status} ${text}", mut io); return }
+    c.said.push(text.clone())
+    c.peer.accept(io.now, text) catch { rtc.BadSdp { why } => { c.end(why, mut io); return } }
+    c.next_frame = std.num.min<u64>(c.next_frame, io.now)
 }
 
-priv fn Caller.take(mut c: Caller, move events: Vec<rtc.PeerEvent>, move out: Vec<rtc.Transmit>, mut io: evloop.Io) {
-    for item in move out { io.send_to(socket_of(item.to), item.bytes.view_of()) }
+/// Gives what has arrived to the call, as far as the network of the plan lets it through.
+priv fn Caller.hear(mut c: Caller, arrived: [lines.Arrival], mut io: evloop.Io) {
+    let out: Vec<rtc.Transmit> = []
+    let events: Vec<rtc.PeerEvent> = []
+    for one in arrived {
+        if !c.plan.ways.lets(one.from) || !c.peer.claims(one.from, one.bytes) { continue }
+        c.via = .Some(one.from.via)
+        c.lines.claimed(one.from, io.now)
+        c.peer.receive(io.now, c.identity, one.from, one.bytes, mut out, mut events)
+    }
+    c.follow(events, mut io)
+    c.send(out, mut io)
+}
+
+priv fn Caller.send(mut c: Caller, move out: Vec<rtc.Transmit>, mut io: evloop.Io) {
+    let ways = c.plan.ways.clone()
+    c.lines.send(out.filter(|t| ways.lets(t.to)), mut io)
+}
+
+priv fn Caller.follow(mut c: Caller, move events: Vec<rtc.PeerEvent>, mut io: evloop.Io) {
     for event in move events {
         match move event {
             .Connected => {
-                c.lines.push("connected ${c.peer.codec()}")
-                c.sound = .Some(call.RtcSound.new(c.peer.codec()))
-                c.ends_at = io.now.saturating_add(c.seconds * SECOND_NS)
+                c.said.push("connected")
+                c.connected_at = .Some(io.now)
+                c.ends_at = io.now.saturating_add(c.plan.seconds * SECOND_NS)
             },
-            .Audio { payload } => {
-                c.payloads += 1
-                let .Some(coder) = std.mem.replace<Option<call.RtcSound>>(mut c.sound, .None) else { continue }
-                coder.decode(payload.view_of(), mut c.heard)
-                c.heard.drop_front(c.heard.len().saturating_sub(MAX_HEARD))
-                c.sound = .Some(coder)
+            .Audio { track, codec, payload } => {
+                let i = c.voice_of(track)
+                c.voices[i].packets += 1
+                c.voices[i].codec = .Some(codec)
+                c.voices[i].sound.decode(codec, payload, mut c.voices[i].heard)
+                c.voices[i].heard.drop_front(c.voices[i].heard.len().saturating_sub(MAX_HEARD))
             },
-            .Lost => c.lost += 1,
-            .Closed { why } => c.end("${why}", mut io),
+            .Lost { track } => { let i = c.voice_of(track); c.voices[i].lost += 1 },
+            .ChannelOpen { channel, label } => {
+                c.said.push("channel $channel $label")
+                c.channel = .Some(channel)
+                c.next_message = io.now
+            },
+            .Message { .. } => c.messages += 1,
+            .ChannelClosed { channel } => c.said.push("channel $channel closed"),
+            .Closed { why } => c.end("$why", mut io),
         }
     }
 }
 
+/// Where the sound of `track` is. The other side may have added the track.
+priv fn Caller.voice_of(mut c: Caller, track: u64) -> u64 {
+    if c.voices.find_index(|v| v.track == track) is .Some(i) { return i }
+    c.voices.push(new_voice(track))
+    c.voices.len() - 1
+}
+
+priv fn new_voice(track: u64) -> Voice {
+    Voice { track, hz: 440 + 220 * track, sound: call.RtcSound.new(), codec: .None, sent: 0, packets: 0, lost: 0, heard: [] }
+}
+
 priv fn Caller.run_timers(mut c: Caller, mut io: evloop.Io) {
-    if !c.dialed {
-        c.dialed = true
-        c.ends_at = io.now.saturating_add((c.seconds + 10) * SECOND_NS)
-        let _ = io.connect(std.sys.SocketAddr.localhost(c.port))
-        return
-    }
+    if c.ends_at == 0 { c.ends_at = io.now.saturating_add((c.plan.seconds + 10) * SECOND_NS) }
+    c.lines.tick(mut io)
+    if c.connected_at is .Some(start) { c.run_plan((io.now - start) / SECOND_NS, io.now) }
+    c.negotiate(mut io)
     let events: Vec<rtc.PeerEvent> = []
     let out: Vec<rtc.Transmit> = []
     c.peer.tick(io.now, mut out, mut events)
     if io.now >= c.next_frame {
         c.next_frame = std.num.max<u64>(c.next_frame + FRAME_NS, io.now.saturating_sub(FRAME_NS))
-        c.send_tone(io.now, mut out)
+        for i in 0..c.voices.len() { c.send_tone(i, io.now, mut out) }
     }
-    c.take(move events, move out, mut io)
-    if !c.ended && io.now >= c.ends_at {
-        let goodbye: Vec<rtc.Transmit> = []
-        let was_connected = c.sound is .Some(_)
-        c.peer.close(io.now, mut goodbye)
-        for item in move goodbye { io.send_to(socket_of(item.to), item.bytes.view_of()) }
-        c.end(if was_connected { "" } else { "never connected" }, mut io)
+    if c.channel is .Some(channel) && io.now >= c.next_message {
+        c.next_message = io.now.saturating_add(SECOND_NS)
+        let sent = try c.peer.send_message(io.now, channel, .Text("ping ${io.now}"), mut out)
+        if sent is .Err(why) { c.said.push("message not sent: $why") }
+    }
+    c.follow(events, mut io)
+    let over = io.now >= c.ends_at
+    if over { c.peer.close(io.now, mut out) }
+    c.send(out, mut io)
+    if over { c.end(if c.connected_at is .Some(_) { "" } else { "never connected" }, mut io) }
+}
+
+/// Does what the plan has for this second of the call.
+priv fn Caller.run_plan(mut c: Caller, second: u64, now: u64) {
+    if c.plan.more_at is .Some(at) && second >= at {
+        c.plan.more_at = .None
+        let track = c.peer.add_audio(.SendRecv) catch { rtc.TooMany {} => return }
+        c.voices.push(new_voice(track))
+    }
+    if c.plan.restart_at is .Some(at) && second >= at {
+        c.plan.restart_at = .None
+        c.peer.restart(now, c.lines.reach())
     }
 }
 
-priv fn Caller.send_tone(mut c: Caller, now: u64, mut out: Vec<rtc.Transmit>) {
-    if !c.peer.ready() { return }
-    let .Some(coder) = std.mem.replace<Option<call.RtcSound>>(mut c.sound, .None) else { return }
+priv fn Caller.send_tone(mut c: Caller, i: u64, now: u64, mut out: Vec<rtc.Transmit>) {
+    let track = c.voices[i].track
+    let codec = c.peer.sending(track) ?? return
     let frame: Vec<f32> = []
-    for i in 0..call.FRAME_SAMPLES {
-        let at = (c.sent * call.FRAME_SAMPLES + i) % 16000
-        frame.push(0.25f32 * std.f64.sin(at.to_f64() * 440.0 * 2.0 * 3.141592653589793 / 16000.0).to_f32())
+    for n in 0..call.FRAME_SAMPLES {
+        let at = (c.voices[i].sent * call.FRAME_SAMPLES + n) % 16000
+        frame.push(0.25f32 * std.f64.sin(at.to_f64() * c.voices[i].hz.to_f64() * std.f64.TAU / 16000.0).to_f32())
     }
     let payload = std.bytes.Bytes.new()
-    coder.encode(frame, mut payload)
-    c.sound = .Some(coder)
-    c.peer.send(now, payload.view_of(), mut out)
-    c.sent += 1
+    c.voices[i].sound.encode(codec, frame, mut payload)
+    c.peer.send(now, track, payload.view_of(), mut out)
+    c.voices[i].sent += 1
 }
 
 /// The pitch of the last second, from how often the wave crosses zero upwards.
-priv fn Caller.pitch(c: Caller) -> u64 {
-    if c.heard.len() < 1600 { return 0 }
+priv fn Voice.pitch(v: Voice) -> u64 {
+    if v.heard.len() < 1600 { return 0 }
     let crossings: u64 = 0
-    for i in 1..c.heard.len() {
-        if c.heard[i - 1] < 0.0 && c.heard[i] >= 0.0 { crossings += 1 }
-    }
-    crossings * 16000 / c.heard.len()
+    for i in 1..v.heard.len() { if v.heard[i - 1] < 0.0 && v.heard[i] >= 0.0 { crossings += 1 } }
+    crossings * 16000 / v.heard.len()
 }
 
+priv fn Voice.write(v: Voice, mut json: std.json.Writer) {
+    json.field_str("codec", match v.codec { .Some(codec) => "$codec", .None => "none" })
+    json.field_u64("sent", v.sent)
+    json.field_u64("heard", v.packets)
+    json.field_u64("lost", v.lost)
+    json.field_u64("hz", v.pitch())
+}
+
+/// Writes the last line: the first track by itself, then all of them.
 priv fn Caller.end(mut c: Caller, error: str, mut io: evloop.Io) {
     if c.ended { return }
     c.ended = true
     let json = std.json.Writer.new()
     json.begin_object()
     json.field_str("error", error)
-    json.field_str("codec", "${c.peer.codec()}")
-    json.field_u64("sent", c.sent)
-    json.field_u64("heard", c.payloads)
-    json.field_u64("lost", c.lost)
-    json.field_u64("hz", c.pitch())
+    json.field_str("via", match c.via { .Some(via) => "$via", .None => "none" })
+    json.field_u64("messages", c.messages)
+    if c.voices.len() > 0 { c.voices[0].write(mut json) }
+    json.key("tracks")
+    json.begin_array()
+    for voice in c.voices {
+        json.begin_object()
+        voice.write(mut json)
+        json.end_object()
+    }
+    json.end_array()
     json.end_object()
-    c.lines.push(json.finish())
+    c.said.push(json.finish())
     io.stop()
-}
-
-priv fn address_of(ip: std.sys.Ipv4Addr, port: u16) -> rtc.Addr {
-    let octets = ip.octets()
-    let raw = [0u8; 16]
-    for i in 0..4 { raw[i] = octets[i] }
-    rtc.Addr { is_v6: false, ip: raw, port }
-}
-
-priv fn socket_of(a: rtc.Addr) -> std.sys.SocketAddr {
-    let octets: [u8; 4] = [a.ip[0], a.ip[1], a.ip[2], a.ip[3]]
-    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets(octets), a.port)
 }
 
 priv fn direction_of(name: str) -> Option<rtc.Direction> {
@@ -199,37 +313,55 @@ priv fn direction_of(name: str) -> Option<rtc.Direction> {
     }
 }
 
-/// Usage: rtc_call PORT TARGET sendrecv|sendonly|recvonly SECONDS
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Env, std.sys.Random } fails { std.sys.IoError, std.os.Errno, std.Malformed, std.Overflow } {
-    let args = std.os.args()
-    if args.len() != 4 { return 2 }
-    let port = std.num.parse_u64(args[0])?.to_u16()
-    let direction = direction_of(args[2]) ?? return 2
-    let seconds = std.num.parse_u64(args[3])?
-    let random = std.sys.Random.bytes(96)?
+priv fn number_after(word: str, name: str) -> Option<u64> {
+    let text: view str = word.strip_prefix(name) ?? return .None
+    try std.num.parse_u64(text)
+}
+
+priv fn read_plan(args: [str]) -> Option<Plan> {
+    if args.len() < 4 { return .None }
+    let port = number_after(args[0], "") ?? return .None
+    let direction = direction_of(args[2]) ?? return .None
+    let plan = Plan { port: port.to_u16(), target: args[1].clone(), direction, seconds: number_after(args[3], "") ?? return .None }
+    for word in args[4..] {
+        if number_after(word, "tracks=") is .Some(n) { plan.tracks = n }
+        else if number_after(word, "more=") is .Some(n) { plan.more_at = .Some(n) }
+        else if number_after(word, "restart=") is .Some(n) { plan.restart_at = .Some(n) }
+        else if word == "data" { plan.data = true }
+        else if !plan.ways.take(word) { return .None }
+    }
+    .Some(plan)
+}
+
+/// Usage: rtc_call PORT TARGET sendrecv|sendonly|recvonly SECONDS [tracks=N] [data] [more=SECOND]
+/// [restart=SECOND], and the words of `ways`
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Env, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, rtc.TooMany } {
+    let plan = read_plan(std.os.args()) ?? return 2
+    let random = std.sys.Random.bytes(128)?
     let key = [0u8; 32]
     let entropy = [0u8; 64]
-    for i in 0..32 { key[i] = random[i] }
+    let seed = [0u8; 32]
+    for i in 0..32 { key[i] = random[i]; seed[i] = random[96 + i] }
     for i in 0..64 { entropy[i] = random[32 + i] }
-    let unix = (std.time.wall_ns() / 1_000_000_000).to_u64()
-    let identity = rtc.Identity.new(key, unix)
-    let reachable = call.reachable_address(std.sys.Net.local_addrs()?)
-    let opened = evloop.Loop.open(evloop.Config { udp: .Some(std.sys.SocketAddr.v4(reachable, 0)) })?
-    let address = address_of(reachable, opened.udp_port() ?? 0)
-    let offered = rtc.Peer.offer(identity, address, direction, entropy, 0)
+    let identity = rtc.Identity.new(key, (std.time.wall_ns() / 1_000_000_000).to_u64())
+    let (opened, in_and_out) = plan.ways.open(call.reachable_address(std.sys.Net.local_addrs()?), [], seed)?
+    defer evloop.Loop.close(move opened)
+    let peer = rtc.Peer.new(identity, in_and_out.reach(), entropy)
+    let voices: Vec<Voice> = []
+    for _ in 0..plan.tracks { voices.push(new_voice(peer.add_audio(plan.direction)?)) }
+    if plan.data { peer.open_channel("test")? }
     let caller = Caller {
-        identity, peer: offered.peer, offer: offered.sdp, port, dialed: false, target: args[1].clone(),
-        reader: web.ResponseReader.new(16384), answer: [], status: 0, sound: .None, next_frame: std.u64.MAX,
-        ends_at: 0, seconds, sent: 0, payloads: 0, lost: 0, heard: [], ended: false, lines: [],
+        plan, identity, peer, lines: in_and_out, voices, post: .None, location: .None, connected_at: .None, next_frame: u64.MAX,
+        channel: .None, next_message: 0, messages: 0, via: .None, ends_at: 0, ended: false, said: [],
     }
     let going = true
     while going {
         going = opened.turn(mut caller) catch { std.sys.IoError { .. } => false }
-        for line in caller.lines {
+        for line in caller.said {
             std.sys.Stdio.write_out(std.bytes.of_str("${line}\n")) catch { std.sys.IoError { .. } => going = false }
         }
-        caller.lines.clear()
+        caller.said.clear()
     }
-    evloop.Loop.close(move opened)
     0
 }

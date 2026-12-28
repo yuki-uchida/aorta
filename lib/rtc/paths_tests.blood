@@ -11,8 +11,8 @@ priv fn pa_answerer() -> Paths { Paths.new([2; 32], Reach { udp: it_addr(2, 5000
 
 /// Both sides agree on the logins `a` and `b`.
 priv fn pa_agree(mut caller: Paths, mut answerer: Paths, now: u64, a: str, b: str) {
-    caller.follow(now, .Controlling, pa_login(a), pa_login(b), [it_addr(2, 5000)])
-    answerer.follow(now, .Lite, pa_login(b), pa_login(a), [])
+    caller.follow(now, .Controlling, pa_login(a), pa_login(b), [it_addr(2, 5000)], false)
+    answerer.follow(now, .Lite, pa_login(b), pa_login(a), [], false)
 }
 
 /// What both send from `start` to `end`, each reaching the other at once.
@@ -52,10 +52,10 @@ test "media keeps its address during a restart until the new login has one" {
     let target = caller.target(2 * PA_SEC)
     assert target == .Some(it_addr(2, 5000))
     // The caller hears of the restart first. Nothing answers its new login yet.
-    caller.follow(2 * PA_SEC, .Controlling, pa_login("a2"), pa_login("b2"), [it_addr(2, 5000)])
+    caller.follow(2 * PA_SEC, .Controlling, pa_login("a2"), pa_login("b2"), [it_addr(2, 5000)], false)
     let _ = pa_asked(mut caller, 2 * PA_SEC, 3 * PA_SEC)
     assert caller.target(3 * PA_SEC) == target
-    answerer.follow(3 * PA_SEC, .Lite, pa_login("b2"), pa_login("a2"), [])
+    answerer.follow(3 * PA_SEC, .Lite, pa_login("b2"), pa_login("a2"), [], false)
     assert answerer.target(3 * PA_SEC) == .Some(it_addr(1, 1000))
     pa_run(mut caller, mut answerer, 3 * PA_SEC, 9 * PA_SEC)
     assert caller.target(9 * PA_SEC) == target
@@ -71,9 +71,25 @@ test "the same login again is the same agent, and another one that finds no addr
     pa_agree(mut caller, mut answerer, PA_SEC, "a1", "b1")
     assert caller.agents.len() == 1
     assert caller.target(PA_SEC) is .Some(_)
-    for name in ["a2", "a3"] { caller.follow(PA_SEC, .Controlling, pa_login(name), pa_login("b2"), []) }
+    for name in ["a2", "a3"] { caller.follow(PA_SEC, .Controlling, pa_login(name), pa_login("b2"), [], false) }
     assert caller.agents.len() == 2
     assert caller.agents[0].names("a1") && caller.agents[1].names("a3")
+}
+
+test "a peer that has moved is found where its checks come from" {
+    let caller = pa_caller()
+    let answerer = pa_answerer()
+    pa_agree(mut caller, mut answerer, 0, "a1", "b1")
+    pa_run(mut caller, mut answerer, 0, PA_SEC)
+    let moved = Paths.new([3; 32], Reach { udp: it_addr(3, 6000) })
+    moved.follow(PA_SEC, .Controlled, pa_login("b1"), pa_login("a1"), [it_addr(1, 1000)], false)
+    let checks: Vec<Transmit> = []
+    moved.tick(PA_SEC, mut checks)
+    assert checks.len() == 1
+    // Browsers write a name instead of the address into the SDP.
+    caller.follow(PA_SEC, .Controlling, pa_login("a1"), pa_login("b1"), [], true)
+    caller.receive(PA_SEC, it_addr(3, 6000), checks[0].bytes, mut [])
+    assert pa_asked(mut caller, PA_SEC, 2 * PA_SEC).contains(it_addr(3, 6000))
 }
 
 test "a call is lost when the peer goes quiet, but a restart has thirty seconds to save it" {
@@ -113,9 +129,9 @@ test "a candidate that comes before its login waits for it" {
         caller.add(0, one)
     }
     caller.add(0, Trickled { addr: it_addr(4, 6000), ufrag: .Some("b1") })
-    caller.follow(0, .Controlling, pa_login("a1"), pa_login("b1"), [it_addr(2, 5000)])
+    caller.follow(0, .Controlling, pa_login("a1"), pa_login("b1"), [it_addr(2, 5000)], false)
     assert pa_asked(mut caller, 0, 1 * PA_SEC) == [it_addr(2, 5000), it_addr(3, 6000), it_addr(4, 6000)]
-    caller.follow(PA_SEC, .Controlling, pa_login("a2"), pa_login("b2"), [])
+    caller.follow(PA_SEC, .Controlling, pa_login("a2"), pa_login("b2"), [], false)
     assert caller.early.is_empty()
     assert caller.agents[1].targets.any(|t| t.addr == it_addr(3, 6000))
 }
@@ -129,7 +145,7 @@ test "candidates that come too early are not kept without end" {
 test "with a TURN server each candidate is also asked through it, a second later" {
     let relay = Addr { via: .Relay, ip: it_addr(9, 1).ip, port: 700 }
     let caller = Paths.new([1; 32], Reach { udp: it_addr(1, 1000), relay: .Some(relay) })
-    caller.follow(0, .Controlled, pa_login("a1"), pa_login("b1"), [it_addr(2, 5000)])
+    caller.follow(0, .Controlled, pa_login("a1"), pa_login("b1"), [it_addr(2, 5000)], false)
     let through = routed_via(it_addr(2, 5000), .Relay)
     assert pa_asked(mut caller, 0, PA_SEC / 2) == [it_addr(2, 5000)]
     assert pa_asked(mut caller, PA_SEC / 2, 3 * PA_SEC) == [it_addr(2, 5000), through]

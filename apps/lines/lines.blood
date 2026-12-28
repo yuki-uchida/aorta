@@ -6,7 +6,8 @@ namespace lines
 /// How long a connection may stay open that belongs to no call, or whose call has gone quiet.
 priv const UNCLAIMED_NS: u64 = 10_000_000_000
 priv const QUIET_NS: u64 = 30_000_000_000
-priv const MAX_STREAMS: u64 = 64
+/// Most TCP connections of calls at once. The one to a TURN server comes on top.
+pub const MAX_STREAMS: u64 = 64
 
 /// A datagram that came in.
 @derive(Eq, Show)

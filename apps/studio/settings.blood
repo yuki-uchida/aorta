@@ -24,6 +24,17 @@ pub struct Settings {
     pub language: str = "",
     /// IP address the WebRTC answer will advertise and UDP will bind. Empty picks a LAN address.
     pub address: str = "",
+    /// TCP port on the same address for calls from networks that let no UDP out. None unless given.
+    pub tcp_port: Option<u16> = .None,
+    /// TURN server for calls that can't reach us directly.
+    pub turn: Option<TurnServer> = .None,
+    pub turn_user: str = "",
+}
+
+@derive(Copy, Eq, Show)
+pub struct TurnServer {
+    pub at: std.sys.SocketAddr,
+    pub over_tcp: bool,
 }
 
 /// One clear line for the person who typed the command line.
@@ -54,8 +65,13 @@ pub fn help() -> str {
     s.push("  --tts-rate HZ    speech synthesis sample rate (8000 to 48000, default: 24000)\n")
     s.push("  --language CODE  spoken language told to speech recognition (default: the session's language, ja or en)\n")
     s.push("  --address IP     IP address for the WebRTC answer and UDP listener (default: a LAN address, or 127.0.0.1)\n")
+    s.push("  --tcp-port PORT  also take WebRTC calls over TCP at this port (default: only UDP)\n")
+    s.push("  --turn URL       TURN server for calls that can't reach this computer, such as\n")
+    s.push("                   turn:192.0.2.1:3478 or turn:192.0.2.1:3478?transport=tcp\n")
+    s.push("  --turn-user NAME user name for the TURN server\n")
     s.push("  -h, --help       show this help\n")
-    s.push("\nPass the API key in the environment variable STUDIO_AI_KEY, not on the command line.\n")
+    s.push("\nPass the API key in the environment variable STUDIO_AI_KEY and the password of the TURN server in\n")
+    s.push("STUDIO_TURN_PASSWORD, not on the command line.\n")
     s
 }
 
@@ -64,7 +80,7 @@ pub fn Settings.parse(args: [str]) -> Parsed fails { BadSettings } {
     for arg in args {
         if arg == "--help" || arg == "-h" { return .Help }
     }
-    let port: u64 = 8080
+    let port: u16 = 8080
     let flows: str = "flows"
     let ai: str = ""
     let stt: str = ""
@@ -76,6 +92,9 @@ pub fn Settings.parse(args: [str]) -> Parsed fails { BadSettings } {
     let tts_rate: u64 = 24000
     let language: str = ""
     let address: str = ""
+    let tcp_port: Option<u16> = .None
+    let turn: Option<TurnServer> = .None
+    let turn_user: str = ""
     let i: u64 = 0
     while i < args.len() {
         let arg: str = args[i]
@@ -91,11 +110,19 @@ pub fn Settings.parse(args: [str]) -> Parsed fails { BadSettings } {
         match name {
             "--port" => {
                 let value: str = value_of(args, mut i, inline, name)?
-                let n: u64 = parse_int(value, "--port")?
-                if n > 65535 {
-                    fail BadSettings { message: "--port must be an integer from 0 to 65535: $value" }
-                }
-                port = n
+                port = read_port("--port", value)?
+            },
+            "--tcp-port" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                tcp_port = .Some(read_port("--tcp-port", value)?)
+            },
+            "--turn" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                turn = .Some(parse_turn(value)?)
+            },
+            "--turn-user" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                turn_user = non_empty("--turn-user", value)?
             },
             "--flows" => {
                 let value: str = value_of(args, mut i, inline, name)?
@@ -158,10 +185,11 @@ pub fn Settings.parse(args: [str]) -> Parsed fails { BadSettings } {
         }
         i += 1
     }
+    if turn.is_some() == turn_user.is_empty() { fail BadSettings { message: "--turn and --turn-user belong together" } }
     let final_stt: str = if stt.is_empty() { ai.clone() } else { stt }
     let final_tts: str = if tts.is_empty() { ai.clone() } else { tts }
     .Run(Settings {
-        port: port.to_u16(),
+        port,
         flows,
         ai,
         stt: final_stt,
@@ -173,6 +201,9 @@ pub fn Settings.parse(args: [str]) -> Parsed fails { BadSettings } {
         tts_rate: tts_rate.to_u32(),
         language,
         address,
+        tcp_port,
+        turn,
+        turn_user,
     })
 }
 
@@ -194,6 +225,23 @@ priv fn parse_int(value: str, flag: str) -> u64 fails { BadSettings } {
         _ => fail BadSettings { message: "$flag must be an integer: $value" },
     }
     n
+}
+
+priv fn read_port(flag: str, value: str) -> u16 fails { BadSettings } {
+    let n = parse_int(value, flag)?
+    if n > 65535 { fail BadSettings { message: "$flag must be an integer from 0 to 65535: $value" } }
+    n.to_u16()
+}
+
+/// Reads a TURN address as browsers write it (RFC 7065), but only with an IP address.
+priv fn parse_turn(value: str) -> TurnServer fails { BadSettings } {
+    let rest: view str = value.strip_prefix("turn:") ?? value
+    let over_tcp = rest.ends_with("?transport=tcp")
+    let at: view str = rest.strip_suffix("?transport=tcp") ?? rest.strip_suffix("?transport=udp") ?? rest
+    let at = std.sys.SocketAddr.parse(at) catch {
+        std.Malformed { .. } => fail BadSettings { message: "--turn must look like turn:192.0.2.1:3478: $value" },
+    }
+    TurnServer { at, over_tcp }
 }
 
 priv fn non_empty(flag: str, value: str) -> str fails { BadSettings } {

@@ -20,15 +20,15 @@ priv fn pt_identity(seed: u8) -> Identity {
 }
 
 priv fn pt_our_addr() -> Addr {
-    Addr { is_v6: false, ip: [192, 0, 2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 50000 }
+    Addr { ip: [192, 0, 2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 50000 }
 }
 
 priv fn pt_browser_addr(port: u16) -> Addr {
-    Addr { is_v6: false, ip: [198, 51, 100, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port }
+    Addr { ip: [198, 51, 100, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port }
 }
 
 priv fn pt_attacker_addr() -> Addr {
-    Addr { is_v6: false, ip: [203, 0, 113, 66, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 4444 }
+    Addr { ip: [203, 0, 113, 66, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 4444 }
 }
 
 priv struct PtSummary {
@@ -46,12 +46,25 @@ priv fn pt_summary(events: Vec<PeerEvent>) -> PtSummary {
     for i in 0..events.len() {
         match events[i].clone() {
             .Connected => connected += 1,
-            .Audio { payload } => audio.push(payload),
-            .Lost => lost += 1,
+            .Audio { payload, .. } => audio.push(payload),
+            .Lost { .. } => lost += 1,
             .Closed { why } => closed.push(why),
+            _ => {},
         }
     }
     PtSummary { audio, lost, connected, closed }
+}
+
+/// A call that has answered its first offer.
+priv struct Answered {
+    peer: Peer,
+    sdp: str,
+}
+
+priv fn pt_answer(identity: Identity, offer: str, entropy: [u8; 64], now: u64) -> Answered fails { BadSdp } {
+    let peer = Peer.new(identity, Reach { udp: pt_our_addr() }, entropy)
+    let sdp = peer.answer(now, offer)?
+    Answered { peer, sdp }
 }
 
 priv fn pt_handshake(mut p: Peer, identity: Identity, mut b: FakeBrowser, now: u64) -> u64 {
@@ -77,7 +90,7 @@ priv fn pt_handshake(mut p: Peer, identity: Identity, mut b: FakeBrowser, now: u
 priv fn pt_open(seed: u8, port: u16, now: u64) -> (Identity, Peer, FakeBrowser) fails { BadSdp } {
     let identity = pt_identity(seed)
     let browser = FakeBrowser.new(pt_bytes32(seed + 40), pt_browser_addr(port))
-    let answered = Peer.answer(identity, browser.offer(), pt_our_addr(), pt_entropy(seed), now)?
+    let answered = pt_answer(identity, browser.offer(), pt_entropy(seed), now)?
     browser.accept(answered.sdp)?
     let p = answered.peer
     assert pt_handshake(mut p, identity, mut browser, now) == 1
@@ -130,69 +143,12 @@ priv fn pt_browser_raw_rtcp(mut b: FakeBrowser, plain: [u8]) -> Vec<u8> fails { 
     wire
 }
 
-priv fn pt_stun_controlled(local_ufrag: str, remote_ufrag: str, password: str) -> Vec<u8> {
-    let username = local_ufrag.clone()
-    username.push(":")
-    username.push(remote_ufrag)
-    let b = std.bytes.Bytes.new()
-    b.push_u16_be(0x0001)
-    b.push_u16_be(0)
-    b.push_u32_be(0x2112_a442)
-    for i in 0..12 { b.push_byte((i + 1).to_u8()) }
-    let user: [u8] = username
-    fb_push_attr(mut b, 0x0006, user)
-    let tie: [u8; 8] = [0; 8]
-    std.bytes.store_u64_be_slice(mut tie, 0, 99)
-    fb_push_attr(mut b, 0x8029, tie)
-    let int_at = b.len()
-    b.put_u16_be(2, (int_at + 24 - 20).to_u16())
-    let key: [u8] = password
-    let tag = std.crypto.hmac_sha1(key, b.view_of()[0..int_at])
-    b.push_u16_be(0x0008)
-    b.push_u16_be(20)
-    b.push_bytes(tag)
-    let fp_at = b.len()
-    b.put_u16_be(2, (fp_at + 8 - 20).to_u16())
-    let crc = std.hash.crc32(b.view_of()[0..fp_at]) ^ 0x5354_554e
-    b.push_u16_be(0x8028)
-    b.push_u16_be(4)
-    b.push_u32_be(crc)
-    b.into_vec()
-}
-
-test "a browser offer becomes an accepted answer for G.722 and PCMU" {
-    let identity = pt_identity(1)
-    let b = FakeBrowser.new(pt_bytes32(2), pt_browser_addr(40000))
-    let answered = Peer.answer(identity, b.offer(), pt_our_addr(), pt_entropy(1), 1_000)?
-    assert answered.peer.codec() is .G722
-    assert answered.sdp.contains("a=ice-lite")
-    assert answered.sdp.contains("a=setup:passive")
-    assert answered.sdp.contains("a=rtpmap:9 G722/8000")
-    assert answered.sdp.contains("a=fingerprint:sha-256 ${Identity.fingerprint(identity)}")
-    assert answered.sdp.contains("a=ice-ufrag:${answered.peer.ufrag()}")
-
-    let pcmu = Peer.answer(identity, b.offer_codec(.Pcmu), pt_our_addr(), pt_entropy(2), 1_000)?
-    assert pcmu.peer.codec() is .Pcmu
-    assert pcmu.sdp.contains("a=rtpmap:0 PCMU/8000")
-}
-
-// RFC 8829, section 5.2.1. Firefox 148 refuses an answer whose number needs the highest bit.
-test "the session id of an answer fits into 63 bits" {
-    let identity = pt_identity(1)
-    let b = FakeBrowser.new(pt_bytes32(2), pt_browser_addr(40000))
-    for seed in 0..16 {
-        let answered = Peer.answer(identity, b.offer(), pt_our_addr(), pt_entropy(seed.to_u8()), 1_000)?
-        let words = answered.sdp.split("\r\n")[1].split(" ")
-        assert std.num.parse_u64(words[1])? < 1u64 << 63
-    }
-}
-
 test "a full call completes real DTLS and carries SRTP audio both ways" {
     let now = 10 * PT_SEC
     let (identity, p, b) = pt_open(2, 40000, now)?
 
     let out: Vec<Transmit> = []
-    p.send(now + 20 * PT_MS, b"greeting", mut out)
+    p.send(now + 20 * PT_MS, 0, b"greeting", mut out)
     assert out.len() == 1 && out[0].to == b.addr()
     let dummy: Vec<Transmit> = []
     b.receive(now + 20 * PT_MS, out[0].bytes.view_of(), mut dummy)
@@ -210,7 +166,7 @@ test "FakeBrowser fails when the SDP fingerprint, ServerKeyExchange signature or
     // Wrong SDP fingerprint.
     let identity = pt_identity(21)
     let b_fp = FakeBrowser.new(pt_bytes32(22), pt_browser_addr(40100))
-    let ans = Peer.answer(identity, b_fp.offer(), pt_our_addr(), pt_entropy(21), PT_SEC)?
+    let ans = pt_answer(identity, b_fp.offer(), pt_entropy(21), PT_SEC)?
     let wrong_id = pt_identity(99)
     let bad_sdp = ans.sdp.replace(Identity.fingerprint(identity), Identity.fingerprint(wrong_id))
     b_fp.accept(bad_sdp)?
@@ -220,7 +176,7 @@ test "FakeBrowser fails when the SDP fingerprint, ServerKeyExchange signature or
 
     // Tampered ServerKeyExchange signature.
     let b_sig = FakeBrowser.new(pt_bytes32(23), pt_browser_addr(40101))
-    let ans_sig = Peer.answer(identity, b_sig.offer(), pt_our_addr(), pt_entropy(22), PT_SEC)?
+    let ans_sig = pt_answer(identity, b_sig.offer(), pt_entropy(22), PT_SEC)?
     b_sig.accept(ans_sig.sdp)?
     let p_sig = ans_sig.peer
     let q: Vec<Transmit> = []
@@ -261,7 +217,7 @@ test "FakeBrowser fails when the SDP fingerprint, ServerKeyExchange signature or
 
     // Tampered server Finished record and wrong verify_data.
     let b_fin = FakeBrowser.new(pt_bytes32(24), pt_browser_addr(40102))
-    let ans_fin = Peer.answer(identity, b_fin.offer(), pt_our_addr(), pt_entropy(23), PT_SEC)?
+    let ans_fin = pt_answer(identity, b_fin.offer(), pt_entropy(23), PT_SEC)?
     b_fin.accept(ans_fin.sdp)?
     let p_fin = ans_fin.peer
     let q2: Vec<Transmit> = []
@@ -330,10 +286,10 @@ test "audio follows a valid USE-CANDIDATE after the browser changes address" {
     let ev: Vec<PeerEvent> = []
     p.receive(now + PT_SEC, identity, next_addr, move_stun[0].bytes.view_of(), mut out, mut ev)
     assert out.len() == 1 && out[0].to == next_addr && fb_stun_success(out[0].bytes.view_of())
-    assert p.has(next_addr)
+    assert p.paths.has(next_addr)
 
     let tx_out: Vec<Transmit> = []
-    p.send(now + PT_SEC + 20 * PT_MS, b"after move", mut tx_out)
+    p.send(now + PT_SEC + 20 * PT_MS, 0, b"after move", mut tx_out)
     assert tx_out.len() == 1 && tx_out[0].to == next_addr
     let dummy: Vec<Transmit> = []
     b.receive(now + PT_SEC + 20 * PT_MS, tx_out[0].bytes.view_of(), mut dummy)
@@ -345,7 +301,7 @@ test "an attacker address gets nothing and changes nothing" {
     let now = 10 * PT_SEC
     let (identity, p, b) = pt_open(5, 40003, now)?
     let attacker = pt_attacker_addr()
-    let good_stun = fb_stun_request(p.ufrag(), b.remote_ufrag, p.login.password, 7, true)
+    let good_stun = fb_stun_request(b.server_ufrag, b.remote_ufrag, b.server_password, 7, true)
     let bad_stun = good_stun.clone()
     bad_stun[bad_stun.len() - 12] ^= 0xff
     let out: Vec<Transmit> = []
@@ -354,10 +310,10 @@ test "an attacker address gets nothing and changes nothing" {
     p.receive(now + PT_MS, identity, attacker, b"\x16\xfe\xfd\x00\x01\x00\x00", mut out, mut events)
     let fake_media = pt_browser_tx(mut b, b"spoofed")
     p.receive(now + PT_MS, identity, attacker, fake_media.bytes.view_of(), mut out, mut events)
-    assert !p.has(attacker) && out.len() == 0 && events.len() == 0
+    assert !p.paths.has(attacker) && out.len() == 0 && events.len() == 0
 
     let tx_out: Vec<Transmit> = []
-    p.send(now + 20 * PT_MS, b"still here", mut tx_out)
+    p.send(now + 20 * PT_MS, 0, b"still here", mut tx_out)
     assert tx_out.len() == 1 && tx_out[0].to == b.addr()
 }
 
@@ -366,50 +322,19 @@ test "marker and timestamp follow payload length and a two second silence" {
     let (_, p, b) = pt_open(6, 40004, now)?
     let p1 = [0u8; 160]
     let o1: Vec<Transmit> = []
-    p.send(now, p1, mut o1)
+    p.send(now, 0, p1, mut o1)
     let r1 = pt_peer_read_rtp(mut b, o1[0].bytes.view_of())?
     assert r1.marker
 
     let o2: Vec<Transmit> = []
-    p.send(now + 20 * PT_MS, p1, mut o2)
+    p.send(now + 20 * PT_MS, 0, p1, mut o2)
     let r2 = pt_peer_read_rtp(mut b, o2[0].bytes.view_of())?
     assert !r2.marker && r2.timestamp == r1.timestamp.wrapping_add(160)
 
     let o3: Vec<Transmit> = []
-    p.send(now + 20 * PT_MS + 2 * PT_SEC, p1, mut o3)
+    p.send(now + 20 * PT_MS + 2 * PT_SEC, 0, p1, mut o3)
     let r3 = pt_peer_read_rtp(mut b, o3[0].bytes.view_of())?
     assert r3.marker && r3.timestamp == r2.timestamp.wrapping_add(16000)
-}
-
-test "STUN addresses are capped at eight and the oldest unused one leaves" {
-    let identity = pt_identity(7)
-    let b = FakeBrowser.new(pt_bytes32(47), pt_browser_addr(40005))
-    let ans = Peer.answer(identity, b.offer(), pt_our_addr(), pt_entropy(7), PT_SEC)?
-    b.accept(ans.sdp)?
-    let p = ans.peer
-    for i in 0..9u16 {
-        let addr = pt_browser_addr(42000 + i)
-        let req = fb_stun_request(p.ufrag(), b.remote_ufrag, p.login.password, i.to_u64() + 1, i == 0)
-        let out: Vec<Transmit> = []
-        let ev: Vec<PeerEvent> = []
-        p.receive(PT_SEC + i.to_u64() * PT_MS, identity, addr, req.view_of(), mut out, mut ev)
-        assert out.len() == 1 && fb_stun_success(out[0].bytes.view_of())
-    }
-    assert p.has(pt_browser_addr(42000))
-    assert !p.has(pt_browser_addr(42001))
-    assert p.has(pt_browser_addr(42008))
-}
-
-test "a STUN request claiming the controlled role gets a 487 error" {
-    let identity = pt_identity(8)
-    let b = FakeBrowser.new(pt_bytes32(48), pt_browser_addr(40006))
-    let ans = Peer.answer(identity, b.offer(), pt_our_addr(), pt_entropy(8), PT_SEC)?
-    let p = ans.peer
-    let req = pt_stun_controlled(p.ufrag(), b.remote_ufrag, p.login.password)
-    let out: Vec<Transmit> = []
-    let ev: Vec<PeerEvent> = []
-    p.receive(PT_SEC, identity, b.addr(), req.view_of(), mut out, mut ev)
-    assert out.len() == 1 && std.bytes.load_u16_be(out[0].bytes.view_of(), 0) == 0x0111
 }
 
 test "every close reason is reported once and after it the peer is silent" {
@@ -417,7 +342,7 @@ test "every close reason is reported once and after it the peer is silent" {
     // HandshakeTimeout
     let id_h = pt_identity(9)
     let b_h = FakeBrowser.new(pt_bytes32(49), pt_browser_addr(40010))
-    let p_h = Peer.answer(id_h, b_h.offer(), pt_our_addr(), pt_entropy(9), now)?.peer
+    let p_h = pt_answer(id_h, b_h.offer(), pt_entropy(9), now)?.peer
     let out_h: Vec<Transmit> = []
     let ev_h: Vec<PeerEvent> = []
     p_h.tick(now + 30 * PT_SEC, mut out_h, mut ev_h)
@@ -443,7 +368,7 @@ test "every close reason is reported once and after it the peer is silent" {
     assert s_c.closed == [.DtlsClosed]
     assert p_c.deadline() is .None
     let after_c: Vec<Transmit> = []
-    p_c.send(now + 2 * PT_SEC, b"nope", mut after_c)
+    p_c.send(now + 2 * PT_SEC, 0, b"nope", mut after_c)
     assert after_c.len() == 0
 
     // Real encrypted DtlsFailed
@@ -477,7 +402,7 @@ test "RTCP reports wait at least five seconds and carry sender and receiver repo
 
     let first = pt_browser_tx(mut b, b"hello")
     let _ = pt_receive_all(mut p, identity, b.addr(), [first], due + PT_MS)
-    p.send(due + 20 * PT_MS, b"world", mut out)
+    p.send(due + 20 * PT_MS, 0, b"world", mut out)
     let next_due = p.deadline() ?? 0
     let out2: Vec<Transmit> = []
     p.tick(next_due, mut out2, mut ev)
@@ -503,13 +428,6 @@ test "random and damaged packets at every stage never trap" {
     assert out.len() == 0 && ev.len() == 0
 }
 
-test "peer_of finds our ufrag in a STUN request username" {
-    let req = fb_stun_request("local123", "remote456", "pwd12345678901234567890", 1, true)
-    assert peer_of(req.view_of()) == .Some("local123")
-    assert peer_of(b"") is .None
-    assert peer_of(b"\x16\xfe\xfd\x00\x00") is .None
-}
-
 test "comfort noise and telephone events are dropped quietly" {
     let now = 10 * PT_SEC
     let (identity, p, b) = pt_open(17, 40022, now)?
@@ -533,7 +451,9 @@ test "a goodbye ends a source and not the call" {
     let _ = pt_receive_all(mut p, identity, b.addr(), [first], now + PT_MS)
     let bye: Vec<Transmit> = []
     b.send_bye(mut bye)
+    let late = pt_browser_tx(mut b, b"late")
     assert pt_receive_all(mut p, identity, b.addr(), bye, now + PT_SEC).closed.len() == 0
+    assert pt_receive_all(mut p, identity, b.addr(), [late], now + PT_SEC).audio.is_empty()
     b.ssrc = b.ssrc.wrapping_add(1)
     let next = pt_browser_tx(mut b, b"again")
     assert pt_receive_all(mut p, identity, b.addr(), [next], now + 2 * PT_SEC).audio.len() == 1

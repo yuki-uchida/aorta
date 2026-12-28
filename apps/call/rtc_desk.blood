@@ -1,300 +1,160 @@
-/// Multiplexes WebRTC calls on one UDP port with per-call G.722/G.711 coding at 16 kHz.
+/// All WebRTC calls of an app on one set of `rtc.Addr`s. Each has one audio track, which comes and goes as
+/// 16 kHz samples. Time and randomness are arguments, and what has to be sent leaves through `out`.
 namespace call
 
 pub const MAX_CALLS: u64 = 16
-priv const MAX_ADDR_ENTRIES: u64 = 128
+/// The first track of a call, which an answer to an offer with audio always has.
+priv const VOICE: u64 = 0
 
-/// Returned by `RtcDesk.answer` when `MAX_CALLS` calls are already active.
+/// `MAX_CALLS` calls are already active.
 @derive(Copy, Eq, Show)
 pub struct DeskFull {}
 
-/// The assigned call identifier and SDP answer returned by `RtcDesk.answer`.
+/// A new call: its number, which no other call ever gets, and the answer to its offer.
 @derive(Eq, Show)
 pub struct Call {
     pub call: u64,
     pub sdp: str,
 }
 
-/// An event produced by one call managed by `RtcDesk`.
 pub enum DeskEvent {
-    /// DTLS completed and SRTP keys are installed for `call`.
     Connected { call: u64 },
-    /// 20 ms of decoded or loss-concealed 16 kHz mono audio from `call`.
+    /// 16 kHz mono audio of one packet, or what stands in for a lost one.
     Heard { call: u64, samples: Vec<f32> },
-    /// `call` ended on its own. Never emitted after `RtcDesk.close`.
+    /// `call` ended on its own. Never comes after `RtcDesk.close`.
     Closed { call: u64, why: rtc.CloseReason },
 }
 
-@derive(Copy, Eq)
-priv struct AddrKey {
-    priv addr: rtc.Addr,
-}
-
-impl std.SipHash for AddrKey {
-    fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 {
-        let raw: [u8; 19] = [0; 19]
-        raw[0] = if x.addr.is_v6 { 1 } else { 0 }
-        for i in 0..16 { raw[1 + i] = x.addr.ip[i] }
-        std.bytes.store_u16_be_slice(mut raw, 17, x.addr.port)
-        key.hash13(raw)
-    }
-}
-
 priv struct CallSlot {
-    priv id: u64,
-    priv ufrag: str,
-    priv peer: rtc.Peer,
-    priv sound: RtcSound,
+    id: u64,
+    peer: rtc.Peer,
+    sound: RtcSound,
 }
 
-/// Holds all WebRTC calls sharing one UDP port. Sans-I/O: time and randomness enter as arguments
-/// and outgoing datagrams leave through `out`.
 pub struct RtcDesk {
     priv identity: rtc.Identity,
     priv calls: Vec<CallSlot>,
-    priv addrs: std.SecureMap<AddrKey, u64>,
     priv next_call: u64,
 }
 
-priv fn derive_map_key(entropy: [u8; 32]) -> std.crypto.SipKey {
-    let prk = std.crypto.hkdf_sha256_extract(b"call/rtc-desk/addr-map", entropy)
-    let raw: [u8; 16] = [0; 16]
-    for i in 0..16 { raw[i] = prk[i] }
-    std.mem.volatile_zero(mut prk)
-    std.crypto.SipKey.from_bytes(raw)
-}
-
-priv fn find_slot(calls: [CallSlot], call: u64) -> Option<u64> {
-    for i in 0..calls.len() {
-        if calls[i].id == call { return .Some(i) }
-    }
-    .None
-}
-
-priv fn find_ufrag(calls: [CallSlot], ufrag: str) -> Option<u64> {
-    for i in 0..calls.len() {
-        if calls[i].ufrag == ufrag { return .Some(i) }
-    }
-    .None
-}
-
-/// The call a STUN datagram belongs to: a request names it, and an answer goes to the call that asked.
-priv fn find_stun(calls: [CallSlot], from: rtc.Addr, datagram: [u8]) -> Option<u64> {
-    if rtc.peer_of(datagram) is .Some(ufrag) { return find_ufrag(calls, ufrag) }
-    for i in 0..calls.len() {
-        if calls[i].peer.awaits(from, datagram) { return .Some(i) }
-    }
-    .None
-}
-
-priv fn addr_is_live(calls: [CallSlot], addr: rtc.Addr, call: u64) -> bool {
-    let .Some(idx) = find_slot(calls, call) else { return false }
-    calls[idx].peer.has(addr)
-}
-
-priv fn prune_stale_addrs(mut addrs: std.SecureMap<AddrKey, u64>, calls: [CallSlot]) {
-    addrs.retain { key, id => addr_is_live(calls, key.addr, id) }
-}
-
-priv fn remove_call(mut d: RtcDesk, idx: u64, id: u64) {
-    let _ = d.calls.try_remove(idx)
-    d.addrs.retain { _, owner => owner != id }
-}
-
-priv fn bind_addr(mut d: RtcDesk, addr: rtc.Addr, id: u64) {
-    let key = AddrKey { addr }
-    if !d.addrs.contains(key) && d.addrs.len() >= MAX_ADDR_ENTRIES {
-        prune_stale_addrs(mut d.addrs, d.calls.view_of())
-    }
-    d.addrs.insert(key, id)
-}
-
-priv fn translate_events(
-    call_id: u64,
-    mut coder: RtcSound,
-    move peer_events: Vec<rtc.PeerEvent>,
-    mut events: Vec<DeskEvent>,
-) -> bool {
-    let closed = false
-    for event in move peer_events {
-        if closed { continue }
-        match move event {
-            .Connected => events.push(.Connected { call: call_id }),
-            .Audio { payload } => {
-                let samples: Vec<f32> = []
-                coder.decode(payload.view_of(), mut samples)
-                events.push(.Heard { call: call_id, samples })
-            },
-            .Lost => {
-                let samples: Vec<f32> = []
-                coder.lost(mut samples)
-                events.push(.Heard { call: call_id, samples })
-            },
-            .Closed { why } => {
-                events.push(.Closed { call: call_id, why })
-                closed = true
-            },
-        }
-    }
-    closed
-}
-
-/// Creates a desk with one P-256 identity derived from `entropy` and `now_unix` for all calls.
+/// A desk whose calls share one certificate, made from the random `entropy`.
 pub fn RtcDesk.new(entropy: [u8; 32], now_unix: u64) -> RtcDesk {
-    let identity = rtc.Identity.new(entropy, now_unix)
-    let map_key = derive_map_key(entropy)
-    RtcDesk {
-        identity,
-        calls: [],
-        addrs: std.SecureMap.with_key(map_key),
-        next_call: 1,
-    }
+    RtcDesk { identity: rtc.Identity.new(entropy, now_unix), calls: [], next_call: 1 }
 }
 
-/// Answers an SDP offer and registers a new call with a unique, never-reused number. Fails with
-/// `DeskFull` when `MAX_CALLS` calls are already active.
-pub fn RtcDesk.answer(
-    mut d: RtcDesk,
-    now: u64,
-    offer: str,
-    address: rtc.Addr,
-    entropy: [u8; 64],
-) -> Call fails { rtc.BadSdp, DeskFull } {
+/// Answers an offer with audio. The other side is told that we can be reached at `reach`.
+pub fn RtcDesk.answer(mut d: RtcDesk, now: u64, offer: str, reach: rtc.Reach, entropy: [u8; 64]) -> Call fails { rtc.BadSdp, DeskFull } {
     if d.calls.len() >= MAX_CALLS { fail DeskFull {} }
-    d.open_call(now, offer, address, entropy)?
+    d.open_call(now, offer, reach, entropy)?
 }
 
 /// Answers an offer in place of the call `old`, which ends once the new offer proves good. A caller
 /// that joins again needs no free place.
 pub fn RtcDesk.replace(
-    mut d: RtcDesk,
-    now: u64,
-    old: u64,
-    offer: str,
-    address: rtc.Addr,
-    entropy: [u8; 64],
-    mut out: Vec<rtc.Transmit>,
+    mut d: RtcDesk, now: u64, old: u64, offer: str, reach: rtc.Reach, entropy: [u8; 64], mut out: Vec<rtc.Transmit>,
 ) -> Call fails { rtc.BadSdp, DeskFull } {
-    if find_slot(d.calls.view_of(), old) is .None { return d.answer(now, offer, address, entropy)? }
-    let opened = d.open_call(now, offer, address, entropy)?
+    if d.slot_of(old) is .None { return d.answer(now, offer, reach, entropy)? }
+    let opened = d.open_call(now, offer, reach, entropy)?
     d.close(now, old, mut out)
     opened
 }
 
-priv fn RtcDesk.open_call(
-    mut d: RtcDesk,
-    now: u64,
-    offer: str,
-    address: rtc.Addr,
-    entropy: [u8; 64],
-) -> Call fails { rtc.BadSdp } {
-    let answered = rtc.Peer.answer(d.identity, offer, address, entropy, now)?
-    let rtc.Answered { peer, sdp } = answered
-    let ufrag = peer.ufrag()
-    let sound = RtcSound.new(peer.codec())
+priv fn RtcDesk.open_call(mut d: RtcDesk, now: u64, offer: str, reach: rtc.Reach, entropy: [u8; 64]) -> Call fails { rtc.BadSdp } {
+    let peer = rtc.Peer.new(d.identity, reach, entropy)
+    let sdp = peer.answer(now, offer)?
+    if peer.tracks().is_empty() { fail rtc.BadSdp { why: "the offer has no audio" } }
     let id = d.next_call
     d.next_call += 1
-    d.calls.push(CallSlot { id, ufrag, peer, sound })
+    d.calls.push(CallSlot { id, peer, sound: RtcSound.new() })
     Call { call: id, sdp }
 }
 
-/// Routes one UDP datagram to its call. STUN requests route by their USERNAME ufrag (winning over
-/// any prior address binding) and STUN answers by the request they answer; other datagrams route through the address map and
-/// require `peer.has(from)`. Unmatched or malformed datagrams are dropped.
+priv fn RtcDesk.slot_of(d: RtcDesk, call: u64) -> Option<u64> { d.calls.find_index(|slot| slot.id == call) }
+
+/// Gives a datagram to its call. Returns false if it belongs to none.
 pub fn RtcDesk.receive(
-    mut d: RtcDesk,
-    now: u64,
-    from: rtc.Addr,
-    datagram: [u8],
-    mut out: Vec<rtc.Transmit>,
-    mut events: Vec<DeskEvent>,
-) {
-    if datagram.len() == 0 { return }
-    let is_stun = rtc.is_stun(datagram)
-    let target_idx: u64 = 0
-    if is_stun {
-        let .Some(idx) = find_stun(d.calls.view_of(), from, datagram) else { return }
-        target_idx = idx
-    } else {
-        let key = AddrKey { addr: from }
-        let .Some(call_id) = d.addrs.get_cloned(key) else { return }
-        let .Some(idx) = find_slot(d.calls.view_of(), call_id) else {
-            let _ = d.addrs.remove(key)
-            return
-        }
-        if !d.calls[idx].peer.has(from) {
-            let _ = d.addrs.remove(key)
-            return
-        }
-        target_idx = idx
+    mut d: RtcDesk, now: u64, from: rtc.Addr, datagram: [u8], mut out: Vec<rtc.Transmit>, mut events: Vec<DeskEvent>,
+) -> bool {
+    // A page that was loaded again may call from the address of its old call, so the newest one goes first.
+    for back in 1..d.calls.len() + 1 {
+        let i = d.calls.len() - back
+        if !d.calls[i].peer.claims(from, datagram) { continue }
+        let happened: Vec<rtc.PeerEvent> = []
+        d.calls[i].peer.receive(now, d.identity, from, datagram, mut out, mut happened)
+        d.tell(i, happened, mut events)
+        return true
     }
-    let call_id = d.calls[target_idx].id
-    let peer_events: Vec<rtc.PeerEvent> = []
-    d.calls[target_idx].peer.receive(now, d.identity, from, datagram, mut out, mut peer_events)
-    let closed = translate_events(call_id, mut d.calls[target_idx].sound, move peer_events, mut events)
-    if closed {
-        remove_call(mut d, target_idx, call_id)
-    } else if is_stun && d.calls[target_idx].peer.has(from) {
-        bind_addr(mut d, from, call_id)
-    }
+    false
 }
 
-/// Encodes one 20 ms (320-sample) 16 kHz frame and sends it on `call`. Does nothing before the
-/// call is connected and for unknown or closed call numbers.
+/// Passes on what happened to the call at `i` and lets go of it if it ended. Returns whether it did.
+priv fn RtcDesk.tell(mut d: RtcDesk, i: u64, move happened: Vec<rtc.PeerEvent>, mut events: Vec<DeskEvent>) -> bool {
+    let call = d.calls[i].id
+    for event in move happened {
+        match move event {
+            .Connected => events.push(.Connected { call }),
+            .Audio { track, codec, payload } => if track == VOICE {
+                let samples: Vec<f32> = []
+                d.calls[i].sound.decode(codec, payload, mut samples)
+                events.push(.Heard { call, samples })
+            },
+            .Lost { track } => if track == VOICE {
+                let samples: Vec<f32> = []
+                d.calls[i].sound.lost(mut samples)
+                events.push(.Heard { call, samples })
+            },
+            .Closed { why } => {
+                let _ = d.calls.try_remove(i)
+                events.push(.Closed { call, why })
+                return true
+            },
+            .ChannelOpen { .. } | .Message { .. } | .ChannelClosed { .. } => {},
+        }
+    }
+    false
+}
+
+/// Encodes 20 ms of 16 kHz audio and sends it on `call`. Does nothing before the call is connected.
 pub fn RtcDesk.send(mut d: RtcDesk, now: u64, call: u64, frame: [f32], mut out: Vec<rtc.Transmit>) {
-    let .Some(idx) = find_slot(d.calls.view_of(), call) else { return }
-    if !d.calls[idx].peer.ready() { return }
+    let i = d.slot_of(call) ?? return
+    let codec = d.calls[i].peer.sending(VOICE) ?? return
     let payload = std.bytes.Bytes.new()
-    d.calls[idx].sound.encode(frame, mut payload)
-    d.calls[idx].peer.send(now, payload.view_of(), mut out)
+    d.calls[i].sound.encode(codec, frame, mut payload)
+    d.calls[i].peer.send(now, VOICE, payload.view_of(), mut out)
 }
 
-/// Closes `call`, writes any goodbye/close_notify datagrams to `out`, and frees its slot. Emits
-/// no `Closed` event; unknown or already-closed call numbers are ignored.
+/// Says goodbye and ends `call` without a `Closed` event.
 pub fn RtcDesk.close(mut d: RtcDesk, now: u64, call: u64, mut out: Vec<rtc.Transmit>) {
-    let .Some(idx) = find_slot(d.calls.view_of(), call) else { return }
-    d.calls[idx].peer.close(now, mut out)
-    remove_call(mut d, idx, call)
+    let i = d.slot_of(call) ?? return
+    d.calls[i].peer.close(now, mut out)
+    let _ = d.calls.try_remove(i)
 }
 
-/// Earliest `tick` deadline across all active calls, or `.None` when none have pending timers.
+/// The TCP connection to `addr` is gone.
+pub fn RtcDesk.forget(mut d: RtcDesk, now: u64, addr: rtc.Addr) {
+    for i in 0..d.calls.len() { d.calls[i].peer.forget(now, addr) }
+}
+
+/// When to call `tick`.
 pub fn RtcDesk.deadline(d: RtcDesk) -> Option<u64> {
     let best: Option<u64> = .None
-    for i in 0..d.calls.len() {
-        match d.calls[i].peer.deadline() {
-            .Some(due) => {
-                best = match best {
-                    .Some(cur) => .Some(if due < cur { due } else { cur }),
-                    .None => .Some(due),
-                }
-            },
-            .None => {},
-        }
+    for slot in d.calls {
+        let due = slot.peer.deadline() ?? continue
+        best = .Some(match best { .Some(at) => std.num.min<u64>(at, due), .None => due })
     }
     best
 }
 
-/// Ticks only those active calls whose deadline is due at `now`, emitting their events and
-/// removing any that closed.
+/// Runs the timers that are due.
 pub fn RtcDesk.tick(mut d: RtcDesk, now: u64, mut out: Vec<rtc.Transmit>, mut events: Vec<DeskEvent>) {
     let i: u64 = 0
     while i < d.calls.len() {
-        let is_due = match d.calls[i].peer.deadline() {
-            .Some(due) => now >= due,
-            .None => false,
+        let ended = false
+        if d.calls[i].peer.deadline() is .Some(due) && now >= due {
+            let happened: Vec<rtc.PeerEvent> = []
+            d.calls[i].peer.tick(now, mut out, mut happened)
+            ended = d.tell(i, happened, mut events)
         }
-        if !is_due {
-            i += 1
-            continue
-        }
-        let call_id = d.calls[i].id
-        let peer_events: Vec<rtc.PeerEvent> = []
-        d.calls[i].peer.tick(now, mut out, mut peer_events)
-        let closed = translate_events(call_id, mut d.calls[i].sound, move peer_events, mut events)
-        if closed {
-            remove_call(mut d, i, call_id)
-        } else {
-            i += 1
-        }
+        if !ended { i += 1 }
     }
 }

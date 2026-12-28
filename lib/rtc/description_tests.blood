@@ -1,0 +1,134 @@
+namespace rtc
+
+/// The first section of a description made of these lines.
+priv fn only_section(lines: Vec<str>) -> Section fails { BadSdp } { read_description(text_of(lines))?.sections[0].clone() }
+
+priv fn unreadable(lines: Vec<str>) -> str {
+    match try read_description(text_of(lines)) { .Ok(_) => "", .Err(e) => e.why }
+}
+
+test "what stands before the first section counts for every section that doesn't say it" {
+    let d = read_description(text_of([
+        "v=0", "a=ice-lite", "a=ice-ufrag:abcd", "a=ice-pwd:0123456789012345678901", "a=fingerprint:SHA-256 ${THEIR_PRINT.lower()}",
+        "a=setup:passive", "a=recvonly", "a=rtcp-mux", "a=candidate:1 1 udp 1 192.0.2.1 5000 typ host",
+        "m=audio 9 UDP/TLS/RTP/SAVPF 0", "m=audio 9 UDP/TLS/RTP/SAVPF 0", "a=sendonly", "a=ice-ufrag:efgh", "a=setup:active",
+    ]))?
+    assert d.lite && d.bundle.is_empty()
+    let (first, second) = (d.sections[0].clone(), d.sections[1].clone())
+    assert first.ufrag == .Some("abcd") && second.ufrag == .Some("efgh")
+    assert first.direction == .RecvOnly && second.direction == .SendOnly
+    assert first.setup == .Some(.Passive) && second.setup == .Some(.Active)
+    for section in d.sections {
+        assert section.password == .Some("0123456789012345678901") && section.rtcp_mux && section.candidates.len() == 1
+        assert section.fingerprint.is_some()
+    }
+}
+
+test "lines may end in LF, and the last one in nothing" {
+    let d = read_description("v=0\nm=audio 9 UDP/TLS/RTP/SAVPF 0\na=mid:x")?
+    assert d.sections[0].mid == "x"
+}
+
+test "codecs keep the order of the formats and are found whatever the case of their names" {
+    let s = only_section([
+        "m=audio 9 UDP/TLS/RTP/SAVPF 8 100 101 102 9 103 104 0 105", "a=rtpmap:100 g722/8000", "a=rtpmap:101 OPUS/48000/2",
+        "a=rtpmap:102 opus/48000", "a=rtpmap:9 PCMU/16000", "a=rtpmap:103 pcmu/8000/1", "a=rtpmap:104 PCMA/8000/2",
+        "a=rtpmap:106 PCMA/8000",
+    ])?
+    // 9 stands for something else here, and 0 needs no a=rtpmap.
+    assert s.codecs() == [
+        Format { codec: .Pcma, number: 8 }, Format { codec: .G722, number: 100 }, Format { codec: .Opus, number: 101 },
+        Format { codec: .Pcmu, number: 103 }, Format { codec: .Pcmu, number: 0 },
+    ]
+}
+
+test "a telephone event counts only when the section lists its number" {
+    let lines: Vec<str> = ["m=audio 9 UDP/TLS/RTP/SAVPF 111 101", "a=rtpmap:101 telephone-event/8000", "a=rtpmap:102 telephone-event/48000"]
+    let s = only_section(lines)?
+    assert s.telephone_event(.G722) == .Some(101) && s.telephone_event(.Pcma) == .Some(101) && s.telephone_event(.Opus) is .None
+}
+
+test "candidates are UDP addresses and TCP ports that take connections" {
+    let good: [(str, Via, u16); 5] = [
+        ("1 1 udp 2130706431 192.0.2.7 5000 typ host", .Udp, 5000), ("1 1 UDP 1 192.0.2.7 5001 typ srflx raddr 0.0.0.0 rport 0", .Udp, 5001),
+        ("1 1 udp 1 192.0.2.7 5002 typ relay raddr 0.0.0.0 rport 0 generation 0", .Udp, 5002),
+        ("1 1 tcp 1 192.0.2.7 5003 typ host tcptype passive", .Tcp, 5003), ("1 1 TCP 1 192.0.2.7 5004 typ host generation 0 tcptype passive", .Tcp, 5004),
+    ]
+    for (text, via, port) in good {
+        assert read_candidate(text) == .Some(Addr { via, ip: [192, 0, 2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port })
+    }
+    let v6 = read_candidate("1 1 udp 1 2001:db8::7 5000 typ host").get()?
+    assert v6.is_v6 && v6.ip == [0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]
+    for bad in [
+        "", "1", "1 2 udp 1 192.0.2.7 5000 typ host", "1 1 udp 1 192.0.2.7 0 typ host", "1 1 udp 1 192.0.2.7 65536 typ host",
+        "1 1 udp 1 abc.local 5000 typ host", "1 1 tcp 1 192.0.2.7 9 typ host tcptype active", "1 1 tcp 1 192.0.2.7 9 typ host",
+        "1 1 tcp 1 192.0.2.7 9 typ host tcptype", "1 1 udp 1 192.0.2.7 5000 typ",
+    ] {
+        assert read_candidate(bad) is .None
+    }
+}
+
+test "of each address family 16 different candidates are kept" {
+    let lines: Vec<str> = ["m=audio 9 UDP/TLS/RTP/SAVPF 0"]
+    for i in 0..20 {
+        for _ in 0..2 { lines.push("a=candidate:1 1 udp 1 192.0.2.7 ${5000 + i} typ host") }
+        lines.push("a=candidate:1 1 udp 1 2001:db8::7 ${5000 + i} typ host")
+    }
+    let found = only_section(lines)?.candidates
+    assert found.filter(|c| c.is_v6).len() == 16
+    assert found.filter(|c| !c.is_v6).map(|c| c.port) == Vec.from_fn(16, |i| 5000 + i.to_u16())
+}
+
+test "a data section says its port and the largest message" {
+    let base: Vec<str> = ["m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "a=sctp-port:5001"]
+    let s = only_section(base)?
+    assert s.sctp_port == .Some(5001) && s.max_message == 65_536
+    for (text, want) in [("0", u64.MAX), ("1200", 1200u64), ("18446744073709551615", u64.MAX)] {
+        let lines = base.clone()
+        lines.push("a=max-message-size:$text")
+        assert only_section(lines)?.max_message == want
+    }
+    // Port 0 closes the association.
+    let lines = base.clone()
+    lines.push("a=sctp-port:0")
+    assert only_section(lines)?.sctp_port is .None
+}
+
+test "the number of the mid extension is one that a short header can hold" {
+    for (text, want) in [("4", Option<u8>.Some(4)), ("14/sendrecv", .Some(14)), ("15", .None), ("0", .None), ("x", .None)] {
+        assert only_section(["m=audio 9 UDP/TLS/RTP/SAVPF 0", "a=extmap:$text urn:ietf:params:rtp-hdrext:sdes:mid"])?.mid_extension == want
+    }
+}
+
+test "malformed lines are refused with the reason" {
+    let m = "m=audio 9 UDP/TLS/RTP/SAVPF 0"
+    for (line, why) in [
+        ("x", "malformed line"), ("A=b", "malformed line"), ("m=audio 9 UDP/TLS/RTP/SAVPF", "malformed m= line"),
+        ("m=audio x UDP/TLS/RTP/SAVPF 0", "malformed m= port"), ("m=audio 65536 UDP/TLS/RTP/SAVPF 0", "malformed m= port"),
+        ("m=au/dio 9 UDP/TLS/RTP/SAVPF 0", "malformed media kind"), ("m=audio 9 UDP//RTP 0", "malformed protocol"),
+        ("m=audio 9 UDP/TLS/RTP/SAVPF 0;1", "malformed format"), ("a=ice-ufrag:abc", "malformed a=ice-ufrag"),
+        ("a=ice-ufrag:ab d", "malformed a=ice-ufrag"), ("a=ice-pwd:short", "malformed a=ice-pwd"),
+        ("a=fingerprint:sha-256", "malformed a=fingerprint"), ("a=fingerprint:sha-256 00:11", "malformed sha-256 fingerprint"),
+        ("a=fingerprint:sha-256 ${THEIR_PRINT.replace(":", "-")}", "malformed sha-256 fingerprint"),
+        ("a=setup:maybe", "unknown a=setup value"), ("a=mid:a b", "malformed a=mid"), ("a=mid:", "malformed a=mid"),
+        ("a=rtpmap:128 opus/48000/2", "malformed a=rtpmap"), ("a=rtpmap:0 PCMU", "malformed a=rtpmap"), ("a=ssrc:x cname:y", "malformed a=ssrc"),
+        ("a=ssrc:4294967296 cname:y", "malformed a=ssrc"), ("a=sctp-port:65536", "malformed a=sctp-port"),
+        ("a=max-message-size:18446744073709551616", "malformed a=max-message-size"),
+    ] {
+        assert unreadable([m.clone(), line.clone()]).ends_with(why)
+    }
+    assert unreadable(["a=group:BUNDLE a;b"]).ends_with("malformed a=group")
+    assert read_description("v=0\r\na=group:LS 0\r\na=group:BUNDLE 0 1\r\na=group:LS 1\r\n")?.bundle == ["0", "1"]
+    assert unreadable([m.clone(), "a=mid:0", m, "a=mid:0"]) == "the SDP gives two sections the same a=mid"
+}
+
+test "a description has limits" {
+    let lines: Vec<str> = ["m=audio 9 UDP/TLS/RTP/SAVPF 0"]
+    for i in 0..999 { lines.push("a=ssrc:$i cname:x") }
+    assert only_section(lines)?.sources.len() == 64
+    lines.push("a=x")
+    assert unreadable(lines).ends_with("more than 1000 lines")
+    assert unreadable(["a=x:${"y".repeat(65_536)}"]).ends_with("larger than 64 KiB")
+    let formats = std.text.join(Vec.from_fn(129, |i| "$i"), " ")
+    assert unreadable(["m=audio 9 UDP/TLS/RTP/SAVPF $formats"]).ends_with("more than 128 formats")
+}
