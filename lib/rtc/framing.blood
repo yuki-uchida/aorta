@@ -1,0 +1,99 @@
+/// Cuts a TCP byte stream into packets (RFC 4571, RFC 8656).
+///
+/// A stream is either packets with a two-byte length before each one or the STUN and ChannelData
+/// messages of TURN over TCP, which carry their own lengths. The buffer never holds more than
+/// 64 KiB, so a peer cannot make it grow without bound.
+namespace rtc
+
+priv const MAX_FRAME: u64 = 65_536
+priv const FRAM_MAGIC_COOKIE: u32 = 0x2112_a442
+
+/// Why a TCP stream cannot be cut into packets.
+@derive(Copy, Eq, Show)
+pub enum BadFraming {
+    /// A packet or an unfinished frame is larger than 64 KiB.
+    TooLarge,
+    /// The bytes are not STUN, ChannelData, or a valid length-prefixed frame length.
+    Malformed,
+}
+
+/// How a TCP stream marks where each packet ends.
+@derive(Copy, Eq, Show)
+pub enum StreamKind {
+    /// A two-byte big-endian length before each packet (RFC 4571, section 2).
+    LengthPrefix,
+    /// STUN messages and ChannelData padded to four bytes as they are (RFC 8656, section 12.5).
+    Turn,
+}
+
+/// Cuts a stream of one `StreamKind` into whole packets.
+pub struct Deframer {
+    priv kind: StreamKind,
+    priv pending: std.bytes.Bytes,
+}
+
+/// A deframer that waits for bytes from the start of a connection.
+pub fn Deframer.new(kind: StreamKind) -> Deframer {
+    Deframer { kind, pending: std.bytes.Bytes.new() }
+}
+
+/// Appends the packets completed by `bytes` to `packets`, keeping any partial packet for later.
+/// A frame that starts wrong or is too long fails; the stream is unusable after that.
+pub fn Deframer.push(mut d: Deframer, bytes: [u8], mut packets: Vec<Vec<u8>>) fails { BadFraming } {
+    let at: u64 = 0
+    loop {
+        d.drain(mut packets)?
+        if at >= bytes.len() { break }
+        let room = MAX_FRAME - d.pending.len()
+        if room == 0 { fail .TooLarge }
+        let left = bytes.len() - at
+        let take = if left < room { left } else { room }
+        d.pending.push_bytes(bytes[at..at + take])
+        at += take
+    }
+}
+
+priv fn Deframer.drain(mut d: Deframer, mut packets: Vec<Vec<u8>>) fails { BadFraming } {
+    match d.kind {
+        .LengthPrefix => {
+            while d.pending.len() >= 2 {
+                let len: u64 = std.bytes.load_u16_be(d.pending.view_of(), 0).to_u64()
+                let total = 2 + len
+                if total > MAX_FRAME { fail .TooLarge }
+                if d.pending.len() < total { break }
+                packets.push(std.slice.to_vec(d.pending.view_of()[2..total]))
+                d.pending.consume(total)
+            }
+        },
+        .Turn => {
+            while d.pending.len() >= 4 {
+                let first = d.pending.view_of()[0]
+                let len: u64 = std.bytes.load_u16_be(d.pending.view_of(), 2).to_u64()
+                if first <= 3 {
+                    if (len & 3) != 0 { fail .Malformed }
+                    let total = 20 + len
+                    if total > MAX_FRAME { fail .TooLarge }
+                    if d.pending.len() < total { break }
+                    if std.bytes.load_u32_be(d.pending.view_of(), 4) != FRAM_MAGIC_COOKIE { fail .Malformed }
+                    packets.push(std.slice.to_vec(d.pending.view_of()[0..total]))
+                    d.pending.consume(total)
+                } else if first >= 0x40 && first <= 0x4f {
+                    let payload = 4 + len
+                    let total = ((payload + 3) >> 2) << 2
+                    if total > MAX_FRAME { fail .TooLarge }
+                    if d.pending.len() < total { break }
+                    packets.push(std.slice.to_vec(d.pending.view_of()[0..payload]))
+                    d.pending.consume(total)
+                } else {
+                    fail .Malformed
+                }
+            }
+        },
+    }
+}
+
+/// Writes `packet` with the two-byte big-endian length before it (RFC 4571, section 2).
+pub fn frame(packet: [u8], mut out: Vec<u8>) requires packet.len <= 65_535 {
+    out.push_u16_be(packet.len.to_u16())
+    out.push_bytes(packet)
+}
