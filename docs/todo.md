@@ -27,6 +27,7 @@ Weak points that design discussions and reviews found and that we put off. The o
 ## rtc
 - What [webrtc-interop.md](webrtc-interop.md) lists as missing, in its order.
 - Wipe the SRTP keys from memory when a call closes.
+- SCTP keeps its congestion window while a data channel is silent, so the first burst afterwards may be too big for a network that has changed (RFC 9260, section 7.2.1, wants it to shrink).
 - Until DTLS has its keys, data that forges the peer's address and port can't be told from the real data. The peer's retransmission repairs a forged `ClientHello` or early `Finished`, but if something like a forged certificate arrives first, the call fails to start. Wait for the real retransmission instead of failing.
 
 ## Everything

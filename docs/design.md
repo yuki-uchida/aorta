@@ -78,7 +78,7 @@ WsConnect.new(nonce, seed, max_message)  .write_request(..)  .accept(head) -> Ws
 
 ## rtc: WebRTC
 
-Calls with browsers and with SFUs: audio tracks and data channels over one connection. Either side may make the offer, the first one and any later one. We answer as ICE-lite when anybody can reach us directly, and make ICE checks ourselves otherwise.
+Calls with browsers and with SFUs: audio tracks and data channels over one connection. Either side may make the offer, the first one and any later one. We answer as ICE-lite when anybody can reach us directly and the other side starts DTLS. Otherwise we make ICE checks ourselves.
 
 ```blood
 Identity.new(entropy: [u8; 32], now_unix: u64) -> Identity       // a P-256 key and a self-signed certificate; one per process is enough
@@ -100,7 +100,8 @@ peer.close_channel(now, channel, mut out)
 peer.deadline()  peer.tick(now, mut out, mut events)  peer.close(now, mut out)
 
 PeerEvent: Connected / Audio { track, codec, payload } / Lost { track }
-         / ChannelOpen { channel, label } / Message { channel, message } / ChannelClosed { channel } / Closed { why }
+         / ChannelOpen { channel, label } / ChannelRefused { label } / Message { channel, message }
+         / ChannelClosed { channel } / Closed { why }
 
 Turn.new(login, stream, family, entropy, now)                     // our place on a TURN server, for all calls together
 turn.send(now, to, data, mut out)  turn.receive(now, packet, mut out) -> TurnEvent  turn.relayed() -> Option<Addr>
@@ -111,8 +112,10 @@ Deframer.new(kind)  .push(bytes, mut packets)   frame(packet, mut out)    // dat
 - A section keeps its place in the SDP for the whole call. A track that the other side refuses is not asked for again. If both sides offer at once, answering the other's offer drops ours, and `needs_offer` stays true until the next one.
 - An `Addr` says how a datagram goes: over UDP, over a TCP connection or through our TURN server. ICE tries the direct way first and the others a second later. The app moves the bytes (`apps/lines`).
 - The order matters. We speak DTLS only with a peer that has sent STUN with a valid signature, and take audio only from a peer that has finished DTLS. A STUN signature alone doesn't stop a forged source address, so DTLS starts with a `HelloVerifyRequest` that proves the round trip. Anyone can send what arrives before that proof, so it changes no state and gets no refusal. We never send an unproven peer more than we received from it.
-- When we answer as ICE-lite, the browser chooses the address. We send to the one that its last valid STUN with `USE-CANDIDATE` came from. The conversation goes on when a phone moves from Wi-Fi to the mobile network.
+- When we answer as ICE-lite, the browser chooses the address. We send to the one that its last valid STUN with `USE-CANDIDATE` came from. The conversation goes on when a phone moves from Wi-Fi to the mobile network. An ICE-lite agent makes no checks, so a caller that can forge its source address can point the audio of its own call at somebody else.
 - When we choose, we check up to 32 candidates and nominate the first that answers, twice a second until the peer sends more than STUN. After that we ask for consent every 4 to 6 seconds (RFC 7675).
+- When we answer without ICE-lite, the peer nominates, but we send nothing but checks to an address until one of ours has been answered there.
+- An address that is nominated and then falls silent for 3 seconds before the peer uses it gives way to the next one.
 - A restart has a login of its own. The old address stays in use until the new login has one.
 - When the first section goes, the others lose the transport they shared, and browsers start ICE and DTLS again. We wait for the new DTLS handshake and use the old keys until it is done, because other peers keep their transport. Data channels end with the old transport.
 - We close when no valid STUN comes for 30 seconds, or no answer to ours when we choose, or when the peer takes its consent back with a 403. We give up when no connection is made within 30 seconds.
@@ -132,14 +135,14 @@ Deframer.new(kind)  .push(bytes, mut packets)   frame(packet, mut out)    // dat
 decode_pcm16 / encode_pcm16        // between 16-bit integers and [f32]
 ulaw / alaw / G722Encoder / G722Decoder
 OpusDecoder.new(channels)  .decode(packet, mut out) fails { BadOpus }  .lost(mut out)   // 48 kHz
-OpusEncoder.new(bytes)     .encode(samples, mut out)                     // 20 ms of 48 kHz mono into packets of that size
+OpusEncoder.new(bytes)     .encode(samples, mut out)                     // 20 ms of 48 kHz mono into packets of that size, or of 3 bytes for silence
 Resampler.new(from_hz, to_hz)      // a windowed sinc without breaks between calls
 Gate                               // finds the start and end of speech from the energy
 write_wav / read_wav
 ```
 
 - A sample is an `f32` from -1 to 1. There is one channel, except where Opus has two.
-- `OpusDecoder` reads all of Opus (RFC 6716, RFC 8251): SILK, CELT and both together. It passes the official test vectors. `OpusEncoder` writes only what we need, CELT with 20 ms of one channel and a constant size. `apps/call` sends 32 kbit/s.
+- `OpusDecoder` reads all of Opus (RFC 6716, RFC 8251): SILK, CELT and both together. It passes the official test vectors. `OpusEncoder` writes only what we need, CELT with 20 ms of one channel and a constant size, except that silence takes 3 bytes. `apps/call` sends 32 kbit/s.
 - `Gate` takes the quietest recent time as the noise floor and calls it speech when the sound is 10 dB above that. For the first 4 seconds it assumes a room at -40 dBFS, so it hears someone who speaks right after connecting. It uses no trained model.
 
 ## voice: the conversation engine
@@ -280,7 +283,7 @@ The JSON of a flow has this fixed form.
 - **`apps/parrot`**: a parrot that answers with your voice when you speak and that you can interrupt. It needs no API key. You can talk to it over both WebSocket and WebRTC.
 - **`apps/studio`**: draw a flow on the page, save it, and try it right there by talking. For the language model and the rest it connects to OpenAI-compatible HTTP servers (such as Ollama or a local Whisper). Without them you can still try a flow that has no `model`, by text.
 - **`apps/call`**: the wiring of one call, which the two apps share. It only joins the libraries and holds no sockets (`caps: []`).
-- **`apps/lines`**: how the datagrams of calls get in and out, which the apps and the call tools share: one UDP port, TCP connections and a TURN server. It joins `evloop` and `rtc`.
+- **`apps/lines`**: how the datagrams of calls get in and out, which the apps and the call tools share: one UDP port, up to 64 TCP connections and a TURN server. When all 64 are taken, the oldest that no call uses gives up its place. It joins `evloop` and `rtc`.
 
 ```blood
 Talk                               // one conversation: finds speech, records it, and gives out the reply's audio on time; always 16 kHz
