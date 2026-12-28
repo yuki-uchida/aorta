@@ -103,7 +103,6 @@ pub linear struct Loop {
     priv now: u64,
     priv turn: u64,
     priv datagrams: u64,
-    priv deadline: Option<u64>,
     priv close_check: Option<u64>,
     priv rest_until: Option<u64>,
     priv stopped: bool,
@@ -166,7 +165,6 @@ requires config.listen.len() <= MAX_LISTENERS
         now: 0,
         turn: 0,
         datagrams: 0,
-        deadline: .None,
         close_check: .None,
         rest_until: .None,
         stopped: false,
@@ -221,14 +219,13 @@ pub fn Loop.run<A: App>(move l: Loop, mut app: A) needs { std.sys.Net, std.sys.P
 /// turns the program can do for the app what an `App` can't do itself, such as reading a file.
 pub fn Loop.turn<A: App>(mut l: Loop, mut app: A) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     if l.stopped { return false }
-    l.deadline = app.deadline()
     refresh_now(mut l)
     l.io.now = l.now
     handle_timers(mut l, mut app)
     if l.stopped { return false }
     l.turn += 1
     l.datagrams = 0
-    let timeout = next_timeout(l)
+    let timeout = next_timeout(l, app.deadline())
     if timeout is .None && !any_watched(l) { return false }
     let _ = std.sys.Poll.wait(mut l.poller, mut l.events, timeout)?
     refresh_now(mut l)
@@ -247,8 +244,7 @@ pub fn Loop.turn<A: App>(mut l: Loop, mut app: A) -> bool needs { std.sys.Net, s
     if l.stopped { return false }
     refresh_now(mut l)
     l.io.now = l.now
-    if l.deadline is .Some(due) && l.now >= due {
-        l.deadline = .None
+    if app.deadline() is .Some(due) && l.now >= due {
         app.tick(mut l.io)
         settle(mut l, mut app)
     }
@@ -730,7 +726,6 @@ priv fn deliver_notice<A: App>(mut l: Loop, mut app: A, notice: Notice) needs { 
                 refresh_now(mut l)
                 l.io.now = l.now
                 app.connected(conn, mut l.io)
-                l.deadline = app.deadline()
             }
         },
         .Closed(conn) => {
@@ -738,7 +733,6 @@ priv fn deliver_notice<A: App>(mut l: Loop, mut app: A, notice: Notice) needs { 
                 refresh_now(mut l)
                 l.io.now = l.now
                 app.closed(conn, mut l.io)
-                l.deadline = app.deadline()
             }
         },
     }
@@ -824,7 +818,6 @@ priv fn handle_accept<A: App>(mut l: Loop, mut app: A, listener: u64) needs { st
                 refresh_now(mut l)
                 l.io.now = l.now
                 app.accepted(conn, listener, mut l.io)
-                l.deadline = app.deadline()
                 settle(mut l, mut app)
             },
             .Err(e) => {
@@ -855,7 +848,6 @@ priv fn handle_udp<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.sys
                 refresh_now(mut l)
                 l.io.now = l.now
                 app.datagram(info.addr, l.dgram.view_of(), mut l.io)
-                l.deadline = app.deadline()
                 settle(mut l, mut app)
             },
             .Err(e) => {
@@ -929,7 +921,6 @@ priv fn handle_conn<A: App>(mut l: Loop, mut app: A, slot: u64, conn: u64, ev: s
                 refresh_now(mut l)
                 l.io.now = l.now
                 app.received(conn, l.scratch.view_of(), mut l.io)
-                l.deadline = app.deadline()
                 settle(mut l, mut app)
                 // A short read has emptied the socket. The next wait tells of anything that came since.
                 if n < READ_AT_ONCE { return }
@@ -954,13 +945,10 @@ priv fn earliest(a: Option<u64>, b: u64) -> Option<u64> {
     }
 }
 
-priv fn next_timeout(l: Loop) -> Option<u64> {
+/// How long to wait when the app wants to go on at `deadline`.
+priv fn next_timeout(l: Loop, deadline: Option<u64>) -> Option<u64> {
     if l.pending.len() > 0 { return .Some(0) }
-    let wake: Option<u64> = .None
-    match l.deadline {
-        .Some(due) => wake = earliest(wake, due),
-        .None => {},
-    };
+    let wake = deadline
     match l.close_check {
         .Some(due) => wake = earliest(wake, due),
         .None => {},
