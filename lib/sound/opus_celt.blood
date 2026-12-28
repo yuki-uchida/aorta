@@ -296,8 +296,12 @@ pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKin
         mut c.pulses, mut c.fine_quant, mut c.fine_priority)
     celt_unquant_fine_energy(mut c.old_band_e, start, end, c.fine_quant, mut r, stream_c)
     let total_for_bands: i64 = (r.len() * 64).to_i64() - anti_rsv
-    celt_quant_all_bands(mut c, mut r, start, end, stream_c, short_blocks, spread, dual_stereo,
-        intensity, total_for_bands, balance, lm, coded_bands)
+    let band_blocks = if short_blocks > 0 { short_blocks } else { 1 }
+    let band_frame = CeltBandFrame {
+        start, end, lm, stream_channels: stream_c, blocks: band_blocks, spread, intensity,
+        dual_stereo, total_bits: total_for_bands, balance, coded_bands, seed: c.rng,
+    }
+    celt_quant_all_bands(mut c, mut r, mut band_frame)
     let anti_collapse_on = if anti_rsv > 0 { r.raw(1) != 0 } else { false }
     let bits_left: i64 = (r.len() * 8).to_i64() - r.tell().to_i64()
     celt_unquant_energy_finalise(mut c.old_band_e, start, end, c.fine_quant, c.fine_priority,
