@@ -74,7 +74,7 @@ priv fn pt_handshake(mut p: Peer, identity: Identity, mut b: FakeBrowser, now: u
     connected
 }
 
-priv fn pt_open(seed: u8, port: u16, now: u64) -> (Identity, Peer, FakeBrowser) fails { BadOffer } {
+priv fn pt_open(seed: u8, port: u16, now: u64) -> (Identity, Peer, FakeBrowser) fails { BadSdp } {
     let identity = pt_identity(seed)
     let browser = FakeBrowser.new(pt_bytes32(seed + 40), pt_browser_addr(port))
     let answered = Peer.answer(identity, browser.offer(), pt_our_addr(), pt_entropy(seed), now)?
@@ -345,7 +345,7 @@ test "an attacker address gets nothing and changes nothing" {
     let now = 10 * PT_SEC
     let (identity, p, b) = pt_open(5, 40003, now)?
     let attacker = pt_attacker_addr()
-    let good_stun = fb_stun_request(p.ufrag(), b.remote_ufrag, p.local_password, 7, true)
+    let good_stun = fb_stun_request(p.ufrag(), b.remote_ufrag, p.login.password, 7, true)
     let bad_stun = good_stun.clone()
     bad_stun[bad_stun.len() - 12] ^= 0xff
     let out: Vec<Transmit> = []
@@ -389,7 +389,7 @@ test "STUN addresses are capped at eight and the oldest unused one leaves" {
     let p = ans.peer
     for i in 0..9u16 {
         let addr = pt_browser_addr(42000 + i)
-        let req = fb_stun_request(p.ufrag(), b.remote_ufrag, p.local_password, i.to_u64() + 1, i == 0)
+        let req = fb_stun_request(p.ufrag(), b.remote_ufrag, p.login.password, i.to_u64() + 1, i == 0)
         let out: Vec<Transmit> = []
         let ev: Vec<PeerEvent> = []
         p.receive(PT_SEC + i.to_u64() * PT_MS, identity, addr, req.view_of(), mut out, mut ev)
@@ -405,7 +405,7 @@ test "a STUN request claiming the controlled role gets a 487 error" {
     let b = FakeBrowser.new(pt_bytes32(48), pt_browser_addr(40006))
     let ans = Peer.answer(identity, b.offer(), pt_our_addr(), pt_entropy(8), PT_SEC)?
     let p = ans.peer
-    let req = pt_stun_controlled(p.ufrag(), b.remote_ufrag, p.local_password)
+    let req = pt_stun_controlled(p.ufrag(), b.remote_ufrag, p.login.password)
     let out: Vec<Transmit> = []
     let ev: Vec<PeerEvent> = []
     p.receive(PT_SEC, identity, b.addr(), req.view_of(), mut out, mut ev)

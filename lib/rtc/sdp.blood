@@ -1,7 +1,7 @@
 /// SDP offers and answers for one audio call (RFC 8866, RFC 8829, RFC 8839, RFC 8842).
 ///
-/// The answerer is ICE-lite and the passive DTLS side. It chooses the first audio section that
-/// offers G.722, PCMU or PCMA, and refuses every other section by keeping its place with port 0.
+/// An answer chooses the first audio section that offers G.722, PCMU or PCMA, and refuses every
+/// other section by keeping its place with port 0. An offer has a single audio section.
 namespace rtc
 
 priv const MAX_SECTIONS: u64 = 32
@@ -18,9 +18,9 @@ pub enum Codec {
     Pcma,
 }
 
-/// Why an SDP description is not an offer this answerer accepts. `why` is one short sentence.
+/// Why an SDP description can't be used. `why` is one short sentence.
 @derive(Eq, Show)
-pub struct BadOffer {
+pub struct BadSdp {
     pub why: str,
 }
 
@@ -33,14 +33,24 @@ pub struct MediaSection {
     pub formats: Vec<str>,
 }
 
+/// How to reach the peer and know that it is the one who wrote the SDP.
+@derive(Eq)
+pub struct Remote {
+    pub login: IceLogin,
+    /// SHA-256 of the peer's DTLS certificate.
+    pub fingerprint: [u8; 32],
+    /// The peer only answers ICE checks, so the checks are ours to make.
+    pub lite: bool,
+    pub candidates: Vec<Addr>,
+}
+
 /// The parsed parts of a WebRTC offer needed to form an answer.
 @derive(Eq)
 pub struct Offer {
     pub mid: str,
-    pub ufrag: str,
-    pub password: str,
-    /// SHA-256 of the peer's DTLS certificate.
-    pub fingerprint: [u8; 32],
+    pub remote: Remote,
+    /// The offerer insists on being the DTLS server.
+    pub passive: bool,
     pub g722: Option<u8>,
     pub pcmu: Option<u8>,
     pub pcma: Option<u8>,
@@ -55,20 +65,33 @@ pub struct Offer {
     priv protocol: str,
 }
 
-/// What the caller supplies to build the answer.
+/// The parsed parts of the answer to an offer of ours.
 @derive(Eq)
-pub struct AnswerParams {
+pub struct Answer {
+    pub remote: Remote,
+    /// The answerer is the DTLS server.
+    pub passive: bool,
+    pub codec: Codec,
+    pub payload_type: u8,
+    /// The answerer wants to send audio to us.
+    pub send: bool,
+    /// The answerer wants to receive audio from us.
+    pub receive: bool,
+}
+
+/// What this side says about itself in an offer or an answer.
+@derive(Eq)
+pub struct Local {
     pub session_id: u64,
-    pub ufrag: str,
-    pub password: str,
+    pub login: IceLogin,
     pub fingerprint: [u8; 32],
     pub address: Addr,
     pub ssrc: u32,
-    pub codec: Codec,
 }
 
+/// Which way audio goes, seen from the side that writes it.
 @derive(Copy, Eq, Show)
-priv enum Direction {
+pub enum Direction {
     SendRecv,
     SendOnly,
     RecvOnly,
@@ -112,19 +135,25 @@ priv struct RawSection {
     setup: Setup,
     rtcp_mux: bool,
     direction: Direction,
+    candidates: Vec<Addr>,
     rtpmaps: [RtpmapKind; 128],
 }
 
-/// Parses the first offer section that has G.722, PCMU or PCMA. Missing or unsafe fields fail
-/// with a sentence saying what is wrong.
-pub fn Offer.parse(sdp: str) -> Offer fails { BadOffer } {
+/// A whole description. What the session part says holds for each section that doesn't say it.
+priv struct Description {
+    lite: bool,
+    sections: Vec<RawSection>,
+}
+
+priv fn read_description(sdp: str) -> Description fails { BadSdp } {
     let bytes: [u8] = sdp
-    if bytes.len > MAX_BYTES { fail BadOffer { why: "offer is larger than 64 KiB" } }
+    if bytes.len > MAX_BYTES { fail BadSdp { why: "the SDP is larger than 64 KiB" } }
     let session_ufrag: Option<str> = .None
     let session_password: Option<str> = .None
     let session_fingerprint: Option<[u8; 32]> = .None
     let session_setup: Setup = .Unset
     let session_direction: Direction = .SendRecv
+    let lite = false
     let sections: Vec<RawSection> = []
     let at: u64 = 0
     let line_count: u64 = 0
@@ -132,13 +161,13 @@ pub fn Offer.parse(sdp: str) -> Offer fails { BadOffer } {
         let start = at
         let end = std.bytes.next_line(bytes, mut at)
         line_count += 1
-        if line_count > MAX_LINES { fail BadOffer { why: "offer has more than 1000 lines" } }
+        if line_count > MAX_LINES { fail BadSdp { why: "the SDP has more than 1000 lines" } }
         let line = bytes[start..end]
-        if line.len < 2 || line[1] != '=' { fail BadOffer { why: "offer has a malformed line" } }
+        if line.len < 2 || line[1] != '=' { fail BadSdp { why: "the SDP has a malformed line" } }
         let tag = line[0]
         let value = line[2..line.len]
         if tag == 'm' {
-            if sections.len() >= MAX_SECTIONS { fail BadOffer { why: "offer has more than 32 sections" } }
+            if sections.len() >= MAX_SECTIONS { fail BadSdp { why: "the SDP has more than 32 sections" } }
             let sec = parse_m_line(value)?
             sec.direction = session_direction
             sections.push(sec)
@@ -148,13 +177,15 @@ pub fn Offer.parse(sdp: str) -> Offer fails { BadOffer } {
             let attr_value: [u8] = if colon == value.len { [] } else { value[colon + 1..value.len] }
             if sections.len() == 0 {
                 if bytes_eq(name, b"ice-ufrag") {
-                    session_ufrag = .Some(check_ice_cred(attr_value, 4, "offer has a malformed a=ice-ufrag")?)
+                    session_ufrag = .Some(check_ice_cred(attr_value, 4, "the SDP has a malformed a=ice-ufrag")?)
                 } else if bytes_eq(name, b"ice-pwd") {
-                    session_password = .Some(check_ice_cred(attr_value, 22, "offer has a malformed a=ice-pwd")?)
+                    session_password = .Some(check_ice_cred(attr_value, 22, "the SDP has a malformed a=ice-pwd")?)
                 } else if bytes_eq(name, b"fingerprint") {
                     if parse_fingerprint(attr_value)? is .Some(fp) { session_fingerprint = .Some(fp) }
                 } else if bytes_eq(name, b"setup") {
                     session_setup = parse_setup(attr_value)
+                } else if bytes_eq(name, b"ice-lite") {
+                    lite = true
                 } else if bytes_eq(name, b"sendrecv") {
                     session_direction = .SendRecv
                 } else if bytes_eq(name, b"sendonly") {
@@ -169,108 +200,104 @@ pub fn Offer.parse(sdp: str) -> Offer fails { BadOffer } {
                 apply_media_attr(mut sections[last], name, attr_value)?
             }
         } else if tag < 'a' || tag > 'z' {
-            fail BadOffer { why: "offer has a malformed line" }
+            fail BadSdp { why: "the SDP has a malformed line" }
         }
     }
-    let has_audio = false
-    let has_active_audio = false
-    let has_supported_audio = false
-    let chosen: Option<u64> = .None
     for i in 0..sections.len() {
-        if sections[i].kind != "audio" { continue }
-        has_audio = true
-        if sections[i].rejected { continue }
-        has_active_audio = true
-        if !is_supported_audio_proto(sections[i].protocol) { continue }
-        has_supported_audio = true
-        let known = known_codec_of(sections[i].formats, sections[i].rtpmaps, .G722).is_some()
-            || known_codec_of(sections[i].formats, sections[i].rtpmaps, .Pcmu).is_some()
-            || known_codec_of(sections[i].formats, sections[i].rtpmaps, .Pcma).is_some()
-        if known {
-            chosen = .Some(i)
-            break
-        }
+        if sections[i].ufrag is .None { sections[i].ufrag = session_ufrag.clone() }
+        if sections[i].password is .None { sections[i].password = session_password.clone() }
+        if sections[i].fingerprint is .None { sections[i].fingerprint = session_fingerprint }
+        if sections[i].setup == .Unset { sections[i].setup = session_setup }
     }
-    let .Some(idx) = chosen else {
-        if !has_audio {
-            fail BadOffer { why: "offer has no m=audio section" }
-        } else if !has_active_audio {
-            fail BadOffer { why: "offer has no active m=audio section" }
-        } else if !has_supported_audio {
-            fail BadOffer { why: "offer has no audio section with UDP/TLS/RTP/SAVPF or UDP/TLS/RTP/SAVP" }
-        } else {
-            fail BadOffer { why: "offer has no audio codec we know" }
-        }
-    };
-    let effective_setup = if sections[idx].setup == .Unset { session_setup } else { sections[idx].setup }
-    check_setup(effective_setup)?
-    let mid = if sections[idx].mid is .Some(m) { m.clone() } else {
-        fail BadOffer { why: "audio section has no a=mid" }
+    Description { lite, sections }
+}
+
+priv fn RawSection.remote(sec: RawSection, lite: bool) -> Remote fails { BadSdp } {
+    if !sec.rtcp_mux { fail BadSdp { why: "the audio section has no a=rtcp-mux" } }
+    let .Some(ufrag) = sec.ufrag else { fail BadSdp { why: "the SDP has no a=ice-ufrag" } }
+    let .Some(password) = sec.password else { fail BadSdp { why: "the SDP has no a=ice-pwd" } }
+    let .Some(fingerprint) = sec.fingerprint else { fail BadSdp { why: "the SDP has no a=fingerprint:sha-256" } }
+    Remote {
+        login: IceLogin { ufrag: ufrag.clone(), password: password.clone() },
+        fingerprint, lite, candidates: sec.candidates.clone(),
     }
-    if !sections[idx].rtcp_mux { fail BadOffer { why: "audio section has no a=rtcp-mux" } }
-    let ufrag = if sections[idx].ufrag is .Some(u) {
-        u.clone()
-    } else if session_ufrag is .Some(u) {
-        u.clone()
-    } else {
-        fail BadOffer { why: "offer has no a=ice-ufrag" }
-    }
-    let password = if sections[idx].password is .Some(p) {
-        p.clone()
-    } else if session_password is .Some(p) {
-        p.clone()
-    } else {
-        fail BadOffer { why: "offer has no a=ice-pwd" }
-    }
-    let fingerprint = if sections[idx].fingerprint is .Some(fp) {
-        fp
-    } else if session_fingerprint is .Some(fp) {
-        fp
-    } else {
-        fail BadOffer { why: "offer has no a=fingerprint:sha-256" }
-    }
-    let g722 = known_codec_of(sections[idx].formats, sections[idx].rtpmaps, .G722)
-    let pcmu = known_codec_of(sections[idx].formats, sections[idx].rtpmaps, .Pcmu)
-    let pcma = known_codec_of(sections[idx].formats, sections[idx].rtpmaps, .Pcma)
-    let telephone_event = telephone_event_of(sections[idx].formats, sections[idx].rtpmaps)
-    let send = match sections[idx].direction {
-        .SendRecv => true,
-        .SendOnly => true,
-        .RecvOnly => false,
-        .Inactive => false,
-    }
-    let receive = match sections[idx].direction {
-        .SendRecv => true,
-        .SendOnly => false,
-        .RecvOnly => true,
-        .Inactive => false,
-    }
+}
+
+/// Parses the first offer section that has G.722, PCMU or PCMA. Missing or unsafe fields fail
+/// with a sentence saying what is wrong.
+pub fn Offer.parse(sdp: str) -> Offer fails { BadSdp } {
+    let description = read_description(sdp)?
+    let idx = choose_audio(description.sections)?
     let others: Vec<MediaSection> = []
-    for i in 0..sections.len() {
+    for i in 0..description.sections.len() {
         if i == idx { continue }
-        let other_mid = if sections[i].mid is .Some(m) { m.clone() } else { "" }
+        let other = description.sections[i]
         others.push(MediaSection {
-            mid: other_mid,
-            kind: sections[i].kind.clone(),
-            protocol: sections[i].protocol.clone(),
-            formats: sections[i].formats.clone(),
+            mid: other.mid.clone() ?? "", kind: other.kind.clone(), protocol: other.protocol.clone(),
+            formats: other.formats.clone(),
         })
     }
+    let sec = description.sections[idx]
+    if sec.setup == .Unknown { fail BadSdp { why: "the SDP has an unknown a=setup value" } }
+    let .Some(mid) = sec.mid else { fail BadSdp { why: "the audio section has no a=mid" } }
     Offer {
-        mid,
-        ufrag,
-        password,
-        fingerprint,
-        g722,
-        pcmu,
-        pcma,
-        telephone_event,
-        send,
-        receive,
+        mid: mid.clone(),
+        remote: sec.remote(description.lite)?,
+        passive: sec.setup == .Passive,
+        g722: known_codec_of(sec.formats, sec.rtpmaps, .G722),
+        pcmu: known_codec_of(sec.formats, sec.rtpmaps, .Pcmu),
+        pcma: known_codec_of(sec.formats, sec.rtpmaps, .Pcma),
+        telephone_event: telephone_event_of(sec.formats, sec.rtpmaps),
+        send: sends(sec.direction),
+        receive: receives(sec.direction),
         others,
         at: idx,
-        protocol: sections[idx].protocol.clone(),
+        protocol: sec.protocol.clone(),
     }
+}
+
+/// Parses the answer to an offer that `write_offer` wrote.
+pub fn Answer.parse(sdp: str) -> Answer fails { BadSdp } {
+    let description = read_description(sdp)?
+    if description.sections.is_empty() { fail BadSdp { why: "the answer has no media section" } }
+    let sec = description.sections[0]
+    if sec.kind != "audio" { fail BadSdp { why: "the answer's first section is not audio" } }
+    if sec.rejected { fail BadSdp { why: "the answer refuses the audio" } }
+    if !is_supported_audio_proto(sec.protocol) { fail BadSdp { why: "the answer changes the protocol" } }
+    let passive = match sec.setup {
+        .Passive => true,
+        .Active => false,
+        _ => fail BadSdp { why: "the answer has neither a=setup:active nor a=setup:passive" },
+    }
+    let .Some((codec, payload_type)) = first_codec_of(sec.formats, sec.rtpmaps) else {
+        fail BadSdp { why: "the answer has no audio codec we know" }
+    }
+    Answer {
+        remote: sec.remote(description.lite)?, passive, codec, payload_type,
+        send: sends(sec.direction), receive: receives(sec.direction),
+    }
+}
+
+priv fn sends(d: Direction) -> bool { d == .SendRecv || d == .SendOnly }
+
+priv fn receives(d: Direction) -> bool { d == .SendRecv || d == .RecvOnly }
+
+/// The first audio section with a codec we know, or what it lacks.
+priv fn choose_audio(sections: [RawSection]) -> u64 fails { BadSdp } {
+    let why = "the offer has no m=audio section"
+    for i in 0..sections.len() {
+        if sections[i].kind != "audio" { continue }
+        if sections[i].rejected {
+            why = "the offer has no active m=audio section"
+        } else if !is_supported_audio_proto(sections[i].protocol) {
+            why = "the offer has no audio section with UDP/TLS/RTP/SAVPF or UDP/TLS/RTP/SAVP"
+        } else if first_codec_of(sections[i].formats, sections[i].rtpmaps) is .Some(_) {
+            return i
+        } else {
+            why = "the offer has no audio codec we know"
+        }
+    }
+    fail BadSdp { why }
 }
 
 /// G.722 first, then PCMU, then PCMA.
@@ -284,55 +311,63 @@ pub fn Offer.best_codec(o: Offer) -> Codec {
     }
 }
 
-/// Writes the complete SDP answer with CRLF line ends. Refused sections keep their place with
-/// port 0 and stay out of `a=group:BUNDLE`.
-pub fn Offer.answer(o: Offer, params: AnswerParams) -> str {
+/// Writes the complete SDP answer with CRLF line ends. `codec` has to be in the offer. Refused
+/// sections keep their place with port 0 and stay out of `a=group:BUNDLE`.
+pub fn Offer.answer(o: Offer, local: Local, codec: Codec) -> str requires o.payload_type(codec).is_some() {
     let b = std.text.Builder.with_capacity(1024)
-    b.push_str("v=0\r\no=- ")
-    b.push_u64(params.session_id)
-    b.push_str(" 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n")
-    b.push_str("a=ice-lite\r\na=group:BUNDLE ")
-    b.push_str(o.mid)
-    b.push_str("\r\na=msid-semantic: WMS\r\n")
-    let chosen = if codec_available(o, params.codec) { params.codec } else { Offer.best_codec(o) }
-    let pt = match chosen {
-        .G722 => o.g722 ?? 9,
-        .Pcmu => o.pcmu ?? 0,
-        .Pcma => o.pcma ?? 8,
-    }
+    // When the offerer is lite, the checks are ours, so we can't be lite too (RFC 8445, section 6.1.1).
+    push_session(mut b, local, o.mid, !o.remote.lite)
     let next: u64 = 0
     for pos in 0..o.others.len() + 1 {
         if pos == o.at {
-            write_audio_section(mut b, o, params, chosen, pt)
+            write_answer_section(mut b, o, local, codec)
         } else {
-            write_refused_section(mut b, o.others[next], params.address.is_v6)
+            write_refused_section(mut b, o.others[next], local.address.is_v6)
             next += 1
         }
     }
     b.finish()
 }
 
-priv fn codec_available(o: Offer, codec: Codec) -> bool {
-    match codec {
-        .G722 => o.g722 is .Some(_),
-        .Pcmu => o.pcmu is .Some(_),
-        .Pcma => o.pcma is .Some(_),
+/// Writes an offer of one audio section with G.722, PCMU and PCMA.
+pub fn write_offer(local: Local, direction: Direction) -> str {
+    let b = std.text.Builder.with_capacity(1024)
+    push_session(mut b, local, "0", false)
+    b.push_str("m=audio 9 UDP/TLS/RTP/SAVPF 9 0 8\r\n")
+    push_connection(mut b, local, "actpass", "0", direction)
+    push_rtpmap(mut b, 9, "G722")
+    push_rtpmap(mut b, 0, "PCMU")
+    push_rtpmap(mut b, 8, "PCMA")
+    push_tail(mut b, local, direction)
+    b.finish()
+}
+
+/// The payload type the offer gives `codec`.
+pub fn Offer.payload_type(o: Offer, codec: Codec) -> Option<u8> {
+    match codec { .G722 => o.g722, .Pcmu => o.pcmu, .Pcma => o.pcma }
+}
+
+priv fn direction_name(d: Direction) -> str {
+    match d {
+        .SendRecv => "sendrecv",
+        .SendOnly => "sendonly",
+        .RecvOnly => "recvonly",
+        .Inactive => "inactive",
     }
 }
 
-priv fn direction_name(send: bool, receive: bool) -> str {
-    if send && receive {
-        "sendrecv"
-    } else if send {
-        "recvonly"
-    } else if receive {
-        "sendonly"
-    } else {
-        "inactive"
-    }
+priv fn push_session(mut b: std.text.Builder, local: Local, mid: str, lite: bool) {
+    b.push_str("v=0\r\no=- ")
+    b.push_u64(local.session_id)
+    b.push_str(" 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n")
+    if lite { b.push_str("a=ice-lite\r\n") }
+    b.push_str("a=group:BUNDLE ")
+    b.push_str(mid)
+    b.push_str("\r\na=msid-semantic: WMS\r\n")
 }
 
-priv fn write_audio_section(mut b: std.text.Builder, o: Offer, params: AnswerParams, codec: Codec, pt: u8) {
+priv fn write_answer_section(mut b: std.text.Builder, o: Offer, local: Local, codec: Codec) {
+    let pt = o.payload_type(codec) ?? 0
     b.push_str("m=audio 9 ")
     b.push_str(o.protocol)
     b.push_byte(' ')
@@ -342,52 +377,72 @@ priv fn write_audio_section(mut b: std.text.Builder, o: Offer, params: AnswerPar
         b.push_u64(te.to_u64())
     }
     b.push_str("\r\n")
-    if params.address.is_v6 {
+    let direction: Direction = if o.send && o.receive {
+        .SendRecv
+    } else if o.send {
+        .RecvOnly
+    } else if o.receive {
+        .SendOnly
+    } else {
+        .Inactive
+    }
+    push_connection(mut b, local, if o.passive { "active" } else { "passive" }, o.mid, direction)
+    // G.722 samples at 16000 Hz, but RFC 3551, section 4.5.2 fixes its SDP clock rate at 8000.
+    push_rtpmap(mut b, pt, match codec { .G722 => "G722", .Pcmu => "PCMU", .Pcma => "PCMA" })
+    if o.telephone_event is .Some(te) {
+        push_rtpmap(mut b, te, "telephone-event")
+        b.push_str("a=fmtp:")
+        b.push_u64(te.to_u64())
+        b.push_str(" 0-15\r\n")
+    }
+    push_tail(mut b, local, direction)
+}
+
+priv fn push_connection(mut b: std.text.Builder, local: Local, setup: str, mid: str, direction: Direction) {
+    if local.address.is_v6 {
         b.push_str("c=IN IP6 ::\r\na=rtcp:9 IN IP6 ::\r\n")
     } else {
         b.push_str("c=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n")
     }
     b.push_str("a=ice-ufrag:")
-    b.push_str(params.ufrag)
+    b.push_str(local.login.ufrag)
     b.push_str("\r\na=ice-pwd:")
-    b.push_str(params.password)
+    b.push_str(local.login.password)
     b.push_str("\r\na=fingerprint:sha-256 ")
-    push_fingerprint(mut b, params.fingerprint)
-    b.push_str("\r\na=setup:passive\r\na=mid:")
-    b.push_str(o.mid)
+    push_fingerprint(mut b, local.fingerprint)
+    b.push_str("\r\na=setup:")
+    b.push_str(setup)
+    b.push_str("\r\na=mid:")
+    b.push_str(mid)
     b.push_str("\r\na=")
-    b.push_str(direction_name(o.send, o.receive))
+    b.push_str(direction_name(direction))
     b.push_str("\r\na=rtcp-mux\r\n")
-    // G.722 samples at 16000 Hz, but RFC 3551, section 4.5.2 fixes its SDP clock rate at 8000.
-    let codec_name = match codec {
-        .G722 => "G722",
-        .Pcmu => "PCMU",
-        .Pcma => "PCMA",
-    }
+}
+
+priv fn push_rtpmap(mut b: std.text.Builder, pt: u8, name: str) {
     b.push_str("a=rtpmap:")
     b.push_u64(pt.to_u64())
     b.push_byte(' ')
-    b.push_str(codec_name)
+    b.push_str(name)
     b.push_str("/8000\r\n")
-    if o.telephone_event is .Some(te) {
-        b.push_str("a=rtpmap:")
-        b.push_u64(te.to_u64())
-        b.push_str(" telephone-event/8000\r\na=fmtp:")
-        b.push_u64(te.to_u64())
-        b.push_str(" 0-15\r\n")
-    }
+}
+
+/// The end of our section: where we are, and the source of our audio if we send any.
+priv fn push_tail(mut b: std.text.Builder, local: Local, direction: Direction) {
     b.push_str("a=ptime:20\r\na=candidate:1 1 udp ")
     b.push_u64(CANDIDATE_PRIORITY)
     b.push_byte(' ')
-    push_addr(mut b, params.address)
+    push_addr(mut b, local.address)
     b.push_byte(' ')
-    b.push_u64(params.address.port.to_u64())
-    b.push_str(" typ host\r\na=end-of-candidates\r\na=ssrc:")
-    b.push_u64(params.ssrc.to_u64())
+    b.push_u64(local.address.port.to_u64())
+    b.push_str(" typ host\r\na=end-of-candidates\r\n")
+    if !sends(direction) { return }
+    b.push_str("a=ssrc:")
+    b.push_u64(local.ssrc.to_u64())
     b.push_str(" cname:rtc-")
-    b.push_u64(params.session_id)
+    b.push_u64(local.session_id)
     b.push_str("\r\na=msid:rtc-")
-    b.push_u64(params.session_id)
+    b.push_u64(local.session_id)
     b.push_str(" audio\r\n")
 }
 
@@ -536,10 +591,10 @@ priv fn is_proto(d: [u8]) -> bool {
     is_token_bytes(d[start..d.len])
 }
 
-priv fn text_of(d: [u8]) -> str fails { BadOffer } {
+priv fn text_of(d: [u8]) -> str fails { BadSdp } {
     std.bytes.to_str(d) catch {
         std.Malformed { .. } => {
-            fail BadOffer { why: "offer has text that is not UTF-8" }
+            fail BadSdp { why: "the SDP has text that is not UTF-8" }
         },
     }
 }
@@ -565,10 +620,10 @@ priv fn is_ice_char(c: u8) -> bool {
         || c == '/'
 }
 
-priv fn check_ice_cred(d: [u8], min_len: u64, why: str) -> str fails { BadOffer } {
-    if d.len < min_len || d.len > 256 { fail BadOffer { why: why.clone() } }
+priv fn check_ice_cred(d: [u8], min_len: u64, why: str) -> str fails { BadSdp } {
+    if d.len < min_len || d.len > 256 { fail BadSdp { why: why.clone() } }
     for c in d {
-        if !is_ice_char(c) { fail BadOffer { why: why.clone() } }
+        if !is_ice_char(c) { fail BadSdp { why: why.clone() } }
     }
     text_of(d)?
 }
@@ -590,75 +645,67 @@ priv fn parse_setup(value: [u8]) -> Setup {
     }
 }
 
-priv fn check_setup(setup: Setup) fails { BadOffer } {
-    match setup {
-        .Passive => fail BadOffer { why: "offer asks for a=setup:passive, so it cannot be the server" },
-        .Unknown => fail BadOffer { why: "offer has an unknown a=setup value" },
-        _ => {},
-    }
-}
-
-priv fn parse_fingerprint(value: [u8]) -> Option<[u8; 32]> fails { BadOffer } {
+priv fn parse_fingerprint(value: [u8]) -> Option<[u8; 32]> fails { BadSdp } {
     let space = std.bytes.find_byte(value, 0, value.len, ' ')
     if space == 0 || space == value.len {
-        fail BadOffer { why: "offer has a malformed a=fingerprint" }
+        fail BadSdp { why: "the SDP has a malformed a=fingerprint" }
     }
     if !eq_ascii_ci(value[0..space], b"sha-256") { return .None }
     let hex = value[space + 1..value.len]
     if hex.len != 95 {
-        fail BadOffer { why: "offer has a malformed sha-256 fingerprint" }
+        fail BadSdp { why: "the SDP has a malformed sha-256 fingerprint" }
     }
     let out: [u8; 32] = [0u8; 32]
     for i in 0..32 {
         let p: u64 = i * 3
         if i > 0 && hex[p - 1] != ':' {
-            fail BadOffer { why: "offer has a malformed sha-256 fingerprint" }
+            fail BadSdp { why: "the SDP has a malformed sha-256 fingerprint" }
         }
         let .Some(hi) = std.enc.hex_nibble(hex[p]) else {
-            fail BadOffer { why: "offer has a malformed sha-256 fingerprint" }
+            fail BadSdp { why: "the SDP has a malformed sha-256 fingerprint" }
         }
         let .Some(lo) = std.enc.hex_nibble(hex[p + 1]) else {
-            fail BadOffer { why: "offer has a malformed sha-256 fingerprint" }
+            fail BadSdp { why: "the SDP has a malformed sha-256 fingerprint" }
         }
         out[i] = (hi << 4u8) | lo
     }
     .Some(out)
 }
 
-priv fn parse_rtpmap(value: [u8]) -> Rtpmap fails { BadOffer } {
+priv fn parse_rtpmap(value: [u8]) -> Rtpmap fails { BadSdp } {
     let space = std.bytes.find_byte(value, 0, value.len, ' ')
     if space == 0 || space == value.len {
-        fail BadOffer { why: "offer has a malformed a=rtpmap" }
+        fail BadSdp { why: "the SDP has a malformed a=rtpmap" }
     }
     let .Some(raw_pt) = parse_u64_bytes(value[0..space]) else {
-        fail BadOffer { why: "offer has a malformed a=rtpmap" }
+        fail BadSdp { why: "the SDP has a malformed a=rtpmap" }
     }
-    if raw_pt > 127 { fail BadOffer { why: "offer has a malformed a=rtpmap" } }
+    if raw_pt > 127 { fail BadSdp { why: "the SDP has a malformed a=rtpmap" } }
     let enc = value[space + 1..value.len]
     let slash = std.bytes.find_byte(enc, 0, enc.len, '/')
     if slash == 0 || slash == enc.len {
-        fail BadOffer { why: "offer has a malformed a=rtpmap" }
+        fail BadSdp { why: "the SDP has a malformed a=rtpmap" }
     }
     let name_bytes = enc[0..slash]
     if !is_token_bytes(name_bytes) {
-        fail BadOffer { why: "offer has a malformed a=rtpmap" }
+        fail BadSdp { why: "the SDP has a malformed a=rtpmap" }
     }
     let clock_start = slash + 1
     let second = std.bytes.find_byte(enc, clock_start, enc.len, '/')
     let clock_end = if second == enc.len { enc.len } else { second }
     let .Some(clock) = parse_u64_bytes(enc[clock_start..clock_end]) else {
-        fail BadOffer { why: "offer has a malformed a=rtpmap" }
+        fail BadSdp { why: "the SDP has a malformed a=rtpmap" }
     }
-    if clock == 0 { fail BadOffer { why: "offer has a malformed a=rtpmap" } }
+    if clock == 0 { fail BadSdp { why: "the SDP has a malformed a=rtpmap" } }
     let channels = if second == enc.len {
         1
     } else {
         let chan_start = second + 1
         if std.bytes.find_byte(enc, chan_start, enc.len, '/') != enc.len {
-            fail BadOffer { why: "offer has a malformed a=rtpmap" }
+            fail BadSdp { why: "the SDP has a malformed a=rtpmap" }
         }
         let .Some(c) = parse_u64_bytes(enc[chan_start..enc.len]) else {
-            fail BadOffer { why: "offer has a malformed a=rtpmap" }
+            fail BadSdp { why: "the SDP has a malformed a=rtpmap" }
         }
         c
     }
@@ -678,30 +725,30 @@ priv fn parse_rtpmap(value: [u8]) -> Rtpmap fails { BadOffer } {
     Rtpmap { pt: raw_pt.to_u8(), kind }
 }
 
-priv fn parse_m_line(value: [u8]) -> RawSection fails { BadOffer } {
+priv fn parse_m_line(value: [u8]) -> RawSection fails { BadSdp } {
     let text = text_of(value)?
     let parts = text.split(" ")
-    if parts.len() < 4 { fail BadOffer { why: "offer has a malformed m= line" } }
-    if parts.len() - 3 > MAX_FORMATS { fail BadOffer { why: "offer has more than 128 formats" } }
+    if parts.len() < 4 { fail BadSdp { why: "the SDP has a malformed m= line" } }
+    if parts.len() - 3 > MAX_FORMATS { fail BadSdp { why: "the SDP has more than 128 formats" } }
     for part in parts {
-        if part.len() == 0 { fail BadOffer { why: "offer has a malformed m= line" } }
+        if part.len() == 0 { fail BadSdp { why: "the SDP has a malformed m= line" } }
     }
     let kind = parts[0]
     let protocol = parts[2]
     let kind_bytes: [u8] = kind
-    if !is_token_bytes(kind_bytes) { fail BadOffer { why: "offer has a malformed media kind" } }
+    if !is_token_bytes(kind_bytes) { fail BadSdp { why: "the SDP has a malformed media kind" } }
     let proto_bytes: [u8] = protocol
-    if !is_proto(proto_bytes) { fail BadOffer { why: "offer has a malformed protocol" } }
+    if !is_proto(proto_bytes) { fail BadSdp { why: "the SDP has a malformed protocol" } }
     let port_bytes: [u8] = parts[1]
     let .Some(port) = parse_u64_bytes(port_bytes) else {
-        fail BadOffer { why: "offer has a malformed m= port" }
+        fail BadSdp { why: "the SDP has a malformed m= port" }
     }
-    if port > 65535 { fail BadOffer { why: "offer has a malformed m= port" } }
+    if port > 65535 { fail BadSdp { why: "the SDP has a malformed m= port" } }
     let formats: Vec<str> = []
     for i in 3..parts.len() {
         let fmt = parts[i]
         let fmt_bytes: [u8] = fmt
-        if !is_token_bytes(fmt_bytes) { fail BadOffer { why: "offer has a malformed format" } }
+        if !is_token_bytes(fmt_bytes) { fail BadSdp { why: "the SDP has a malformed format" } }
         formats.push(fmt.clone())
     }
     RawSection {
@@ -716,15 +763,16 @@ priv fn parse_m_line(value: [u8]) -> RawSection fails { BadOffer } {
         setup: .Unset,
         rtcp_mux: false,
         direction: .SendRecv,
+        candidates: [],
         rtpmaps: [.Unset; 128],
     }
 }
 
-priv fn apply_media_attr(mut sec: RawSection, name: [u8], value: [u8]) fails { BadOffer } {
+priv fn apply_media_attr(mut sec: RawSection, name: [u8], value: [u8]) fails { BadSdp } {
     if bytes_eq(name, b"ice-ufrag") {
-        sec.ufrag = .Some(check_ice_cred(value, 4, "offer has a malformed a=ice-ufrag")?)
+        sec.ufrag = .Some(check_ice_cred(value, 4, "the SDP has a malformed a=ice-ufrag")?)
     } else if bytes_eq(name, b"ice-pwd") {
-        sec.password = .Some(check_ice_cred(value, 22, "offer has a malformed a=ice-pwd")?)
+        sec.password = .Some(check_ice_cred(value, 22, "the SDP has a malformed a=ice-pwd")?)
     } else if bytes_eq(name, b"fingerprint") {
         if parse_fingerprint(value)? is .Some(fp) { sec.fingerprint = .Some(fp) }
     } else if bytes_eq(name, b"setup") {
@@ -732,8 +780,12 @@ priv fn apply_media_attr(mut sec: RawSection, name: [u8], value: [u8]) fails { B
     } else if bytes_eq(name, b"rtcp-mux") {
         sec.rtcp_mux = true
     } else if bytes_eq(name, b"mid") {
-        if !is_token_bytes(value) { fail BadOffer { why: "offer has a malformed a=mid" } }
+        if !is_token_bytes(value) { fail BadSdp { why: "the SDP has a malformed a=mid" } }
         sec.mid = .Some(text_of(value)?)
+    } else if bytes_eq(name, b"candidate") {
+        if sec.candidates.len() < MAX_REMOTE_CANDIDATES && read_candidate(value) is .Some(addr) {
+            sec.candidates.push(addr)
+        }
     } else if bytes_eq(name, b"sendrecv") {
         sec.direction = .SendRecv
     } else if bytes_eq(name, b"sendonly") {
@@ -747,6 +799,34 @@ priv fn apply_media_attr(mut sec: RawSection, name: [u8], value: [u8]) fails { B
         let idx = map.pt.to_u64()
         if sec.rtpmaps[idx] == .Unset { sec.rtpmaps[idx] = map.kind }
     }
+}
+
+/// The address in the value of an `a=candidate` line, if we can send to it: UDP, component 1 and
+/// not a host name, such as the `.local` names of RFC 8828.
+pub fn read_candidate(value: [u8]) -> Option<Addr> {
+    let text = std.bytes.to_str(value) catch { std.Malformed { .. } => return .None }
+    let words = text.split(" ")
+    if words.len() < 8 || words[1] != "1" || !std.text.eq_ignore_ascii_case(words[2], "udp") { return .None }
+    let port = parse_u64_bytes(std.bytes.of_str(words[5])) ?? return .None
+    if port == 0 || port > 65535 { return .None }
+    let ip = std.sys.IpAddr.parse(words[4]) catch { std.Malformed { .. } => return .None }
+    let out: [u8; 16] = [0; 16]
+    match ip {
+        .V4(v4) => { let _ = std.slice.copy_bytes(mut out, v4.octets()) },
+        .V6(v6) => { let _ = std.slice.copy_bytes(mut out, v6.octets()) },
+    }
+    .Some(Addr { is_v6: ip is .V6(_), ip: out, port: port.to_u16() })
+}
+
+/// The first format that is a codec we know, and its payload type.
+priv fn first_codec_of(formats: [str], maps: [RtpmapKind; 128]) -> Option<(Codec, u8)> {
+    for i in 0..formats.len() {
+        let one = formats[i..i + 1]
+        for codec in [Codec.G722, Codec.Pcmu, Codec.Pcma] {
+            if known_codec_of(one, maps, codec) is .Some(pt) { return .Some((codec, pt)) }
+        }
+    }
+    .None
 }
 
 priv fn known_codec_of(formats: [str], maps: [RtpmapKind; 128], codec: Codec) -> Option<u8> {

@@ -542,7 +542,7 @@ pub fn FakeBrowser.offer_codec(b: FakeBrowser, codec: Codec) -> str {
 
 /// Reads the server's SDP answer for its ICE credentials, certificate fingerprint, codec and
 /// candidate address.
-pub fn FakeBrowser.accept(mut b: FakeBrowser, sdp: str) fails { BadOffer } {
+pub fn FakeBrowser.accept(mut b: FakeBrowser, sdp: str) fails { BadSdp } {
     let has_ufrag = false
     let has_pwd = false
     let has_fp = false
@@ -580,9 +580,9 @@ pub fn FakeBrowser.accept(mut b: FakeBrowser, sdp: str) fails { BadOffer } {
             }
         }
     }
-    if !has_ufrag { fail BadOffer { why: "answer has no a=ice-ufrag" } }
-    if !has_pwd { fail BadOffer { why: "answer has no a=ice-pwd" } }
-    if !has_fp { fail BadOffer { why: "answer has no a=fingerprint:sha-256" } }
+    if !has_ufrag { fail BadSdp { why: "answer has no a=ice-ufrag" } }
+    if !has_pwd { fail BadSdp { why: "answer has no a=ice-pwd" } }
+    if !has_fp { fail BadSdp { why: "answer has no a=fingerprint:sha-256" } }
 }
 
 priv fn FakeBrowser.send_stun(mut b: FakeBrowser, use_candidate: bool, mut out: Vec<Transmit>) {

@@ -57,7 +57,7 @@ priv fn dt_open_browser(
     pcmu_only: bool,
     addr: rtc.Addr,
     seed: u8,
-) -> DeskBrowser fails { rtc.BadOffer, DeskFull } {
+) -> DeskBrowser fails { rtc.BadSdp, DeskFull } {
     let browser = rtc.FakeBrowser.new(dt_bytes32(seed + 40), addr)
     let offer = if pcmu_only { browser.offer_codec(.Pcmu) } else { browser.offer() }
     let answered = desk.answer(now, offer, dt_our_addr(), dt_call_entropy(seed))?
@@ -140,7 +140,7 @@ priv fn dt_count_closed(events: [DeskEvent], want_call: u64) -> u64 {
     n
 }
 
-priv fn dt_round_trip(pcmu_only: bool, seed: u8, last_octet: u8, port: u16) fails { rtc.BadOffer, DeskFull } {
+priv fn dt_round_trip(pcmu_only: bool, seed: u8, last_octet: u8, port: u16) fails { rtc.BadSdp, DeskFull } {
     let desk = RtcDesk.new(dt_bytes32(seed), 1_700_000_000)
     let now = 10 * DT_SEC
     let browser = dt_open_browser(mut desk, now, pcmu_only, dt_peer_addr(last_octet, port), seed)?
@@ -396,7 +396,7 @@ test "the seventeenth offer fails and succeeds after one call closes, with new c
         false
     } catch {
         DeskFull {} => true,
-        rtc.BadOffer { .. } => false,
+        rtc.BadSdp { .. } => false,
     }
     assert failed
 

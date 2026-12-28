@@ -1,0 +1,217 @@
+namespace rtc
+
+priv const IT_MS: u64 = 1_000_000
+priv const IT_SEC: u64 = 1_000_000_000
+
+priv fn it_addr(host: u8, port: u16) -> Addr {
+    Addr { ip: [192, 0, 2, host, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port }
+}
+
+priv fn it_ours() -> IceLogin { IceLogin { ufrag: "ours", password: "our-password-of-22-ch" } }
+
+priv fn it_theirs() -> IceLogin { IceLogin { ufrag: "them", password: "their-password-of-22-c" } }
+
+priv fn it_caller(candidates: [Addr]) -> Ice { Ice.controlling(it_ours(), it_theirs(), candidates, [7; 32], 0) }
+
+priv fn it_answerer() -> Ice { Ice.lite(it_theirs(), it_ours(), 0) }
+
+/// What `ice` sends until `end`, with the time it goes out.
+priv fn it_run(mut ice: Ice, start: u64, end: u64) -> Vec<(u64, Transmit)> {
+    let sent: Vec<(u64, Transmit)> = []
+    let now = start
+    while now < end {
+        let out: Vec<Transmit> = []
+        ice.tick(now, mut out)
+        for t in move out { sent.push((now, t)) }
+        now = std.num.max<u64>(now + 1, ice.deadline())
+    }
+    sent
+}
+
+/// Lets `ice` make the check that is due and `other` answer it as if it lived at the address asked.
+priv fn it_exchange(mut ice: Ice, mut other: Ice, now: u64) {
+    let checks: Vec<Transmit> = []
+    ice.tick(now, mut checks)
+    for check in move checks {
+        let replies: Vec<Transmit> = []
+        other.receive(now, it_addr(1, 1000), check.bytes, mut replies)
+        for reply in move replies { ice.receive(now, check.to, reply.bytes, mut []) }
+    }
+}
+
+priv fn it_answer(transaction: [u8; 12], password: str) -> Vec<u8> {
+    let reply = std.bytes.Bytes.new()
+    write_binding_success(mut reply, transaction, it_addr(1, 1000), password)
+    reply.into_vec()
+}
+
+priv fn it_transaction(datagram: [u8]) -> Vec<u8> { std.slice.to_vec(datagram[8..20]) }
+
+test "the first address that answers is nominated, and both sides then use it" {
+    let caller = it_caller([it_addr(2, 5000), it_addr(3, 5000)])
+    let answerer = it_answerer()
+    // Nobody lives at the first address.
+    caller.tick(0, mut [])
+    assert caller.selected() == .None
+    it_exchange(mut caller, mut answerer, 50 * IT_MS)
+    assert caller.has(it_addr(3, 5000))
+    assert caller.selected() == .None
+    assert answerer.selected() == .None
+    it_exchange(mut caller, mut answerer, 100 * IT_MS)
+    assert caller.selected() == .Some(it_addr(3, 5000))
+    assert answerer.selected() == .Some(it_addr(1, 1000))
+    assert !caller.has(it_addr(2, 5000))
+}
+
+test "checks leave 50 ms apart and are repeated less and less often" {
+    let caller = it_caller([it_addr(2, 5000), it_addr(3, 5000)])
+    let sent = it_run(mut caller, 0, 16 * IT_SEC)
+    let first: Vec<u64> = []
+    for s in sent { if s.1.to == it_addr(2, 5000) { first.push(s.0 / IT_MS) } }
+    assert first == [0, 500, 1500, 3500, 7500, 11500, 15500]
+    assert sent[1].0 == 50 * IT_MS
+    assert sent[1].1.to == it_addr(3, 5000)
+    for i in 1..sent.len() { assert sent[i].0 - sent[i - 1].0 >= 50 * IT_MS }
+    // A tick before the deadline does not hurry them.
+    let hurried = it_caller([it_addr(2, 5000), it_addr(3, 5000)])
+    let out: Vec<Transmit> = []
+    for _ in 0..5 { hurried.tick(0, mut out) }
+    assert out.len() == 1
+}
+
+test "only 16 candidates are checked, and each once" {
+    let candidates: Vec<Addr> = []
+    for i in 0..40 { candidates.push(it_addr((i / 2).to_u8(), 5000)) }
+    let caller = it_caller(candidates)
+    let sent = it_run(mut caller, 0, 400 * IT_MS)
+    assert sent.len() == 8
+    let more = it_run(mut caller, 400 * IT_MS, 10 * IT_SEC)
+    assert !more.any(|s| s.1.to.ip[3] >= 16)
+    assert more.any(|s| s.1.to.ip[3] == 15)
+}
+
+test "a candidate that comes later is checked until an address has answered" {
+    let caller = it_caller([])
+    let answerer = it_answerer()
+    assert it_run(mut caller, 0, IT_SEC).is_empty()
+    caller.add_candidate(IT_SEC, it_addr(4, 5000))
+    it_exchange(mut caller, mut answerer, IT_SEC)
+    assert caller.has(it_addr(4, 5000))
+    caller.add_candidate(IT_SEC, it_addr(5, 5000))
+    assert !it_run(mut caller, IT_SEC, 3 * IT_SEC).any(|s| s.1.to == it_addr(5, 5000))
+}
+
+test "the address a check of the peer comes from is checked as well" {
+    let caller = it_caller([])
+    let request = std.bytes.Bytes.new()
+    let check = Check { transaction: [1; 12], priority: 1, tie_breaker: 1, use_candidate: false }
+    write_binding_request(mut request, check, "ours:them", it_ours().password)
+    let from_peer = request.into_vec()
+    // The peer says that it controls, and so do we: it has to change its role.
+    let out: Vec<Transmit> = []
+    caller.receive(0, it_addr(6, 6000), from_peer, mut out)
+    assert out.len() == 1
+    assert std.bytes.load_u16_be(out[0].bytes, 0) == 0x0111
+    assert it_run(mut caller, 0, 100 * IT_MS)[0].1.to == it_addr(6, 6000)
+}
+
+test "an answer counts only from the address asked, for the check we made and with the right password" {
+    let caller = it_caller([it_addr(2, 5000)])
+    let out: Vec<Transmit> = []
+    caller.tick(0, mut out)
+    let asked: [u8; 12] = [0; 12]
+    let _ = std.slice.copy_bytes(mut asked, it_transaction(out[0].bytes))
+    let theirs = it_theirs().password
+    caller.receive(1, it_addr(9, 5000), it_answer(asked, theirs), mut [])
+    caller.receive(1, it_addr(2, 5000), it_answer([9; 12], theirs), mut [])
+    caller.receive(1, it_addr(2, 5000), it_answer(asked, it_ours().password), mut [])
+    assert !caller.has(it_addr(2, 5000)) && !caller.has(it_addr(9, 5000))
+    caller.receive(1, it_addr(2, 5000), it_answer(asked, theirs), mut [])
+    assert caller.has(it_addr(2, 5000))
+}
+
+test "the nomination is repeated twice a second until the peer sends more than STUN" {
+    let caller = it_caller([it_addr(2, 5000)])
+    let answerer = it_answerer()
+    it_exchange(mut caller, mut answerer, 0)
+    for i in 0..10 {
+        let now = caller.deadline()
+        assert now == (50 + i * 500) * IT_MS
+        // The peer lost its address after our nomination, and learns it again.
+        answerer = it_answerer()
+        it_exchange(mut caller, mut answerer, now)
+        assert answerer.selected() == .Some(it_addr(1, 1000))
+        assert caller.selected() == .Some(it_addr(2, 5000))
+    }
+    // An answer that gets lost does not slow it down.
+    for s in it_run(mut caller, 5050 * IT_MS, 8 * IT_SEC) { assert s.0 % (500 * IT_MS) == 50 * IT_MS }
+    caller.heard_from(caller.deadline(), it_addr(2, 5000))
+    it_exchange(mut caller, mut answerer, caller.deadline())
+    let settled_at = 8050 * IT_MS
+    assert caller.deadline() >= settled_at + 4 * IT_SEC
+}
+
+test "consent is asked for every four to six seconds, with a new transaction each time" {
+    let caller = it_caller([it_addr(2, 5000)])
+    let answerer = it_answerer()
+    it_exchange(mut caller, mut answerer, 0)
+    it_exchange(mut caller, mut answerer, 50 * IT_MS)
+    caller.heard_from(60 * IT_MS, it_addr(2, 5000))
+    it_exchange(mut caller, mut answerer, 550 * IT_MS)
+    let last = 550 * IT_MS
+    let waits: Vec<u64> = []
+    let transactions: Vec<Vec<u8>> = []
+    for _ in 0..50 {
+        let now = caller.deadline()
+        let checks: Vec<Transmit> = []
+        caller.tick(now, mut checks)
+        assert checks.len() == 1
+        let transaction = it_transaction(checks[0].bytes)
+        assert !transactions.any(|t| t == transaction)
+        transactions.push(transaction)
+        assert now - last >= 4 * IT_SEC && now - last < 6 * IT_SEC
+        waits.push(now - last)
+        last = now
+        let replies: Vec<Transmit> = []
+        answerer.receive(now, it_addr(1, 1000), checks[0].bytes, mut replies)
+        caller.receive(now, it_addr(2, 5000), replies[0].bytes, mut [])
+        assert !caller.expired(now + 29 * IT_SEC)
+    }
+    assert waits.any(|w| w < 4_600_000_000) && waits.any(|w| w > 5_400_000_000)
+}
+
+test "without an answer to our own checks the call expires, even when the peer still asks" {
+    let caller = it_caller([it_addr(2, 5000)])
+    let request = std.bytes.Bytes.new()
+    write_binding_request(
+        mut request, Check { transaction: [1; 12], priority: 1, tie_breaker: 1, use_candidate: false }, "ours:them",
+        it_ours().password,
+    )
+    caller.receive(20 * IT_SEC, it_addr(2, 5000), request.into_vec(), mut [])
+    assert !caller.expired(30 * IT_SEC - 1)
+    assert caller.expired(30 * IT_SEC)
+}
+
+test "a lite agent makes no checks" {
+    let answerer = it_answerer()
+    answerer.add_candidate(0, it_addr(2, 5000))
+    assert it_run(mut answerer, 0, 30 * IT_SEC).is_empty()
+}
+
+test "damaged answers never trap and change nothing" {
+    let caller = it_caller([it_addr(2, 5000)])
+    let answerer = it_answerer()
+    let checks: Vec<Transmit> = []
+    caller.tick(0, mut checks)
+    let replies: Vec<Transmit> = []
+    answerer.receive(0, it_addr(1, 1000), checks[0].bytes, mut replies)
+    let reply = replies[0].bytes.clone()
+    for cut in 0..reply.len() { caller.receive(1, it_addr(2, 5000), reply[0..cut], mut []) }
+    // The last eight bytes are FINGERPRINT, which the password does not sign.
+    for i in 0..reply.len() - 8 {
+        let damaged = reply.clone()
+        damaged[i] = damaged[i] ^ 0x55
+        caller.receive(1, it_addr(2, 5000), damaged, mut [])
+    }
+    assert !caller.has(it_addr(2, 5000))
+}

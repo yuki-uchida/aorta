@@ -1,0 +1,58 @@
+/// The DTLS side of one call, whichever role the SDP gave us.
+namespace rtc
+
+/// A value inside an enum can't be changed in place, so `receive` and `tick` give it back.
+pub enum Dtls {
+    /// The peer is not known yet.
+    Waiting,
+    Server(DtlsServer),
+}
+
+/// Reads a datagram as `DtlsServer.receive` does.
+pub fn Dtls.receive(
+    move d: Dtls, now: u64, identity: Identity, from: Addr, datagram: [u8], mut out: Vec<Vec<u8>>,
+) -> (Dtls, DtlsProgress) {
+    match move d {
+        .Waiting => (.Waiting, .Nothing),
+        .Server(s) => {
+            let progress = s.receive(now, identity, from, datagram, mut out)
+            (.Server(s), progress)
+        },
+    }
+}
+
+/// Runs the timers that are due.
+pub fn Dtls.tick(move d: Dtls, now: u64, mut out: Vec<Vec<u8>>) -> (Dtls, DtlsProgress) {
+    match move d {
+        .Waiting => (.Waiting, .Nothing),
+        .Server(s) => {
+            let progress = s.tick(now, mut out)
+            (.Server(s), progress)
+        },
+    }
+}
+
+/// Says goodbye if there is somebody to say it to, and wipes the secrets.
+pub fn Dtls.close(move d: Dtls, mut out: Vec<Vec<u8>>) {
+    match move d {
+        .Waiting => {},
+        .Server(s) => s.close(mut out),
+    }
+}
+
+/// When `tick` has work.
+pub fn Dtls.deadline(d: Dtls) -> Option<u64> {
+    match d { .Waiting => .None, .Server(s) => s.deadline() }
+}
+
+/// SRTP for what we send and for what we receive, once connected.
+pub fn Dtls.srtp(d: Dtls) -> Option<(Srtp, Srtp)> {
+    match d {
+        .Waiting => .None,
+        .Server(s) => {
+            let keys = s.srtp_keys() ?? return .None
+            let ours = Srtp.new(keys.server_key(), keys.server_salt())
+            .Some((ours, Srtp.new(keys.client_key(), keys.client_salt())))
+        },
+    }
+}

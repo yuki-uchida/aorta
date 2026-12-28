@@ -371,7 +371,7 @@ priv fn Server.answer_offer(mut s: Server, conn: u64, request: web.Request, mut 
     }
     let entropy = s.next_entropy()
     let answered = s.desk.answer(io.now, offer, s.address, entropy) catch {
-        rtc.BadOffer { why } => {
+        rtc.BadSdp { why } => {
             reply_text(conn, 400, why, mut io)
             return
         },

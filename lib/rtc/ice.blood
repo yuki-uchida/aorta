@@ -1,0 +1,240 @@
+/// The ICE side of one call (RFC 8445) on a single local address: which addresses of the peer are
+/// proven and where to send. A lite agent only answers checks. A controlling agent also makes
+/// them, nominates the first address that answers and keeps asking it for consent (RFC 7675).
+namespace rtc
+
+/// Most candidates of the peer that are checked. Further ones are ignored.
+pub const MAX_REMOTE_CANDIDATES: u64 = 16
+
+priv const MAX_VALID_ADDRS: u64 = 8
+priv const ICE_TIMEOUT_NS: u64 = 30_000_000_000
+priv const CHECK_PACE_NS: u64 = 50_000_000
+priv const CHECK_RETRY_NS: u64 = 500_000_000
+priv const CHECK_RETRY_MAX_NS: u64 = 4_000_000_000
+/// Consent is asked for every 5 seconds, 20% more or less by chance (RFC 7675, section 5.1).
+priv const CONSENT_MIN_NS: u64 = 4_000_000_000
+priv const CONSENT_SPREAD_NS: u64 = 2_000_000_000
+/// A peer-reflexive candidate (type preference 110) of component 1 (RFC 8445, section 5.1.2.1).
+priv const CHECK_PRIORITY: u32 = 1_862_270_975
+
+/// The name and password of one side.
+@derive(Eq)
+pub struct IceLogin {
+    pub ufrag: str,
+    pub password: str,
+}
+
+pub struct Ice {
+    priv local: IceLogin,
+    priv remote: IceLogin,
+    priv controlling: bool,
+    /// Makes the transactions and the tie-breaker of our checks.
+    priv secret: [u8; 32],
+    priv check_count: u64,
+    priv next_check: u64,
+    priv targets: Vec<Target>,
+    priv heard_at: u64,
+    priv valid: Vec<ValidAddr>,
+    priv selected: Option<Addr>,
+    /// The peer has sent more than STUN from the selected address, so it uses that address too.
+    priv settled: bool,
+}
+
+@derive(Copy, Eq, Show)
+priv struct ValidAddr {
+    priv addr: Addr,
+    priv last_seen: u64,
+}
+
+/// An address we ask, and what for.
+@derive(Copy)
+priv struct Target {
+    priv addr: Addr,
+    priv purpose: Purpose,
+    priv transaction: [u8; 12],
+    priv due: u64,
+    priv wait: u64,
+}
+
+@derive(Copy, Eq)
+priv enum Purpose { Probe, Nominate, Consent }
+
+/// An agent that answers checks and sends to the address the peer nominates.
+pub fn Ice.lite(move local: IceLogin, move remote: IceLogin, now: u64) -> Ice {
+    Ice {
+        local, remote, controlling: false, secret: [0; 32], check_count: 0, next_check: now, targets: [],
+        heard_at: now, valid: [], selected: .None, settled: false,
+    }
+}
+
+/// An agent that checks the peer's `candidates` itself. `secret` has to be random.
+pub fn Ice.controlling(
+    move local: IceLogin, move remote: IceLogin, candidates: [Addr], secret: [u8; 32], now: u64,
+) -> Ice {
+    let ice = Ice.lite(local, remote, now)
+    ice.controlling = true
+    ice.secret = secret
+    for addr in candidates { ice.add_candidate(now, addr) }
+    ice
+}
+
+/// Adds an address where the peer may be. Does nothing for a lite agent, for a known address, and
+/// once an address has answered.
+pub fn Ice.add_candidate(mut ice: Ice, now: u64, addr: Addr) {
+    if !ice.controlling || ice.targets.len() >= MAX_REMOTE_CANDIDATES { return }
+    if ice.targets.any(|t| t.addr == addr || t.purpose != .Probe) { return }
+    ice.ask(addr, .Probe, now)
+}
+
+/// Where to send, once an address is nominated.
+pub fn Ice.selected(ice: Ice) -> Option<Addr> { ice.selected }
+
+/// Whether `addr` has proven that it belongs to the peer.
+pub fn Ice.has(ice: Ice, addr: Addr) -> bool { ice.valid.any(|v| v.addr == addr) }
+
+/// Notes that DTLS or media came from `addr`, so that it is not the first to be forgotten.
+pub fn Ice.heard_from(mut ice: Ice, now: u64, addr: Addr) {
+    let i = ice.valid.find_index(|v| v.addr == addr) ?? return
+    ice.valid[i].last_seen = now
+    if ice.selected == .Some(addr) { ice.settled = true }
+}
+
+/// True when the peer has shown no sign of ICE for 30 seconds.
+pub fn Ice.expired(ice: Ice, now: u64) -> bool { now >= ice.heard_at.saturating_add(ICE_TIMEOUT_NS) }
+
+/// When `tick` has work or `expired` turns true.
+pub fn Ice.deadline(ice: Ice) -> u64 {
+    let expiry = ice.heard_at.saturating_add(ICE_TIMEOUT_NS)
+    let i = ice.next_target() ?? return expiry
+    std.num.min<u64>(expiry, std.num.max<u64>(ice.targets[i].due, ice.next_check))
+}
+
+/// Reads a STUN datagram. One that is not signed as it should be changes nothing and gets no answer.
+pub fn Ice.receive(mut ice: Ice, now: u64, from: Addr, datagram: [u8], mut out: Vec<Transmit>) {
+    if ice.controlling && read_binding_success(datagram, ice.remote.password) is .Some(transaction) {
+        ice.take_success(now, from, transaction)
+        return
+    }
+    let username = "${ice.local.ufrag}:${ice.remote.ufrag}"
+    let reply = std.bytes.Bytes.new()
+    let nominated = false
+    match try read_binding_request(datagram, username, ice.local.password) {
+        .Ok(request) => {
+            // The roles are fixed: a lite agent never controls, and otherwise we do.
+            let conflict = if ice.controlling { request.is_controlling } else { request.is_controlled }
+            if conflict {
+                write_binding_error(mut reply, request.transaction, 487, .Some(ice.local.password.clone()))
+            } else {
+                write_binding_success(mut reply, request.transaction, from, ice.local.password)
+                nominated = request.use_candidate && !ice.controlling
+            }
+        },
+        .Err(error) => {
+            let BadStun.UnknownAttributes(unknown) = error else { return }
+            let transaction: [u8; 12] = [0; 12]
+            let _ = std.slice.copy_bytes(mut transaction, datagram[8..20])
+            write_binding_error_unknown(mut reply, transaction, unknown.view_of(), .Some(ice.local.password.clone()))
+        },
+    }
+    if nominated { ice.selected = .Some(from) }
+    // Consent is an answer to our own request (RFC 7675, section 5.1). A lite agent makes none.
+    if !ice.controlling { ice.heard_at = now }
+    ice.trust(now, from)
+    ice.add_candidate(now, from)
+    out.push(Transmit { to: from, bytes: reply.into_vec() })
+}
+
+/// The address we asked is good when the answer comes from there (RFC 8445, section 7.2.5.2.1).
+priv fn Ice.take_success(mut ice: Ice, now: u64, from: Addr, transaction: [u8; 12]) {
+    let i = ice.targets.find_index(|t| t.addr == from && t.transaction == transaction) ?? return
+    let purpose = ice.targets[i].purpose
+    ice.heard_at = now
+    ice.trust(now, from)
+    if purpose == .Consent { return }
+    ice.targets.clear()
+    if purpose == .Probe {
+        ice.ask(from, .Nominate, now)
+        return
+    }
+    ice.selected = .Some(from)
+    if ice.settled {
+        ice.ask(from, .Consent, now.saturating_add(consent_wait(transaction)))
+    } else {
+        // The peer needs a check of its own to succeed. Each request of ours makes it try again
+        // (RFC 8445, section 7.3.1.4), and it may have given up on losing the ones before.
+        ice.ask(from, .Nominate, now.saturating_add(CHECK_RETRY_NS))
+    }
+}
+
+/// Sends the check that is due, at most one every 50 ms (RFC 8445, section 14.2).
+pub fn Ice.tick(mut ice: Ice, now: u64, mut out: Vec<Transmit>) {
+    let i = ice.next_target() ?? return
+    if now < ice.targets[i].due || now < ice.next_check { return }
+    let target = ice.targets[i]
+    ice.next_check = now.saturating_add(CHECK_PACE_NS)
+    match target.purpose {
+        .Probe => {
+            ice.targets[i].due = now.saturating_add(target.wait)
+            ice.targets[i].wait = std.num.min<u64>(target.wait * 2, CHECK_RETRY_MAX_NS)
+        },
+        .Nominate => ice.targets[i].due = now.saturating_add(CHECK_RETRY_NS),
+        .Consent => {
+            // A request for consent is never repeated: each one is new (RFC 7675, section 5.1).
+            target.transaction = ice.next_transaction()
+            ice.targets[i].transaction = target.transaction
+            ice.targets[i].due = now.saturating_add(consent_wait(target.transaction))
+        },
+    }
+    let check = Check {
+        transaction: target.transaction, priority: CHECK_PRIORITY,
+        tie_breaker: std.bytes.load_u64_be(std.crypto.sha256(ice.secret), 0),
+        use_candidate: target.purpose == .Nominate,
+    }
+    let bytes = std.bytes.Bytes.new()
+    write_binding_request(mut bytes, check, "${ice.remote.ufrag}:${ice.local.ufrag}", ice.remote.password)
+    out.push(Transmit { to: target.addr, bytes: bytes.into_vec() })
+}
+
+priv fn Ice.next_target(ice: Ice) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..ice.targets.len() {
+        if best is .Some(b) && ice.targets[b].due <= ice.targets[i].due { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+priv fn Ice.ask(mut ice: Ice, addr: Addr, purpose: Purpose, due: u64) {
+    let transaction = ice.next_transaction()
+    ice.targets.push(Target { addr, purpose, transaction, due, wait: CHECK_RETRY_NS })
+}
+
+/// The random bytes of a transaction also choose how long to wait after it.
+priv fn consent_wait(transaction: [u8; 12]) -> u64 {
+    CONSENT_MIN_NS + std.bytes.load_u32_be(transaction, 0).to_u64() % CONSENT_SPREAD_NS
+}
+
+priv fn Ice.next_transaction(mut ice: Ice) -> [u8; 12] {
+    let count: [u8; 8] = [0; 8]
+    std.bytes.store_u64_be_slice(mut count, 0, ice.check_count)
+    ice.check_count += 1
+    let mac = std.crypto.hmac_sha256(ice.secret, count)
+    let out: [u8; 12] = [0; 12]
+    let _ = std.slice.copy_bytes(mut out, mac[0..12])
+    out
+}
+
+/// Takes DTLS and media from `addr` from now on. The address that was quiet the longest makes room.
+priv fn Ice.trust(mut ice: Ice, now: u64, addr: Addr) {
+    if ice.valid.find_index(|v| v.addr == addr) is .Some(i) { ice.valid[i].last_seen = now; return }
+    if ice.valid.len() >= MAX_VALID_ADDRS {
+        let oldest: Option<u64> = .None
+        for i in 0..ice.valid.len() {
+            if ice.selected is .Some(s) && s == ice.valid[i].addr { continue }
+            if oldest is .Some(o) && ice.valid[o].last_seen <= ice.valid[i].last_seen { continue }
+            oldest = .Some(i)
+        }
+        if oldest is .Some(i) { let _ = ice.valid.try_remove(i) }
+    }
+    ice.valid.push(ValidAddr { addr, last_seen: now })
+}

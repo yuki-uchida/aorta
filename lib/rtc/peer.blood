@@ -1,8 +1,7 @@
-/// One WebRTC audio call from the offer to the last packet: ICE-lite, DTLS, SRTP, RTP, RTCP and
-/// the reorder buffer. The caller passes time and datagrams in and gets datagrams and events back.
+/// One WebRTC audio call from the offer to the last packet: ICE, DTLS, SRTP, RTP, RTCP and the
+/// reorder buffer. The caller passes time and datagrams in and gets datagrams and events back.
 namespace rtc
 
-priv const STUN_TIMEOUT_NS: u64 = 30_000_000_000
 priv const HANDSHAKE_TIMEOUT_NS: u64 = 30_000_000_000
 priv const REORDER_WAIT_NS: u64 = 60_000_000
 priv const LATE_NS: u64 = 1_000_000_000
@@ -10,14 +9,13 @@ priv const RTCP_PERIOD_NS: u64 = 5_000_000_000
 priv const RTCP_JITTER_NS: u64 = 500_000_000
 priv const SILENCE_NS: u64 = 60_000_000
 priv const NTP_OFFSET_SECONDS: u64 = 2_208_988_800
-priv const MAX_VALID_ADDRS: u64 = 8
 priv const ICE_ALPHABET: [u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
 /// Why a call closed.
 @derive(Copy, Eq, Hash, Show)
 pub enum CloseReason {
-    /// No correctly signed STUN request arrived for 30 seconds.
+    /// The peer gave no correctly signed sign of ICE for 30 seconds.
     StunTimeout,
     /// The handshake did not finish within 30 seconds.
     HandshakeTimeout,
@@ -46,11 +44,21 @@ pub struct Answered {
     pub sdp: str,
 }
 
-/// A connection that is answered and controlled by this side (ICE-lite and DTLS passive).
+/// An offer to send to the other side, and the peer that waits for its answer in `Peer.accept`.
+pub struct Offered {
+    pub peer: Peer,
+    pub sdp: str,
+}
+
+/// One side of a call.
 pub struct Peer {
-    priv local_ufrag: str,
-    priv local_password: str,
-    priv stun_username: str,
+    priv login: IceLogin,
+    priv address: Addr,
+    priv offered: bool,
+    priv ice_secret: [u8; 32],
+    priv ice: Ice,
+    priv dtls: Dtls,
+    priv dtls_entropy: [u8; 32],
     priv codec: Codec,
     priv codec_pt: u8,
     priv telephone_pt: Option<u8>,
@@ -59,11 +67,7 @@ pub struct Peer {
     priv our_ssrc: u32,
     priv cname: str,
     priv created_ns: u64,
-    priv last_stun_ns: u64,
-    priv valid: Vec<ValidAddr>,
-    priv selected: Option<Addr>,
     priv dtls_addr: Option<Addr>,
-    priv dtls: DtlsServer,
     priv media: Option<Media>,
     priv stats: RtpStats,
     priv reorder: Reorder,
@@ -79,12 +83,6 @@ pub struct Peer {
     priv rng: u64,
     priv last_sr: Option<LastSr>,
     priv closed: bool,
-}
-
-@derive(Copy, Eq, Show)
-priv struct ValidAddr {
-    priv addr: Addr,
-    priv last_seen: u64,
 }
 
 /// A source from before `peer_ssrc`. What still arrives from it before `until` is only late.
@@ -162,103 +160,138 @@ priv fn sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> {
 
 priv fn Peer.talking(p: Peer) -> bool { p.media is .Some(_) }
 
-/// Builds the call, the answer SDP and the handshake state.
-pub fn Peer.answer(identity: Identity, offer: str, address: Addr, entropy: [u8; 64], now: u64) -> Answered fails { BadOffer } {
+/// Answers an offer. `entropy` has to be random and used once.
+pub fn Peer.answer(identity: Identity, offer: str, address: Addr, entropy: [u8; 64], now: u64) -> Answered fails { BadSdp } {
     let parsed = Offer.parse(offer)?
-    let codec = Offer.best_codec(parsed)
-    let codec_pt = match codec {
-        .G722 => parsed.g722 ?? 9,
-        .Pcmu => parsed.pcmu ?? 0,
-        .Pcma => parsed.pcma ?? 8,
+    if parsed.passive { fail BadSdp { why: "the offer asks for a=setup:passive, so it can't be the DTLS client" } }
+    let codec = parsed.best_codec()
+    let local = local_of(identity, address, entropy)
+    let sdp = parsed.answer(local, codec)
+    let peer = Peer.new(address, entropy, local.ssrc, now)
+    peer.codec = codec
+    peer.codec_pt = parsed.payload_type(codec) ?? 0
+    peer.telephone_pt = parsed.telephone_event
+    peer.can_send = parsed.receive
+    peer.can_receive = parsed.send
+    peer.connect(now, parsed.remote)
+    Answered { peer, sdp }
+}
+
+/// Offers a call whose audio goes in `direction`, seen from this side. `entropy` has to be random and
+/// used once. The peer does nothing until `Peer.accept` gets the answer.
+pub fn Peer.offer(identity: Identity, address: Addr, direction: Direction, entropy: [u8; 64], now: u64) -> Offered {
+    let local = local_of(identity, address, entropy)
+    let peer = Peer.new(address, entropy, local.ssrc, now)
+    peer.can_send = direction == .SendRecv || direction == .SendOnly
+    peer.can_receive = direction == .SendRecv || direction == .RecvOnly
+    peer.offered = true
+    Offered { peer, sdp: write_offer(local, direction) }
+}
+
+/// Takes the answer to our offer and starts to connect. Only the first answer counts.
+pub fn Peer.accept(mut p: Peer, now: u64, answer: str) fails { BadSdp } {
+    if p.closed || !p.waiting() { return }
+    let parsed = Answer.parse(answer)?
+    if parsed.passive { fail BadSdp { why: "the answer asks for a=setup:passive, so it can't be the DTLS client" } }
+    p.codec = parsed.codec
+    p.codec_pt = parsed.payload_type
+    p.can_send = p.can_send && parsed.receive
+    p.can_receive = p.can_receive && parsed.send
+    p.created_ns = now
+    p.connect(now, parsed.remote)
+}
+
+/// Adds a candidate that came after the SDP: the text `candidate:...`, with or without `a=`.
+pub fn Peer.add_candidate(mut p: Peer, now: u64, candidate: str) {
+    let line: view str = candidate.strip_prefix("a=") ?? candidate
+    let value: view str = line.strip_prefix("candidate:") ?? return
+    if read_candidate(std.bytes.of_str(value)) is .Some(addr) && addr.is_v6 == p.address.is_v6 {
+        p.ice.add_candidate(now, addr)
     }
-    let local_ufrag = ice_string(entropy, 32, 8)
-    let local_password = ice_string(entropy, 40, 24)
-    let fingerprint = std.crypto.sha256(Identity.certificate(identity))
+}
+
+priv fn local_of(identity: Identity, address: Addr, entropy: [u8; 64]) -> Local {
     let derived = std.crypto.sha256(entropy)
-    let our_ssrc = std.bytes.load_u32_le(derived, 0)
-    // The high bit stays zero (RFC 8829, section 5.2.1). Firefox refuses the answer otherwise.
-    let session_id = std.bytes.load_u64_le(derived, 4) & 0x7fff_ffff_ffff_ffff
-    let send_seq = (std.bytes.load_u16_le(derived, 12) & 0x7fff)
-    let send_ts = std.bytes.load_u32_le(derived, 14) & 0x7fff_ffff
-    let rng_seed = std.bytes.load_u64_le(derived, 18)
-    let cname = "rtc-"
-    std.text.push_u64(mut cname, session_id)
-    let params = AnswerParams {
-        session_id,
-        ufrag: local_ufrag.clone(),
-        password: local_password.clone(),
-        fingerprint,
+    Local {
+        // The high bit stays zero (RFC 8829, section 5.2.1). Firefox refuses the SDP otherwise.
+        session_id: std.bytes.load_u64_le(derived, 4) & 0x7fff_ffff_ffff_ffff,
+        login: login_of(entropy),
+        fingerprint: std.crypto.sha256(Identity.certificate(identity)),
         address,
-        ssrc: our_ssrc,
-        codec,
+        ssrc: std.bytes.load_u32_le(derived, 0),
     }
-    let sdp = Offer.answer(parsed, params)
+}
+
+priv fn login_of(entropy: [u8; 64]) -> IceLogin {
+    IceLogin { ufrag: ice_string(entropy, 32, 8), password: ice_string(entropy, 40, 24) }
+}
+
+priv fn Peer.new(address: Addr, entropy: [u8; 64], our_ssrc: u32, now: u64) -> Peer {
+    let derived = std.crypto.sha256(entropy)
     let dtls_entropy: [u8; 32] = [0; 32]
-    for i in 0..32 { dtls_entropy[i] = entropy[i] }
-    let dtls = DtlsServer.new(parsed.fingerprint, dtls_entropy, now)
-    let stun_username = local_ufrag.clone()
-    stun_username.push(":")
-    stun_username.push(parsed.ufrag)
-    let peer = Peer {
-        local_ufrag,
-        local_password,
-        stun_username,
-        codec,
-        codec_pt,
-        telephone_pt: parsed.telephone_event,
-        can_send: parsed.receive,
-        can_receive: parsed.send,
+    let _ = std.slice.copy_bytes(mut dtls_entropy, entropy[0..32])
+    let nobody = IceLogin { ufrag: "", password: "" }
+    Peer {
+        login: login_of(entropy),
+        address,
+        offered: false,
+        ice_secret: std.crypto.hmac_sha256(entropy, b"rtc/ice/checks"),
+        ice: Ice.lite(login_of(entropy), nobody, now),
+        dtls: .Waiting,
+        dtls_entropy,
+        codec: .G722,
+        codec_pt: 9,
+        telephone_pt: .None,
+        can_send: false,
+        can_receive: false,
         our_ssrc,
-        cname,
+        cname: "rtc-${std.bytes.load_u64_le(derived, 4) & 0x7fff_ffff_ffff_ffff}",
         created_ns: now,
-        last_stun_ns: now,
-        valid: [],
-        selected: .None,
         dtls_addr: .None,
-        dtls,
         media: .None,
         stats: RtpStats.new(8000),
         reorder: Reorder.new(REORDER_WAIT_NS),
         peer_ssrc: .None,
         left: [],
-        send_seq,
-        send_ts,
+        send_seq: std.bytes.load_u16_le(derived, 12) & 0x7fff,
+        send_ts: std.bytes.load_u32_le(derived, 14) & 0x7fff_ffff,
         last_sent: .None,
         last_payload_len: 0,
         sent_packets: 0,
         sent_octets: 0,
         next_rtcp_ns: 0,
-        rng: rng_seed,
+        rng: std.bytes.load_u64_le(derived, 18),
         last_sr: .None,
         closed: false,
     }
-    Answered { peer, sdp }
 }
 
-/// Installs the SRTP keys for both directions and starts the RTCP schedule.
-priv fn install_keys(mut p: Peer, keys: SrtpKeys, now: u64) {
-    let server_key = keys.server_key()
-    let server_salt = keys.server_salt()
-    let client_key = keys.client_key()
-    let client_salt = keys.client_salt()
-    p.media = .Some(Media {
-        send: Srtp.new(server_key, server_salt),
-        recv: Srtp.new(client_key, client_salt),
-    })
-    p.next_rtcp_ns = now.saturating_add(rtcp_interval(mut p))
+/// Starts ICE and DTLS with the peer the SDP describes.
+priv fn Peer.connect(mut p: Peer, now: u64, remote: Remote) {
+    let login = IceLogin { ufrag: remote.login.ufrag.clone(), password: remote.login.password.clone() }
+    // Whoever offers makes the checks, unless the other side can only answer them.
+    p.ice = if p.offered || remote.lite {
+        let v6 = p.address.is_v6
+        let candidates = remote.candidates.filter(|c| c.is_v6 == v6)
+        Ice.controlling(p.login.clone(), login, candidates, p.ice_secret, now)
+    } else {
+        Ice.lite(p.login.clone(), login, now)
+    }
+    p.dtls = .Server(DtlsServer.new(remote.fingerprint, p.dtls_entropy, now))
+    std.mem.volatile_zero(mut p.dtls_entropy)
 }
 
-/// The ufrag this side put in its answer.
-pub fn Peer.ufrag(p: Peer) -> str { p.local_ufrag.clone() }
+/// True until `accept` got the answer to our offer.
+priv fn Peer.waiting(p: Peer) -> bool { p.dtls is .Waiting }
+
+/// The ufrag this side put in its SDP.
+pub fn Peer.ufrag(p: Peer) -> str { p.login.ufrag.clone() }
 
 /// The negotiated audio codec.
 pub fn Peer.codec(p: Peer) -> Codec { p.codec }
 
-/// True when `address` is one of the valid ICE addresses from which a correctly signed STUN
-/// request came.
-pub fn Peer.has(p: Peer, address: Addr) -> bool {
-    p.valid_index(address) is .Some(_)
-}
+/// True when `address` has shown with correctly signed STUN that it belongs to the peer.
+pub fn Peer.has(p: Peer, address: Addr) -> bool { p.ice.has(address) }
 
 /// The ufrag of the call a STUN binding request belongs to: the part before the colon in its
 /// USERNAME, which is this side's ufrag.
@@ -275,78 +308,6 @@ pub fn peer_of(datagram: [u8]) -> Option<str> {
     .Some(head)
 }
 
-priv fn Peer.valid_index(p: Peer, addr: Addr) -> Option<u64> {
-    for i in 0..p.valid.len() {
-        if p.valid[i].addr == addr { return .Some(i) }
-    }
-    .None
-}
-
-priv fn Peer.evict_oldest_unused(mut p: Peer) {
-    if p.valid.len() == 0 { return }
-    let victim: u64 = 0
-    let best: u64 = 0xffff_ffff_ffff_ffff
-    let found = false
-    for i in 0..p.valid.len() {
-        let protected = (p.selected is .Some(s) && s == p.valid[i].addr)
-            || (p.dtls_addr is .Some(d) && d == p.valid[i].addr)
-        if protected { continue }
-        if !found || p.valid[i].last_seen < best {
-            best = p.valid[i].last_seen
-            victim = i
-            found = true
-        }
-    }
-    if !found { return }
-    let _ = p.valid.try_remove(victim)
-}
-
-priv fn Peer.touch_valid(mut p: Peer, now: u64, addr: Addr) {
-    if p.valid_index(addr) is .Some(i) {
-        p.valid[i].last_seen = now
-    } else {
-        if p.valid.len() >= MAX_VALID_ADDRS { p.evict_oldest_unused() }
-        p.valid.push(ValidAddr { addr, last_seen: now })
-    }
-}
-
-priv fn Peer.note_received(mut p: Peer, now: u64, addr: Addr) {
-    if p.valid_index(addr) is .Some(i) { p.valid[i].last_seen = now }
-}
-
-priv fn Peer.handle_stun(mut p: Peer, now: u64, from: Addr, datagram: [u8], mut out: Vec<Transmit>) {
-    let result = try read_binding_request(datagram, p.stun_username, p.local_password)
-    match result {
-        .Ok(req) => {
-            p.touch_valid(now, from)
-            p.last_stun_ns = now
-            let buf = std.bytes.Bytes.new()
-            if req.is_controlled {
-                write_binding_error(mut buf, req.transaction, 487, .Some(p.local_password.clone()))
-            } else {
-                if req.use_candidate {
-                    p.selected = .Some(from)
-                }
-                write_binding_success(mut buf, req.transaction, from, p.local_password)
-            }
-            out.push(Transmit { to: from, bytes: buf.into_vec() })
-        },
-        .Err(error) => match error {
-            BadStun.UnknownAttributes(unknown) => {
-                if datagram.len < 20 { return }
-                let tx: [u8; 12] = [0; 12]
-                for i in 0..12 { tx[i] = datagram[8 + i] }
-                p.touch_valid(now, from)
-                p.last_stun_ns = now
-                let buf = std.bytes.Bytes.new()
-                write_binding_error_unknown(mut buf, tx, unknown.view_of(), .Some(p.local_password.clone()))
-                out.push(Transmit { to: from, bytes: buf.into_vec() })
-            },
-            _ => {},
-        },
-    }
-}
-
 priv fn rtcp_interval(mut p: Peer) -> u64 {
     let step = splitmix_step(p.rng)
     p.rng = step.0
@@ -358,8 +319,12 @@ priv fn Peer.finish(mut p: Peer, why: CloseReason, mut events: Vec<PeerEvent>) {
     p.closed = true
     p.media = .None
     let discarded: Vec<Vec<u8>> = []
-    p.dtls.close(mut discarded)
+    p.end_dtls(mut discarded)
     events.push(.Closed { why })
+}
+
+priv fn Peer.end_dtls(mut p: Peer, mut out: Vec<Vec<u8>>) {
+    std.mem.replace<Dtls>(mut p.dtls, .Waiting).close(mut out)
 }
 
 priv fn Peer.handle_dtls_progress(mut p: Peer, now: u64, progress: DtlsProgress, mut out: Vec<Transmit>, mut events: Vec<PeerEvent>) {
@@ -367,14 +332,13 @@ priv fn Peer.handle_dtls_progress(mut p: Peer, now: u64, progress: DtlsProgress,
         .Nothing => {},
         .Connected => {
             if !p.talking() {
-                let keys_opt = p.dtls.srtp_keys()
-                match keys_opt {
-                    .Some(keys) => {
-                        install_keys(mut p, keys, now)
-                        events.push(.Connected)
-                    },
-                    .None => p.finish(.DtlsFailed, mut events),
+                let .Some((send, recv)) = p.dtls.srtp() else {
+                    p.finish(.DtlsFailed, mut events)
+                    return
                 }
+                p.media = .Some(Media { send, recv })
+                p.next_rtcp_ns = now.saturating_add(rtcp_interval(mut p))
+                events.push(.Connected)
             }
         },
         .Closed { failed } => {
@@ -401,12 +365,14 @@ pub fn Peer.receive(
     if p.closed || datagram.len == 0 { return }
     let first = datagram[0]
     if first <= 3 {
-        p.handle_stun(now, from, datagram, mut out)
+        if !p.waiting() { p.ice.receive(now, from, datagram, mut out) }
     } else if first >= 20 && first <= 63 {
-        if p.valid_index(from) is .Some(_) {
-            p.note_received(now, from)
+        if p.ice.has(from) {
+            p.ice.heard_from(now, from)
             let dtls_out: Vec<Vec<u8>> = []
-            let progress = p.dtls.receive(now, identity, from, datagram, mut dtls_out)
+            let dtls = std.mem.replace<Dtls>(mut p.dtls, .Waiting)
+            let (after, progress) = dtls.receive(now, identity, from, datagram, mut dtls_out)
+            p.dtls = after
             if p.dtls_addr is .None || dtls_out.len() > 0 || progress != .Nothing {
                 p.dtls_addr = .Some(from)
             }
@@ -416,8 +382,8 @@ pub fn Peer.receive(
             p.handle_dtls_progress(now, progress, mut out, mut events)
         }
     } else if first >= 128 && first <= 191 {
-        if p.valid_index(from) is .Some(_) {
-            p.note_received(now, from)
+        if p.ice.has(from) {
+            p.ice.heard_from(now, from)
             if p.talking() {
                 p.handle_srtp(now, from, datagram, mut events)
             }
@@ -567,13 +533,13 @@ priv fn Peer.handle_rtcp(mut p: Peer, now: u64, plain: [u8], mut events: Vec<Pee
 
 /// True while `send` has somewhere to send: the call is connected, open, and the browser listens.
 pub fn Peer.ready(p: Peer) -> bool {
-    !p.closed && p.talking() && p.can_send && p.selected is .Some(_)
+    !p.closed && p.talking() && p.can_send && p.ice.selected() is .Some(_)
 }
 
 /// Sends 20 ms of encoded audio to the selected address. Does nothing unless the call is `ready`.
 pub fn Peer.send(mut p: Peer, now: u64, payload: [u8], mut out: Vec<Transmit>) {
     if !p.ready() { return }
-    let .Some(to) = p.selected else { return }
+    let .Some(to) = p.ice.selected() else { return }
     let marker: bool = false
     let ts: u32 = 0
     if p.last_sent is .Some(last_at) {
@@ -618,7 +584,7 @@ pub fn Peer.send(mut p: Peer, now: u64, payload: [u8], mut out: Vec<Transmit>) {
 
 priv fn Peer.send_rtcp(mut p: Peer, now: u64, mut out: Vec<Transmit>) {
     if !p.talking() || p.closed { return }
-    let .Some(to) = p.selected else { return }
+    let .Some(to) = p.ice.selected() else { return }
     let reports: Vec<ReportBlock> = []
     if p.peer_ssrc is .Some(peer_source) {
         let lsr_opt = p.last_sr
@@ -658,20 +624,23 @@ priv fn Peer.send_rtcp(mut p: Peer, now: u64, mut out: Vec<Transmit>) {
     }
 }
 
-/// Runs due timers at `now`: DTLS, reorder losses, the periodic RTCP report and the 30 second
-/// limits. A tick before its deadline or after it is harmless.
+/// Runs due timers at `now`: ICE checks, DTLS, reorder losses, the periodic RTCP report and the 30
+/// second limits. A tick before its deadline or after it is harmless.
 pub fn Peer.tick(mut p: Peer, now: u64, mut out: Vec<Transmit>, mut events: Vec<PeerEvent>) {
-    if p.closed { return }
+    if p.closed || p.waiting() { return }
     if !p.talking() && now >= p.created_ns.saturating_add(HANDSHAKE_TIMEOUT_NS) {
         p.finish(.HandshakeTimeout, mut events)
         return
     }
-    if now >= p.last_stun_ns.saturating_add(STUN_TIMEOUT_NS) {
+    if p.ice.expired(now) {
         p.finish(.StunTimeout, mut events)
         return
     }
+    p.ice.tick(now, mut out)
     let dtls_out: Vec<Vec<u8>> = []
-    let progress = p.dtls.tick(now, mut dtls_out)
+    let dtls = std.mem.replace<Dtls>(mut p.dtls, .Waiting)
+    let (after, progress) = dtls.tick(now, mut dtls_out)
+    p.dtls = after
     if p.dtls_addr is .Some(addr) {
         for bytes in move dtls_out {
             out.push(Transmit { to: addr, bytes })
@@ -689,25 +658,26 @@ pub fn Peer.tick(mut p: Peer, now: u64, mut out: Vec<Transmit>, mut events: Vec<
     }
 }
 
-/// The earliest time `tick` has work: DTLS, reorder, RTCP, or the 30 second STUN and handshake
-/// limits. Returns `.None` after the call closed.
+/// The earliest time `tick` has work. Returns `.None` after the call closed and while the answer to
+/// our offer has not come.
 pub fn Peer.deadline(p: Peer) -> Option<u64> {
-    if p.closed { return .None }
+    if p.closed || p.waiting() { return .None }
     let best = sooner(p.dtls.deadline(), p.reorder.deadline())
     let best = if p.talking() {
         sooner(best, .Some(p.next_rtcp_ns))
     } else {
         sooner(best, .Some(p.created_ns.saturating_add(HANDSHAKE_TIMEOUT_NS)))
     }
-    sooner(best, .Some(p.last_stun_ns.saturating_add(STUN_TIMEOUT_NS)))
+    sooner(best, .Some(p.ice.deadline()))
 }
 
 /// Sends an RTCP goodbye and a DTLS close_notify to the selected address and stops the peer.
 /// Emits no `Closed` event because this method has no events list; later calls do nothing.
 pub fn Peer.close(mut p: Peer, now: u64, mut out: Vec<Transmit>) {
     if p.closed { return }
-    let target: Option<Addr> = if p.selected is .Some(a) { .Some(a) } else { p.dtls_addr }
-    if p.talking() && p.selected is .Some(to) {
+    let selected = p.ice.selected()
+    let target: Option<Addr> = if selected is .Some(_) { selected } else { p.dtls_addr }
+    if p.talking() && selected is .Some(to) {
         let plain: Vec<u8> = []
         write_bye(p.our_ssrc, p.cname, [p.our_ssrc], mut plain)
         let wire_opt = p.protect_rtcp(plain.view_of())
@@ -717,7 +687,7 @@ pub fn Peer.close(mut p: Peer, now: u64, mut out: Vec<Transmit>) {
         }
     }
     let dtls_out: Vec<Vec<u8>> = []
-    p.dtls.close(mut dtls_out)
+    p.end_dtls(mut dtls_out)
     if target is .Some(to) {
         for bytes in move dtls_out {
             out.push(Transmit { to, bytes })

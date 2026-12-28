@@ -460,7 +460,7 @@ priv fn srvw_exchange(mut server: Server, mut browser: rtc.FakeBrowser, now: u64
     }
 }
 
-priv fn srvw_connect(mut server: Server, conn: u64, mut browser: rtc.FakeBrowser, mut io: evloop.Io, now: u64) -> rtc.Codec fails { rtc.BadOffer } {
+priv fn srvw_connect(mut server: Server, conn: u64, mut browser: rtc.FakeBrowser, mut io: evloop.Io, now: u64) -> rtc.Codec fails { rtc.BadSdp } {
     let offer = browser.offer()
     let (response, closed) = srvw_offer(mut server, conn, mut io, now, offer)
     assert closed

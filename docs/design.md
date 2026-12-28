@@ -82,7 +82,7 @@ Two-way audio with browsers. We are always the answerer and run as ICE-lite.
 
 ```blood
 Identity.new(entropy: [u8; 32], now_unix: u64) -> Identity       // a P-256 key and a self-signed certificate; one per process is enough
-Peer.answer(identity, offer: str, address: Addr, entropy: [u8; 64], now) -> Answered { peer, sdp } fails { BadOffer }
+Peer.answer(identity, offer: str, address: Addr, entropy: [u8; 64], now) -> Answered { peer, sdp } fails { BadSdp }
 peer.receive(now, identity, from: Addr, datagram, mut out: Vec<Transmit>, mut events: Vec<PeerEvent>)
 peer.send(now, payload: [u8], mut out)                            // 20 ms of encoded audio
 peer.deadline()  peer.tick(now, mut out, mut events)  peer.close(now, mut out)
@@ -268,7 +268,7 @@ SocketLine                         // audio over WebSocket
   line.receive(bytes, mut out: Bytes, mut heard: Vec<f32>, mut texts: Vec<str>) -> bool    // false if it closed
   line.send(frame, mut out)   line.flush(mut out)   line.text(json, mut out)   line.close(mut out)
 RtcDesk                            // all WebRTC calls: sorts what arrives on one UDP port into calls, and encodes and decodes
-  desk.answer(now, offer, address, entropy) -> { call: u64, sdp: str } fails { rtc.BadOffer }
+  desk.answer(now, offer, address, entropy) -> { call: u64, sdp: str } fails { rtc.BadSdp }
   desk.replace(now, old, offer, address, entropy, mut out)            // reconnects: ends old if the offer is valid; works even when full
   desk.receive(now, from, datagram, mut out: Vec<rtc.Transmit>, mut events: Vec<DeskEvent>)   // Connected / Heard / Closed, each with its call
   desk.send(now, call, frame, mut out)   desk.close(now, call, mut out)   desk.deadline()   desk.tick(now, mut out, mut events)

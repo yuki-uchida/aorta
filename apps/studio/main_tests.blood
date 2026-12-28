@@ -906,7 +906,7 @@ test "DeskFull in English says too many calls are open" {
         let browser_addr = rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 50000 + i.to_u16() }
         let browser = rtc.FakeBrowser.new(seed, browser_addr)
         let answered = app.desk.answer(io.now, browser.offer(), addr, entropy) catch {
-            rtc.BadOffer { .. } => { assert false; call.Call { call: 0, sdp: "" } },
+            rtc.BadSdp { .. } => { assert false; call.Call { call: 0, sdp: "" } },
             call.DeskFull {} => { assert false; call.Call { call: 0, sdp: "" } },
         }
         let _ = answered

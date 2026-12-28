@@ -1,8 +1,7 @@
 /// STUN binding requests and responses for ICE connectivity checks (RFC 8489).
 ///
-/// The agent is the answering, controlled side: it authenticates binding requests with
-/// short-term credentials and writes binding responses. Datagrams from the network are parsed
-/// without trusting their lengths.
+/// Requests and responses are authenticated with short-term credentials. Datagrams from the network
+/// are parsed without trusting their lengths.
 namespace rtc
 
 priv const MAGIC_COOKIE: u32 = 0x2112_a442
@@ -55,9 +54,11 @@ pub enum BadStun {
 pub struct BindingRequest {
     pub transaction: [u8; 12],
     pub use_candidate: bool,
-    /// The request has ICE-CONTROLLED: the peer claims the controlled role, which we also hold
-    /// as an ICE-lite agent, so it needs a 487 Role Conflict response (RFC 8445, section 7.3.1.1).
+    /// The request has ICE-CONTROLLED. An agent that holds the controlled role itself answers 487
+    /// (RFC 8445, section 7.3.1.1).
     pub is_controlled: bool,
+    /// The request has ICE-CONTROLLING.
+    pub is_controlling: bool,
 }
 
 /// Whether `datagram` has the STUN header: two leading zero bits and the magic cookie.
@@ -170,7 +171,7 @@ pub fn read_binding_request(datagram: [u8], username: str, password: str) -> Bin
         let unknown = collect_unknown(d, integrity_at)
         if unknown.len() > 0 { fail .UnknownAttributes(move unknown) }
     }
-    BindingRequest { transaction, use_candidate, is_controlled }
+    BindingRequest { transaction, use_candidate, is_controlled, is_controlling }
 }
 
 priv fn collect_unknown(d: [u8], end: u64) -> Vec<u16> {
@@ -201,6 +202,64 @@ priv fn is_known_required(kind: u16) -> bool {
         || kind == ATTR_XOR_MAPPED_ADDRESS
         || kind == ATTR_PRIORITY
         || kind == ATTR_USE_CANDIDATE
+}
+
+/// A connectivity check of the controlling side (RFC 8445, section 7.1).
+@derive(Copy)
+pub struct Check {
+    pub transaction: [u8; 12],
+    pub priority: u32,
+    pub tie_breaker: u64,
+    pub use_candidate: bool,
+}
+
+/// Writes a binding request for `username`, signed with the peer's `password`. Appends to `out`.
+pub fn write_binding_request(mut out: std.bytes.Bytes, check: Check, username: str, password: str)
+    requires username.len() <= 513 {
+    let start = out.len()
+    push_header(mut out, TYPE_BINDING_REQUEST, check.transaction)
+    let name: [u8] = username
+    out.push_u16_be(ATTR_USERNAME)
+    out.push_u16_be(name.len.to_u16())
+    out.push_bytes(name)
+    while (out.len() - start) % 4 != 0 { out.push_byte(0) }
+    out.push_u16_be(ATTR_PRIORITY)
+    out.push_u16_be(4)
+    out.push_u32_be(check.priority)
+    out.push_u16_be(ATTR_ICE_CONTROLLING)
+    out.push_u16_be(8)
+    out.push_u64_be(check.tie_breaker)
+    if check.use_candidate {
+        out.push_u16_be(ATTR_USE_CANDIDATE)
+        out.push_u16_be(0)
+    }
+    write_integrity_and_fingerprint(mut out, start, password)
+}
+
+/// The transaction of a binding success response that is signed with `password`.
+pub fn read_binding_success(datagram: [u8], password: str) -> Option<[u8; 12]> {
+    let d = datagram
+    if d.len > MAX_STUN_BYTES || !is_stun(d) || std.bytes.load_u16_be(d, 0) != TYPE_BINDING_SUCCESS { return .None }
+    if std.bytes.load_u16_be(d, 2).to_u64() != d.len - 20 { return .None }
+    let integrity_at = find_integrity(d) ?? return .None
+    if !verify_integrity(d, integrity_at, password) { return .None }
+    let transaction: [u8; 12] = [0; 12]
+    let _ = std.slice.copy_bytes(mut transaction, d[8..20])
+    .Some(transaction)
+}
+
+priv fn find_integrity(d: [u8]) -> Option<u64> {
+    let at: u64 = 20
+    while d.len - at >= 4 {
+        let len: u64 = std.bytes.load_u16_be(d, at + 2).to_u64()
+        let padded: u64 = ((len + 3) >> 2) << 2
+        if padded > d.len - at - 4 { return .None }
+        if std.bytes.load_u16_be(d, at) == ATTR_MESSAGE_INTEGRITY {
+            return if len == 20 { .Some(at) } else { .None }
+        }
+        at = at + 4 + padded
+    }
+    .None
 }
 
 /// Writes a binding success response with XOR-MAPPED-ADDRESS, MESSAGE-INTEGRITY and FINGERPRINT

@@ -497,7 +497,7 @@ priv fn on_offer(mut a: Studio, conn: u64, session_id: str, offer: str, language
             .None => a.desk.answer(io.now, offer, to_rtc_addr(a.rtc_addr), entropy)?,
         }
     } catch {
-        rtc.BadOffer { why } => {
+        rtc.BadSdp { why } => {
             a.conns.push(Connection { conn: talk_conn, state: .Talk { id: sid, line, session, rtc_call: old_call, ws_audio } })
             send_now(conn, error_reply(400, why), mut io)
             return

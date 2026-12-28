@@ -150,7 +150,7 @@ pub fn RtcDesk.answer(
     offer: str,
     address: rtc.Addr,
     entropy: [u8; 64],
-) -> Call fails { rtc.BadOffer, DeskFull } {
+) -> Call fails { rtc.BadSdp, DeskFull } {
     if d.calls.len() >= MAX_CALLS { fail DeskFull {} }
     d.open_call(now, offer, address, entropy)?
 }
@@ -165,7 +165,7 @@ pub fn RtcDesk.replace(
     address: rtc.Addr,
     entropy: [u8; 64],
     mut out: Vec<rtc.Transmit>,
-) -> Call fails { rtc.BadOffer, DeskFull } {
+) -> Call fails { rtc.BadSdp, DeskFull } {
     if find_slot(d.calls.view_of(), old) is .None { return d.answer(now, offer, address, entropy)? }
     let opened = d.open_call(now, offer, address, entropy)?
     d.close(now, old, mut out)
@@ -178,7 +178,7 @@ priv fn RtcDesk.open_call(
     offer: str,
     address: rtc.Addr,
     entropy: [u8; 64],
-) -> Call fails { rtc.BadOffer } {
+) -> Call fails { rtc.BadSdp } {
     let answered = rtc.Peer.answer(d.identity, offer, address, entropy, now)?
     let rtc.Answered { peer, sdp } = answered
     let ufrag = peer.ufrag()
