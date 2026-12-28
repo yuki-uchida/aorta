@@ -252,15 +252,6 @@ test "the talk and unknown routes answer as the protocol says" {
     check_security(unknown)
 }
 
-priv fn has_japanese_site(s: str) -> bool {
-    for c in s.chars() {
-        let v: u32 = c
-        if (v >= 0x3000 && v <= 0x30ff) || (v >= 0x4e00 && v <= 0x9fff) || (v >= 0xff00 && v <= 0xffef) {
-            return true
-        }
-    }
-    false
-}
 
 priv fn with_lang(request: web.Request, lang: str) -> web.Request {
     let headers = request.headers.clone()
@@ -284,48 +275,48 @@ test "every HTTP error and problem message follows Accept-Language" {
     let en = with_lang(bad_host, "en-US,en;q=0.9")
     let ja_body = body_text(answer(handle(ja, PORT)))
     let en_body = body_text(answer(handle(en, PORT)))
-    assert has_japanese_site(ja_body)
-    assert !has_japanese_site(en_body)
+    assert has_japanese(ja_body)
+    assert !has_japanese(en_body)
     assert en_body.contains("Host")
 
     let bad_id = make("GET", "/api/flows/..", "localhost:8080", [], b"")
     let ja_id = body_text(answer(handle(with_lang(bad_id, "ja"), PORT)))
     let en_id = body_text(answer(handle(with_lang(bad_id, "en"), PORT)))
-    assert has_japanese_site(ja_id)
-    assert !has_japanese_site(en_id)
+    assert has_japanese(ja_id)
+    assert !has_japanese(en_id)
 
     let missing = make("GET", "/nope", "localhost:8080", [], b"")
-    assert has_japanese_site(body_text(answer(handle(with_lang(missing, "ja"), PORT))))
-    assert !has_japanese_site(body_text(answer(handle(with_lang(missing, "en"), PORT))))
+    assert has_japanese(body_text(answer(handle(with_lang(missing, "ja"), PORT))))
+    assert !has_japanese(body_text(answer(handle(with_lang(missing, "en"), PORT))))
 
     let not_json = make("PUT", "/api/flows/x", "localhost:8080", [], b"{oops")
-    assert has_japanese_site(body_text(answer(handle(with_lang(not_json, "ja"), PORT))))
-    assert !has_japanese_site(body_text(answer(handle(with_lang(not_json, "en"), PORT))))
+    assert has_japanese(body_text(answer(handle(with_lang(not_json, "ja"), PORT))))
+    assert !has_japanese(body_text(answer(handle(with_lang(not_json, "en"), PORT))))
 
     let broken = make("PUT", "/api/flows/broken", "localhost:8080", [], BROKEN_FLOW)
     match handle(with_lang(broken, "ja"), PORT) {
         .SaveFlow { reply, language, .. } => {
             assert language is .Ja
-            assert has_japanese_site(body_text(reply))
+            assert has_japanese(body_text(reply))
         },
         _ => assert false,
     }
     match handle(with_lang(broken, "en"), PORT) {
         .SaveFlow { reply, language, .. } => {
             assert language is .En
-            assert !has_japanese_site(body_text(reply))
+            assert !has_japanese(body_text(reply))
             assert body_text(reply).contains("start node")
         },
         _ => assert false,
     }
 
     let no_session = make("POST", "/api/offer", "localhost:8080", [], b"v=0")
-    assert has_japanese_site(body_text(answer(handle(with_lang(no_session, "ja"), PORT))))
-    assert !has_japanese_site(body_text(answer(handle(with_lang(no_session, "en"), PORT))))
+    assert has_japanese(body_text(answer(handle(with_lang(no_session, "ja"), PORT))))
+    assert !has_japanese(body_text(answer(handle(with_lang(no_session, "en"), PORT))))
 
     let missing_host = make("GET", "/api/flows", "", [], b"")
     let en_missing = body_text(answer(handle(with_lang(missing_host, "en"), PORT)))
-    assert !has_japanese_site(en_missing)
+    assert !has_japanese(en_missing)
     let absent = body_text(answer(handle(make("GET", "/nope", "localhost:8080", [], b""), PORT)))
-    assert !has_japanese_site(absent)
+    assert !has_japanese(absent)
 }

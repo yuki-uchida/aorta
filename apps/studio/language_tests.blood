@@ -1,0 +1,11 @@
+namespace studio_app
+
+priv fn has_japanese(s: str) -> bool {
+    for c in s.chars() {
+        let v: u32 = c
+        if (v >= 0x3000 && v <= 0x30ff) || (v >= 0x4e00 && v <= 0x9fff) || (v >= 0xff00 && v <= 0xffef) {
+            return true
+        }
+    }
+    false
+}

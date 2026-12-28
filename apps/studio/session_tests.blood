@@ -1232,15 +1232,6 @@ test "--language defaults to the session's language and an explicit code wins" {
     assert transcribe_language_for(explicit, .Ja) == "fr"
 }
 
-priv fn has_japanese_session(s: str) -> bool {
-    for c in s.chars() {
-        let v: u32 = c
-        if (v >= 0x3000 && v <= 0x30ff) || (v >= 0x4e00 && v <= 0x9fff) || (v >= 0xff00 && v <= 0xffef) {
-            return true
-        }
-    }
-    false
-}
 
 test "an English session writes English errors and tool descriptions" {
     let flow = "{\"version\":1,\"name\":\"model\",\"start\":\"m\",\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"instructions\":\"Ask for a date.\",\"silence_ms\":10000,\"max_turns\":5,\"exits\":[{\"port\":\"e1\",\"label\":\"ok\",\"description\":\"done\",\"variables\":[{\"name\":\"date\",\"description\":\"date\"}]}]},{\"id\":\"end\",\"type\":\"end\",\"text\":\"bye\"}],\"edges\":[{\"from\":\"m\",\"port\":\"e1\",\"to\":\"end\"},{\"from\":\"m\",\"port\":\"silence\",\"to\":\"end\"},{\"from\":\"m\",\"port\":\"failed\",\"to\":\"end\"}]}"
@@ -1250,7 +1241,7 @@ test "an English session writes English errors and tool descriptions" {
     let missing = false
     for w in out {
         if w is .Tell { json } {
-            assert !has_japanese_session(json)
+            assert !has_japanese(json)
             if json.contains("--ai") { missing = true }
         }
     }
@@ -1263,5 +1254,220 @@ test "an English session writes English errors and tool descriptions" {
     assert job > 0
     let body = std.text.from_utf8_slice(fetch_body(out2, job))?
     assert body.contains("Choose an exit of the conversation and fill in the needed variables.")
-    assert !has_japanese_session(body)
+    assert !has_japanese(body)
+}
+
+priv fn first_error_text(out: Vec<Want>) -> str {
+    for w in out {
+        if w is .Tell { json } {
+            if json.contains("\"type\":\"error\"") { return json.clone() }
+        }
+    }
+    ""
+}
+
+priv fn voice_missing_text(settings: Settings) -> str {
+    let s = Session.new(settings, .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    first_error_text(out)
+}
+
+test "English missing-setting messages are written in English" {
+    let flow = "{\"version\":1,\"name\":\"model\",\"start\":\"m\",\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"instructions\":\"go\",\"exits\":[{\"port\":\"e1\",\"label\":\"ok\",\"description\":\"done\",\"variables\":[{\"name\":\"date\",\"description\":\"date\"}]}]},{\"id\":\"end\",\"type\":\"end\",\"text\":\"bye\"}],\"edges\":[{\"from\":\"m\",\"port\":\"e1\",\"to\":\"end\"},{\"from\":\"m\",\"port\":\"silence\",\"to\":\"end\"},{\"from\":\"m\",\"port\":\"failed\",\"to\":\"end\"}]}"
+    let s = Session.new(settings_none(), .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(flow, "{}", false), mut out)
+    let text = first_error_text(out)
+    assert text.contains("To use a language model, give the server URL with --ai.")
+    assert !has_japanese(text)
+    let s2 = Session.new(Settings { ai: "http://ai.local/v1" }, .En)
+    let out2: Vec<Want> = []
+    s2.receive(0, start_msg(flow, "{}", false), mut out2)
+    let text2 = first_error_text(out2)
+    assert text2.contains("To use a language model, give the model name with --model.")
+    assert !has_japanese(text2)
+
+    let cases: Vec<(Settings, str)> = [
+        (Settings { stt_model: "whisper", tts_model: "tts-1", voice: "alloy" }, "To use speech recognition, give the server URL with --stt."),
+        (Settings { ai: "http://ai.local/v1", tts_model: "tts-1", voice: "alloy" }, "To use speech recognition, give the model name with --stt-model."),
+        (Settings { stt: "http://stt.local/v1", stt_model: "whisper" }, "To use speech synthesis, give the server URL with --tts."),
+        (Settings { ai: "http://ai.local/v1", stt_model: "whisper", voice: "alloy" }, "To use speech synthesis, give the model name with --tts-model."),
+        (Settings { ai: "http://ai.local/v1", stt_model: "whisper", tts_model: "tts-1" }, "To use speech synthesis, give the voice name with --voice."),
+        (Settings { ai: "http://ai.local/v1", stt_model: "whisper", tts_model: "tts-1", voice: "alloy", tts_rate: 1000 }, "--tts-rate must be from 8000 to 48000."),
+    ]
+    for c in cases {
+        let (settings, needle) = c
+        let text = voice_missing_text(settings)
+        assert text.contains(needle)
+        assert !has_japanese(text)
+    }
+}
+
+test "English service failures and too large responses are written in English" {
+    let settings = settings_voice()
+
+    let s = Session.new(settings, .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(FLOW_MODEL_FAIL, "{}", false), mut out)
+    let chat = job_for(out, .Chat) ?? 0
+    s.fetched(10, chat, .Failed { why: "HTTP 500: busy" }, mut out)
+    assert tell_has(out, "The language model service failed: HTTP 500: busy")
+
+    let s = Session.new(settings, .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(FLOW_MODEL_FAIL, "{}", false), mut out)
+    let chat = job_for(out, .Chat) ?? 0
+    s.fetched(10, chat, .Head { status: 200 }, mut out)
+    let huge: Vec<u8> = Vec.filled(MAX_RESPONSE_BYTES + 1, ' ')
+    s.fetched(10, chat, .Body { bytes: huge }, mut out)
+    assert tell_has(out, "The language model response is too large.")
+
+    let s = Session.new(settings, .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(FLOW_MODEL_FAIL, "{}", false), mut out)
+    let chat = job_for(out, .Chat) ?? 0
+    feed_sse(mut s, 10, chat, "data: {\"error\":{\"message\":\"bad\"}}\n\n", mut out)
+    assert tell_has(out, "Could not read the language model response: bad")
+
+    let s = Session.new(settings, .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out)
+    let now = feed_audio(mut s, 0, utterance_audio(), mut out)
+    let tr = job_for(out, .Transcribe) ?? 0
+    s.fetched(now, tr, .Failed { why: "stt down" }, mut out)
+    assert tell_has(out, "The speech recognition service failed: stt down")
+
+    let s = Session.new(settings, .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out)
+    let now = feed_audio(mut s, 0, utterance_audio(), mut out)
+    let tr = job_for(out, .Transcribe) ?? 0
+    s.fetched(now, tr, .Head { status: 200 }, mut out)
+    let huge: Vec<u8> = Vec.filled(MAX_RESPONSE_BYTES + 1, ' ')
+    s.fetched(now, tr, .Body { bytes: huge }, mut out)
+    assert tell_has(out, "The speech recognition response is too large.")
+
+    let s = Session.new(settings, .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out)
+    let now = feed_audio(mut s, 0, utterance_audio(), mut out)
+    let tr = job_for(out, .Transcribe) ?? 0
+    feed_json(mut s, now, tr, "{\"oops\":1}", mut out)
+    assert tell_has(out, "Could not read the speech recognition response:")
+
+    let s = Session.new(settings, .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_SAY_END, "{}", false), mut out)
+    let speak = job_for(out, .Speak) ?? 0
+    s.fetched(10, speak, .Failed { why: "tts down" }, mut out)
+    assert tell_has(out, "The speech synthesis service failed: tts down")
+
+    let short_tts = Settings { ai: "http://127.0.0.1:11434/v1", model: "m", stt_model: "whisper", tts_model: "tts-1", voice: "alloy", tts_rate: 8000 }
+    let s = Session.new(short_tts, .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_SAY_END, "{}", false), mut out)
+    let speak = job_for(out, .Speak) ?? 0
+    s.fetched(10, speak, .Head { status: 200 }, mut out)
+    let too_long: Vec<u8> = Vec.filled(8000 * 2 * MAX_SPEECH_SECONDS + 1, 0)
+    s.fetched(10, speak, .Body { bytes: too_long }, mut out)
+    assert tell_has(out, "The synthesized audio is too long. One sentence is at most 90 seconds.")
+
+    let s = Session.new(settings_none(), .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(FLOW_CALL, "{}", true), mut out)
+    let call = call_job_for(out) ?? 0
+    s.fetched(10, call, .Failed { why: "down" }, mut out)
+    assert tell_has(out, "The call to the outside service failed: down")
+
+    let s = Session.new(settings_none(), .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(FLOW_CALL, "{}", true), mut out)
+    let call = call_job_for(out) ?? 0
+    s.fetched(10, call, .Head { status: 200 }, mut out)
+    let huge: Vec<u8> = Vec.filled(MAX_RESPONSE_BYTES + 1, ' ')
+    s.fetched(10, call, .Body { bytes: huge }, mut out)
+    assert tell_has(out, "The response from the outside service is too large.")
+
+    let s = Session.new(settings_none(), .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(FLOW_CALL, "{}", true), mut out)
+    let call = call_job_for(out) ?? 0
+    s.fetched(10, call, .Head { status: 200 }, mut out)
+    let bad_utf8: Vec<u8> = [0xffu8, 0xfe].to_vec()
+    s.fetched(10, call, .Body { bytes: bad_utf8 }, mut out)
+    s.fetched(10, call, .End, mut out)
+    assert tell_has(out, "The response from the outside service is not UTF-8.")
+
+    let s = Session.new(settings_none(), .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(FLOW_CALL, "{}", true), mut out)
+    let _ = advance(mut s, 0, mut out, 100)
+    assert tell_has(out, "The call to the outside service timed out.")
+
+    let s = Session.new(settings_none(), .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(FLOW_CALL_HTTPS, "{}", true), mut out)
+    assert tell_has(out, "Calling https:// URLs is not supported yet (there is no outbound TLS).")
+}
+
+test "English session refusals, timeouts and tool results are written in English" {
+    let s = Session.new(settings_none(), .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(FLOW_SAY_END, "{}", false), mut out)
+    s.receive(0, start_msg(FLOW_SAY_END, "{}", false), mut out)
+    assert tell_has(out, "The conversation has already started.")
+
+    let (fallback, node) = first_problem([], .En)
+    assert fallback == "The flow has problems and can't run."
+    assert node == ""
+
+    let settings = Settings { ai: "http://ai.local/v1", model: "m", stt_model: "s", tts_model: "t", voice: "v" }
+    let s = Session.new(settings, .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(FLOW_MODEL, "{}", false), mut out)
+    let _ = advance(mut s, 0, mut out, 20)
+    assert tell_has(out, "The reply timed out.")
+
+    let s = Session.new(settings, .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(FLOW_MODEL, "{}", false), mut out)
+    let job1 = job_for(out, .Chat) ?? 0
+    let unknown_tool = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"other\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+    feed_sse(mut s, 10, job1, unknown_tool, mut out)
+    let job2 = last_job_for(out, .Chat) ?? 0
+    assert job2 > 0 && job2 != job1
+    let body = std.text.from_utf8_slice(fetch_body(out, job2))?
+    assert body.contains("Unknown tool.")
+    let bad_exit = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"function\":{\"name\":\"choose_exit\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+    feed_sse(mut s, 20, job2, bad_exit, mut out)
+    let job3 = last_job_for(out, .Chat) ?? 0
+    assert job3 > 0 && job3 != job2
+    let body3 = std.text.from_utf8_slice(fetch_body(out, job3))?
+    assert body3.contains("Could not read the exit choice.")
+
+    assert fetch_limit_err(.En) == "Too many requests are already in flight."
+
+    let settings_no_model = settings_voice()
+    settings_no_model.model = ""
+    let s = Session.new(settings_no_model, .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_VOICE, "{\"today\":\"x\"}", false), mut out)
+    let now = feed_audio(mut s, 0, utterance_audio(), mut out)
+    let first = job_for(out, .Transcribe) ?? 0
+    now = feed_audio(mut s, now, utterance_audio(), mut out)
+    let second = last_job_for(out, .Transcribe) ?? 0
+    assert first > 0 && second != first
+    feed_json(mut s, now, first, "{\"text\":\"hello\"}", mut out)
+    let frames: Vec<Vec<f32>> = []
+    let later = now + 11_000_000_000
+    s.tick(later, mut frames, mut out)
+    assert has_drop(out, second)
+    assert tell_has(out, "Speech recognition timed out.")
 }

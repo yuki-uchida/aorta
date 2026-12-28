@@ -90,15 +90,6 @@ test "writer output parses as JSON with the right fields" {
     assert c.at_end()
 }
 
-priv fn has_japanese_msg(s: str) -> bool {
-    for c in s.chars() {
-        let v: u32 = c
-        if (v >= 0x3000 && v <= 0x30ff) || (v >= 0x4e00 && v <= 0x9fff) || (v >= 0xff00 && v <= 0xffef) {
-            return true
-        }
-    }
-    false
-}
 
 priv fn parse_why_en(json: str) -> str {
     try {
@@ -130,15 +121,15 @@ test "page message errors in English have no Japanese character" {
     for json in cases {
         let why = parse_why_en(json)
         assert !why.is_empty()
-        assert !has_japanese_msg(why)
+        assert !has_japanese(why)
     }
     let long = std.text.repeat("あ", 8001)
     let why = parse_why_en("{\"type\":\"text\",\"text\":\"$long\"}")
     assert why.contains("8000")
-    assert !has_japanese_msg(why)
+    assert !has_japanese(why)
     let many: Vec<str> = []
     for i in 0..201 { many.push("\"v$i\":\"x\"") }
     let too_many = parse_why_en("{\"type\":\"start\",\"flow\":$BOOKING,\"inputs\":{${std.text.join(many, ",")}}}")
     assert too_many.contains("200")
-    assert !has_japanese_msg(too_many)
+    assert !has_japanese(too_many)
 }

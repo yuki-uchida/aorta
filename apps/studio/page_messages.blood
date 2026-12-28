@@ -21,7 +21,7 @@ pub enum PageMessage {
 /// with a reason in `language` and never trap.
 pub fn PageMessage.parse(json: str, language: studio.Language) -> PageMessage fails { BadPageMessage } {
     if json.len() > studio.MAX_JSON_BYTES {
-        fail BadPageMessage { why: msg_text_language(language, "The message is over 4 MiB.", "メッセージが4 MiBを超えています") }
+        fail BadPageMessage { why: studio.in_language(language, "The message is over 4 MiB.", "メッセージが4 MiBを超えています") }
     }
     let bytes: [u8] = json
     let scanner = std.json.Cursor.new(bytes)
@@ -29,19 +29,15 @@ pub fn PageMessage.parse(json: str, language: studio.Language) -> PageMessage fa
         std.json.Bad { at, .. } => fail BadPageMessage { why: msg_bad_json(at, language) },
     }
     let .Some(root) = first else {
-        fail BadPageMessage { why: msg_text_language(language, "The page message is empty.", "ページのメッセージが空です") }
+        fail BadPageMessage { why: studio.in_language(language, "The page message is empty.", "ページのメッセージが空です") }
     }
     if !scanner.at_end() {
-        fail BadPageMessage { why: msg_text_language(language, "There are extra characters after the JSON.", "JSONの後に余分な文字があります") }
+        fail BadPageMessage { why: studio.in_language(language, "There are extra characters after the JSON.", "JSONの後に余分な文字があります") }
     }
     parse_page(root, language) catch {
         BadPageMessage { why } => fail BadPageMessage { why },
         std.json.Bad { at, .. } => fail BadPageMessage { why: msg_bad_json(at, language) },
     }
-}
-
-priv fn msg_text_language(language: studio.Language, en: str, ja: str) -> str {
-    studio.in_language(language, en, ja)
 }
 
 priv fn msg_bad_json(at: u64, language: studio.Language) -> str {

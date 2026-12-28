@@ -67,12 +67,12 @@ pub fn language_from_header(value: str) -> studio.Language {
 pub fn handle(req: web.Request, port: u16) -> Action {
     let language = language_of(req)
     if !host_allowed(req, port) {
-        return .Answer(error_reply(403, site_text(language, "Host is not this server's.", "Host がこのサーバーのものではありません")))
+        return .Answer(error_reply(403, studio.in_language(language, "Host is not this server's.", "Host がこのサーバーのものではありません")))
     }
     let path: str = req.path()
     let protected: bool = req.method == "PUT" || req.method == "POST" || path == "/api/talk"
     if protected && !req.is_same_origin() {
-        return .Answer(error_reply(403, site_text(language, "Another page can't do this.", "別のページからは操作できません")))
+        return .Answer(error_reply(403, studio.in_language(language, "Another page can't do this.", "別のページからは操作できません")))
     }
     if path == "/" {
         if req.method != "GET" { return .Answer(method_not_allowed("GET")) }
@@ -86,7 +86,7 @@ pub fn handle(req: web.Request, port: u16) -> Action {
     if path.starts_with(flow_prefix) {
         let id: str = path[flow_prefix.len()..path.len()].clone()
         if !valid_id(id) {
-            return .Answer(error_reply(400, site_text(language, "A flow ID must be 1 to 64 characters of a-z, 0-9, - or _.", "流れの ID は 1〜64 文字の a-z 0-9 - _ で指定してください")))
+            return .Answer(error_reply(400, studio.in_language(language, "A flow ID must be 1 to 64 characters of a-z, 0-9, - or _.", "流れの ID は 1〜64 文字の a-z 0-9 - _ で指定してください")))
         }
         if req.method == "GET" {
             return .ReadFlow { id, language }
@@ -102,19 +102,15 @@ pub fn handle(req: web.Request, port: u16) -> Action {
         if req.method != "GET" { return .Answer(method_not_allowed("GET")) }
         return .Talk { language }
     }
-    .Answer(error_reply(404, site_text(language, "Not found.", "見つかりません")))
-}
-
-priv fn site_text(language: studio.Language, en: str, ja: str) -> str {
-    studio.in_language(language, en, ja)
+    .Answer(error_reply(404, studio.in_language(language, "Not found.", "見つかりません")))
 }
 
 priv fn save_flow(req: web.Request, id: str, language: studio.Language) -> Action {
     if req.body.len() > studio.MAX_JSON_BYTES {
-        return .Answer(error_reply(413, site_text(language, "The flow file is over 4 MiB.", "流れのファイルが 4 MiB を超えています")))
+        return .Answer(error_reply(413, studio.in_language(language, "The flow file is over 4 MiB.", "流れのファイルが 4 MiB を超えています")))
     }
     let text: str = std.bytes.to_str(req.body) catch {
-        std.Malformed { .. } => return .Answer(error_reply(400, site_text(language, "The body is not UTF-8 text.", "本文が UTF-8 のテキストではありません"))),
+        std.Malformed { .. } => return .Answer(error_reply(400, studio.in_language(language, "The body is not UTF-8 text.", "本文が UTF-8 のテキストではありません"))),
     }
     let flow: studio.Flow = studio.Flow.parse(text, language) catch {
         studio.BadFlow { why } => return .Answer(error_reply(400, why)),
@@ -127,13 +123,13 @@ priv fn save_flow(req: web.Request, id: str, language: studio.Language) -> Actio
 priv fn offer(req: web.Request, language: studio.Language) -> Action {
     let session: str = match req.header("x-session") {
         .Some(value) if value.len() > 0 => value,
-        _ => return .Answer(error_reply(400, site_text(language, "The X-Session header is needed.", "X-Session ヘッダーが必要です"))),
+        _ => return .Answer(error_reply(400, studio.in_language(language, "The X-Session header is needed.", "X-Session ヘッダーが必要です"))),
     }
     let sdp: str = std.bytes.to_str(req.body) catch {
-        std.Malformed { .. } => return .Answer(error_reply(400, site_text(language, "The offer is not UTF-8 text.", "offer が UTF-8 のテキストではありません"))),
+        std.Malformed { .. } => return .Answer(error_reply(400, studio.in_language(language, "The offer is not UTF-8 text.", "offer が UTF-8 のテキストではありません"))),
     }
     if sdp.is_empty() {
-        return .Answer(error_reply(400, site_text(language, "The offer is empty.", "offer が空です")))
+        return .Answer(error_reply(400, studio.in_language(language, "The offer is empty.", "offer が空です")))
     }
     .Offer { session, offer: sdp, language }
 }

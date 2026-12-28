@@ -504,7 +504,7 @@ priv fn on_offer(mut a: Studio, conn: u64, session_id: str, offer: str, language
         },
         call.DeskFull {} => {
             a.conns.push(Connection { conn: talk_conn, state: .Talk { id: sid, line, session, rtc_call: old_call, ws_audio } })
-            send_now(conn, error_reply(503, studio.in_language(language, "Calls are at the limit.", "通話が上限に達しました")), mut io)
+            send_now(conn, error_reply(503, studio.in_language(language, "Too many calls are open.", "通話が上限に達しました")), mut io)
             return
         },
     }

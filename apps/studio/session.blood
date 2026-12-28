@@ -78,10 +78,7 @@ pub fn Session.new(settings: Settings, language: studio.Language) -> Session {
 
 /// The language this session writes in.
 pub fn Session.language(s: Session) -> studio.Language {
-    match s.phase {
-        .Running(c) => c.language,
-        .Waiting { .. } | .Over => s.language,
-    }
+    s.language
 }
 
 /// Applies one JSON message from the page.

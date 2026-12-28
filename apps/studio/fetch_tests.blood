@@ -316,15 +316,6 @@ test "late bytes at a deadline fail instead of being parsed" {
     assert status_of(out) is .None
 }
 
-priv fn has_japanese_fetch(s: str) -> bool {
-    for c in s.chars() {
-        let v: u32 = c
-        if (v >= 0x3000 && v <= 0x30ff) || (v >= 0x4e00 && v <= 0x9fff) || (v >= 0xff00 && v <= 0xffef) {
-            return true
-        }
-    }
-    false
-}
 
 priv fn parse_error_en(url: str) -> str {
     match (try parse_url(url, .En)) {
@@ -337,14 +328,14 @@ test "fetch reasons in English have no Japanese character" {
     for url in ["https://127.0.0.1/v1", "ftp://127.0.0.1/v1", "http://example.com/v1", "http:///v1", "http://127.0.0.1:0/x", "http://127.0.0.1:/x", "http://[::1/x", "http://[not-ip]:80/x", "http://127.0.0.1:80/x#frag", "http://127.0.0.1:80/v1\r\nX-Other: 1"] {
         let why = parse_error_en(url)
         assert !why.is_empty()
-        assert !has_japanese_fetch(why)
+        assert !has_japanese(why)
     }
     let bad = try new_fetch("GET", "http://127.0.0.1/x", [web.Header { name: "Host", value: "evil" }], b"", Limits {}, 0, .En)
     match bad {
         .Ok(_) => assert false,
         .Err(e) => {
             assert e.why.contains("Host")
-            assert !has_japanese_fetch(e.why)
+            assert !has_japanese(e.why)
         },
     }
     let f = new_fetch("GET", "http://127.0.0.1:9000/x", [], b"", Limits {}, 0, .En)?
@@ -360,5 +351,5 @@ test "fetch reasons in English have no Japanese character" {
     let events3: Vec<Fetched> = []
     f3.receive(0, std.bytes.of_str(response), mut events3)
     assert failed_reason(events3).contains("redirects")
-    assert !has_japanese_fetch(failed_reason(events3))
+    assert !has_japanese(failed_reason(events3))
 }

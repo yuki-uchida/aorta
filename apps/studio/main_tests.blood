@@ -743,19 +743,10 @@ test "a flow list that fails does not tell where the flows are" {
         assert en_reply.status == 500
         let en_body = std.text.from_utf8_lossy(en_reply.body.view_of())
         assert en_body.contains("Could not read the flow list.")
-        assert !has_japanese_main(en_body)
+        assert !has_japanese(en_body)
     }
 }
 
-priv fn has_japanese_main(s: str) -> bool {
-    for c in s.chars() {
-        let v: u32 = c
-        if (v >= 0x3000 && v <= 0x30ff) || (v >= 0x4e00 && v <= 0x9fff) || (v >= 0xff00 && v <= 0xffef) {
-            return true
-        }
-    }
-    false
-}
 
 priv fn open_talk_lang(mut app: Studio, conn: u64, lang: str, mut io: evloop.Io) -> str {
     app.accepted(conn, mut io)
@@ -812,9 +803,160 @@ test "offer errors follow the request's Accept-Language" {
         let reply = http_reply_body(io.take_requests(), conn)
         if lang.starts_with("en") {
             assert reply.contains("The conversation was not found.")
-            assert !has_japanese_main(reply)
+            assert !has_japanese(reply)
         } else {
             assert reply.contains("会話が見つかりません")
         }
+    }
+}
+
+priv fn assert_no_japanese_main(text: str) {
+    assert !text.is_empty()
+    assert !has_japanese(text)
+}
+
+test "main error replies in English have no Japanese characters" {
+    let app = new_test_studio(Settings { port: 8080 }, .None)
+    let io = evloop.Io.for_test(100)
+
+    for i in 0..16 {
+        let conn: u64 = 1 + i
+        let _ = open_talk_lang(mut app, conn, "en", mut io)
+    }
+    app.accepted(30, mut io)
+    app.received(30, raw_request("GET", "/api/talk", "localhost:8080", [
+        web.Header { name: "Origin", value: "http://localhost:8080" },
+        web.Header { name: "Upgrade", value: "websocket" },
+        web.Header { name: "Connection", value: "Upgrade" },
+        web.Header { name: "Sec-WebSocket-Key", value: TEST_WS_KEY },
+        web.Header { name: "Sec-WebSocket-Version", value: "13" },
+        web.Header { name: "Accept-Language", value: "en" },
+    ], b""), mut io)
+    let too_many = http_reply_body(io.take_requests(), 30)
+    assert too_many.contains("At most 16 trial runs can be open at once.")
+    assert_no_japanese_main(too_many)
+
+    let app_bad = new_test_studio(Settings { port: 8080 }, .None)
+    app_bad.accepted(31, mut io)
+    app_bad.received(31, raw_request("GET", "/api/talk", "localhost:8080", [
+        web.Header { name: "Origin", value: "http://localhost:8080" },
+        web.Header { name: "Accept-Language", value: "en" },
+    ], b""), mut io)
+    let bad_ws = http_reply_body(io.take_requests(), 31)
+    assert bad_ws.contains("Could not connect as a WebSocket.")
+    assert_no_japanese_main(bad_ws)
+}
+
+test "fetch and file job errors in English have no Japanese characters" {
+    let app = new_test_studio(Settings { port: 8080 }, .None)
+    let io = evloop.Io.for_test(100)
+    let failed = false
+    for i in 0..=MAX_FETCH_CONNS {
+        let conn = start_fetch(
+            mut app, 99, i, "GET", "http://127.0.0.1:9000/x", [], b"", false,
+            Limits {}, .En, mut io,
+        ) catch {
+            BadFetch { why } => {
+                failed = true
+                assert why.contains("too many outgoing connections")
+                assert_no_japanese_main(why)
+                0
+            },
+        }
+        let _ = conn
+    }
+    assert failed
+    let _ = io.take_requests()
+
+    let app2 = new_test_studio(Settings { port: 8080 }, .None)
+    let io2 = evloop.Io.for_test(100)
+    let sid = open_talk_lang(mut app2, 1, "en", mut io2)
+    assert sid.len() == 32
+    let start = "{\"type\":\"start\",\"flow\":$CALL_FLOW,\"inputs\":{},\"real_calls\":true}"
+    app2.received(1, ws_client_text(start), mut io2)
+    let fetch_conn = connect_conn(io2.take_requests()) ?? 0
+    assert fetch_conn > 0
+    app2.connected(fetch_conn, mut io2)
+    let _ = io2.take_requests()
+    app2.connected(fetch_conn, mut io2)
+    let texts = ws_texts_for(io2.take_requests(), 1)
+    assert texts_contain(texts, "There is nothing to send.")
+    for t in texts { assert !has_japanese(t) }
+
+    let app3 = new_test_studio(Settings { port: 8080 }, .None)
+    let io3 = evloop.Io.for_test(100)
+    for i in 0..64 {
+        app3.file_jobs.push(FileJob { conn: 1 + i, language: .En, work: .List })
+    }
+    order_file(mut app3, 99, .List, .En, mut io3)
+    let busy = http_reply_text(io3.take_requests(), 99)
+    assert busy.contains("Too many requests are being handled at once.")
+    assert_no_japanese_main(busy)
+}
+
+test "DeskFull in English says too many calls are open" {
+    let app = new_test_studio(Settings { port: 8080 }, .None)
+    let io = evloop.Io.for_test(100)
+    let sid = open_talk_lang(mut app, 1, "en", mut io)
+    assert sid.len() == 32
+    let addr = to_rtc_addr(app.rtc_addr)
+    let entropy: [u8; 64] = [3u8; 64]
+    for i in 0..16 {
+        let seed: [u8; 32] = [i.to_u8() + 1; 32]
+        let browser_addr = rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 50000 + i.to_u16() }
+        let browser = rtc.FakeBrowser.new(seed, browser_addr)
+        let answered = app.desk.answer(io.now, browser.offer(), addr, entropy) catch {
+            rtc.BadOffer { .. } => { assert false; call.Call { call: 0, sdp: "" } },
+            call.DeskFull {} => { assert false; call.Call { call: 0, sdp: "" } },
+        }
+        let _ = answered
+    }
+    let browser2 = rtc.FakeBrowser.new([88u8; 32], rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 51000 })
+    app.accepted(2, mut io)
+    app.received(2, raw_request("POST", "/api/offer", "localhost:8080", [
+        web.Header { name: "Origin", value: "http://localhost:8080" },
+        web.Header { name: "Content-Type", value: "application/sdp" },
+        web.Header { name: "X-Session", value: sid },
+        web.Header { name: "Accept-Language", value: "en" },
+    ], std.bytes.of_str(browser2.offer())), mut io)
+    let reply = http_reply_body(io.take_requests(), 2)
+    assert reply.contains("Too many calls are open.")
+    assert_no_japanese_main(reply)
+}
+
+test "file job errors in English have no Japanese characters" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("studio-english-jobs")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let store = FlowStore.new(t.path())
+        let bad_id = run_file_job(store, FileJob { conn: 1, language: .En, work: .Read { id: ".." } })
+        assert bad_id.status == 400
+        let bad_id_body = std.text.from_utf8_lossy(bad_id.body.view_of())
+        assert bad_id_body.contains("The flow ID is not valid.")
+        assert_no_japanese_main(bad_id_body)
+        let bad_save = run_file_job(store, FileJob { conn: 1, language: .En, work: .Save { id: "..", json: "{}", reply: empty_reply(200) } })
+        assert bad_save.status == 400
+        assert std.text.from_utf8_lossy(bad_save.body.view_of()).contains("The flow ID is not valid.")
+        let missing = run_file_job(store, FileJob { conn: 1, language: .En, work: .Read { id: "missing" } })
+        assert missing.status == 404
+        let missing_body = std.text.from_utf8_lossy(missing.body.view_of())
+        assert missing_body.contains("The flow was not found.")
+        assert_no_japanese_main(missing_body)
+
+        let dir_read = std.path.join(t.path(), "read")
+        std.sys.Fs.make_dir_all(std.path.join(dir_read, "blocked.json"))?
+        let read_fail = run_file_job(FlowStore.new(dir_read), FileJob { conn: 1, language: .En, work: .Read { id: "blocked" } })
+        assert read_fail.status == 500
+        let read_fail_body = std.text.from_utf8_lossy(read_fail.body.view_of())
+        assert read_fail_body.contains("Could not read the flow.")
+        assert_no_japanese_main(read_fail_body)
+
+        let not_a_dir = std.path.join(t.path(), "file-not-dir")
+        std.sys.Fs.write(not_a_dir, std.bytes.of_str("x"))?
+        let save_fail = run_file_job(FlowStore.new(not_a_dir), FileJob { conn: 1, language: .En, work: .Save { id: "a", json: "{}", reply: empty_reply(200) } })
+        assert save_fail.status == 500
+        let save_fail_body = std.text.from_utf8_lossy(save_fail.body.view_of())
+        assert save_fail_body.contains("Could not save the flow.")
+        assert_no_japanese_main(save_fail_body)
     }
 }
