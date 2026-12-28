@@ -18,81 +18,99 @@ pub enum PageMessage {
 }
 
 /// Parses one JSON message from the page. Oversize messages, unknown types and bad fields fail
-/// with a reason and never trap.
-pub fn PageMessage.parse(json: str) -> PageMessage fails { BadPageMessage } {
+/// with a reason in `language` and never trap.
+pub fn PageMessage.parse(json: str, language: studio.Language) -> PageMessage fails { BadPageMessage } {
     if json.len() > studio.MAX_JSON_BYTES {
-        fail BadPageMessage { why: "メッセージが4 MiBを超えています" }
+        fail BadPageMessage { why: msg_text_language(language, "The message is over 4 MiB.", "メッセージが4 MiBを超えています") }
     }
     let bytes: [u8] = json
     let scanner = std.json.Cursor.new(bytes)
     let first = scanner.next_doc() catch {
-        std.json.Bad { at, .. } => fail BadPageMessage { why: "JSONの${at}バイト目が正しくありません" },
+        std.json.Bad { at, .. } => fail BadPageMessage { why: msg_bad_json(at, language) },
     }
-    let .Some(root) = first else { fail BadPageMessage { why: "ページのメッセージが空です" } }
-    if !scanner.at_end() { fail BadPageMessage { why: "JSONの後に余分な文字があります" } }
-    parse_page(root) catch {
+    let .Some(root) = first else {
+        fail BadPageMessage { why: msg_text_language(language, "The page message is empty.", "ページのメッセージが空です") }
+    }
+    if !scanner.at_end() {
+        fail BadPageMessage { why: msg_text_language(language, "There are extra characters after the JSON.", "JSONの後に余分な文字があります") }
+    }
+    parse_page(root, language) catch {
         BadPageMessage { why } => fail BadPageMessage { why },
-        std.json.Bad { at, .. } => fail BadPageMessage { why: "JSONの${at}バイト目が正しくありません" },
+        std.json.Bad { at, .. } => fail BadPageMessage { why: msg_bad_json(at, language) },
     }
 }
 
-priv fn parse_page(root: std.json.Cursor) -> PageMessage fails { BadPageMessage, std.json.Bad } {
-    if !(root.kind()? is .Object) { fail BadPageMessage { why: "メッセージはオブジェクトではありません" } }
-    let kind = msg_text(root, "type", "type")?
+priv fn msg_text_language(language: studio.Language, en: str, ja: str) -> str {
+    studio.in_language(language, en, ja)
+}
+
+priv fn msg_bad_json(at: u64, language: studio.Language) -> str {
+    studio.in_language(language, "The JSON is not valid at byte ${at}.", "JSONの${at}バイト目が正しくありません")
+}
+
+priv fn parse_page(root: std.json.Cursor, language: studio.Language) -> PageMessage fails { BadPageMessage, std.json.Bad } {
+    if !(root.kind()? is .Object) {
+        fail BadPageMessage { why: studio.in_language(language, "The message is not an object.", "メッセージはオブジェクトではありません") }
+    }
+    let kind = msg_text(root, "type", "type", language)?
     match kind {
         "start" => {
-            let flow_node = root.get_field("flow")? ?? fail BadPageMessage { why: "start に flow がありません" }
+            let flow_node = root.get_field("flow")? ?? fail BadPageMessage { why: studio.in_language(language, "start has no flow.", "start に flow がありません") }
             let raw = flow_node.raw()?
             let flow_text = std.text.from_utf8_slice(raw) catch {
-                std.Malformed { .. } => fail BadPageMessage { why: "flow がUTF-8ではありません" },
+                std.Malformed { .. } => fail BadPageMessage { why: studio.in_language(language, "flow is not UTF-8.", "flow がUTF-8ではありません") },
             }
-            let flow = studio.Flow.parse(flow_text) catch {
+            let flow = studio.Flow.parse(flow_text, language) catch {
                 studio.BadFlow { why } => fail BadPageMessage { why: "flow: $why" },
             }
-            let inputs = parse_inputs(root)?
+            let inputs = parse_inputs(root, language)?
             let real_calls = match root.opt_field("real_calls")? {
                 .None => false,
                 .Some(v) => match v.kind()? {
                     .Null => false,
                     .Bool => v.as_bool()?,
-                    _ => fail BadPageMessage { why: "real_calls は true か false です" },
+                    _ => fail BadPageMessage { why: studio.in_language(language, "real_calls must be true or false.", "real_calls は true か false です") },
                 },
             }
             PageMessage.Start { flow, inputs, real_calls }
         },
-        "text" => PageMessage.Text { text: msg_limited(root, "text", true, "text")? },
+        "text" => PageMessage.Text { text: msg_limited(root, "text", true, "text", language)? },
         "silence" => PageMessage.Silence,
         "call_result" => {
-            let status_value = root.get_field("status")? ?? fail BadPageMessage { why: "call_result に status がありません" }
+            let status_value = root.get_field("status")? ?? fail BadPageMessage { why: studio.in_language(language, "call_result has no status.", "call_result に status がありません") }
             let status_u = match status_value.kind()? {
                 .Number => status_value.as_u64()?,
-                _ => fail BadPageMessage { why: "status は数です" },
+                _ => fail BadPageMessage { why: studio.in_language(language, "status must be a number.", "status は数です") },
             }
-            if status_u > 65535 { fail BadPageMessage { why: "status が大きすぎます" } }
-            let body = msg_limited(root, "body", false, "body")?
+            if status_u > 65535 { fail BadPageMessage { why: studio.in_language(language, "status is too large.", "status が大きすぎます") } }
+            let body = msg_limited(root, "body", false, "body", language)?
             PageMessage.CallResult { status: status_u.to_u16(), body }
         },
         "stop" => PageMessage.Stop,
-        _ => fail BadPageMessage { why: "知らないメッセージ「$kind」です" },
+        _ => fail BadPageMessage { why: studio.in_language(language, "Unknown message \"$kind\".", "知らないメッセージ「$kind」です") },
     }
 }
 
-priv fn parse_inputs(root: std.json.Cursor) -> Map<str, str> fails { BadPageMessage, std.json.Bad } {
+priv fn parse_inputs(root: std.json.Cursor, language: studio.Language) -> Map<str, str> fails { BadPageMessage, std.json.Bad } {
     let inputs: Map<str, str> = Map.new()
     let field = root.get_field("inputs")? ?? return inputs
     if field.kind()? is .Null { return inputs }
-    if !(field.kind()? is .Object) { fail BadPageMessage { why: "inputs はオブジェクトです" } }
+    if !(field.kind()? is .Object) {
+        fail BadPageMessage { why: studio.in_language(language, "inputs must be an object.", "inputs はオブジェクトです") }
+    }
     let list = field
     while (list.next_field()?) is .Some(f) {
         let key = f.key_str()?
         let vk = f.value.kind()?
-        if !(vk is .Str) { fail BadPageMessage { why: "inputs.$key は文字列です" } }
+        if !(vk is .Str) {
+            fail BadPageMessage { why: studio.in_language(language, "inputs.$key must be a string.", "inputs.$key は文字列です") }
+        }
         let value = f.value.as_str()?
         if msg_chars(value) > studio.MAX_TEXT_CHARS {
-            fail BadPageMessage { why: "inputs.$key が8000文字を超えています" }
+            fail BadPageMessage { why: studio.in_language(language, "inputs.$key is over 8000 characters.", "inputs.$key が8000文字を超えています") }
         }
         if !inputs.contains(key) && inputs.len() >= studio.MAX_VARIABLES {
-            fail BadPageMessage { why: "inputs が200個を超えています" }
+            fail BadPageMessage { why: studio.in_language(language, "inputs has more than 200 items.", "inputs が200個を超えています") }
         }
         inputs.insert(key, value)
     }
@@ -105,27 +123,29 @@ priv fn msg_chars(s: str) -> u64 {
     n
 }
 
-priv fn msg_text(c: std.json.Cursor, key: str, where: str) -> str fails { BadPageMessage, std.json.Bad } {
-    let field = c.get_field(key)? ?? fail BadPageMessage { why: "$where がありません" }
+priv fn msg_text(c: std.json.Cursor, key: str, where: str, language: studio.Language) -> str fails { BadPageMessage, std.json.Bad } {
+    let field = c.get_field(key)? ?? fail BadPageMessage { why: studio.in_language(language, "$where is missing.", "$where がありません") }
     match field.kind()? {
         .Str => field.as_str()?,
-        _ => fail BadPageMessage { why: "$where は文字列です" },
+        _ => fail BadPageMessage { why: studio.in_language(language, "$where must be a string.", "$where は文字列です") },
     }
 }
 
-priv fn msg_limited(c: std.json.Cursor, key: str, required: bool, where: str) -> str fails { BadPageMessage, std.json.Bad } {
+priv fn msg_limited(c: std.json.Cursor, key: str, required: bool, where: str, language: studio.Language) -> str fails { BadPageMessage, std.json.Bad } {
     let found = c.get_field(key)?
     let .Some(field) = found else {
-        if required { fail BadPageMessage { why: "$where がありません" } } else { return "" }
+        if required { fail BadPageMessage { why: studio.in_language(language, "$where is missing.", "$where がありません") } } else { return "" }
     }
     let kind = field.kind()?
     if kind is .Null {
-        if required { fail BadPageMessage { why: "$where がありません" } } else { return "" }
+        if required { fail BadPageMessage { why: studio.in_language(language, "$where is missing.", "$where がありません") } } else { return "" }
     }
-    if !(kind is .Str) { fail BadPageMessage { why: "$where は文字列です" } }
+    if !(kind is .Str) {
+        fail BadPageMessage { why: studio.in_language(language, "$where must be a string.", "$where は文字列です") }
+    }
     let text = field.as_str()?
     if msg_chars(text) > studio.MAX_TEXT_CHARS {
-        fail BadPageMessage { why: "$where が8000文字を超えています" }
+        fail BadPageMessage { why: studio.in_language(language, "$where is over 8000 characters.", "$where が8000文字を超えています") }
     }
     text
 }

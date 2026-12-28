@@ -78,7 +78,7 @@ priv fn safe_name(path: str) -> str needs { std.sys.Fs } {
         std.sys.IoError { .. } => return "",
         std.Malformed { .. } => return "",
     }
-    let parsed: studio.Flow = studio.Flow.parse(text) catch {
+    let parsed: studio.Flow = studio.Flow.parse(text, .En) catch {
         studio.BadFlow { .. } => return "",
     }
     parsed.name.clone()

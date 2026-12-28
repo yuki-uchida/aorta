@@ -406,7 +406,7 @@ priv fn utterance_audio() -> Vec<f32> {
 }
 
 test "a flow without a model runs by typed text to end with no settings" {
-    let s = Session.new(settings_none())
+    let s = Session.new(settings_none(), .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_SIMPLE, "{\"name\":\"太郎\"}", false), mut out)
     assert tell_has(out, "こんにちは 太郎。")
@@ -424,7 +424,7 @@ test "a flow without a model runs by typed text to end with no settings" {
 }
 
 test "a branch chooses the else exit when the words do not match" {
-    let s = Session.new(settings_none())
+    let s = Session.new(settings_none(), .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_SIMPLE, "{\"name\":\"太郎\"}", false), mut out)
     let (now, _) = advance(mut s, 0, mut out, 30)
@@ -435,7 +435,7 @@ test "a branch chooses the else exit when the words do not match" {
 }
 
 test "the page's silence button takes the silence exit" {
-    let s = Session.new(settings_none())
+    let s = Session.new(settings_none(), .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out)
     assert tell_has(out, "\"type\":\"listen\"")
@@ -447,7 +447,7 @@ test "the page's silence button takes the silence exit" {
 
 test "a model exit brings variables into the next node" {
     let settings = Settings { ai: "http://ai.local/v1", model: "m", stt_model: "s", tts_model: "t", voice: "v" }
-    let s = Session.new(settings)
+    let s = Session.new(settings, .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_MODEL, "{}", false), mut out)
     let job = job_for(out, .Chat) ?? 0
@@ -463,7 +463,7 @@ test "a model exit brings variables into the next node" {
 
 test "a refused exit is sent back to the model and asked again" {
     let settings = Settings { ai: "http://ai.local/v1", model: "m", stt_model: "s", tts_model: "t", voice: "v" }
-    let s = Session.new(settings)
+    let s = Session.new(settings, .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_MODEL, "{}", false), mut out)
     let first = job_for(out, .Chat) ?? 0
@@ -482,7 +482,7 @@ test "a refused exit is sent back to the model and asked again" {
 }
 
 test "a call answered by a person runs the ok exit" {
-    let s = Session.new(settings_none())
+    let s = Session.new(settings_none(), .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_CALL, "{}", false), mut out)
     assert tell_has(out, "\"type\":\"call\",\"method\":\"POST\"")
@@ -494,7 +494,7 @@ test "a call answered by a person runs the ok exit" {
 }
 
 test "a real call fetches and uses the response, and times out when unanswered" {
-    let s = Session.new(settings_none())
+    let s = Session.new(settings_none(), .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_CALL, "{}", true), mut out)
     let job = call_job_for(out) ?? 0
@@ -506,7 +506,7 @@ test "a real call fetches and uses the response, and times out when unanswered" 
     let _ = advance(mut s, 10, mut out, 30)
     assert tell_has(out, "\"type\":\"end\"")
 
-    let s2 = Session.new(settings_none())
+    let s2 = Session.new(settings_none(), .Ja)
     let out2: Vec<Want> = []
     s2.receive(0, start_msg(FLOW_CALL, "{}", true), mut out2)
     let job2 = call_job_for(out2) ?? 0
@@ -520,7 +520,7 @@ test "a real call fetches and uses the response, and times out when unanswered" 
 }
 
 test "typing while the agent speaks interrupts it and reaches the listen node" {
-    let s = Session.new(settings_none())
+    let s = Session.new(settings_none(), .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_SIMPLE, "{\"name\":\"太郎\"}", false), mut out)
     assert tell_has(out, "こんにちは 太郎。")
@@ -532,7 +532,7 @@ test "typing while the agent speaks interrupts it and reaches the listen node" {
 }
 
 test "with voice a tone becomes a transcription, a model answer and speech frames" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     assert !tell_has(out, "\"type\":\"error\"")
@@ -571,7 +571,7 @@ test "with voice a tone becomes a transcription, a model answer and speech frame
 }
 
 test "voice speech frames stay on odd byte cuts through the whole sentence" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_SAY_END, "{}", false), mut out)
@@ -592,7 +592,7 @@ test "voice speech frames stay on odd byte cuts through the whole sentence" {
 }
 
 test "missing settings are clear errors and take the failure way" {
-    let s = Session.new(settings_none())
+    let s = Session.new(settings_none(), .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_MODEL_FAIL, "{}", false), mut out)
     assert tell_has(out, "--ai")
@@ -601,21 +601,21 @@ test "missing settings are clear errors and take the failure way" {
     assert tell_has(out, "失敗しました")
     let _ = advance(mut s, now, mut out, 50)
 
-    let s2 = Session.new(Settings { ai: "http://ai.local/v1" })
+    let s2 = Session.new(Settings { ai: "http://ai.local/v1" }, .Ja)
     let out2: Vec<Want> = []
     s2.receive(0, start_msg(FLOW_MODEL_FAIL, "{}", false), mut out2)
     assert tell_has(out2, "--model")
     let (now2, _) = advance(mut s2, 0, mut out2, 50)
     let _ = advance(mut s2, now2, mut out2, 50)
 
-    let s3 = Session.new(Settings { stt_model: "whisper", tts_model: "tts-1", voice: "alloy" })
+    let s3 = Session.new(Settings { stt_model: "whisper", tts_model: "tts-1", voice: "alloy" }, .Ja)
     let out3: Vec<Want> = []
     s3.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out3)
     s3.voice(0, true, mut out3)
     assert tell_has(out3, "--stt")
     assert has_hangup(out3)
 
-    let s4 = Session.new(Settings { ai: "http://ai.local/v1", model: "m", stt_model: "whisper" })
+    let s4 = Session.new(Settings { ai: "http://ai.local/v1", model: "m", stt_model: "whisper" }, .Ja)
     let out4: Vec<Want> = []
     s4.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out4)
     s4.voice(0, true, mut out4)
@@ -624,7 +624,7 @@ test "missing settings are clear errors and take the failure way" {
 }
 
 test "an https real call says TLS is missing and takes the failed exit" {
-    let s = Session.new(settings_none())
+    let s = Session.new(settings_none(), .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_CALL_HTTPS, "{}", true), mut out)
     assert tell_has(out, "https")
@@ -637,7 +637,7 @@ test "an https real call says TLS is missing and takes the failed exit" {
 
 test "each service failing at the start and in the middle gives an error and moves the flow" {
     let settings = settings_voice()
-    let s = Session.new(settings)
+    let s = Session.new(settings, .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_MODEL_FAIL, "{}", false), mut out)
     let chat = job_for(out, .Chat) ?? 0
@@ -646,7 +646,7 @@ test "each service failing at the start and in the middle gives an error and mov
     assert tell_has(out, "失敗しました")
     let _ = advance(mut s, 10, mut out, 50)
 
-    let s_chat_mid = Session.new(settings_voice())
+    let s_chat_mid = Session.new(settings_voice(), .Ja)
     let out_chat_mid: Vec<Want> = []
     s_chat_mid.receive(0, start_msg(FLOW_MODEL_FAIL, "{}", false), mut out_chat_mid)
     let chat_mid = job_for(out_chat_mid, .Chat) ?? 0
@@ -657,7 +657,7 @@ test "each service failing at the start and in the middle gives an error and mov
     assert tell_has(out_chat_mid, "\"type\":\"error\"")
     assert tell_has(out_chat_mid, "失敗しました")
 
-    let s2 = Session.new(settings_none())
+    let s2 = Session.new(settings_none(), .Ja)
     let out2: Vec<Want> = []
     s2.receive(0, start_msg(FLOW_CALL_FAIL, "{}", true), mut out2)
     let call = call_job_for(out2) ?? 0
@@ -669,7 +669,7 @@ test "each service failing at the start and in the middle gives an error and mov
     assert tell_has(out2, "失敗しました")
     let _ = advance(mut s2, 10, mut out2, 50)
 
-    let s3 = Session.new(settings_none())
+    let s3 = Session.new(settings_none(), .Ja)
     let out3: Vec<Want> = []
     s3.receive(0, start_msg(FLOW_CALL_FAIL, "{}", true), mut out3)
     let call2 = call_job_for(out3) ?? 0
@@ -677,7 +677,7 @@ test "each service failing at the start and in the middle gives an error and mov
     assert tell_has(out3, "\"type\":\"error\"")
     assert tell_has(out3, "失敗しました")
 
-    let s4 = Session.new(settings_voice())
+    let s4 = Session.new(settings_voice(), .Ja)
     let out4: Vec<Want> = []
     s4.voice(0, true, mut out4)
     s4.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out4)
@@ -688,7 +688,7 @@ test "each service failing at the start and in the middle gives an error and mov
     assert tell_has(out4, "音声認識")
     assert has_hangup(out4)
 
-    let s5 = Session.new(settings_voice())
+    let s5 = Session.new(settings_voice(), .Ja)
     let out5: Vec<Want> = []
     s5.voice(0, true, mut out5)
     s5.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out5)
@@ -704,7 +704,7 @@ test "each service failing at the start and in the middle gives an error and mov
 }
 
 test "speech failure during a say stops the conversation with one error" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_SAY_END, "{}", false), mut out)
@@ -714,7 +714,7 @@ test "speech failure during a say stops the conversation with one error" {
     assert has_hangup(out)
     assert tell_has(out, "音声合成")
 
-    let s2 = Session.new(settings_voice())
+    let s2 = Session.new(settings_voice(), .Ja)
     let out2: Vec<Want> = []
     s2.voice(0, true, mut out2)
     s2.receive(0, start_msg(FLOW_SAY_END, "{}", false), mut out2)
@@ -732,7 +732,7 @@ test "speech failure during a say stops the conversation with one error" {
 }
 
 test "talking over a spoken answer drops its speech fetch and moves on" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_SAY_LISTEN, "{}", false), mut out)
@@ -747,7 +747,7 @@ test "talking over a spoken answer drops its speech fetch and moves on" {
 }
 
 test "voice silence fires the listen silence exit" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out)
@@ -758,27 +758,27 @@ test "voice silence fires the listen silence exit" {
 }
 
 test "stop in every state drops active work, hangs up and stops deadlines" {
-    let s = Session.new(settings_none())
+    let s = Session.new(settings_none(), .Ja)
     let out: Vec<Want> = []
     s.receive(0, "{\"type\":\"stop\"}", mut out)
     assert out == []
     assert Session.deadline(s) is .None
 
-    let s1 = Session.new(settings_none())
+    let s1 = Session.new(settings_none(), .Ja)
     let out1: Vec<Want> = []
     s1.receive(0, start_msg(FLOW_SAY_END, "{}", false), mut out1)
     s1.receive(0, "{\"type\":\"stop\"}", mut out1)
     assert has_hangup(out1)
     assert Session.deadline(s1) is .None
 
-    let s2 = Session.new(settings_none())
+    let s2 = Session.new(settings_none(), .Ja)
     let out2: Vec<Want> = []
     s2.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out2)
     s2.receive(0, "{\"type\":\"stop\"}", mut out2)
     assert has_hangup(out2)
     assert Session.deadline(s2) is .None
 
-    let s3 = Session.new(Settings { ai: "http://ai.local/v1", model: "m", stt_model: "s", tts_model: "t", voice: "v" })
+    let s3 = Session.new(Settings { ai: "http://ai.local/v1", model: "m", stt_model: "s", tts_model: "t", voice: "v" }, .Ja)
     let out3: Vec<Want> = []
     s3.receive(0, start_msg(FLOW_MODEL, "{}", false), mut out3)
     let job = job_for(out3, .Chat) ?? 0
@@ -790,7 +790,7 @@ test "stop in every state drops active work, hangs up and stops deadlines" {
     s3.fetched(10, job, .Failed { why: "late" }, mut after)
     assert after == []
 
-    let s4 = Session.new(settings_none())
+    let s4 = Session.new(settings_none(), .Ja)
     let out4: Vec<Want> = []
     s4.receive(0, start_msg(FLOW_CALL, "{}", true), mut out4)
     let call = call_job_for(out4) ?? 0
@@ -799,7 +799,7 @@ test "stop in every state drops active work, hangs up and stops deadlines" {
     assert has_hangup(out4)
     assert Session.deadline(s4) is .None
 
-    let s5 = Session.new(settings_voice())
+    let s5 = Session.new(settings_voice(), .Ja)
     let out5: Vec<Want> = []
     s5.voice(0, true, mut out5)
     s5.receive(0, start_msg(FLOW_SAY_END, "{}", false), mut out5)
@@ -809,7 +809,7 @@ test "stop in every state drops active work, hangs up and stops deadlines" {
     assert has_hangup(out5)
     assert Session.deadline(s5) is .None
 
-    let s6 = Session.new(settings_none())
+    let s6 = Session.new(settings_none(), .Ja)
     let out6: Vec<Want> = []
     s6.receive(0, start_msg(FLOW_CALL, "{}", false), mut out6)
     s6.receive(0, "{\"type\":\"stop\"}", mut out6)
@@ -818,7 +818,7 @@ test "stop in every state drops active work, hangs up and stops deadlines" {
 }
 
 test "a loop that only jumps to deadline ends without spinning" {
-    let s = Session.new(settings_none())
+    let s = Session.new(settings_none(), .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_SAY_END, "{}", false), mut out)
     let (now, steps) = advance(mut s, 0, mut out, 100)
@@ -831,7 +831,7 @@ test "a loop that only jumps to deadline ends without spinning" {
 test "random messages and fetch events never trap or leave a deadline behind" (seed: u64) {
     let state = seed + 3
     for trial in 0..25 {
-        let s = Session.new(settings_none())
+        let s = Session.new(settings_none(), .Ja)
         let out: Vec<Want> = []
         let choice = state % 4
         if choice == 0 {
@@ -873,7 +873,7 @@ test "a call or a model that fails at once and goes back to itself stops the con
     let retrying_call = "{\"version\":1,\"name\":\"r\",\"start\":\"c\",\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"https://a/\"},{\"id\":\"e\",\"type\":\"end\"}],\"edges\":[{\"from\":\"c\",\"port\":\"ok\",\"to\":\"e\"},{\"from\":\"c\",\"port\":\"failed\",\"to\":\"c\"}]}"
     let retrying_model = "{\"version\":1,\"name\":\"r\",\"start\":\"m\",\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"instructions\":\"x\",\"exits\":[{\"port\":\"p\"}]},{\"id\":\"e\",\"type\":\"end\"}],\"edges\":[{\"from\":\"m\",\"port\":\"p\",\"to\":\"e\"},{\"from\":\"m\",\"port\":\"failed\",\"to\":\"m\"}]}"
     for flow in [retrying_call, retrying_model] {
-        let s = Session.new(settings_none())
+        let s = Session.new(settings_none(), .Ja)
         let out: Vec<Want> = []
         s.receive(0, start_msg(flow, "{}", true), mut out)
         assert has_hangup(out)
@@ -936,7 +936,7 @@ data: [DONE]
 "#
 
 test "a transcription that took too long is dropped, and its late failure changes nothing" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_LISTEN_SAY, "{}", false), mut out)
@@ -963,7 +963,7 @@ test "a transcription that took too long is dropped, and its late failure change
 }
 
 test "once the model is done, a failing connection does not stop the speech" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_MODEL_WAYS, "{}", false), mut out)
@@ -984,7 +984,7 @@ test "once the model is done, a failing connection does not stop the speech" {
 }
 
 test "once the model is done, a failing connection does not stop the next question of the same reply" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_MODEL_WAYS, "{}", false), mut out)
     let first_chat = job_for(out, .Chat) ?? 0
@@ -1003,7 +1003,7 @@ test "once the model is done, a failing connection does not stop the next questi
 }
 
 test "a flow that can't run is refused with its reason, and the session ends" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_BROKEN, "{}", false), mut out)
@@ -1012,7 +1012,7 @@ test "a flow that can't run is refused with its reason, and the session ends" {
 }
 
 test "silence pressed during a call does not start the count of unheard questions again" {
-    let s = Session.new(Settings {})
+    let s = Session.new(Settings {}, .Ja)
     let out: Vec<Want> = []
     s.receive(0, start_msg(FLOW_RETRY_CALL, "{}", true), mut out)
     let job = call_job_for(out) ?? 0
@@ -1035,7 +1035,7 @@ test "silence pressed during a call does not start the count of unheard question
 }
 
 test "without the microphone nobody is hurried, and the time to answer starts afresh when it returns" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out)
@@ -1047,7 +1047,7 @@ test "without the microphone nobody is hurried, and the time to answer starts af
 }
 
 test "without the microphone the sentence being synthesized counts as said" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_SAY_LISTEN, "{}", false), mut out)
@@ -1065,7 +1065,7 @@ test "without the microphone the sentence being synthesized counts as said" {
 }
 
 test "without the microphone words that were under way are dropped, and typed words are heard" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out)
@@ -1094,7 +1094,7 @@ priv const FLOW_TWO_SENTENCES: str = r#"{
 
 /// A session in which the first of two sentences came as 25 seconds of audio.
 priv fn session_with_long_speech(mut out: Vec<Want>) -> Session {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_TWO_SENTENCES, "{}", false), mut out)
     let first = job_for(out, .Speak) ?? 0
@@ -1136,12 +1136,12 @@ test "a sentence of 90 seconds fits behind another one, and a longer one is an e
 test "a sentence that is too long in the best sound is refused with the limit in seconds" {
     let settings = settings_voice()
     settings.tts_rate = 48_000
-    let s = Session.new(settings)
+    let s = Session.new(settings, .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_SAY_END, "{}", false), mut out)
     let job = job_for(out, .Speak) ?? 0
-    let fetch = new_fetch("POST", "http://127.0.0.1:9000/v1/audio/speech", [], b"", Limits {}, 0)?
+    let fetch = new_fetch("POST", "http://127.0.0.1:9000/v1/audio/speech", [], b"", Limits {}, 0, .Ja)?
     let arrived: Vec<Fetched> = []
     let body_len = MAX_SPEECH_BYTES + 65_536
     fetch.receive(0, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: $body_len\r\n\r\n"), mut arrived)
@@ -1156,7 +1156,7 @@ test "a sentence that is too long in the best sound is refused with the limit in
 test "a transcription that timed out does not hide why the answer to the words before it failed" {
     let settings = settings_voice()
     settings.model = ""
-    let s = Session.new(settings)
+    let s = Session.new(settings, .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_VOICE, "{\"today\":\"x\"}", false), mut out)
@@ -1190,7 +1190,7 @@ priv const FLOW_SAY_MODEL: str = r#"{
 }"#
 
 test "a sentence that a dropped call cut off is in the history even if the call returns at once" {
-    let s = Session.new(settings_voice())
+    let s = Session.new(settings_voice(), .Ja)
     let out: Vec<Want> = []
     s.voice(0, true, mut out)
     s.receive(0, start_msg(FLOW_SAY_MODEL, "{}", false), mut out)
@@ -1202,4 +1202,32 @@ test "a sentence that a dropped call cut off is in the history even if the call 
     assert chat > 0
     let body = fetch_body(out, chat)
     assert std.bytes.find(body, 0, body.len(), b"Hello.") < body.len()
+}
+
+priv fn transcribe_language_for(settings: Settings, language: studio.Language) -> str {
+    let s = Session.new(settings, language)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_LISTEN_END, "{}", false), mut out)
+    let _ = feed_audio(mut s, 0, utterance_audio(), mut out)
+    let job = job_for(out, .Transcribe) ?? 0
+    assert job > 0
+    let body = fetch_body(out, job)
+    let en = b"\r\nen\r\n"
+    let ja = b"\r\nja\r\n"
+    let fr = b"\r\nfr\r\n"
+    if std.bytes.find(body, 0, body.len(), en) < body.len() { return "en" }
+    if std.bytes.find(body, 0, body.len(), ja) < body.len() { return "ja" }
+    if std.bytes.find(body, 0, body.len(), fr) < body.len() { return "fr" }
+    ""
+}
+
+test "--language defaults to the session's language and an explicit code wins" {
+    let settings = Settings { ai: "http://ai.local/v1", stt_model: "whisper", tts_model: "tts-1", voice: "alloy" }
+    assert settings.language == ""
+    assert transcribe_language_for(settings, .En) == "en"
+    assert transcribe_language_for(settings, .Ja) == "ja"
+    let explicit = Settings { ai: "http://ai.local/v1", stt_model: "whisper", tts_model: "tts-1", voice: "alloy", language: "fr" }
+    assert transcribe_language_for(explicit, .En) == "fr"
+    assert transcribe_language_for(explicit, .Ja) == "fr"
 }

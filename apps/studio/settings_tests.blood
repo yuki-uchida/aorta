@@ -26,7 +26,7 @@ test "settings use the documented defaults" {
     assert s.model == "" && s.stt_model == "" && s.tts_model == ""
     assert s.voice == ""
     assert s.tts_rate == 24000
-    assert s.language == "ja"
+    assert s.language == ""
     assert s.address == ""
 }
 
@@ -66,7 +66,7 @@ test "stt and tts follow --ai unless they are given explicitly" {
     assert second.tts == "http://127.0.0.1:9002"
 }
 
-test "--help prints Japanese usage without asking for anything else" {
+test "--help prints English usage without asking for anything else" {
     let parsed = Settings.parse(["--port", "oops", "--help"]) catch {
         BadSettings { .. } => fail BadSettings { message: "help should win" },
     }
@@ -74,28 +74,29 @@ test "--help prints Japanese usage without asking for anything else" {
     let text = help()
     assert text.contains("--port")
     assert text.contains("STUDIO_AI_KEY")
-    assert text.contains("使い方")
+    assert text.contains("Usage")
+    assert !text.contains("使い方")
 }
 
-test "settings mistakes are one Japanese line each" {
-    assert error_of(["--port"]).contains("値がありません")
-    assert error_of(["--port", "70000"]).contains("0〜65535")
+test "settings mistakes are one English line each" {
+    assert error_of(["--port"]).contains("needs a value")
+    assert error_of(["--port", "70000"]).contains("0 to 65535")
     assert settings_of(["--port", "0"])?.port == 0
-    assert error_of(["--port", "abc"]).contains("整数")
-    assert error_of(["--tts-rate", "0"]).contains("8000〜48000")
-    assert error_of(["--tts-rate", "7999"]).contains("8000〜48000")
-    assert error_of(["--tts-rate", "48001"]).contains("8000〜48000")
+    assert error_of(["--port", "abc"]).contains("integer")
+    assert error_of(["--tts-rate", "0"]).contains("8000 to 48000")
+    assert error_of(["--tts-rate", "7999"]).contains("8000 to 48000")
+    assert error_of(["--tts-rate", "48001"]).contains("8000 to 48000")
     assert settings_of(["--tts-rate", "8000"])?.tts_rate == 8000
     assert settings_of(["--tts-rate", "48000"])?.tts_rate == 48000
-    assert error_of(["--flows", ""]).contains("空")
+    assert error_of(["--flows", ""]).contains("empty")
     assert error_of(["--ai", "https://example.com/v1"]).contains("--ai")
     assert error_of(["--ai", "https://example.com/v1"]).contains("https")
     assert error_of(["--ai", "ftp://example.com"]).contains("http://")
     assert error_of(["--tts", "http://example.com/x"]).contains("--tts")
-    assert error_of(["--language", ""]).contains("空")
-    assert error_of(["--address", "not-an-ip"]).contains("IP アドレス")
-    assert error_of(["--unknown", "1"]).contains("分からない")
-    assert error_of(["extra"]).contains("余分")
+    assert error_of(["--language", ""]).contains("empty")
+    assert error_of(["--address", "not-an-ip"]).contains("IP address")
+    assert error_of(["--unknown", "1"]).contains("Unknown")
+    assert error_of(["extra"]).contains("Unexpected")
 }
 
 test "the API key can not come from the command line" {

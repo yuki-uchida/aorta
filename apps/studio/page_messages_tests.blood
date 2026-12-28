@@ -11,7 +11,7 @@ priv const BOOKING: str = r#"{
 
 priv fn parse_why(json: str) -> str {
     try {
-        let _ = PageMessage.parse(json)?
+        let _ = PageMessage.parse(json, .Ja)?
         "ok"
     } catch {
         BadPageMessage { why } => why,
@@ -20,7 +20,7 @@ priv fn parse_why(json: str) -> str {
 
 test "start parses the nested flow, inputs and real_calls" {
     let json = "{\"type\":\"start\",\"flow\":$BOOKING,\"inputs\":{\"today\":\"12月28日\"},\"real_calls\":true}"
-    let msg = PageMessage.parse(json)?
+    let msg = PageMessage.parse(json, .Ja)?
     match msg {
         .Start { flow, inputs, real_calls } => {
             assert flow.start == "hello"
@@ -32,19 +32,19 @@ test "start parses the nested flow, inputs and real_calls" {
 }
 
 test "text, silence, call_result and stop parse" {
-    match PageMessage.parse("{\"type\":\"text\",\"text\":\"予約したい\"}")? {
+    match PageMessage.parse("{\"type\":\"text\",\"text\":\"予約したい\"}", .Ja)? {
         .Text { text } => assert text == "予約したい",
         _ => assert false,
     }
-    assert PageMessage.parse("{\"type\":\"silence\"}")? is .Silence
-    match PageMessage.parse("{\"type\":\"call_result\",\"status\":200,\"body\":\"{\\\"ok\\\":1}\"}")? {
+    assert PageMessage.parse("{\"type\":\"silence\"}", .Ja)? is .Silence
+    match PageMessage.parse("{\"type\":\"call_result\",\"status\":200,\"body\":\"{\\\"ok\\\":1}\"}", .Ja)? {
         .CallResult { status, body } => {
             assert status == 200
             assert body == "{\"ok\":1}"
         },
         _ => assert false,
     }
-    assert PageMessage.parse("{\"type\":\"stop\"}")? is .Stop
+    assert PageMessage.parse("{\"type\":\"stop\"}", .Ja)? is .Stop
 }
 
 test "bad page messages fail with a reason and never trap" {
@@ -88,4 +88,57 @@ test "writer output parses as JSON with the right fields" {
     let doc = c.next_doc()?
     assert doc is .Some(_)
     assert c.at_end()
+}
+
+priv fn has_japanese_msg(s: str) -> bool {
+    for c in s.chars() {
+        let v: u32 = c
+        if (v >= 0x3000 && v <= 0x30ff) || (v >= 0x4e00 && v <= 0x9fff) || (v >= 0xff00 && v <= 0xffef) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_why_en(json: str) -> str {
+    try {
+        let _ = PageMessage.parse(json, .En)?
+        ""
+    } catch {
+        BadPageMessage { why } => why,
+    }
+}
+
+test "page message errors in English have no Japanese character" {
+    let cases: Vec<str> = [
+        "{",
+        "",
+        "{} trailing",
+        "[]",
+        "{\"type\":\"dance\"}",
+        "{\"type\":\"text\"}",
+        "{\"type\":\"text\",\"text\":123}",
+        "{\"type\":\"start\"}",
+        "{\"type\":\"start\",\"flow\":{\"version\":2}}",
+        "{\"type\":\"start\",\"flow\":{\"version\":1,\"name\":\"\",\"start\":\"\",\"nodes\":[],\"edges\":[]},\"inputs\":1}",
+        "{\"type\":\"start\",\"flow\":$BOOKING,\"inputs\":{\"a\":1}}",
+        "{\"type\":\"start\",\"flow\":$BOOKING,\"inputs\":{\"a\":\"x\"},\"real_calls\":1}",
+        "{\"type\":\"call_result\"}",
+        "{\"type\":\"call_result\",\"status\":\"x\",\"body\":\"\"}",
+        "{\"type\":\"call_result\",\"status\":70000,\"body\":\"\"}",
+    ]
+    for json in cases {
+        let why = parse_why_en(json)
+        assert !why.is_empty()
+        assert !has_japanese_msg(why)
+    }
+    let long = std.text.repeat("あ", 8001)
+    let why = parse_why_en("{\"type\":\"text\",\"text\":\"$long\"}")
+    assert why.contains("8000")
+    assert !has_japanese_msg(why)
+    let many: Vec<str> = []
+    for i in 0..201 { many.push("\"v$i\":\"x\"") }
+    let too_many = parse_why_en("{\"type\":\"start\",\"flow\":$BOOKING,\"inputs\":{${std.text.join(many, ",")}}}")
+    assert too_many.contains("200")
+    assert !has_japanese_msg(too_many)
 }

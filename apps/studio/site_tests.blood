@@ -72,9 +72,9 @@ test "every kind of answer carries the security headers" {
 }
 
 test "flow list and read routes hand work to the store" {
-    assert handle(get("/api/flows"), PORT) is .ListFlows
+    assert handle(get("/api/flows"), PORT) is .ListFlows { .. }
     match handle(get("/api/flows/booking"), PORT) {
-        .ReadFlow { id } => assert id == "booking",
+        .ReadFlow { id, .. } => assert id == "booking",
         _ => assert false,
     }
 }
@@ -82,7 +82,7 @@ test "flow list and read routes hand work to the store" {
 test "PUT hands a valid flow and its problems to the store" {
     let put = make("PUT", "/api/flows/booking", "localhost:8080", [], GOOD_FLOW)
     match handle(put, PORT) {
-        .SaveFlow { id, json, reply } => {
+        .SaveFlow { id, json, reply, .. } => {
             assert id == "booking"
             assert json == GOOD_FLOW
             assert reply.status == 200
@@ -93,7 +93,7 @@ test "PUT hands a valid flow and its problems to the store" {
     }
     let with_problems = make("PUT", "/api/flows/broken", "localhost:8080", [], BROKEN_FLOW)
     match handle(with_problems, PORT) {
-        .SaveFlow { id, json, reply } => {
+        .SaveFlow { id, json, reply, .. } => {
             assert id == "broken"
             assert json == BROKEN_FLOW
             assert reply.status == 200
@@ -168,7 +168,7 @@ test "Host must be localhost or 127.0.0.1 on this server's port" {
         make("GET", "/api/flows", "LOCALHOST:8080", [], b""),
     ]
     for request in good {
-        assert handle(request, PORT) is .ListFlows
+        assert handle(request, PORT) is .ListFlows { .. }
     }
     let bad = [
         make("GET", "/api/flows", "evil.example:8080", [], b""),
@@ -186,8 +186,8 @@ test "Host must be localhost or 127.0.0.1 on this server's port" {
 }
 
 test "on port 80 a browser leaves the port out of Host" {
-    assert handle(make("GET", "/api/flows", "127.0.0.1", [], b""), 80) is .ListFlows
-    assert handle(make("GET", "/api/flows", "localhost:80", [], b""), 80) is .ListFlows
+    assert handle(make("GET", "/api/flows", "127.0.0.1", [], b""), 80) is .ListFlows { .. }
+    assert handle(make("GET", "/api/flows", "localhost:80", [], b""), 80) is .ListFlows { .. }
     assert answer(handle(make("GET", "/api/flows", "localhost", [], b""), PORT)).status == 403
     assert answer(handle(make("GET", "/api/flows", "evil.example", [], b""), 80)).status == 403
 }
@@ -209,7 +209,7 @@ test "cross-origin writes and WebSocket are refused" {
     let evil_talk = make("GET", "/api/talk", "localhost:8080", evil.clone(), b"")
     assert answer(handle(evil_talk, PORT)).status == 403
     let evil_get = make("GET", "/api/flows", "localhost:8080", evil, b"")
-    assert handle(evil_get, PORT) is .ListFlows
+    assert handle(evil_get, PORT) is .ListFlows { .. }
     let wrong_origin_put = make("PUT", "/api/flows/x", "localhost:8080", [
         web.Header { name: "origin", value: "http://localhost:9999" },
     ], GOOD_FLOW)
@@ -221,7 +221,7 @@ test "offer requires X-Session and a non-empty UTF-8 body" {
         web.Header { name: "x-session", value: "abc" },
     ], b"v=0\r\n")
     match handle(ok, PORT) {
-        .Offer { session, offer } => {
+        .Offer { session, offer, .. } => {
             assert session == "abc"
             assert offer == "v=0\r\n"
         },
@@ -244,10 +244,88 @@ test "offer requires X-Session and a non-empty UTF-8 body" {
 }
 
 test "the talk and unknown routes answer as the protocol says" {
-    assert handle(get("/api/talk"), PORT) is .Talk
+    assert handle(get("/api/talk"), PORT) is .Talk { .. }
     let wrong = make("POST", "/api/talk", "localhost:8080", [], b"")
     assert answer(handle(wrong, PORT)).status == 405
     let unknown = answer(handle(get("/nope"), PORT))
     assert unknown.status == 404
     check_security(unknown)
+}
+
+priv fn has_japanese_site(s: str) -> bool {
+    for c in s.chars() {
+        let v: u32 = c
+        if (v >= 0x3000 && v <= 0x30ff) || (v >= 0x4e00 && v <= 0x9fff) || (v >= 0xff00 && v <= 0xffef) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn with_lang(request: web.Request, lang: str) -> web.Request {
+    let headers = request.headers.clone()
+    headers.push(web.Header { name: "accept-language", value: lang.clone() })
+    web.Request { method: request.method.clone(), target: request.target.clone(), headers, body: request.body.clone() }
+}
+
+test "Accept-Language picks the first tag's primary subtag" {
+    assert language_from_header("ja") is .Ja
+    assert language_from_header("ja-JP,en;q=0.9") is .Ja
+    assert language_from_header(" JA ;q=0.9") is .Ja
+    assert language_from_header("en-US,en;q=0.9") is .En
+    assert language_from_header("en,ja;q=0.9") is .En
+    assert language_from_header("fr-JP") is .En
+    assert language_from_header("") is .En
+}
+
+test "every HTTP error and problem message follows Accept-Language" {
+    let bad_host = make("GET", "/api/flows", "evil.example:8080", [], b"")
+    let ja = with_lang(bad_host, "ja-JP,en;q=0.9")
+    let en = with_lang(bad_host, "en-US,en;q=0.9")
+    let ja_body = body_text(answer(handle(ja, PORT)))
+    let en_body = body_text(answer(handle(en, PORT)))
+    assert has_japanese_site(ja_body)
+    assert !has_japanese_site(en_body)
+    assert en_body.contains("Host")
+
+    let bad_id = make("GET", "/api/flows/..", "localhost:8080", [], b"")
+    let ja_id = body_text(answer(handle(with_lang(bad_id, "ja"), PORT)))
+    let en_id = body_text(answer(handle(with_lang(bad_id, "en"), PORT)))
+    assert has_japanese_site(ja_id)
+    assert !has_japanese_site(en_id)
+
+    let missing = make("GET", "/nope", "localhost:8080", [], b"")
+    assert has_japanese_site(body_text(answer(handle(with_lang(missing, "ja"), PORT))))
+    assert !has_japanese_site(body_text(answer(handle(with_lang(missing, "en"), PORT))))
+
+    let not_json = make("PUT", "/api/flows/x", "localhost:8080", [], b"{oops")
+    assert has_japanese_site(body_text(answer(handle(with_lang(not_json, "ja"), PORT))))
+    assert !has_japanese_site(body_text(answer(handle(with_lang(not_json, "en"), PORT))))
+
+    let broken = make("PUT", "/api/flows/broken", "localhost:8080", [], BROKEN_FLOW)
+    match handle(with_lang(broken, "ja"), PORT) {
+        .SaveFlow { reply, language, .. } => {
+            assert language is .Ja
+            assert has_japanese_site(body_text(reply))
+        },
+        _ => assert false,
+    }
+    match handle(with_lang(broken, "en"), PORT) {
+        .SaveFlow { reply, language, .. } => {
+            assert language is .En
+            assert !has_japanese_site(body_text(reply))
+            assert body_text(reply).contains("start node")
+        },
+        _ => assert false,
+    }
+
+    let no_session = make("POST", "/api/offer", "localhost:8080", [], b"v=0")
+    assert has_japanese_site(body_text(answer(handle(with_lang(no_session, "ja"), PORT))))
+    assert !has_japanese_site(body_text(answer(handle(with_lang(no_session, "en"), PORT))))
+
+    let missing_host = make("GET", "/api/flows", "", [], b"")
+    let en_missing = body_text(answer(handle(with_lang(missing_host, "en"), PORT)))
+    assert !has_japanese_site(en_missing)
+    let absent = body_text(answer(handle(make("GET", "/nope", "localhost:8080", [], b""), PORT)))
+    assert !has_japanese_site(absent)
 }

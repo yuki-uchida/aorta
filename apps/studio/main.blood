@@ -14,6 +14,7 @@ priv const MAX_WS_MESSAGE: u64 = studio.MAX_JSON_BYTES + 65_536
 /// A file operation the pure app asks `main` to do between turns.
 pub struct FileJob {
     pub conn: u64,
+    pub language: studio.Language,
     pub work: FileWork,
 }
 
@@ -143,14 +144,15 @@ priv fn start_fetch(
     body: [u8],
     to_ai: bool,
     limits: Limits,
+    language: studio.Language,
     mut io: evloop.Io,
 ) -> u64 fails { BadFetch } {
     if fetch_count(s) >= MAX_FETCH_CONNS {
-        fail BadFetch { why: "外部への同時接続が上限に達しました" }
+        fail BadFetch { why: studio.in_language(language, "There are too many outgoing connections at once.", "外部への同時接続が上限に達しました") }
     }
     let sent = headers.clone()
     if to_ai && s.key is .Some(key) { sent.push(web.Header { name: "Authorization", value: "Bearer $key" }) }
-    let fetch: Fetch = new_fetch(method, url, sent, body, limits, io.now)?
+    let fetch: Fetch = new_fetch(method, url, sent, body, limits, io.now, language)?
     let conn: u64 = io.connect(fetch_addr(fetch))
     s.conns.push(Connection { conn, state: .Fetch { fetch, owner, job } })
     conn
@@ -178,7 +180,8 @@ impl evloop.App for Studio {
                     a.conns.push(Connection { conn: id, state: .Fetch { fetch, owner, job } })
                 } else {
                     io.close(id)
-                    let events: Vec<Fetched> = [.Failed { why: "送信する要求が空です" }]
+                    let why = studio.in_language(fetch.language(), "There is nothing to send.", "送信する要求が空です")
+                    let events: Vec<Fetched> = [.Failed { why }]
                     deliver_fetch_events(mut a, owner, job, move events, mut io)
                 }
             },
@@ -440,29 +443,29 @@ priv fn fetch_finished(events: Vec<Fetched>) -> bool {
 priv fn on_request(mut a: Studio, conn: u64, request: web.Request, rest: std.bytes.Bytes, mut io: evloop.Io) {
     match handle(request, a.port) {
         .Answer(reply) => send_now(conn, reply, mut io),
-        .ListFlows => order_file(mut a, conn, .List, mut io),
-        .ReadFlow { id } => order_file(mut a, conn, .Read { id }, mut io),
-        .SaveFlow { id, json, reply } => order_file(mut a, conn, .Save { id, json, reply }, mut io),
-        .Offer { session, offer } => on_offer(mut a, conn, session, offer, mut io),
-        .Talk => on_talk_upgrade(mut a, conn, request, rest, mut io),
+        .ListFlows { language } => order_file(mut a, conn, .List, language, mut io),
+        .ReadFlow { id, language } => order_file(mut a, conn, .Read { id }, language, mut io),
+        .SaveFlow { id, json, reply, language } => order_file(mut a, conn, .Save { id, json, reply }, language, mut io),
+        .Offer { session, offer, language } => on_offer(mut a, conn, session, offer, language, mut io),
+        .Talk { language } => on_talk_upgrade(mut a, conn, request, rest, language, mut io),
     }
 }
 
-priv fn on_talk_upgrade(mut a: Studio, conn: u64, request: web.Request, rest: std.bytes.Bytes, mut io: evloop.Io) {
+priv fn on_talk_upgrade(mut a: Studio, conn: u64, request: web.Request, rest: std.bytes.Bytes, language: studio.Language, mut io: evloop.Io) {
     if talk_count(a) >= MAX_SESSIONS {
-        send_now(conn, error_reply(503, "同時に開ける試し運転は 16 件までです"), mut io)
+        send_now(conn, error_reply(503, studio.in_language(language, "At most 16 trial runs can be open at once.", "同時に開ける試し運転は 16 件までです")), mut io)
         return
     }
     let out = std.bytes.Bytes.new()
     let ws = web.accept_ws(request, MAX_WS_MESSAGE, mut out) catch {
         web.BadRequest { status } => {
-            send_now(conn, error_reply(status, "WebSocket として接続できませんでした"), mut io)
+            send_now(conn, error_reply(status, studio.in_language(language, "Could not connect as a WebSocket.", "WebSocket として接続できませんでした")), mut io)
             return
         },
     }
     let line = call.SocketLine.new(move ws)
     let sid = a.next_session_id()
-    let session = Session.new(a.settings)
+    let session = Session.new(a.settings, language)
     line.text(write_session(sid), mut out)
     io.send(conn, out.view_of())
     if rest.len() > 0 {
@@ -472,9 +475,9 @@ priv fn on_talk_upgrade(mut a: Studio, conn: u64, request: web.Request, rest: st
     }
 }
 
-priv fn on_offer(mut a: Studio, conn: u64, session_id: str, offer: str, mut io: evloop.Io) {
+priv fn on_offer(mut a: Studio, conn: u64, session_id: str, offer: str, language: studio.Language, mut io: evloop.Io) {
     let .Some(entry) = take_talk_by_session(mut a, session_id) else {
-        send_now(conn, error_reply(404, "会話が見つかりません"), mut io)
+        send_now(conn, error_reply(404, studio.in_language(language, "The conversation was not found.", "会話が見つかりません")), mut io)
         return
     }
     let Connection { conn: talk_conn, state } = move entry
@@ -482,7 +485,7 @@ priv fn on_offer(mut a: Studio, conn: u64, session_id: str, offer: str, mut io: 
         .Talk { id: sid, line, session, rtc_call, ws_audio } => (sid, line, session, rtc_call, ws_audio),
         other => {
             a.conns.push(Connection { conn: talk_conn, state: move other })
-            send_now(conn, error_reply(404, "会話が見つかりません"), mut io)
+            send_now(conn, error_reply(404, studio.in_language(language, "The conversation was not found.", "会話が見つかりません")), mut io)
             return
         },
     }
@@ -501,7 +504,7 @@ priv fn on_offer(mut a: Studio, conn: u64, session_id: str, offer: str, mut io: 
         },
         call.DeskFull {} => {
             a.conns.push(Connection { conn: talk_conn, state: .Talk { id: sid, line, session, rtc_call: old_call, ws_audio } })
-            send_now(conn, error_reply(503, "通話が上限に達しました"), mut io)
+            send_now(conn, error_reply(503, studio.in_language(language, "Calls are at the limit.", "通話が上限に達しました")), mut io)
             return
         },
     }
@@ -615,6 +618,7 @@ priv fn finish_talk_step(
 ) {
     let out = std.bytes.Bytes.new()
     let hang_up = false
+    let language = session.language()
     let failed_starts: Vec<FailedStart> = []
     for want in move wants {
         match move want {
@@ -624,7 +628,7 @@ priv fn finish_talk_step(
                 for (name, value) in move headers {
                     wire_headers.push(web.Header { name, value })
                 }
-                let started = try start_fetch(mut a, conn, job, method, url, wire_headers, body, service is .Some(_), Limits {}, mut io)
+                let started = try start_fetch(mut a, conn, job, method, url, wire_headers, body, service is .Some(_), Limits {}, language, mut io)
                 if started is .Err(bad) {
                     failed_starts.push(FailedStart { job, why: bad.why })
                 }
@@ -666,12 +670,12 @@ priv fn finish_talk_step(
     }
 }
 
-priv fn order_file(mut a: Studio, conn: u64, move work: FileWork, mut io: evloop.Io) {
+priv fn order_file(mut a: Studio, conn: u64, move work: FileWork, language: studio.Language, mut io: evloop.Io) {
     if a.file_jobs.len() + a.ready.len() >= MAX_INCOMING {
-        send_now(conn, error_reply(503, "同時に処理できる件数を超えました"), mut io)
+        send_now(conn, error_reply(503, studio.in_language(language, "Too many requests are being handled at once.", "同時に処理できる件数を超えました")), mut io)
         return
     }
-    a.file_jobs.push(FileJob { conn, work })
+    a.file_jobs.push(FileJob { conn, language, work })
 }
 
 priv fn send_now(conn: u64, reply: Reply, mut io: evloop.Io) {
@@ -692,28 +696,29 @@ priv fn send_now(conn: u64, reply: Reply, mut io: evloop.Io) {
 
 /// Carries out one file job against `store`. A missing flow is 404; a broken store is 500.
 priv fn run_file_job(store: FlowStore, move job: FileJob) -> Reply needs { std.sys.Fs } {
+    let language = job.language
     match move job.work {
         .List => {
             let listed: Result<Vec<FlowSummary>, std.sys.IoError> = try store.list()
             match listed {
                 .Ok(flows) => list_reply(flows),
-                .Err(_) => error_reply(500, "流れの一覧を読めませんでした"),
+                .Err(_) => error_reply(500, studio.in_language(language, "Could not read the flow list.", "流れの一覧を読めませんでした")),
             }
         },
         .Read { id } => {
             let text: Option<str> = store.read(id) catch {
-                BadId { .. } => return error_reply(400, "流れの ID が正しくありません"),
-                std.sys.IoError { .. } => return error_reply(500, "流れを読めませんでした"),
+                BadId { .. } => return error_reply(400, studio.in_language(language, "The flow ID is not valid.", "流れの ID が正しくありません")),
+                std.sys.IoError { .. } => return error_reply(500, studio.in_language(language, "Could not read the flow.", "流れを読めませんでした")),
             };
             match text {
                 .Some(json) => flow_reply(json),
-                .None => error_reply(404, "流れが見つかりません"),
+                .None => error_reply(404, studio.in_language(language, "The flow was not found.", "流れが見つかりません")),
             }
         },
         .Save { id, json, reply } => {
             store.save(id, json) catch {
-                BadId { .. } => return error_reply(400, "流れの ID が正しくありません"),
-                std.sys.IoError { .. } => return error_reply(500, "流れを保存できませんでした"),
+                BadId { .. } => return error_reply(400, studio.in_language(language, "The flow ID is not valid.", "流れの ID が正しくありません")),
+                std.sys.IoError { .. } => return error_reply(500, studio.in_language(language, "Could not save the flow.", "流れを保存できませんでした")),
             };
             reply
         },
@@ -792,13 +797,13 @@ priv fn serve(settings: Settings) -> u8
     };
     let desk_entropy = random32() catch {
         _ => {
-            std.sys.Stdio.eprintln("studio_app: 乱数を取得できません")
+            std.sys.Stdio.eprintln("studio_app: could not get random bytes")
             return 1
         },
     }
     let rng_seed = random32() catch {
         _ => {
-            std.sys.Stdio.eprintln("studio_app: 乱数を取得できません")
+            std.sys.Stdio.eprintln("studio_app: could not get random bytes")
             return 1
         },
     }
@@ -814,7 +819,7 @@ priv fn serve(settings: Settings) -> u8
     let l: evloop.Loop = match opened {
         .Ok(value) => value,
         .Err(e) => {
-            std.sys.Stdio.eprintln("studio_app: 待ち受けを開始できません: $e")
+            std.sys.Stdio.eprintln("studio_app: could not listen: $e")
             return 1
         },
     };
@@ -822,14 +827,14 @@ priv fn serve(settings: Settings) -> u8
     let port: u16 = match l.port() {
         .Some(value) => value,
         .None => {
-            std.sys.Stdio.eprintln("studio_app: 待ち受けるポートが分かりません")
+            std.sys.Stdio.eprintln("studio_app: could not find the listening port")
             return 1
         },
     };
     let udp_port: u16 = match l.udp_port() {
         .Some(value) => value,
         .None => {
-            std.sys.Stdio.eprintln("studio_app: UDP ポートが分かりません")
+            std.sys.Stdio.eprintln("studio_app: could not find the UDP port")
             return 1
         },
     };

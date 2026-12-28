@@ -1,18 +1,18 @@
 namespace studio_app
 
 priv fn parse_error(url: str) -> str {
-    match (try parse_url(url)) {
+    match (try parse_url(url, .Ja)) {
         .Ok(_) => "",
         .Err(BadFetch { why }) => why,
     }
 }
 
 priv fn start(url: str, limits: Limits, now: u64) -> Fetch fails { BadFetch } {
-    new_fetch("GET", url, [], b"", limits, now)?
+    new_fetch("GET", url, [], b"", limits, now, .Ja)?
 }
 
 priv fn run(response: [u8], limits: Limits) -> Vec<Fetched> fails { BadFetch } {
-    let f = new_fetch("GET", "http://127.0.0.1:9000/x", [], b"", limits, 0)?
+    let f = new_fetch("GET", "http://127.0.0.1:9000/x", [], b"", limits, 0, .Ja)?
     let out: Vec<Fetched> = []
     f.receive(0, response, mut out)
     f.closed(0, mut out)
@@ -20,7 +20,7 @@ priv fn run(response: [u8], limits: Limits) -> Vec<Fetched> fails { BadFetch } {
 }
 
 priv fn feed_cut(response: [u8], at: u64) -> Vec<Fetched> fails { BadFetch } {
-    let f = new_fetch("GET", "http://127.0.0.1:8080/x", [], b"", Limits {}, 0)?
+    let f = new_fetch("GET", "http://127.0.0.1:8080/x", [], b"", Limits {}, 0, .Ja)?
     let out: Vec<Fetched> = []
     f.receive(0, response[0..at], mut out)
     f.receive(0, response[at..response.len()], mut out)
@@ -81,22 +81,22 @@ priv fn response_with_body(body: str) -> str {
 }
 
 test "parse_url accepts localhost, IPv4 and bracketed IPv6 with ports" {
-    let a = parse_url("http://localhost:9000/v1/chat?x=1")?
+    let a = parse_url("http://localhost:9000/v1/chat?x=1", .Ja)?
     assert a.addr == std.sys.SocketAddr.localhost(9000)
     assert a.host == "localhost:9000"
     assert a.path == "/v1/chat?x=1"
-    let b = parse_url("http://127.0.0.1/v1")?
+    let b = parse_url("http://127.0.0.1/v1", .Ja)?
     assert b.addr == std.sys.SocketAddr.localhost(80)
     assert b.host == "127.0.0.1"
     assert b.path == "/v1"
-    let c = parse_url("http://127.0.0.1:8080")?
+    let c = parse_url("http://127.0.0.1:8080", .Ja)?
     assert c.addr == std.sys.SocketAddr.localhost(8080)
     assert c.path == "/"
-    let d = parse_url("http://[::1]:9000/a?b=2")?
+    let d = parse_url("http://[::1]:9000/a?b=2", .Ja)?
     assert d.addr == std.sys.SocketAddr.localhost_v6(9000)
     assert d.host == "[::1]:9000"
     assert d.path == "/a?b=2"
-    let e = parse_url("http://[::1]/a")?
+    let e = parse_url("http://[::1]/a", .Ja)?
     assert e.host == "[::1]"
     assert e.addr.port() == 80
 }
@@ -120,7 +120,7 @@ test "parse_url refuses https, other schemes, host names and bad authorities cle
 
 test "Fetch.new writes the request bytes and reports where to connect" {
     let headers: Vec<web.Header> = [web.Header { name: "Accept", value: "text/plain" }]
-    let f = new_fetch("POST", "http://127.0.0.1:9000/v1/chat", headers, b"{\"a\":1}", Limits {}, 10)?
+    let f = new_fetch("POST", "http://127.0.0.1:9000/v1/chat", headers, b"{\"a\":1}", Limits {}, 10, .Ja)?
     assert fetch_addr(f) == std.sys.SocketAddr.localhost(9000)
     let taken = f.take_request()
     let sent = std.text.from_utf8_lossy(taken.view_of())
@@ -129,7 +129,7 @@ test "Fetch.new writes the request bytes and reports where to connect" {
 }
 
 test "Fetch.new refuses a header that write_request refuses" {
-    let bad: Result<Fetch, BadFetch> = try new_fetch("GET", "http://127.0.0.1/x", [web.Header { name: "Host", value: "evil" }], b"", Limits {}, 0)
+    let bad: Result<Fetch, BadFetch> = try new_fetch("GET", "http://127.0.0.1/x", [web.Header { name: "Host", value: "evil" }], b"", Limits {}, 0, .Ja)
     match bad {
         .Ok(_) => assert false,
         .Err(e) => assert e.why.contains("Host"),
@@ -172,7 +172,7 @@ test "body pieces arrive as they come, with no special SSE parsing" {
         assert fails(events) == 0
     }
     // A response fed one byte at a time keeps the same pieces in order.
-    let f = new_fetch("GET", "http://127.0.0.1:8080/x", [], b"", Limits {}, 0)?
+    let f = new_fetch("GET", "http://127.0.0.1:8080/x", [], b"", Limits {}, 0, .Ja)?
     let events: Vec<Fetched> = []
     for i in 0..bytes.len() {
         f.receive(0, bytes[i..i + 1], mut events)
@@ -314,4 +314,51 @@ test "late bytes at a deadline fail instead of being parsed" {
     f.receive(60, std.bytes.of_str(response_with_body("hi")), mut out)
     assert failed_reason(out).contains("止まりました")
     assert status_of(out) is .None
+}
+
+priv fn has_japanese_fetch(s: str) -> bool {
+    for c in s.chars() {
+        let v: u32 = c
+        if (v >= 0x3000 && v <= 0x30ff) || (v >= 0x4e00 && v <= 0x9fff) || (v >= 0xff00 && v <= 0xffef) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_error_en(url: str) -> str {
+    match (try parse_url(url, .En)) {
+        .Ok(_) => "",
+        .Err(BadFetch { why }) => why,
+    }
+}
+
+test "fetch reasons in English have no Japanese character" {
+    for url in ["https://127.0.0.1/v1", "ftp://127.0.0.1/v1", "http://example.com/v1", "http:///v1", "http://127.0.0.1:0/x", "http://127.0.0.1:/x", "http://[::1/x", "http://[not-ip]:80/x", "http://127.0.0.1:80/x#frag", "http://127.0.0.1:80/v1\r\nX-Other: 1"] {
+        let why = parse_error_en(url)
+        assert !why.is_empty()
+        assert !has_japanese_fetch(why)
+    }
+    let bad = try new_fetch("GET", "http://127.0.0.1/x", [web.Header { name: "Host", value: "evil" }], b"", Limits {}, 0, .En)
+    match bad {
+        .Ok(_) => assert false,
+        .Err(e) => {
+            assert e.why.contains("Host")
+            assert !has_japanese_fetch(e.why)
+        },
+    }
+    let f = new_fetch("GET", "http://127.0.0.1:9000/x", [], b"", Limits {}, 0, .En)?
+    let events: Vec<Fetched> = []
+    f.closed(0, mut events)
+    assert failed_reason(events) == "Could not connect."
+    let f2 = new_fetch("GET", "http://127.0.0.1:9000/x", [], b"", Limits { total_ns: 100, idle_ns: 500 }, 0, .En)?
+    let events2: Vec<Fetched> = []
+    f2.tick(100, mut events2)
+    assert failed_reason(events2) == "Timed out."
+    let response = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9000/elsewhere\r\nContent-Length: 0\r\n\r\n"
+    let f3 = new_fetch("GET", "http://127.0.0.1:9000/x", [], b"", Limits {}, 0, .En)?
+    let events3: Vec<Fetched> = []
+    f3.receive(0, std.bytes.of_str(response), mut events3)
+    assert failed_reason(events3).contains("redirects")
+    assert !has_japanese_fetch(failed_reason(events3))
 }

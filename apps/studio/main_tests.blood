@@ -41,6 +41,7 @@ priv fn ws_upgrade_request(host: str, origin: str) -> Vec<u8> {
         web.Header { name: "Connection", value: "Upgrade" },
         web.Header { name: "Sec-WebSocket-Key", value: TEST_WS_KEY },
         web.Header { name: "Sec-WebSocket-Version", value: "13" },
+        web.Header { name: "Accept-Language", value: "ja" },
     ], b"")
 }
 
@@ -596,6 +597,7 @@ test "fetch jobs connect, send bytes, add the key only to requests for AI servic
         b"{}",
         true,
         Limits {},
+        .Ja,
         mut io,
     ) catch { BadFetch { .. } => { assert false; 0 } }
     let reqs = io.take_requests()
@@ -630,6 +632,7 @@ test "fetch jobs connect, send bytes, add the key only to requests for AI servic
         b"",
         false,
         Limits {},
+        .Ja,
         mut io,
     ) catch { BadFetch { .. } => { assert false; 0 } }
     let _ = io.take_requests()
@@ -656,6 +659,7 @@ test "fetch jobs fail on timeout through tick" {
         b"",
         false,
         Limits { total_ns: 50, idle_ns: 50 },
+        .Ja,
         mut io,
     ) catch { BadFetch { .. } => { assert false; 0 } }
     let _ = io.take_requests()
@@ -730,9 +734,87 @@ test "a flow list that fails does not tell where the flows are" {
         defer std.r#test.TempDir.close_quiet(move t)
         let not_a_dir = std.path.join(t.path(), "not-a-dir")
         std.sys.Fs.write(not_a_dir, std.bytes.of_str("x"))?
-        let reply = run_file_job(FlowStore.new(not_a_dir), FileJob { conn: 1, work: .List })
+        let reply = run_file_job(FlowStore.new(not_a_dir), FileJob { conn: 1, language: .Ja, work: .List })
         assert reply.status == 500
         let body = std.text.from_utf8_lossy(reply.body.view_of())
         assert !body.contains("studio-secret-place")
+        assert body.contains("流れの一覧")
+        let en_reply = run_file_job(FlowStore.new(not_a_dir), FileJob { conn: 1, language: .En, work: .List })
+        assert en_reply.status == 500
+        let en_body = std.text.from_utf8_lossy(en_reply.body.view_of())
+        assert en_body.contains("Could not read the flow list.")
+        assert !has_japanese_main(en_body)
+    }
+}
+
+priv fn has_japanese_main(s: str) -> bool {
+    for c in s.chars() {
+        let v: u32 = c
+        if (v >= 0x3000 && v <= 0x30ff) || (v >= 0x4e00 && v <= 0x9fff) || (v >= 0xff00 && v <= 0xffef) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn open_talk_lang(mut app: Studio, conn: u64, lang: str, mut io: evloop.Io) -> str {
+    app.accepted(conn, mut io)
+    let raw = raw_request("GET", "/api/talk", "localhost:8080", [
+        web.Header { name: "Origin", value: "http://localhost:8080" },
+        web.Header { name: "Upgrade", value: "websocket" },
+        web.Header { name: "Connection", value: "Upgrade" },
+        web.Header { name: "Sec-WebSocket-Key", value: TEST_WS_KEY },
+        web.Header { name: "Sec-WebSocket-Version", value: "13" },
+        web.Header { name: "Accept-Language", value: lang.clone() },
+    ], b"")
+    app.received(conn, raw, mut io)
+    let reqs = io.take_requests()
+    let texts = ws_texts_for(reqs, conn)
+    session_id_from(texts)
+}
+
+test "talk session messages follow the WebSocket upgrade request's Accept-Language" {
+    let app = new_test_studio(Settings { port: 8080 }, .None)
+    let io = evloop.Io.for_test(100)
+    let en_sid = open_talk_lang(mut app, 1, "en-US,en;q=0.9", mut io)
+    assert en_sid.len() == 32
+    app.received(1, ws_client_text("{\"type\":\"nope\"}"), mut io)
+    let en_texts = ws_texts_for(io.take_requests(), 1)
+    assert texts_contain(en_texts, "Unknown message")
+    assert !texts_contain(en_texts, "知らないメッセージ")
+
+    let broken = "{\"type\":\"start\",\"flow\":{\"version\":1,\"name\":\"\",\"start\":\"missing\",\"nodes\":[],\"edges\":[]},\"inputs\":{},\"real_calls\":false}"
+    app.received(1, ws_client_text(broken), mut io)
+    let en_error = ws_texts_for(io.take_requests(), 1)
+    assert texts_contain(en_error, "start node")
+    assert !texts_contain(en_error, "開始")
+    app.closed(1, mut io)
+
+    let ja_sid = open_talk_lang(mut app, 2, "ja-JP,en;q=0.9", mut io)
+    assert ja_sid.len() == 32
+    app.received(2, ws_client_text("{\"type\":\"nope\"}"), mut io)
+    let ja_texts = ws_texts_for(io.take_requests(), 2)
+    assert texts_contain(ja_texts, "知らないメッセージ")
+}
+
+test "offer errors follow the request's Accept-Language" {
+    let app = new_test_studio(Settings { port: 8080 }, .None)
+    let io = evloop.Io.for_test(100)
+    for lang in ["en-US,en;q=0.9", "ja-JP,en;q=0.9"] {
+        let conn: u64 = if lang.starts_with("en") { 1 } else { 2 }
+        app.accepted(conn, mut io)
+        app.received(conn, raw_request("POST", "/api/offer", "localhost:8080", [
+            web.Header { name: "Origin", value: "http://localhost:8080" },
+            web.Header { name: "Content-Type", value: "application/sdp" },
+            web.Header { name: "X-Session", value: "missing" },
+            web.Header { name: "Accept-Language", value: lang.clone() },
+        ], b"v=0"), mut io)
+        let reply = http_reply_body(io.take_requests(), conn)
+        if lang.starts_with("en") {
+            assert reply.contains("The conversation was not found.")
+            assert !has_japanese_main(reply)
+        } else {
+            assert reply.contains("会話が見つかりません")
+        }
     }
 }

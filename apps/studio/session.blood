@@ -21,7 +21,10 @@ pub enum Want {
 pub const MAX_FETCHES: u64 = 32
 priv const EXIT_TOOL: str = "choose_exit"
 priv const SILENCE_FRAME: u64 = 320
-priv const FETCH_LIMIT_ERR: str = "同時に送れる問い合わせが上限に達しました。"
+
+priv fn fetch_limit_err(language: studio.Language) -> str {
+    studio.in_language(language, "Too many requests are already in flight.", "同時に送れる問い合わせが上限に達しました。")
+}
 
 priv enum Job {
     Chat { reply: u64, bytes: u64, stream: ChatStream },
@@ -40,6 +43,7 @@ priv fn Job.reply(j: Job) -> Option<u64> {
 
 priv struct Conversation {
     settings: Settings,
+    language: studio.Language,
     runner: studio.Runner,
     talk: call.Talk,
     jobs: Map<u64, Job>,
@@ -60,20 +64,31 @@ priv enum Phase {
     Over,
 }
 
-/// A try-out session with no sockets of its own.
+/// A try-out session with no sockets of its own. Every message it sends to the page and every
+/// text it gives the language model is written in `language`.
 pub struct Session {
     priv settings: Settings,
+    priv language: studio.Language,
     priv phase: Phase,
 }
 
-pub fn Session.new(settings: Settings) -> Session {
-    Session { settings: settings.clone(), phase: .Waiting { voice_on: false } }
+pub fn Session.new(settings: Settings, language: studio.Language) -> Session {
+    Session { settings: settings.clone(), language, phase: .Waiting { voice_on: false } }
+}
+
+/// The language this session writes in.
+pub fn Session.language(s: Session) -> studio.Language {
+    match s.phase {
+        .Running(c) => c.language,
+        .Waiting { .. } | .Over => s.language,
+    }
 }
 
 /// Applies one JSON message from the page.
 pub fn Session.receive(mut s: Session, now: u64, json: str, mut out: Vec<Want>) {
     if s.phase is .Over { return }
-    let msg = PageMessage.parse(json) catch {
+    let language = s.language()
+    let msg = PageMessage.parse(json, language) catch {
         BadPageMessage { why } => {
             let node = match s.phase {
                 .Running(c) => c.last_node.clone(),
@@ -116,7 +131,7 @@ pub fn Session.voice(mut s: Session, now: u64, on: bool, mut out: Vec<Want>) {
             } else if voice_on {
                 s.phase = .Waiting { voice_on: true }
             } else {
-                match speech_missing_reason(s.settings) {
+                match speech_missing_reason(s.settings, s.language) {
                     .None => s.phase = .Waiting { voice_on: true },
                     .Some(why) => {
                         out.push(.Tell { json: write_error(why, "") })
@@ -129,7 +144,7 @@ pub fn Session.voice(mut s: Session, now: u64, on: bool, mut out: Vec<Want>) {
             if !on {
                 if c.voice_on { c.leave_voice(now, mut out) }
             } else if !c.voice_on {
-                match speech_missing_reason(c.settings) {
+                match speech_missing_reason(c.settings, c.language) {
                     .None => {
                         c.voice_on = true
                         c.expect_words(now)
@@ -216,18 +231,20 @@ priv fn Session.start(
     let voice_on = match s.take_phase() {
         .Waiting { voice_on } => voice_on,
         .Running(c) => {
-            c.report_error("会話はすでに始まっています。", mut out)
+            let text = studio.in_language(c.language, "The conversation has already started.", "会話はすでに始まっています。")
+            c.report_error(text, mut out)
             s.put_conv(move c)
             return
         },
         .Over => {
-            out.push(.Tell { json: write_error("会話はすでに始まっています。", "") })
+            let text = studio.in_language(s.language, "The conversation has already started.", "会話はすでに始まっています。")
+            out.push(.Tell { json: write_error(text, "") })
             return
         },
     }
-    let runner = studio.Runner.new(flow, inputs) catch {
+    let runner = studio.Runner.new(flow, inputs, s.language) catch {
         studio.NotRunnable { problems } => {
-            let (text, node) = first_problem(problems)
+            let (text, node) = first_problem(problems, s.language)
             out.push(.Tell { json: write_error(text, node) })
             out.push(.HangUp)
             return
@@ -235,6 +252,7 @@ priv fn Session.start(
     }
     let conv = Conversation {
         settings: s.settings.clone(),
+        language: s.language,
         runner,
         talk: call.Talk.new(voice.Config {}),
         jobs: Map.new(),
@@ -264,11 +282,11 @@ priv fn Session.stop(mut s: Session, mut out: Vec<Want>) {
     }
 }
 
-priv fn first_problem(problems: Vec<studio.Problem>) -> (str, str) {
+priv fn first_problem(problems: Vec<studio.Problem>, language: studio.Language) -> (str, str) {
     if problems.len() > 0 {
         return (problems[0].text.clone(), problems[0].node.clone() ?? "")
     }
-    ("流れに問題があるため実行できません。", "")
+    (studio.in_language(language, "The flow has problems and can't run.", "流れに問題があるため実行できません。"), "")
 }
 
 priv fn Conversation.deadline(c: Conversation) -> Option<u64> {
@@ -406,7 +424,7 @@ priv fn Conversation.apply_step(mut c: Conversation, now: u64, step: studio.Step
             if exits.len() > 0 {
                 tools.push(voice.Tool {
                     name: EXIT_TOOL,
-                    description: "会話の出口を選び、必要な変数を埋めます。",
+                    description: studio.in_language(c.language, "Choose an exit of the conversation and fill in the needed variables.", "会話の出口を選び、必要な変数を埋めます。"),
                     parameters: studio.exits_schema(exits),
                 })
             }
@@ -421,7 +439,7 @@ priv fn Conversation.apply_step(mut c: Conversation, now: u64, step: studio.Step
                 return
             }
             if url.starts_with("https://") {
-                c.fail_runner(now, "https:// の外部呼び出しにはまだ対応していません（外向きの TLS がありません）。", mut out)
+                c.fail_runner(now, studio.in_language(c.language, "Calling https:// URLs is not supported yet (there is no outbound TLS).", "https:// の外部呼び出しにはまだ対応していません（外向きの TLS がありません）。"), mut out)
                 return
             }
             let wire_headers: Vec<(str, str)> = []
@@ -433,7 +451,7 @@ priv fn Conversation.apply_step(mut c: Conversation, now: u64, step: studio.Step
                 deadline: now.saturating_add(ms_to_ns(timeout_ms)),
             }
             if !c.start_fetch(move job, method, url, wire_headers, std.bytes.of_str(body), .None, mut out) {
-                c.fail_runner(now, FETCH_LIMIT_ERR, mut out)
+                c.fail_runner(now, fetch_limit_err(c.language), mut out)
             }
         },
         .End => {
@@ -481,7 +499,11 @@ priv fn Conversation.apply_action(mut c: Conversation, now: u64, action: voice.A
         .Flush { .. } => {},
         .Finished { complete, .. } => c.feed_runner(now, .Said { complete }, mut out),
         .GaveUp { why, .. } => {
-            let text = if why == "timeout" { "返答が時間切れになりました。" } else { "返答を作れませんでした。" }
+            let text = if why == "timeout" {
+                studio.in_language(c.language, "The reply timed out.", "返答が時間切れになりました。")
+            } else {
+                studio.in_language(c.language, "The reply could not be made.", "返答を作れませんでした。")
+            }
             c.report_error(text, mut out)
             c.feed_runner(now, .Failed, mut out)
         },
@@ -494,32 +516,43 @@ priv fn Conversation.start_transcribe(mut c: Conversation, now: u64, reply: u64,
         c.hear_nothing(now, reply, mut out)
         return
     }
-    if stt_missing_reason(c.settings) is .Some(why) {
+    if stt_missing_reason(c.settings, c.language) is .Some(why) {
         c.fail_transcribe(now, reply, why, mut out)
         return
     }
-    let language: Option<str> = if c.settings.language.is_empty() { .None } else { .Some(c.settings.language.clone()) }
+    let language: Option<str> = if c.settings.language.is_empty() {
+        .Some(spoken_language(c.language))
+    } else {
+        .Some(c.settings.language.clone())
+    }
     let req = transcribe_request(effective_stt(c.settings), c.settings.stt_model, language, c.talk.recording(reply))
     let job = Job.Transcribe { reply, bytes: 0, reader: TranscriptionReader.new() }
     if !c.fetch_service(move job, move req, mut out) {
-        c.fail_transcribe(now, reply, FETCH_LIMIT_ERR, mut out)
+        c.fail_transcribe(now, reply, fetch_limit_err(c.language), mut out)
+    }
+}
+
+priv fn spoken_language(language: studio.Language) -> str {
+    match language {
+        .En => "en",
+        .Ja => "ja",
     }
 }
 
 priv fn Conversation.start_ask(mut c: Conversation, now: u64, reply: u64, messages: Vec<voice.Message>, tools: Vec<voice.Tool>, mut out: Vec<Want>) {
-    if chat_missing_reason(c.settings) is .Some(why) {
+    if chat_missing_reason(c.settings, c.language) is .Some(why) {
         c.fail_reply(now, reply, why, mut out)
         return
     }
     let req = chat_request(c.settings.ai, c.settings.model, messages, tools) catch {
         voice.BadTool { name } => {
-            c.fail_reply(now, reply, "言語モデルに渡す道具の定義が正しくありません: $name", mut out)
+            c.fail_reply(now, reply, studio.in_language(c.language, "The tool definition for the language model is not valid: $name", "言語モデルに渡す道具の定義が正しくありません: $name"), mut out)
             return
         },
     }
     let job = Job.Chat { reply, bytes: 0, stream: ChatStream.new() }
     if !c.fetch_service(move job, move req, mut out) {
-        c.fail_reply(now, reply, FETCH_LIMIT_ERR, mut out)
+        c.fail_reply(now, reply, fetch_limit_err(c.language), mut out)
     }
 }
 
@@ -529,7 +562,7 @@ priv fn Conversation.start_speak(mut c: Conversation, now: u64, reply: u64, part
         c.say_silently(now, reply, part, mut out)
         return
     }
-    if tts_missing_reason(c.settings) is .Some(why) {
+    if tts_missing_reason(c.settings, c.language) is .Some(why) {
         c.fail_reply(now, reply, why, mut out)
         return
     }
@@ -537,17 +570,17 @@ priv fn Conversation.start_speak(mut c: Conversation, now: u64, reply: u64, part
     let req = speech_request(effective_tts(c.settings), speaker, text)
     let job = Job.Speak { reply, part, bytes: 0, pcm: PcmReader.new() }
     if !c.fetch_service(move job, move req, mut out) {
-        c.fail_reply(now, reply, FETCH_LIMIT_ERR, mut out)
+        c.fail_reply(now, reply, fetch_limit_err(c.language), mut out)
     }
 }
 
 priv fn Conversation.call_tool(mut c: Conversation, now: u64, id: str, name: str, arguments: str, mut out: Vec<Want>) {
     if name != EXIT_TOOL {
-        c.send_tool_result(now, id, "知らない道具です。", true, mut out)
+        c.send_tool_result(now, id, studio.in_language(c.language, "Unknown tool.", "知らない道具です。"), true, mut out)
         return
     }
     let .Some(input) = studio.exit_from(arguments) else {
-        c.send_tool_result(now, id, "出口の指定を読み取れませんでした。", true, mut out)
+        c.send_tool_result(now, id, studio.in_language(c.language, "Could not read the exit choice.", "出口の指定を読み取れませんでした。"), true, mut out)
         return
     }
     let steps: Vec<studio.Step> = []
@@ -604,14 +637,14 @@ priv fn Conversation.fetched_chat(
         .Body { bytes: piece } => {
             if piece.len() > MAX_RESPONSE_BYTES - bytes {
                 out.push(.Drop { job: job_id })
-                c.fail_reply(now, reply, "言語モデルの応答が大きすぎます。", mut out)
+                c.fail_reply(now, reply, studio.in_language(c.language, "The language model response is too large.", "言語モデルの応答が大きすぎます。"), mut out)
                 return
             }
             let events: Vec<voice.ChatEvent> = []
             stream.receive(piece, mut events) catch {
                 BadChatStream { why } => {
                     out.push(.Drop { job: job_id })
-                    c.fail_reply(now, reply, "言語モデルの応答を読めませんでした: $why", mut out)
+                    c.fail_reply(now, reply, studio.in_language(c.language, "Could not read the language model response: $why", "言語モデルの応答を読めませんでした: $why"), mut out)
                     return
                 },
             }
@@ -627,7 +660,7 @@ priv fn Conversation.fetched_chat(
             }
         },
         .End => c.apply_chat_event(now, reply, .Done, mut out),
-        .Failed { why } => c.fail_reply(now, reply, "言語モデルのサービスに失敗しました: $why", mut out),
+        .Failed { why } => c.fail_reply(now, reply, studio.in_language(c.language, "The language model service failed: $why", "言語モデルのサービスに失敗しました: $why"), mut out),
     }
 }
 
@@ -656,13 +689,13 @@ priv fn Conversation.fetched_transcribe(
         .Body { bytes: piece } => {
             if piece.len() > MAX_RESPONSE_BYTES - bytes {
                 out.push(.Drop { job: job_id })
-                c.fail_transcribe(now, reply, "音声認識の応答が大きすぎます。", mut out)
+                c.fail_transcribe(now, reply, studio.in_language(c.language, "The speech recognition response is too large.", "音声認識の応答が大きすぎます。"), mut out)
                 return
             }
             reader.receive(piece) catch {
                 ResponseTooBig { .. } => {
                     out.push(.Drop { job: job_id })
-                    c.fail_transcribe(now, reply, "音声認識の応答が大きすぎます。", mut out)
+                    c.fail_transcribe(now, reply, studio.in_language(c.language, "The speech recognition response is too large.", "音声認識の応答が大きすぎます。"), mut out)
                     return
                 },
             }
@@ -671,11 +704,11 @@ priv fn Conversation.fetched_transcribe(
         .End => {
             let text = reader.finish() catch {
                 ResponseTooBig { .. } => {
-                    c.fail_transcribe(now, reply, "音声認識の応答が大きすぎます。", mut out)
+                    c.fail_transcribe(now, reply, studio.in_language(c.language, "The speech recognition response is too large.", "音声認識の応答が大きすぎます。"), mut out)
                     return
                 },
                 voice.BadTranscript { message } => {
-                    c.fail_transcribe(now, reply, "音声認識の応答を読めませんでした: $message", mut out)
+                    c.fail_transcribe(now, reply, studio.in_language(c.language, "Could not read the speech recognition response: $message", "音声認識の応答を読めませんでした: $message"), mut out)
                     return
                 },
             }
@@ -683,7 +716,7 @@ priv fn Conversation.fetched_transcribe(
             c.talk.handle(now, .Transcript { reply, text }, mut actions)
             c.apply_actions(now, actions, mut out)
         },
-        .Failed { why } => c.fail_transcribe(now, reply, "音声認識のサービスに失敗しました: $why", mut out),
+        .Failed { why } => c.fail_transcribe(now, reply, studio.in_language(c.language, "The speech recognition service failed: $why", "音声認識のサービスに失敗しました: $why"), mut out),
     }
 }
 
@@ -704,7 +737,7 @@ priv fn Conversation.fetched_speak(
             let limit = c.settings.tts_rate.to_u64() * 2 * MAX_SPEECH_SECONDS
             if piece.len() > limit - bytes {
                 out.push(.Drop { job: job_id })
-                c.fail_reply(now, reply, "合成された音声が長すぎます。1文は$MAX_SPEECH_SECONDS秒までです。", mut out)
+                c.fail_reply(now, reply, studio.in_language(c.language, "The synthesized audio is too long. One sentence is at most $MAX_SPEECH_SECONDS seconds.", "合成された音声が長すぎます。1文は$MAX_SPEECH_SECONDS秒までです。"), mut out)
                 return
             }
             let samples: Vec<f32> = []
@@ -721,7 +754,7 @@ priv fn Conversation.fetched_speak(
             c.talk.handle(now, .PartDone { reply, part }, mut actions)
             c.apply_actions(now, actions, mut out)
         },
-        .Failed { why } => c.fail_reply(now, reply, "音声合成のサービスに失敗しました: $why", mut out),
+        .Failed { why } => c.fail_reply(now, reply, studio.in_language(c.language, "The speech synthesis service failed: $why", "音声合成のサービスに失敗しました: $why"), mut out),
     }
 }
 
@@ -741,7 +774,7 @@ priv fn Conversation.fetched_call(
         .Body { bytes: piece } => {
             if piece.len() > MAX_RESPONSE_BYTES - bytes {
                 out.push(.Drop { job: job_id })
-                c.fail_runner(now, "外部からの応答が大きすぎます。", mut out)
+                c.fail_runner(now, studio.in_language(c.language, "The response from the outside service is too large.", "外部からの応答が大きすぎます。"), mut out)
                 return
             }
             body.push_bytes(piece)
@@ -750,13 +783,13 @@ priv fn Conversation.fetched_call(
         .End => {
             let text = std.text.from_utf8_slice(body.view_of()) catch {
                 std.Malformed { .. } => {
-                    c.fail_runner(now, "外部からの応答が UTF-8 ではありません。", mut out)
+                    c.fail_runner(now, studio.in_language(c.language, "The response from the outside service is not UTF-8.", "外部からの応答が UTF-8 ではありません。"), mut out)
                     return
                 },
             }
             c.feed_runner(now, .CallDone { status, body: text }, mut out)
         },
-        .Failed { why } => c.fail_runner(now, "外部への問い合わせに失敗しました: $why", mut out),
+        .Failed { why } => c.fail_runner(now, studio.in_language(c.language, "The call to the outside service failed: $why", "外部への問い合わせに失敗しました: $why"), mut out),
     }
 }
 
@@ -817,7 +850,7 @@ priv fn Conversation.drop_jobs_for_reply(mut c: Conversation, reply: u64, mut ou
         let .Some(job) = c.jobs.remove(id) else { continue }
         // Not `report_error`: what the conversation goes on with may fail too, and has its own reason.
         if job is .Transcribe { .. } {
-            out.push(.Tell { json: write_error("音声認識が時間切れになりました。", c.runner.node()) })
+            out.push(.Tell { json: write_error(studio.in_language(c.language, "Speech recognition timed out.", "音声認識が時間切れになりました。"), c.runner.node()) })
         }
         out.push(.Drop { job: id })
     }
@@ -833,7 +866,7 @@ priv fn Conversation.expire_calls(mut c: Conversation, now: u64, mut out: Vec<Wa
     for id in due {
         let _ = c.jobs.remove(id)
         out.push(.Drop { job: id })
-        c.fail_runner(now, "外部への問い合わせが時間切れになりました。", mut out)
+        c.fail_runner(now, studio.in_language(c.language, "The call to the outside service timed out.", "外部への問い合わせが時間切れになりました。"), mut out)
         if c.ended { break }
     }
 }
@@ -855,29 +888,45 @@ priv fn effective_tts(s: Settings) -> str {
     if s.tts.is_empty() { s.ai.clone() } else { s.tts.clone() }
 }
 
-priv fn chat_missing_reason(s: Settings) -> Option<str> {
-    if s.ai.is_empty() { return .Some("言語モデルを使うには --ai でサーバーのURLを指定してください。") }
-    if s.model.is_empty() { return .Some("言語モデルを使うには --model でモデル名を指定してください。") }
+priv fn chat_missing_reason(s: Settings, language: studio.Language) -> Option<str> {
+    if s.ai.is_empty() {
+        return .Some(studio.in_language(language, "To use a language model, give the server URL with --ai.", "言語モデルを使うには --ai でサーバーのURLを指定してください。"))
+    }
+    if s.model.is_empty() {
+        return .Some(studio.in_language(language, "To use a language model, give the model name with --model.", "言語モデルを使うには --model でモデル名を指定してください。"))
+    }
     .None
 }
 
-priv fn stt_missing_reason(s: Settings) -> Option<str> {
-    if s.stt.is_empty() && s.ai.is_empty() { return .Some("音声認識を使うには --stt でサーバーのURLを指定してください。") }
-    if s.stt_model.is_empty() { return .Some("音声認識を使うには --stt-model でモデル名を指定してください。") }
+priv fn stt_missing_reason(s: Settings, language: studio.Language) -> Option<str> {
+    if s.stt.is_empty() && s.ai.is_empty() {
+        return .Some(studio.in_language(language, "To use speech recognition, give the server URL with --stt.", "音声認識を使うには --stt でサーバーのURLを指定してください。"))
+    }
+    if s.stt_model.is_empty() {
+        return .Some(studio.in_language(language, "To use speech recognition, give the model name with --stt-model.", "音声認識を使うには --stt-model でモデル名を指定してください。"))
+    }
     .None
 }
 
-priv fn tts_missing_reason(s: Settings) -> Option<str> {
-    if s.tts.is_empty() && s.ai.is_empty() { return .Some("音声合成を使うには --tts でサーバーのURLを指定してください。") }
-    if s.tts_model.is_empty() { return .Some("音声合成を使うには --tts-model でモデル名を指定してください。") }
-    if s.voice.is_empty() { return .Some("音声合成を使うには --voice で声の名前を指定してください。") }
-    if s.tts_rate < 8000 || s.tts_rate > 48000 { return .Some("音声合成の --tts-rate は 8000 から 48000 の間で指定してください。") }
+priv fn tts_missing_reason(s: Settings, language: studio.Language) -> Option<str> {
+    if s.tts.is_empty() && s.ai.is_empty() {
+        return .Some(studio.in_language(language, "To use speech synthesis, give the server URL with --tts.", "音声合成を使うには --tts でサーバーのURLを指定してください。"))
+    }
+    if s.tts_model.is_empty() {
+        return .Some(studio.in_language(language, "To use speech synthesis, give the model name with --tts-model.", "音声合成を使うには --tts-model でモデル名を指定してください。"))
+    }
+    if s.voice.is_empty() {
+        return .Some(studio.in_language(language, "To use speech synthesis, give the voice name with --voice.", "音声合成を使うには --voice で声の名前を指定してください。"))
+    }
+    if s.tts_rate < 8000 || s.tts_rate > 48000 {
+        return .Some(studio.in_language(language, "--tts-rate must be from 8000 to 48000.", "音声合成の --tts-rate は 8000 から 48000 の間で指定してください。"))
+    }
     .None
 }
 
-priv fn speech_missing_reason(s: Settings) -> Option<str> {
-    match stt_missing_reason(s) {
+priv fn speech_missing_reason(s: Settings, language: studio.Language) -> Option<str> {
+    match stt_missing_reason(s, language) {
         .Some(why) => .Some(why),
-        .None => tts_missing_reason(s),
+        .None => tts_missing_reason(s, language),
     }
 }
