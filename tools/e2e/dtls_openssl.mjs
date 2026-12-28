@@ -22,6 +22,14 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dtls-e2e-'));
 const exe = path.join(tmp, process.platform === 'win32' ? 'dtls_echo.exe' : 'dtls_echo');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Waits until `child` has ended, and ends it after `ms`. */
+async function ended(child, ms) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const timer = setTimeout(() => child.kill(), ms);
+  await new Promise((resolve) => child.on('exit', resolve));
+  clearTimeout(timer);
+}
+
 function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { cwd: root, encoding: 'utf8', ...opts });
   if (r.status !== 0) {
@@ -126,14 +134,8 @@ try {
     client.stdout.on('data', (d) => { clientOut += d.toString(); });
     client.stderr.on('data', (d) => { clientErr += d.toString(); });
     client.stdin.write('Q\n');
-    await Promise.race([
-      new Promise((resolve) => client.on('exit', resolve)),
-      sleep(8000).then(() => { try { client.kill(); } catch {} }),
-    ]);
-    await Promise.race([
-      new Promise((resolve) => server.on('exit', resolve)),
-      sleep(2000).then(() => { try { server.kill(); } catch {} }),
-    ]);
+    await ended(client, 8000);
+    await ended(server, 2000);
     const ms = Date.now() - started;
     const mine = /SRTP=([0-9a-fA-F]+)/.exec(serverOut)?.[1]?.toLowerCase() ?? '';
     const theirs = /Keying material:\s*([0-9a-fA-F]+)/.exec(clientOut)?.[1]?.toLowerCase() ?? '';
@@ -148,7 +150,6 @@ try {
     } else {
       console.log(`keys match: ${mine}`);
     }
-    try { client = null; server = null; } catch {}
   }
 
   for (const [label, extra] of [['client-no-cookie', []], ['client-cookie', ['-listen']]]) {
@@ -176,14 +177,8 @@ try {
     let clientErr = '';
     client.stdout.on('data', (d) => { clientOut += d.toString(); });
     client.stderr.on('data', (d) => { clientErr += d.toString(); });
-    await Promise.race([
-      new Promise((resolve) => client.on('exit', resolve)),
-      sleep(8000).then(() => { try { client.kill(); } catch {} }),
-    ]);
-    await Promise.race([
-      new Promise((resolve) => server.on('exit', resolve)),
-      sleep(2000).then(() => { try { server.kill(); } catch {} }),
-    ]);
+    await ended(client, 8000);
+    await ended(server, 2000);
     const ms = Date.now() - started;
     const mine = /SRTP=([0-9a-fA-F]+)/.exec(clientOut)?.[1]?.toLowerCase() ?? '';
     let theirs = '';
@@ -205,7 +200,6 @@ try {
     } else {
       console.log(`keys match: ${mine}`);
     }
-    try { client = null; server = null; } catch {}
   }
 } catch (e) {
   console.error(String(e?.stack ?? e));

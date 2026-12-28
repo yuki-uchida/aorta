@@ -19,6 +19,8 @@ const FRAME_BYTES = FRAME_SAMPLES * 2;
 const APP_SPECS = {
   parrot: { entry: 'parrot.main', exe: 'parrot.exe', env: 'PARROT_EXE' },
   studio: { entry: 'studio_app.main', exe: 'studio.exe', env: 'STUDIO_EXE' },
+  rtc_echo: { entry: 'rtc_echo.main', exe: 'rtc_echo.exe', env: 'RTC_ECHO_EXE' },
+  rtc_call: { entry: 'rtc_call.main', exe: 'rtc_call.exe', env: 'RTC_CALL_EXE' },
 };
 const built = new Map();
 const buildDirs = [];
@@ -71,8 +73,8 @@ export function oneAtATime(work) {
 }
 
 /**
- * Build an app (`parrot` or `studio`) into a temporary folder and
- * return the executable path. PARROT_EXE / STUDIO_EXE skip the build.
+ * Build a program of APP_SPECS into a temporary folder and return the
+ * executable path. Its variable, such as PARROT_EXE, skips the build.
  */
 export function buildApp(name) {
   const spec = APP_SPECS[name];
@@ -115,6 +117,11 @@ export async function startParrot(options = {}) {
   });
   app.wsUrl = `${app.url.replace(/^http/, 'ws')}talk`;
   return app;
+}
+
+/** Start tools/e2e/rtc_echo, which answers a posted offer and sends the audio back. */
+export async function startEcho() {
+  return startUrlServer(buildApp('rtc_echo'), [], { name: 'rtc_echo', timeoutMs: 20_000 });
 }
 
 /**

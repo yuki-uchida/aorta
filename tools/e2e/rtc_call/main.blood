@@ -4,6 +4,9 @@ namespace rtc_call
 
 priv const FRAME_NS: u64 = 20_000_000
 priv const SECOND_NS: u64 = 1_000_000_000
+priv const MAX_ANSWER: u64 = 65_536
+/// One second of samples, which is enough to measure the pitch.
+priv const MAX_HEARD: u64 = 16_000
 
 pub struct Caller {
     priv identity: rtc.Identity,
@@ -67,7 +70,10 @@ priv fn Caller.read(mut c: Caller, bytes: [u8], mut io: evloop.Io) {
     for event in move events {
         match move event {
             .Head { status, .. } => c.status = status,
-            .Body(part) => c.answer.push_bytes(part.view_of()),
+            .Body(part) => {
+                if c.answer.len() + part.len() > MAX_ANSWER { c.end("the answer is too long", mut io); return }
+                c.answer.push_bytes(part.view_of())
+            },
             .End => c.accept(mut io),
         }
     }
@@ -98,6 +104,7 @@ priv fn Caller.take(mut c: Caller, move events: Vec<rtc.PeerEvent>, move out: Ve
                 c.payloads += 1
                 let .Some(coder) = std.mem.replace<Option<call.RtcSound>>(mut c.sound, .None) else { continue }
                 coder.decode(payload.view_of(), mut c.heard)
+                c.heard.drop_front(c.heard.len().saturating_sub(MAX_HEARD))
                 c.sound = .Some(coder)
             },
             .Lost => c.lost += 1,
@@ -147,21 +154,27 @@ priv fn Caller.send_tone(mut c: Caller, now: u64, mut out: Vec<rtc.Transmit>) {
 
 /// The pitch of the last second, from how often the wave crosses zero upwards.
 priv fn Caller.pitch(c: Caller) -> u64 {
-    let n = std.num.min<u64>(c.heard.len(), 16000)
-    if n < 1600 { return 0 }
+    if c.heard.len() < 1600 { return 0 }
     let crossings: u64 = 0
-    let from = c.heard.len() - n
-    for i in from + 1..c.heard.len() {
+    for i in 1..c.heard.len() {
         if c.heard[i - 1] < 0.0 && c.heard[i] >= 0.0 { crossings += 1 }
     }
-    crossings * 16000 / n
+    crossings * 16000 / c.heard.len()
 }
 
 priv fn Caller.end(mut c: Caller, error: str, mut io: evloop.Io) {
     if c.ended { return }
     c.ended = true
-    let hz = c.pitch()
-    c.lines.push("{\"error\":\"${error}\",\"codec\":\"${c.peer.codec()}\",\"sent\":${c.sent},\"heard\":${c.payloads},\"lost\":${c.lost},\"hz\":${hz}}")
+    let json = std.json.Writer.new()
+    json.begin_object()
+    json.field_str("error", error)
+    json.field_str("codec", "${c.peer.codec()}")
+    json.field_u64("sent", c.sent)
+    json.field_u64("heard", c.payloads)
+    json.field_u64("lost", c.lost)
+    json.field_u64("hz", c.pitch())
+    json.end_object()
+    c.lines.push(json.finish())
     io.stop()
 }
 
