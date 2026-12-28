@@ -42,22 +42,43 @@ pub struct CeltDecoder {
     priv trig: Vec<f32>,
     priv twiddles: Vec<f32>,
     priv bitrev: Vec<u64>,
-    priv x_buf: Vec<f32>,
-    priv freq: Vec<f32>,
-    priv norm_buf: Vec<f32>,
-    priv band_e: Vec<f32>,
-    priv collapse_masks: Vec<u64>,
-    priv pulses: Vec<i64>,
-    priv fine_quant: Vec<i64>,
-    priv fine_priority: Vec<i64>,
-    priv tf_res: Vec<i64>,
-    priv offsets: Vec<i64>,
-    priv cap: Vec<i64>,
-    priv imdct_x: Vec<f32>,
-    priv mdct_f: Vec<f32>,
-    priv mdct_f2: Vec<f32>,
-    priv e_buf: Vec<f32>,
-    priv pitch_buf: Vec<f32>,
+}
+
+/// The scratch space and per-frame values of one decoded CELT frame.
+priv struct CeltFrame {
+    priv samples: u64,
+    priv lm: u64,
+    priv stream_channels: u64,
+    priv start: u64,
+    priv end: u64,
+    priv short_blocks: u64,
+    priv is_transient: bool,
+    priv intra_ener: bool,
+    priv silence: bool,
+    priv spread: u64,
+    priv anti_rsv: i64,
+    priv total_bits: u64,
+    priv postfilter_gain: f32,
+    priv postfilter_pitch: i64,
+    priv postfilter_tapset: u64,
+    priv intensity: i64,
+    priv dual_stereo: bool,
+    priv balance: i64,
+    priv coded_bands: u64,
+    priv x_buf: [f32; 1936],
+    priv freq: [f32; 1920],
+    priv norm_buf: [f32; 1952],
+    priv band_e: [f32; 42],
+    priv collapse_masks: [u64; 42],
+    priv pulses: [i64; 21],
+    priv fine_quant: [i64; 21],
+    priv fine_priority: [i64; 21],
+    priv tf_res: [i64; 21],
+    priv offsets: [i64; 21],
+    priv cap: [i64; 21],
+    priv imdct_x: [f32; 1080],
+    priv mdct_f: [f32; 960],
+    priv mdct_f2: [f32; 960],
 }
 
 /// A decoder that writes 1 or 2 channels at 48 kHz.
@@ -102,25 +123,23 @@ pub fn CeltDecoder.new(channels: u64) -> CeltDecoder requires channels == 1 || c
         trig,
         twiddles,
         bitrev: Vec.filled<u64>(900, 0),
-        x_buf: Vec.filled<f32>(1936, 0.0),
-        freq: Vec.filled<f32>(1920, 0.0),
-        norm_buf: Vec.filled<f32>(celt_norm_len, 0.0),
-        band_e: Vec.filled<f32>(42, 0.0),
-        collapse_masks: Vec.filled<u64>(42, 0),
-        pulses: Vec.filled<i64>(21, 0),
-        fine_quant: Vec.filled<i64>(21, 0),
-        fine_priority: Vec.filled<i64>(21, 0),
-        tf_res: Vec.filled<i64>(21, 0),
-        offsets: Vec.filled<i64>(21, 0),
-        cap: Vec.filled<i64>(21, 0),
-        imdct_x: Vec.filled<f32>(1080, 0.0),
-        mdct_f: Vec.filled<f32>(960, 0.0),
-        mdct_f2: Vec.filled<f32>(960, 0.0),
-        e_buf: Vec.filled<f32>(1264, 0.0),
-        pitch_buf: Vec.filled<f32>(1024, 0.0),
     }
     celt_init_fft(mut c)
     c
+}
+
+priv fn celt_frame_new(samples: u64, stream_channels: u64, start: u64, end: u64) -> CeltFrame {
+    let lm: u64 = match samples { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
+    CeltFrame {
+        samples, lm, stream_channels, start, end, short_blocks: 0, is_transient: false,
+        intra_ener: false, silence: false, spread: 0, anti_rsv: 0, total_bits: 0,
+        postfilter_gain: 0.0, postfilter_pitch: 0, postfilter_tapset: 0,
+        intensity: 0, dual_stereo: false, balance: 0, coded_bands: 0,
+        x_buf: [0.0; 1936], freq: [0.0; 1920], norm_buf: [0.0; 1952], band_e: [0.0; 42],
+        collapse_masks: [0; 42], pulses: [0; 21], fine_quant: [0; 21], fine_priority: [0; 21],
+        tf_res: [0; 21], offsets: [0; 21], cap: [0; 21], imdct_x: [0.0; 1080],
+        mdct_f: [0.0; 960], mdct_f2: [0.0; 960],
+    }
 }
 
 /// Clears the audio state, as after a coding mode switch (RFC 6716, section 4.5.2).
@@ -186,35 +205,8 @@ priv fn celt_init_caps(mut cap: [i64], lm: u64, stream_channels: u64) {
     }
 }
 
-/// Decodes the CELT part of one frame, which in a hybrid one is the audio above 8 kHz. Appends
-/// `kind.samples` samples per channel, interleaved, in -1 to 1 after de-emphasis.
-pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKind, mut out: Vec<f32>)
-    requires kind.mode != .Silk {
-    let frame_size = kind.samples
-    let out_channels = c.channels
-    let lm: u64 = match frame_size { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
-    let stream_c: u64 = if kind.stereo { 2 } else { 1 }
-    let start: u64 = if kind.mode == .Hybrid { 17 } else { 0 }
-    let end: u64 = match kind.band {
-        .Narrow => 13,
-        .Medium => 17,
-        .Wide => 17,
-        .SuperWide => 19,
-        .Full => 21,
-    }
-    c.start = start
-    c.end = end
-    if r.len() <= 1 {
-        c.loss_count += 1
-        for _ in 0..frame_size * out_channels { out.push(0.0) }
-        return
-    }
-    for i in 0..(stream_c * frame_size) { c.x_buf[i] = 0.0 }
-    if stream_c == 1 {
-        for i in 0..21 {
-            if c.old_band_e[21 + i] > c.old_band_e[i] { c.old_band_e[i] = c.old_band_e[21 + i] }
-        }
-    }
+/// Reads the frame flags and post-filter settings (RFC 6716, section 4.3).
+priv fn celt_frame_header(mut f: CeltFrame, mut r: RangeDecoder) {
     let total_bits = r.len() * 8
     let tell = r.tell()
     let silence = false
@@ -230,8 +222,8 @@ pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKin
     let postfilter_gain: f32 = 0.0
     let postfilter_pitch: i64 = 0
     let postfilter_tapset: u64 = 0
-    let pf_on = start == 0 && tell + 16 <= total_bits && r.bit(1)
-    if start == 0 && tell + 16 <= total_bits {
+    let pf_on = f.start == 0 && tell + 16 <= total_bits && r.bit(1)
+    if f.start == 0 && tell + 16 <= total_bits {
         if pf_on {
             let octave = r.uniform(6)
             let fine = r.raw(4 + octave)
@@ -244,29 +236,45 @@ pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKin
         }
         tell = r.tell()
     }
-    let is_transient: bool = if lm > 0 && tell + 3 <= total_bits {
+    let mut_transient: bool = if f.lm > 0 && tell + 3 <= total_bits {
         let bit = r.bit(3)
         tell = r.tell()
         bit
     } else {
         false
     }
-    let short_blocks: u64 = if is_transient { 1u64 << lm } else { 0 }
+    let short_blocks: u64 = if mut_transient { 1u64 << f.lm } else { 0 }
     let intra_ener = if tell + 3 <= total_bits { r.bit(3) } else { false }
-    celt_unquant_coarse_energy(mut c.old_band_e, mut r, start, end, stream_c, lm, intra_ener)
-    celt_decode_tf(mut r, start, end, is_transient, lm, mut c.tf_res)
-    tell = r.tell()
-    let spread: u64 = if tell + 4 <= total_bits { r.symbol(celt_spread_icdf, 5) } else { 2 }
-    celt_init_caps(mut c.cap, lm, stream_c)
+    f.total_bits = total_bits
+    f.silence = silence
+    f.postfilter_gain = postfilter_gain
+    f.postfilter_pitch = postfilter_pitch
+    f.postfilter_tapset = postfilter_tapset
+    f.is_transient = mut_transient
+    f.short_blocks = short_blocks
+    f.intra_ener = intra_ener
+}
+
+/// Reads the coarse band energies, the time-frequency choices and the spread mode.
+priv fn celt_frame_energies(mut c: CeltDecoder, mut f: CeltFrame, mut r: RangeDecoder) {
+    celt_unquant_coarse_energy(mut c.old_band_e, mut r, f.start, f.end, f.stream_channels, f.lm, f.intra_ener)
+    celt_decode_tf(mut r, f.start, f.end, f.is_transient, f.lm, mut f.tf_res)
+    let tell = r.tell()
+    f.spread = if tell + 4 <= f.total_bits { r.symbol(celt_spread_icdf, 5) } else { 2 }
+}
+
+/// Chooses the bits of every band and refines the coarse energies with fine bits.
+priv fn celt_frame_allocate(mut c: CeltDecoder, mut f: CeltFrame, mut r: RangeDecoder) {
+    celt_init_caps(mut f.cap, f.lm, f.stream_channels)
     let dynalloc_logp: i64 = 6
-    let total_frac: i64 = (total_bits * 8).to_i64()
+    let total_frac: i64 = (f.total_bits * 8).to_i64()
     let tell_frac = r.tell_frac().to_i64()
-    for i in start..end {
-        let width = stream_c * (celt_bands[i + 1] - celt_bands[i]) << lm
+    for i in f.start..f.end {
+        let width = f.stream_channels * (celt_bands[i + 1] - celt_bands[i]) << f.lm
         let quanta = std.num.min<u64>(width << 3, std.num.max<u64>(48, width)).to_i64()
         let loop_logp = dynalloc_logp
         let boost: i64 = 0
-        while tell_frac + (loop_logp << 3) < total_frac && boost < c.cap[i] {
+        while tell_frac + (loop_logp << 3) < total_frac && boost < f.cap[i] {
             let flag = r.bit(loop_logp.to_u64())
             tell_frac = r.tell_frac().to_i64()
             if !flag { break }
@@ -274,7 +282,7 @@ pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKin
             total_frac -= quanta
             loop_logp = 1
         }
-        c.offsets[i] = boost
+        f.offsets[i] = boost
         if boost > 0 {
             let next = dynalloc_logp - 1
             dynalloc_logp = if next < 2 { 2 } else { next }
@@ -286,42 +294,55 @@ pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKin
         5
     }
     let bits: i64 = (r.len() * 64).to_i64() - r.tell_frac().to_i64() - 1
-    let anti_rsv: i64 = if is_transient && lm >= 2 && bits >= (((lm + 2) << 3).to_i64()) { 8 } else { 0 }
-    bits -= anti_rsv
+    let anti_rsv: i64 = if f.is_transient && f.lm >= 2 && bits >= (((f.lm + 2) << 3).to_i64()) { 8 } else { 0 }
+    let bits = bits - anti_rsv
+    f.anti_rsv = anti_rsv
     let intensity: i64 = 0
     let dual_stereo: bool = false
     let balance: i64 = 0
-    let coded_bands = celt_compute_allocation(mut r, start, end, c.offsets, c.cap, alloc_trim,
-        stream_c, lm, bits, mut intensity, mut dual_stereo, mut balance,
-        mut c.pulses, mut c.fine_quant, mut c.fine_priority)
-    celt_unquant_fine_energy(mut c.old_band_e, start, end, c.fine_quant, mut r, stream_c)
-    let total_for_bands: i64 = (r.len() * 64).to_i64() - anti_rsv
-    let band_blocks = if short_blocks > 0 { short_blocks } else { 1 }
+    let coded_bands = celt_compute_allocation(mut r, f.start, f.end, f.offsets, f.cap, alloc_trim,
+        f.stream_channels, f.lm, bits, mut intensity, mut dual_stereo, mut balance,
+        mut f.pulses, mut f.fine_quant, mut f.fine_priority)
+    f.intensity = intensity
+    f.dual_stereo = dual_stereo
+    f.balance = balance
+    f.coded_bands = coded_bands
+    celt_unquant_fine_energy(mut c.old_band_e, f.start, f.end, f.fine_quant, mut r, f.stream_channels)
+}
+
+/// Decodes every band's normalized shape, then turns band energies into amplitudes.
+priv fn celt_frame_bands(mut c: CeltDecoder, mut f: CeltFrame, mut r: RangeDecoder) {
+    let total_for_bands: i64 = (r.len() * 64).to_i64() - f.anti_rsv
+    let band_blocks = if f.short_blocks > 0 { f.short_blocks } else { 1 }
     let band_frame = CeltBandFrame {
-        start, end, lm, stream_channels: stream_c, blocks: band_blocks, spread, intensity,
-        dual_stereo, total_bits: total_for_bands, balance, coded_bands, seed: c.rng,
+        start: f.start, end: f.end, lm: f.lm, stream_channels: f.stream_channels,
+        blocks: band_blocks, spread: f.spread, intensity: f.intensity, dual_stereo: f.dual_stereo,
+        total_bits: total_for_bands, balance: f.balance, coded_bands: f.coded_bands, seed: c.rng,
     }
-    celt_quant_all_bands(mut c, mut r, mut band_frame)
-    let anti_collapse_on = if anti_rsv > 0 { r.raw(1) != 0 } else { false }
+    celt_quant_all_bands(mut c, mut f, mut r, mut band_frame)
+    let anti_collapse_on = if f.anti_rsv > 0 { r.raw(1) != 0 } else { false }
     let bits_left: i64 = (r.len() * 8).to_i64() - r.tell().to_i64()
-    celt_unquant_energy_finalise(mut c.old_band_e, start, end, c.fine_quant, c.fine_priority,
-        bits_left, mut r, stream_c)
+    celt_unquant_energy_finalise(mut c.old_band_e, f.start, f.end, f.fine_quant, f.fine_priority,
+        bits_left, mut r, f.stream_channels)
     if anti_collapse_on {
-        celt_anti_collapse(mut c, lm, stream_c, frame_size, start, end, c.rng)
+        celt_anti_collapse(mut c, mut f, c.rng)
     }
-    celt_log2_amp(mut c.band_e, c.old_band_e, start, end, stream_c)
-    if silence {
-        for i in 0..(stream_c * 21) {
-            c.band_e[i] = 0.0
+    celt_log2_amp(mut f.band_e, c.old_band_e, f.start, f.end, f.stream_channels)
+    if f.silence {
+        for i in 0..(f.stream_channels * 21) {
+            f.band_e[i] = 0.0
             c.old_band_e[i] = -28.0
         }
     }
-    celt_synthesise(mut c, frame_size, stream_c, out_channels, short_blocks, lm, end)
-    for ch in 0..out_channels {
+}
+
+/// Applies the comb post-filter to the decoded frame.
+priv fn celt_apply_postfilter(mut c: CeltDecoder, f: CeltFrame) {
+    if c.postfilter_period < 15 { c.postfilter_period = 15 }
+    if c.postfilter_period_old < 15 { c.postfilter_period_old = 15 }
+    for ch in 0..c.channels {
         let ch_mem = ch * celt_channel_mem
-        let out_abs = ch_mem + (celt_decode_buffer - frame_size)
-        if c.postfilter_period < 15 { c.postfilter_period = 15 }
-        if c.postfilter_period_old < 15 { c.postfilter_period_old = 15 }
+        let out_abs = ch_mem + (celt_decode_buffer - f.samples)
         let t0 = c.postfilter_period_old
         let t1 = c.postfilter_period
         let g_old = c.postfilter_gain_old
@@ -329,31 +350,35 @@ pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKin
         let tap0 = c.postfilter_tapset_old
         let tap1 = c.postfilter_tapset
         celt_comb_filter(mut c, out_abs, t0, t1, celt_short_mdct, g_old, g_now, tap0, tap1, true)
-        if lm != 0 {
+        if f.lm != 0 {
             let p0 = c.postfilter_period
             let g0 = c.postfilter_gain
             let k0 = c.postfilter_tapset
-            celt_comb_filter(mut c, out_abs + celt_short_mdct, p0, postfilter_pitch,
-                frame_size - celt_short_mdct, g0, postfilter_gain, k0, postfilter_tapset, true)
+            celt_comb_filter(mut c, out_abs + celt_short_mdct, p0, f.postfilter_pitch,
+                f.samples - celt_short_mdct, g0, f.postfilter_gain, k0, f.postfilter_tapset, true)
         }
     }
+}
+
+/// Updates the energies, filter and noise state that the next frame carries.
+priv fn celt_update_state(mut c: CeltDecoder, mut f: CeltFrame, r: RangeDecoder) {
     c.postfilter_period_old = c.postfilter_period
     c.postfilter_gain_old = c.postfilter_gain
     c.postfilter_tapset_old = c.postfilter_tapset
-    c.postfilter_period = postfilter_pitch
-    c.postfilter_gain = postfilter_gain
-    c.postfilter_tapset = postfilter_tapset
-    if lm != 0 {
+    c.postfilter_period = f.postfilter_pitch
+    c.postfilter_gain = f.postfilter_gain
+    c.postfilter_tapset = f.postfilter_tapset
+    if f.lm != 0 {
         c.postfilter_period_old = c.postfilter_period
         c.postfilter_gain_old = c.postfilter_gain
         c.postfilter_tapset_old = c.postfilter_tapset
     }
     c.loss_count = 0
-    if stream_c == 1 {
+    if f.stream_channels == 1 {
         for i in 0..21 { c.old_band_e[21 + i] = c.old_band_e[i] }
     }
-    let m_f = (1u64 << lm).to_f32() * 0.001
-    if !is_transient {
+    let m_f = (1u64 << f.lm).to_f32() * 0.001
+    if !f.is_transient {
         for i in 0..42 { c.old_log_e2[i] = c.old_log_e[i] }
         for i in 0..42 { c.old_log_e[i] = c.old_band_e[i] }
         for i in 0..42 {
@@ -366,17 +391,54 @@ pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKin
         }
     }
     for ch in 0..2 {
-        for i in 0..start {
+        for i in 0..f.start {
             c.old_band_e[ch * 21 + i] = 0.0
             c.old_log_e[ch * 21 + i] = -28.0
             c.old_log_e2[ch * 21 + i] = -28.0
         }
-        for i in end..21 {
+        for i in f.end..21 {
             c.old_band_e[ch * 21 + i] = 0.0
             c.old_log_e[ch * 21 + i] = -28.0
             c.old_log_e2[ch * 21 + i] = -28.0
         }
     }
     c.rng = r.range() & 0xffff_ffff
-    celt_deemphasis(mut c, frame_size, out_channels, mut out)
+}
+
+/// Decodes the CELT part of one frame, which in a hybrid one is the audio above 8 kHz. Appends
+/// `kind.samples` samples per channel, interleaved, in -1 to 1 after de-emphasis.
+pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKind, mut out: Vec<f32>)
+    requires kind.mode != .Silk {
+    let frame_size = kind.samples
+    let stream_c: u64 = if kind.stereo { 2 } else { 1 }
+    let start: u64 = if kind.mode == .Hybrid { 17 } else { 0 }
+    let end: u64 = match kind.band {
+        .Narrow => 13,
+        .Medium => 17,
+        .Wide => 17,
+        .SuperWide => 19,
+        .Full => 21,
+    }
+    c.start = start
+    c.end = end
+    if r.len() <= 1 {
+        c.loss_count += 1
+        for _ in 0..frame_size * c.channels { out.push(0.0) }
+        return
+    }
+    let f = celt_frame_new(frame_size, stream_c, start, end)
+    for i in 0..(stream_c * frame_size) { f.x_buf[i] = 0.0 }
+    if stream_c == 1 {
+        for i in 0..21 {
+            if c.old_band_e[21 + i] > c.old_band_e[i] { c.old_band_e[i] = c.old_band_e[21 + i] }
+        }
+    }
+    celt_frame_header(mut f, mut r)
+    celt_frame_energies(mut c, mut f, mut r)
+    celt_frame_allocate(mut c, mut f, mut r)
+    celt_frame_bands(mut c, mut f, mut r)
+    celt_synthesise(mut c, mut f)
+    celt_apply_postfilter(mut c, f)
+    celt_update_state(mut c, mut f, r)
+    celt_deemphasis(mut c, f.samples, c.channels, mut out)
 }

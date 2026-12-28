@@ -232,14 +232,14 @@ priv fn celt_ifft_bfly5(mut f: [f32], tw: [f32], fstride: u64, m: u64, n_blocks:
 }
 
 /// The inverse N/4 complex FFT used by the inverse MDCT.
-priv fn celt_ifft(mut c: CeltDecoder, shift: u64) {
+priv fn celt_ifft(mut c: CeltDecoder, mut f: CeltFrame, shift: u64) {
     let n_fft = celt_fft_twiddle_count >> shift
     let rev_base = match shift { 0 => 420, 1 => 180, 2 => 60, _ => 0 }
     for i in 0..n_fft {
         let dst = 2 * c.bitrev[rev_base + i]
         let src = 2 * i
-        c.mdct_f[dst] = c.mdct_f2[src]
-        c.mdct_f[dst + 1] = c.mdct_f2[src + 1]
+        f.mdct_f[dst] = f.mdct_f2[src]
+        f.mdct_f[dst + 1] = f.mdct_f2[src + 1]
     }
     let p_stage: [u64; 5] = [0; 5]
     let m_stage: [u64; 5] = [0; 5]
@@ -259,17 +259,18 @@ priv fn celt_ifft(mut c: CeltDecoder, shift: u64) {
         let m2 = if stage != 0 { m_stage[stage - 1] } else { 1 }
         let sf = fstride[stage] << shift
         match p_stage[stage] {
-            2 => celt_ifft_bfly2(mut c.mdct_f, c.twiddles, sf, m, fstride[stage], m2),
-            4 => celt_ifft_bfly4(mut c.mdct_f, c.twiddles, sf, m, fstride[stage], m2),
-            3 => celt_ifft_bfly3(mut c.mdct_f, c.twiddles, sf, m, fstride[stage], m2),
-            _ => celt_ifft_bfly5(mut c.mdct_f, c.twiddles, sf, m, fstride[stage], m2),
+            2 => celt_ifft_bfly2(mut f.mdct_f, c.twiddles, sf, m, fstride[stage], m2),
+            4 => celt_ifft_bfly4(mut f.mdct_f, c.twiddles, sf, m, fstride[stage], m2),
+            3 => celt_ifft_bfly3(mut f.mdct_f, c.twiddles, sf, m, fstride[stage], m2),
+            _ => celt_ifft_bfly5(mut f.mdct_f, c.twiddles, sf, m, fstride[stage], m2),
         }
         m = m2
     }
 }
 
 /// The inverse MDCT of one subframe, added into `imdct_x` with `window` (RFC 6716, section 4.3.7).
-priv fn celt_mdct_backward(mut c: CeltDecoder, in_base: u64, out_base: u64, shift: u64, stride: u64) {
+priv fn celt_mdct_backward(mut c: CeltDecoder, mut f: CeltFrame, in_base: u64, out_base: u64,
+        shift: u64, stride: u64) {
     let overlap = celt_overlap
     let n_total = celt_mdct_n >> shift
     let n2 = n_total >> 1
@@ -281,76 +282,81 @@ priv fn celt_mdct_backward(mut c: CeltDecoder, in_base: u64, out_base: u64, shif
         let t2 = c.trig[((n4 - i) << shift)]
         let xp1 = in_base + i * 2 * stride
         let xp2 = in_base + stride * (n2 - 1) - i * 2 * stride
-        let a = c.freq[xp1]
-        let b = c.freq[xp2]
+        let a = f.freq[xp1]
+        let b = f.freq[xp2]
         let yr = -b * t1 + a * t2
         let yi = -b * t2 - a * t1
-        c.mdct_f2[2 * i] = yr - yi * sine
-        c.mdct_f2[2 * i + 1] = yi + yr * sine
+        f.mdct_f2[2 * i] = yr - yi * sine
+        f.mdct_f2[2 * i + 1] = yi + yr * sine
     }
-    celt_ifft(mut c, shift)
+    celt_ifft(mut c, mut f, shift)
     for i in 0..n4 {
-        let re = c.mdct_f[2 * i]
-        let im = c.mdct_f[2 * i + 1]
+        let re = f.mdct_f[2 * i]
+        let im = f.mdct_f[2 * i + 1]
         let t1 = c.trig[(i << shift)]
         let t2 = c.trig[((n4 - i) << shift)]
         let yr = re * t1 - im * t2
         let yi = im * t1 + re * t2
-        c.mdct_f[2 * i] = yr - yi * sine
-        c.mdct_f[2 * i + 1] = yi + yr * sine
+        f.mdct_f[2 * i] = yr - yi * sine
+        f.mdct_f[2 * i + 1] = yi + yr * sine
     }
     for i in 0..n4 {
-        c.mdct_f2[2 * i] = -c.mdct_f[2 * i]
-        c.mdct_f2[2 * i + 1] = c.mdct_f[n2 - 1 - 2 * i]
+        f.mdct_f2[2 * i] = -f.mdct_f[2 * i]
+        f.mdct_f2[2 * i + 1] = f.mdct_f[n2 - 1 - 2 * i]
     }
     let half = (n2 - overlap) / 2
     let c1 = n4 - overlap / 2
     let half_ov = overlap / 2
     for i in 0..c1 {
         let offset = n2 - 1 - half - i
-        c.imdct_x[out_base + offset] = c.mdct_f2[n4 - 1 - i]
+        f.imdct_x[out_base + offset] = f.mdct_f2[n4 - 1 - i]
     }
     for i in c1..n4 {
         let k = i - c1
-        let x1 = c.mdct_f2[n4 - 1 - i]
-        c.imdct_x[out_base + k] += -c.window[k] * x1
-        c.imdct_x[out_base + overlap - 1 - k] += c.window[overlap - 1 - k] * x1
+        let x1 = f.mdct_f2[n4 - 1 - i]
+        f.imdct_x[out_base + k] += -c.window[k] * x1
+        f.imdct_x[out_base + overlap - 1 - k] += c.window[overlap - 1 - k] * x1
     }
     for i in 0..c1 {
         let offset = n4 + half_ov + i
-        c.imdct_x[out_base + offset] = c.mdct_f2[n4 + i]
+        f.imdct_x[out_base + offset] = f.mdct_f2[n4 + i]
     }
     for i in c1..n4 {
         let k = i - c1
-        let x2 = c.mdct_f2[n2 - half_ov + k]
-        c.imdct_x[out_base + n2 + overlap - 1 - k] = c.window[k] * x2
-        c.imdct_x[out_base + n2 + k] = c.window[overlap - 1 - k] * x2
+        let x2 = f.mdct_f2[n2 - half_ov + k]
+        f.imdct_x[out_base + n2 + overlap - 1 - k] = c.window[k] * x2
+        f.imdct_x[out_base + n2 + k] = c.window[overlap - 1 - k] * x2
     }
 }
 
 /// Denormalises the decoded shapes and runs the inverse MDCTs for every output channel.
-priv fn celt_synthesise(mut c: CeltDecoder, frame_size: u64, stream_channels: u64,
-        channels: u64, short_blocks: u64, lm: u64, end: u64) {
+priv fn celt_synthesise(mut c: CeltDecoder, mut f: CeltFrame) {
+    let frame_size = f.samples
+    let stream_channels = f.stream_channels
+    let channels = c.channels
+    let short_blocks = f.short_blocks
+    let lm = f.lm
+    let end = f.end
     let m = 1u64 << lm
     for ch in 0..stream_channels {
         let ch_base = ch * frame_size
         for i in 0..end {
-            let g = c.band_e[i + ch * 21]
+            let g = f.band_e[i + ch * 21]
             let b0 = m * celt_bands[i]
             let b1 = m * celt_bands[i + 1]
             for j in b0..b1 {
-                c.freq[ch_base + j] = c.x_buf[ch_base + j] * g
+                f.freq[ch_base + j] = f.x_buf[ch_base + j] * g
             }
         }
         let tail = m * celt_bands[end]
-        for j in tail..frame_size { c.freq[ch_base + j] = 0.0 }
+        for j in tail..frame_size { f.freq[ch_base + j] = 0.0 }
     }
     if channels == 2 && stream_channels == 1 {
-        for j in 0..frame_size { c.freq[frame_size + j] = c.freq[j] }
+        for j in 0..frame_size { f.freq[frame_size + j] = f.freq[j] }
     }
     if channels == 1 && stream_channels == 2 {
         for j in 0..frame_size {
-            c.freq[j] = 0.5 * (c.freq[j] + c.freq[frame_size + j])
+            f.freq[j] = 0.5 * (f.freq[j] + f.freq[frame_size + j])
         }
     }
     for ch in 0..channels {
@@ -360,27 +366,27 @@ priv fn celt_synthesise(mut c: CeltDecoder, frame_size: u64, stream_channels: u6
         }
     }
     for ch in 0..channels {
-        for j in 0..celt_overlap { c.imdct_x[j] = 0.0 }
+        for j in 0..celt_overlap { f.imdct_x[j] = 0.0 }
         if short_blocks > 0 {
             let blocks = short_blocks
             let sub = celt_short_mdct
             let stride = blocks
             for b in 0..blocks {
-                celt_mdct_backward(mut c, ch * frame_size + b, b * sub, 3, stride)
+                celt_mdct_backward(mut c, mut f, ch * frame_size + b, b * sub, 3, stride)
             }
         } else {
-            celt_mdct_backward(mut c, ch * frame_size, 0, 3 - lm, 1)
+            celt_mdct_backward(mut c, mut f, ch * frame_size, 0, 3 - lm, 1)
         }
         let ch_mem = ch * celt_channel_mem
         let out_abs = ch_mem + (celt_decode_buffer - frame_size)
         for j in 0..celt_overlap {
-            c.decode_mem[out_abs + j] = c.imdct_x[j] + c.decode_mem[ch_mem + celt_decode_buffer + j]
+            c.decode_mem[out_abs + j] = f.imdct_x[j] + c.decode_mem[ch_mem + celt_decode_buffer + j]
         }
         for j in celt_overlap..frame_size {
-            c.decode_mem[out_abs + j] = c.imdct_x[j]
+            c.decode_mem[out_abs + j] = f.imdct_x[j]
         }
         for j in 0..celt_overlap {
-            c.decode_mem[ch_mem + celt_decode_buffer + j] = c.imdct_x[frame_size + j]
+            c.decode_mem[ch_mem + celt_decode_buffer + j] = f.imdct_x[frame_size + j]
         }
     }
 }

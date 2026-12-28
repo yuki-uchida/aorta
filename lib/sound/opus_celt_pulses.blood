@@ -309,7 +309,7 @@ priv fn celt_renormalise_vector(mut x: [f32], base: u64, n: u64, gain: f32) {
 }
 
 /// Decodes one band's pulse vector and spreads it. Returns the collapse mask.
-priv fn celt_alg_unquant(mut c: CeltDecoder, mut r: RangeDecoder, base: u64, n: u64, k: u64,
+priv fn celt_alg_unquant(mut f: CeltFrame, mut r: RangeDecoder, base: u64, n: u64, k: u64,
         spread: u64, blocks: u64, gain: f32) -> u64 {
     let iy: [i64; 176] = [0; 176]
     celt_decode_pulses(mut r, mut iy, n, k)
@@ -319,8 +319,8 @@ priv fn celt_alg_unquant(mut c: CeltDecoder, mut r: RangeDecoder, base: u64, n: 
         ryy += v * v
     }
     let g = if ryy > 0.0 { gain / std.f32.sqrt(ryy) } else { 0.0 }
-    for i in 0..n { c.x_buf[base + i] = g * iy[i].to_f32() }
-    celt_exp_rotation(mut c.x_buf, base, n, -1, blocks, k, spread)
+    for i in 0..n { f.x_buf[base + i] = g * iy[i].to_f32() }
+    celt_exp_rotation(mut f.x_buf, base, n, -1, blocks, k, spread)
     if blocks <= 1 { return 1 }
     let n0 = n / blocks
     let mask: u64 = 0
