@@ -1,0 +1,15 @@
+{
+  "type": "app",
+  "name": "bench_app",
+  "version": "0.1.0",
+  "dependencies": [
+    { "type": "system", "name": "ten_runtime", "version": "0.11" },
+    { "type": "system", "name": "ten_runtime_python", "version": "0.11" },
+    { "type": "system", "name": "ten_ai_base", "version": "0.7" },
+    { "path": "../src/ai_agents/agents/ten_packages/extension/websocket_server" },
+    { "path": "../src/ai_agents/agents/ten_packages/extension/ten_vad_python" },
+    { "path": "../src/ai_agents/agents/ten_packages/extension/openai_llm2_python" },
+    { "path": "../src/ai_agents/agents/ten_packages/extension/openai_tts2_python" }
+  ],
+  "scripts": { "start": "bin/start.py" }
+}

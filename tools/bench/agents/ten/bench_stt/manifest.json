@@ -1,0 +1,10 @@
+{
+  "type": "extension",
+  "name": "bench_stt",
+  "version": "0.1.0",
+  "dependencies": [{ "type": "system", "name": "ten_runtime_python", "version": "0.11" }],
+  "api": {
+    "audio_frame_in": [{ "name": "pcm_frame" }],
+    "cmd_in": [{ "name": "start_of_sentence" }, { "name": "end_of_sentence" }]
+  }
+}

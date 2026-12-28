@@ -1,0 +1,8 @@
+/// Times each stage of audio processing that 20 ms of a call goes through, without a network.
+Package {
+    name: "stages"
+    version: "0.1.0"
+    entry: "stages.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "sound" }]
+}

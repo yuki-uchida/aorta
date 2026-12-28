@@ -4,3 +4,5 @@ target/
 *.exe
 *.pdb
 *.obj
+tools/bench/work/
+__pycache__/

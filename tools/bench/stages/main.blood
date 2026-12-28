@@ -1,0 +1,49 @@
+/// `stages PACKETS`: how long each stage takes for the 20 ms of one packet, and how much of one core that is.
+/// PACKETS is the recording that `caller` plays. Every round starts afresh, and the fastest one counts.
+namespace stages
+
+priv const ROUNDS: u64 = 20
+priv const FRAME: u64 = 320
+
+priv fn read_packets(path: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let packets: Vec<Vec<u8>> = []
+    let at: u64 = 2
+    while at + 2 <= bytes.len() {
+        let size = std.bytes.load_u16_le(bytes, at).to_u64()
+        packets.push(std.slice.to_vec(bytes[at + 2..at + 2 + size]))
+        at += 2 + size
+    }
+    packets
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, sound.BadOpus } {
+    let args = std.os.args()
+    if args.is_empty() { return 2 }
+    let packets = read_packets(args[0])?
+    let count = packets.len()
+    let names = ["Opus decoder", "speech detection", "Opus encoder"]
+    let best = [u64.MAX; 3]
+    for _ in 0..ROUNDS {
+        let began = std.perf.now_ns()
+        let decoder = sound.OpusDecoder.new(1, 16000)
+        let heard: Vec<f32> = []
+        for packet in packets { decoder.decode(packet, mut heard)? }
+        let decoded = std.perf.now_ns()
+        let gate = sound.Gate.new(sound.GateConfig { sample_rate: 16000 })
+        let edges: Vec<sound.Edge> = []
+        for i in 0..count { gate.push(heard[i * FRAME..(i + 1) * FRAME], mut edges) }
+        let detected = std.perf.now_ns()
+        let encoder = sound.OpusEncoder.new(80)
+        let out = std.bytes.Bytes.new()
+        for i in 0..count { encoder.encode(heard[i * FRAME..(i + 1) * FRAME], mut out) }
+        let encoded = std.perf.now_ns()
+        let spent = [decoded - began, detected - decoded, encoded - detected]
+        for i in 0..3 { best[i] = std.num.min<u64>(best[i], spent[i]) }
+    }
+    for i in 0..3 {
+        let us = best[i].to_f64() / count.to_f64() / 1000.0
+        std.sys.Stdio.write_out("${names[i]}: ${std.f64.round(us * 100.0) / 100.0} us, ${std.f64.round(us * 5.0) / 1000.0} % of a core\n")?
+    }
+    0
+}
