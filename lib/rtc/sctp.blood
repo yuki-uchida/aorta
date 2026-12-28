@@ -154,7 +154,7 @@ priv fn Sctp.ask_for_resets(mut s: Sctp, now: u64, mut packer: Packer) {
     }
     let .Some(request) = std.mem.replace<Option<ResetRequest>>(mut s.request, .None) else { return }
     if now >= request.retry.at {
-        packer.add(.ResetRequest { number: request.number, after: request.after, streams: request.streams.clone() })
+        packer.add(.ResetRequest { number: request.number, answered: s.answered, after: request.after, streams: request.streams.clone() })
         request.retry = request.retry.next(now)
     }
     s.request = .Some(request)
@@ -222,7 +222,7 @@ priv fn Sctp.follow(mut s: Sctp, now: u64, move chunk: Chunk, mut replies: Vec<C
         .Sack { cumulative, window, gaps } => s.outbox.acknowledge(now, cumulative, window, gaps),
         .ForwardTsn { cumulative, skipped } => s.inbox.skip(now, cumulative, skipped, mut messages),
         .Heartbeat(bytes) => replies.push(.HeartbeatAck(bytes)),
-        .ResetRequest { number, after, streams } => s.answer_reset(number, after, streams, mut replies, mut events),
+        .ResetRequest { number, after, streams, .. } => s.answer_reset(number, after, streams, mut replies, mut events),
         .ResetAnswer { number, result } => s.hear_reset_answer(now, number, result, mut events),
         // Our COOKIE ACK or our INIT ACK was late or got lost. Another tag would be another association.
         .CookieEcho(_) => replies.push(.CookieAck),

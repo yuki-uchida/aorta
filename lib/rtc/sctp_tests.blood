@@ -35,7 +35,7 @@ test "every chunk reads back as it was written, and packets are filled but not o
         .Sack { cumulative: 9, window: 0, gaps: [Gap { first: 2, last: 2 }, Gap { first: 4, last: 65_535 }] }, .Heartbeat([1, 2, 3]),
         .HeartbeatAck([]), .CookieEcho([9]), .CookieAck, .Abort, .Shutdown, .ShutdownAck,
         .ForwardTsn { cumulative: 5, skipped: [StreamNumber { stream: 1, number: 2 }, StreamNumber { stream: 3, number: 4 }] },
-        .ResetRequest { number: 5, after: 6, streams: [7, 8, 9] }, .ResetRequest { number: 5, after: 6, streams: [] },
+        .ResetRequest { number: 5, answered: 4, after: 6, streams: [7, 8, 9] }, .ResetRequest { number: 5, answered: 4, after: 6, streams: [] },
         .ResetAnswer { number: 5, result: RESET_LATER },
     ]
     let packets = packets_of(77, chunks)
@@ -483,17 +483,17 @@ test "a reset waits for its last message, one request at a time, and is answered
     let first = b.inbox.have()
     let .Some((_, chunks)) = read_sctp(out[0], SCTP_PORT) else { assert false; return }
     // Stream 6 is free at once, and 4 has to wait for its message and for the answer about 6.
-    assert chunks.len() == 2 && chunks[0] == .ResetRequest { number: a.us.first_tsn, after: first, streams: [6] }
+    assert chunks.len() == 2 && chunks[0] == .ResetRequest { number: a.us.first_tsn, answered: b.us.first_tsn.wrapping_sub(1), after: first, streams: [6] }
     let (answers, events) = tell_sctp(mut b, 0, [chunks[1].clone(), chunks[0].clone()])
     assert answers.contains(.ResetAnswer { number: a.us.first_tsn, result: RESET_DONE }) && events.contains(.TheyReset { streams: [6] })
     assert tell_sctp(mut b, 0, [chunks[0].clone()]) == ([.ResetAnswer { number: a.us.first_tsn, result: RESET_DONE }], [])
     let number = a.us.first_tsn.wrapping_add(1)
-    let early = Chunk.ResetRequest { number, after: first.wrapping_add(2), streams: [4] }
+    let early = Chunk.ResetRequest { number, answered: 0, after: first.wrapping_add(2), streams: [4] }
     assert tell_sctp(mut b, 0, [early.clone()]) == ([.ResetAnswer { number, result: RESET_LATER }], [])
     let missing = Chunk.Data(data_of(first.wrapping_add(2), 4, 1, "be", b"x"))
     let (answers, events) = tell_sctp(mut b, 0, [missing, early])
     assert answers.contains(.ResetAnswer { number, result: RESET_DONE }) && events.contains(.TheyReset { streams: [4] })
-    assert tell_sctp(mut b, 0, [.ResetRequest { number: 5, after: 0, streams: [] }]).0 == [.ResetAnswer { number: 5, result: RESET_WRONG_NUMBER }]
+    assert tell_sctp(mut b, 0, [.ResetRequest { number: 5, answered: 0, after: 0, streams: [] }]).0 == [.ResetAnswer { number: 5, result: RESET_WRONG_NUMBER }]
     // `a` hears that it has to wait, asks again and then goes on with the next one.
     assert tell_sctp(mut a, 0, [.ResetAnswer { number: a.us.first_tsn, result: RESET_LATER }]).1 == []
     let again: Vec<Vec<u8>> = []
@@ -501,7 +501,9 @@ test "a reset waits for its last message, one request at a time, and is answered
     assert again.len() == 1
     let sack = Chunk.Sack { cumulative: first.wrapping_add(1), window: 1000, gaps: [] }
     let (answers, events) = tell_sctp(mut a, RTO_MIN_NS, [sack, .ResetAnswer { number: a.us.first_tsn, result: RESET_DONE }])
-    assert events == [.WeReset { stream: 6 }] && answers == [.ResetRequest { number, after: first.wrapping_add(1), streams: [4] }]
+    assert events == [.WeReset { stream: 6 }] && answers == [.ResetRequest {
+        number, answered: b.us.first_tsn.wrapping_sub(1), after: first.wrapping_add(1), streams: [4],
+    }]
     // A refused reset is over too, but the stream can't be used again.
     assert tell_sctp(mut a, RTO_MIN_NS, [.ResetAnswer { number, result: 2 }]).1 == [] && a.request is .None
 }

@@ -90,8 +90,9 @@ pub enum Chunk {
     CookieAck,
     /// Nothing up to `cumulative` will come again. `skipped` has the last message given up of each stream.
     ForwardTsn { cumulative: u32, skipped: Vec<StreamNumber> },
-    /// The streams start over once everything up to `after` has arrived. No streams means all of them.
-    ResetRequest { number: u32, after: u32, streams: Vec<u16> },
+    /// The streams start over once everything up to `after` has arrived. No streams means all of them. `answered` is
+    /// the last request of the other side that has had its answer.
+    ResetRequest { number: u32, answered: u32, after: u32, streams: Vec<u16> },
     ResetAnswer { number: u32, result: u32 },
 }
 
@@ -216,7 +217,9 @@ priv fn read_reconfig(body: [u8], mut chunks: Vec<Chunk>) -> bool {
         let value = param.value.view_of()
         if param.kind == PARAM_RESET_REQUEST && value.len >= 12 {
             let streams = Vec.from_fn((value.len - 12) / 2, |i| std.bytes.load_u16_be(value, 12 + 2 * i))
-            chunks.push(.ResetRequest { number: std.bytes.load_u32_be(value, 0), after: std.bytes.load_u32_be(value, 8), streams })
+            chunks.push(.ResetRequest {
+                number: std.bytes.load_u32_be(value, 0), answered: std.bytes.load_u32_be(value, 4), after: std.bytes.load_u32_be(value, 8), streams,
+            })
         }
         if param.kind == PARAM_RESET_ANSWER && value.len >= 8 {
             chunks.push(.ResetAnswer { number: std.bytes.load_u32_be(value, 0), result: std.bytes.load_u32_be(value, 4) })
@@ -311,10 +314,10 @@ priv fn write_body(chunk: Chunk, mut out: Vec<u8>) {
             out.push_u32_be(cumulative)
             for one in skipped { out.push_u16_be(one.stream); out.push_u16_be(one.number) }
         },
-        .ResetRequest { number, after, streams } => {
+        .ResetRequest { number, answered, after, streams } => {
             let value: Vec<u8> = []
             value.push_u32_be(number)
-            value.push_u32_be(0)
+            value.push_u32_be(answered)
             value.push_u32_be(after)
             for stream in streams { value.push_u16_be(stream) }
             write_param(PARAM_RESET_REQUEST, value, mut out)
