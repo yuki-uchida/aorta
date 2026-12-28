@@ -30,6 +30,7 @@ test "the RFC 5769 sample request is accepted" {
     assert br.transaction == request_transaction()
     assert !br.use_candidate
     assert br.is_controlled
+    assert br.tie_breaker == 0x932f_f9b1_5126_3b36
 }
 
 test "a wrong username or password is refused" {

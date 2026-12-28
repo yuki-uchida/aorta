@@ -56,6 +56,9 @@ pub enum BadStun {
 pub struct BindingRequest {
     pub transaction: [u8; 12],
     pub use_candidate: bool,
+    /// The tie-breaker in ICE-CONTROLLED or ICE-CONTROLLING, or 0 when the request has neither
+    /// (RFC 8445, section 7.3.1.1).
+    pub tie_breaker: u64 = 0
     /// The request has ICE-CONTROLLED. An agent that holds the controlled role itself answers 487
     /// (RFC 8445, section 7.3.1.1).
     pub is_controlled: bool,
@@ -118,6 +121,7 @@ pub fn read_binding_request(datagram: [u8], username: str, password: str) -> Bin
     let fingerprint_at: u64 = 0
     let after_integrity = false
     let use_candidate = false
+    let tie_breaker: u64 = 0
     let is_controlled = false
     let is_controlling = false
     let has_unknown = false
@@ -155,9 +159,11 @@ pub fn read_binding_request(datagram: [u8], username: str, password: str) -> Bin
         } else if kind == ATTR_ICE_CONTROLLED {
             if len != 8 { fail .Malformed }
             is_controlled = true
+            tie_breaker = std.bytes.load_u64_be(d, value_at)
         } else if kind == ATTR_ICE_CONTROLLING {
             if len != 8 { fail .Malformed }
             is_controlling = true
+            tie_breaker = std.bytes.load_u64_be(d, value_at)
         } else if kind < 0x8000 && !is_known_required(kind) {
             has_unknown = true
         }
@@ -173,7 +179,7 @@ pub fn read_binding_request(datagram: [u8], username: str, password: str) -> Bin
         let unknown = collect_unknown(d, integrity_at)
         if unknown.len() > 0 { fail .UnknownAttributes(move unknown) }
     }
-    BindingRequest { transaction, use_candidate, is_controlled, is_controlling }
+    BindingRequest { transaction, use_candidate, tie_breaker, is_controlled, is_controlling }
 }
 
 priv fn collect_unknown(d: [u8], end: u64) -> Vec<u16> {
@@ -206,12 +212,14 @@ priv fn is_known_required(kind: u16) -> bool {
         || kind == ATTR_USE_CANDIDATE
 }
 
-/// A connectivity check of the controlling side (RFC 8445, section 7.1).
+/// A connectivity check of a full ICE agent (RFC 8445, section 7.1).
 @derive(Copy)
 pub struct Check {
     pub transaction: [u8; 12],
     pub priority: u32,
     pub tie_breaker: u64,
+    /// Writes ICE-CONTROLLING instead of ICE-CONTROLLED and allows USE-CANDIDATE.
+    pub controlling: bool = true
     pub use_candidate: bool,
 }
 
@@ -228,7 +236,11 @@ pub fn write_binding_request(mut out: std.bytes.Bytes, check: Check, username: s
     out.push_u16_be(ATTR_PRIORITY)
     out.push_u16_be(4)
     out.push_u32_be(check.priority)
-    out.push_u16_be(ATTR_ICE_CONTROLLING)
+    if check.controlling {
+        out.push_u16_be(ATTR_ICE_CONTROLLING)
+    } else {
+        out.push_u16_be(ATTR_ICE_CONTROLLED)
+    }
     out.push_u16_be(8)
     out.push_u64_be(check.tie_breaker)
     if check.use_candidate {
