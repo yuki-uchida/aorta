@@ -634,7 +634,7 @@ body.try-open .canvas-tools { display: none; }
 <div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button><button id="import-run" class="btn primary" type="button">Import</button></div>
 </dialog>
 <dialog id="export-dialog" class="dlg" aria-labelledby="exp-title">
-<h2 id="exp-title" class="dlg-title">Export JSON</h2>
+<h2 id="exp-title" class="dlg-title">Export as JSON</h2>
 <p class="dlg-hint">The current flow as JSON. Download it or copy it.</p>
 <textarea id="export-text" class="inp area mono" rows="12" readonly aria-label="Exported JSON" spellcheck="false"></textarea>
 <div id="export-msg" class="fhint" role="status"></div>
@@ -661,6 +661,7 @@ const HTML_JA = {
 'Redo (Ctrl+Shift+Z)': 'やり直す（Ctrl+Shift+Z）',
 'Import JSON': 'JSONを読み込む',
 'Export JSON': 'JSONを書き出す',
+'Export as JSON': 'JSONで書き出す',
 'Try this flow here': 'この流れをその場で試す',
 'Try it': '試す',
 'Nodes': '部品',
@@ -1074,9 +1075,9 @@ const nodes = [
 tSay('hello', L('Greeting', 'あいさつ'), 40, 470, L('Thank you for calling. This is the booking desk at Sakura Clinic.', 'お電話ありがとうございます。さくら診療所の予約受付です。')),
 tListen('ask', L('Reason for the call', 'ご用件'), 350, 460, 'wish', 8000),
 tBranch('sort', L('Sort by reason', 'ご用件の振り分け'), 660, 430, [
-tCase('c1', L('Cancel', 'キャンセル'), 'wish', 'contains', L(['cancel', 'call it off', 'withdraw'], ['キャンセル', 'やめたい', '取り消したい'])),
-tCase('c2', L('Change', '変更'), 'wish', 'contains', L(['change', 'move', 'reschedule'], ['変更', '変えたい', '日時を変え'])),
-tCase('c3', L('Booking', '予約'), 'wish', 'contains', L(['book', 'booking', 'appointment', 'see a doctor'], ['予約', '取りたい', '受診したい'])),
+tCase('c1', L('Cancel', 'キャンセル'), 'wish', 'contains', L(['cancel', 'cancelling', 'canceling', 'cancellation', 'call it off', 'withdraw'], ['キャンセル', 'やめたい', '取り消したい'])),
+tCase('c2', L('Change', '変更'), 'wish', 'contains', L(['change', 'changes', 'changing', 'move', 'reschedule', 'rescheduled', 'rescheduling'], ['変更', '変えたい', '日時を変え'])),
+tCase('c3', L('Booking', '予約'), 'wish', 'contains', L(['book', 'booking', 'bookings', 'appointment', 'appointments', 'reservation', 'reservations', 'see a doctor'], ['予約', '取りたい', '受診したい'])),
 ]),
 tEnd('end_sorry', L("Couldn't understand", 'お話をうかがえなかった'), 970, 1190, L("I'm sorry. I couldn't understand what you need. Please call again.", '恐れ入ります。ご用件をうかがえませんでした。またおかけ直しください。')),
 tSay('book_ask', L('Ask for a date and time', '希望日時を聞く'), 970, 930, L('What date and time would you like, for example December 30 at 10 a.m.? Today is {{today}}.', 'ご希望の日時を「12月30日の午前10時」のようにお願いします。本日は{{today}}です。')),
@@ -1446,7 +1447,7 @@ const en = open
 ? 'Exit "' + p.label + '" has no edge. Taking this exit ends the conversation.'
 : 'Exit "' + p.label + '" has no edge.';
 const ja = open
-? '出口「' + p.label + '」に線がつながっていません。この出口に進むと会話が終わります'
+? '出口「' + p.label + '」に線がつながっていません。この出口に進むと会話が終わります。'
 : '出口「' + p.label + '」に線がつながっていません。';
 out.push(prob(n.id, '', p.port, L(en, ja), open ? 'warning' : 'error'));
 }
