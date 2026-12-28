@@ -122,7 +122,6 @@ pub struct Turn {
     priv is_v6: bool,
     priv entropy: [u8; 32],
     priv counter: u64,
-    priv channel_next: u16,
     priv realm: Option<str>,
     priv nonce: Option<str>,
     priv phase: TurnPhase,
@@ -139,7 +138,6 @@ pub fn Turn.new(login: TurnLogin, stream: bool, family: IpFamily, entropy: [u8; 
     requires login.username.len() <= TURN_MAX_USERNAME {
     let t = Turn {
         login: login.clone(), stream, is_v6: family == .V6, entropy, counter: 0,
-        channel_next: 0x4000u16 + (std.bytes.load_u16_be(entropy, 0) & 0x0fff),
         realm: .None, nonce: .None, phase: .Allocating, relayed_addr: .None, mapped_addr: .None,
         alloc_until: 0, alloc_refresh_at: 0, requests: [], peers: [],
     }
@@ -493,13 +491,14 @@ priv fn Turn.push_send_indication(mut t: Turn, to: Addr, data: [u8], mut out: Ve
     out.push(msg.into_vec())
 }
 
-priv fn Turn.fresh_channel(mut t: Turn) -> u16 {
-    for _ in 0..4096 {
-        let ch = t.channel_next
-        t.channel_next = if ch >= 0x4fff { 0x4000 } else { ch + 1 }
-        if !t.peers.any(|p| p.channel == ch) { return ch }
-    }
-    0x4000
+/// A free channel for `addr`. An address that comes back gets the one it had, because the server keeps a channel
+/// bound for ten minutes after we have let go of the peer (RFC 8656, section 12).
+priv fn Turn.channel_for(t: Turn, addr: Addr) -> u16 {
+    let name: Vec<u8> = addr.ip.to_vec()
+    name.push_u16_be(addr.port)
+    let channel = 0x4000 + (std.bytes.load_u16_be(std.crypto.hmac_sha256(t.entropy, name), 0) & 0x0fff)
+    while t.peers.any(|p| p.channel == channel) { channel = if channel == 0x4fff { 0x4000 } else { channel + 1 } }
+    channel
 }
 
 priv fn Turn.add_peer(mut t: Turn, now: u64, addr: Addr) -> u64 {
@@ -516,7 +515,7 @@ priv fn Turn.add_peer(mut t: Turn, now: u64, addr: Addr) -> u64 {
         })
         let _ = t.peers.try_remove(oldest)
     }
-    let channel = t.fresh_channel()
+    let channel = t.channel_for(addr)
     t.peers.push(TurnPeer {
         addr, last_active: now, permission: .None, permission_until: 0, permission_refresh_at: 0,
         permission_used: false, channel, channel_state: .Unbound, channel_until: 0,
@@ -602,6 +601,8 @@ pub fn Turn.send(mut t: Turn, now: u64, to: Addr, data: [u8], mut out: Vec<Vec<u
 }
 
 priv fn Turn.timeout_request(mut t: Turn, now: u64, kind: RequestKind) {
+    // Some servers say nothing to a client whose allocation they have lost, so a refresh has to show whether it is there.
+    t.alloc_refresh_at = now
     match kind {
         .Allocate | .Refresh => { t.phase = .Closed; t.requests.clear() },
         .Permission { peer } => {

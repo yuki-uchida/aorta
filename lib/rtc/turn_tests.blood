@@ -776,6 +776,17 @@ test "a server that has lost the allocation is found out with the next permissio
     assert net.client.deadline() is .None
 }
 
+test "a server that has lost the allocation and says nothing is found out as well" {
+    for stream in [false, true] {
+        let net = Net.new(stream, false, 600)
+        assert net.alloc()
+        net.drop_every = 1
+        net.send(tnt_addr(9, 9000), "one")
+        net.advance(80 * TNT_SEC)
+        assert net.client.deadline() is .None
+    }
+}
+
 test "a channel that the server refuses is asked for again only after the next permission" {
     let net = Net.new(false, false, 600)
     assert net.alloc()
@@ -811,6 +822,22 @@ test "there is a limit to the peers, and the one that was quiet longest makes ro
     assert net.count_data() == 1
     assert net.events[0] == .Data { from: fresh, bytes: std.bytes.of_str("ok") }
     assert net.client.peers.len() == TURN_MAX_PEERS
+}
+
+test "a peer that made room and comes back is heard again" {
+    let net = Net.new(false, false, 600)
+    assert net.alloc()
+    let peer = tnt_addr(1, 5000)
+    net.send(peer, "hello")
+    for i in 0..TURN_MAX_PEERS {
+        net.now = (i + 1) * TNT_MS
+        net.send(tnt_addr(2, i.to_u16() + 1), "hello")
+    }
+    assert !net.client.peers.any(|p| p.addr == peer)
+    net.now = TNT_SEC
+    net.send(peer, "again")
+    net.clear_events()
+    assert net.from_peer(peer, "answer") && net.count_data() == 1
 }
 
 test "a peer that makes room takes its open requests along" {
