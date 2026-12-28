@@ -1,0 +1,12 @@
+/// Test-only WebRTC caller: it offers a call the way WHIP and WHEP do, sends a tone and listens.
+Package {
+    name: "rtc_call"
+    version: "0.1.0"
+    caps: [.Clock, .Net, .Stdio, .Env, .Random]
+    deps: [
+        Dep { name: "evloop", caps: [.Clock, .Net] }
+        Dep { name: "web" }
+        Dep { name: "rtc" }
+        Dep { name: "call" }
+    ]
+}

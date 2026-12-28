@@ -1,0 +1,209 @@
+/// Answers a WebRTC offer that comes as the body of an HTTP POST and sends the audio back. What
+/// happens to each call goes to stdout, one line per event, for the tests to read.
+namespace rtc_echo
+
+priv const MAX_CALLS: u64 = 16
+
+priv struct EchoCall {
+    id: u64,
+    peer: rtc.Peer,
+    heard: u64,
+    lost: u64,
+}
+
+priv struct Request {
+    conn: u64,
+    reader: web.RequestReader,
+}
+
+pub struct Echo {
+    priv identity: rtc.Identity,
+    priv address: rtc.Addr,
+    priv seed: [u8; 32],
+    priv next_id: u64,
+    priv requests: Vec<Request>,
+    priv calls: Vec<EchoCall>,
+    /// What `main` prints between two turns of the loop.
+    pub lines: Vec<str>,
+}
+
+impl evloop.App for Echo {
+    fn accepted(mut a: Self, conn: u64, mut io: evloop.Io) {
+        a.requests.push(Request { conn, reader: web.RequestReader.new(16384, 65536) })
+    }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: evloop.Io) { Echo.read_request(mut a, conn, bytes, mut io) }
+    fn closed(mut a: Self, conn: u64, mut io: evloop.Io) { a.requests.retain(|r| r.conn != conn) }
+    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) { Echo.pass_on(mut a, from, bytes, mut io) }
+    fn deadline(a: Self) -> Option<u64> { Echo.next_deadline(a) }
+    fn tick(mut a: Self, mut io: evloop.Io) { Echo.run_timers(mut a, mut io) }
+}
+
+priv fn Echo.read_request(mut e: Echo, conn: u64, bytes: [u8], mut io: evloop.Io) {
+    for i in 0..e.requests.len() {
+        if e.requests[i].conn != conn { continue }
+        let parsed = e.requests[i].reader.receive(bytes) catch {
+            web.BadRequest { status } => { reply(mut io, conn, status, "bad request"); return },
+        }
+        if parsed is .Some(request) { e.answer(conn, request, mut io) }
+        return
+    }
+}
+
+priv fn Echo.answer(mut e: Echo, conn: u64, request: web.Request, mut io: evloop.Io) {
+    if e.calls.len() >= MAX_CALLS { reply(mut io, conn, 503, "too many calls"); return }
+    let offer = std.bytes.to_str(request.body) catch {
+        std.Malformed { .. } => { reply(mut io, conn, 400, "offer is not UTF-8"); return },
+    }
+    let id = e.next_id
+    e.next_id += 1
+    let answered = rtc.Peer.answer(e.identity, offer, e.address, e.entropy(id), io.now) catch {
+        rtc.BadSdp { why } => {
+            e.lines.push("refused ${id} ${why}")
+            reply(mut io, conn, 400, why)
+            return
+        },
+    }
+    e.lines.push("answered ${id} ${codec_name(answered.peer.codec())}")
+    reply(mut io, conn, 201, answered.sdp)
+    e.calls.push(EchoCall { id, peer: answered.peer, heard: 0, lost: 0 })
+}
+
+priv fn codec_name(codec: rtc.Codec) -> str {
+    match codec { .G722 => "G722", .Pcmu => "PCMU", .Pcma => "PCMA" }
+}
+
+priv fn Echo.entropy(e: Echo, id: u64) -> [u8; 64] {
+    let out = [0u8; 64]
+    for half in 0..2 {
+        let data: Vec<u8> = []
+        data.push_u64_be(id)
+        data.push_byte(half.to_u8())
+        let part = std.crypto.hmac_sha256(e.seed, data.view_of())
+        for i in 0..32 { out[half * 32 + i] = part[i] }
+    }
+    out
+}
+
+/// A STUN request names its call. Everything else belongs to the call that knows its address.
+priv fn Echo.call_for(e: Echo, from: rtc.Addr, datagram: [u8]) -> Option<u64> {
+    let named = rtc.peer_of(datagram)
+    for i in 0..e.calls.len() {
+        let mine = match named {
+            .Some(ufrag) => e.calls[i].peer.ufrag() == ufrag,
+            .None => e.calls[i].peer.has(from),
+        }
+        if mine { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Echo.pass_on(mut e: Echo, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
+    let .Some(address) = to_rtc(from) else { return }
+    let .Some(i) = e.call_for(address, bytes) else { return }
+    let out: Vec<rtc.Transmit> = []
+    let events: Vec<rtc.PeerEvent> = []
+    e.calls[i].peer.receive(io.now, e.identity, address, bytes, mut out, mut events)
+    e.finish_turn(i, move events, move out, mut io)
+}
+
+/// Sends heard audio back, writes down what happened and forgets the call when it is over.
+priv fn Echo.finish_turn(
+    mut e: Echo, i: u64, move events: Vec<rtc.PeerEvent>, move out: Vec<rtc.Transmit>, mut io: evloop.Io,
+) {
+    let id = e.calls[i].id
+    let over = false
+    for event in move events {
+        match move event {
+            .Connected => e.lines.push("connected ${id}"),
+            .Audio { payload } => {
+                e.calls[i].heard += 1
+                e.calls[i].peer.send(io.now, payload.view_of(), mut out)
+            },
+            .Lost => e.calls[i].lost += 1,
+            .Closed { why } => {
+                let heard = e.calls[i].heard
+                let lost = e.calls[i].lost
+                e.lines.push("closed ${id} ${why} heard=${heard} lost=${lost}")
+                over = true
+            },
+        }
+    }
+    for item in move out { io.send_to(to_socket(item.to), item.bytes.view_of()) }
+    if over { let _ = e.calls.try_remove(i) }
+}
+
+priv fn Echo.next_deadline(e: Echo) -> Option<u64> {
+    let best: Option<u64> = .None
+    for item in e.calls {
+        let .Some(at) = item.peer.deadline() else { continue }
+        best = match best { .Some(old) => .Some(std.num.min<u64>(old, at)), .None => .Some(at) }
+    }
+    best
+}
+
+priv fn Echo.run_timers(mut e: Echo, mut io: evloop.Io) {
+    let i = e.calls.len()
+    while i > 0 {
+        i -= 1
+        let out: Vec<rtc.Transmit> = []
+        let events: Vec<rtc.PeerEvent> = []
+        e.calls[i].peer.tick(io.now, mut out, mut events)
+        e.finish_turn(i, move events, move out, mut io)
+    }
+}
+
+priv fn reply(mut io: evloop.Io, conn: u64, status: u16, body: str) {
+    let headers = [web.Header { name: "Content-Type", value: "application/sdp" }]
+    let out = std.bytes.Bytes.new()
+    web.respond(mut out, status, headers, body) catch { web.BadHeader { .. } => web.refuse(mut out, 500) }
+    io.send(conn, out.view_of())
+    io.close(conn)
+}
+
+priv fn to_rtc(from: std.sys.SocketAddr) -> Option<rtc.Addr> {
+    let .V4 { ip, port } = from else { return .None }
+    let octets = ip.octets()
+    let raw = [0u8; 16]
+    for i in 0..4 { raw[i] = octets[i] }
+    .Some(rtc.Addr { is_v6: false, ip: raw, port })
+}
+
+priv fn to_socket(a: rtc.Addr) -> std.sys.SocketAddr {
+    let octets: [u8; 4] = [a.ip[0], a.ip[1], a.ip[2], a.ip[3]]
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets(octets), a.port)
+}
+
+priv fn print_line(line: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str("${line}\n")) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// Listens on a free port, prints `http://127.0.0.1:PORT/` and answers until it is stopped.
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let random = std.sys.Random.bytes(64)?
+    let key = [0u8; 32]
+    let seed = [0u8; 32]
+    for i in 0..32 { key[i] = random[i]; seed[i] = random[32 + i] }
+    let unix = (std.time.wall_ns() / 1_000_000_000).to_u64()
+    let reachable = call.reachable_address(std.sys.Net.local_addrs()?)
+    let opened = evloop.Loop.open(evloop.Config {
+        listen: .Some(std.sys.SocketAddr.localhost(0)),
+        udp: .Some(std.sys.SocketAddr.v4(reachable, 0)),
+    })?
+    let octets = reachable.octets()
+    let ip = [0u8; 16]
+    for i in 0..4 { ip[i] = octets[i] }
+    let echo = Echo {
+        identity: rtc.Identity.new(key, unix),
+        address: rtc.Addr { is_v6: false, ip, port: opened.udp_port() ?? 0 },
+        seed, next_id: 1, requests: [], calls: [], lines: ["http://127.0.0.1:${opened.port() ?? 0}/"],
+    }
+    let going = true
+    while going {
+        for line in echo.lines { going = going && print_line(line) }
+        echo.lines.clear()
+        if going { going = opened.turn(mut echo) catch { std.sys.IoError { .. } => false } }
+    }
+    evloop.Loop.close(move opened)
+    0
+}
