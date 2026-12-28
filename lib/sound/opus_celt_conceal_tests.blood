@@ -1,0 +1,168 @@
+namespace sound
+
+priv fn conceal_packet(hex: str) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = []
+    std.Vec.push_hex_decoded(mut out, hex)?
+    out
+}
+
+/// Packets 71, 73, 77, 85, 88, 89 and 90 of testvector01.bit in the RFC 8251 test vectors.
+priv fn conceal_vector1_packets() -> Vec<Vec<u8>> fails { std.Malformed } {
+    let hexes: [str; 7] = [
+        "ff4108c2027f31d0419374fa8ce332c12b66b97373430df8713822c2aa07089ef2a38a8a827200d64af8c2eda22f5f5e1d6f3fb4d2f3a8b60b9cab75baacf2eef1f653b7a9c991fca67ea52703f185681205a483589e4e6b1279a13147b83629311d1499e09d0b1274ae009a1cae932c31adb3c37f1e46cbebc403b8f1473fb34f631ad8d500a6dfa908ae1ab5786603cae33e3b644a288472ced9b78c8abfd6721b8143e663e8f43c2c25aa37e46ae01226434f3f44997a6ffe3ae46afd3afec50e9ee964535f9fccbf45be697c7f2eaa07c5862a396f00000000000000",
+        "ff4129ac4b8188a624456c3c53571913823d609622288495fc5f29bb52d88612784d6a6a7cd51dbf7b71fa68f6cf4ee82c208d5dc01e7a794a9cc2ba4d11ba9eb79ba0491167e220801b8fcba19cecb3936ea9a9db38c6ba8e3187c24164806f9d5cf227b45969b4d3dae5ee5005e92a61a1845ed4ee23e54f82aeff40beb307deeb8815bc37fed59f4e44c5a8fcefcd38be17886e15b945d88c4bffc857726c5a661f0530d919c5eecadf956efc6e853fca9016447fc3c746dba4e7efe2613eb259b0e454e101ccd40384e11dad7b83a96f2617525f1d7e00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "ff411aeb1f47c74815a43494fe20977967020ca5528ebdde350a31ca367f9f9ab73e9cbf3c22b7a677e424402ec4750a6b4f6d00f73007f20eb9190488f381a2f04c64a0e79e88193e1535fea3ed1d1ee8c8b7c08a6c9ce2930d146088a427e1ad25e5b8d726c087b440e627a18a26bf83728548931781bcc7004cb857f06d850ef537158d15ecc580e4e2c352b0e99d9445c62c50aaeba20c45de8147458d91f7db4ebd5fdfeb3622d7e925646f96386221581fdf2321a4565b1fafc67f578c8354d8265e9d0f217c053bd527e5d067e4f8e01e2c3e53f649bb00000000000000000000000000000000000000000000000000",
+        "ff413230f485f552a31b8fdb0aeb2ed0567d857aa012c43581b0b0158a06e6315fe4a4c315f9a40a6fd26e5842860dbfda7a1ef8ffcdd96f6454bb2634506ccc0e7c88ed068626587b79cdc709502154eb671651e7eb1405a03c12dbcbbc7114baceb49027cbd3ae0380b9d6d97634ac5939ae7c2e51ce016653dc02e54fdf72e10f7dbc0429a3d012a874ee61a8149a2177686fbacef2762db9d863fb405052109d8c16a89d145ded4f5ed847e0eeb4aed94cccf48d2ce32c1dbd3fd137c7af93b15203c2e5cab6cd28a2922bde691dff916ba34abd712b52ff00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "ff41162e805d23aa5a2952c3275d9ebde26fb5b57bb3b08632dcff2445f309455b71bee11c54cc625ea416029b90b9df7b416dba39b190d51c9b60acf076aecfddf5e1d38c13d8cc3cc4744aca50596f71b43d93fb3752073ef139b45d9474506b4fdaa7cb9631bd0482139cdb00283655fc9427968fe95260c9b8fbb74764d66ef9d2a216aa63a93b11277863d76e996dabcdd9d0240130d5d69d84b5bb3e588344eaddf7585f14be8ee6987158ae0eef5577bb07d47003934e919835c9b9d8c5ee1d5d4a043817ed534dee99103ee2afbf72db7dcac8da5f1803438c000000000000000000000000000000000000000000",
+        "ff4105d8377d66280a91effc75d01971deaab95489392a40332190b3df07e517a21f60f1d3159c66a29f34a7d144b7f1734efb37883be30f0c7083dcf9884b4256508d910266133da78e5937d3e5b36c800534226fbd0220475a70548738e14c32b659a7c99b682302827ec1d79e94d800fc00e15ea9eb0fa5025b770314217c56efb1e0ee4ecda15177143ea6e1df463d1afa2e99f1bcec323b5eb0bafa81f6f53a7edf1f60cd92eb2c226470589fa919dec5f7ce73349871770fe95a8ca1bc42eaebe7e524b8d931bda8cea89288a78d6b4f91fe1e028758d17a6162120000000000",
+        "ff01d58032ac01ec84cb4d8f6b66a581b69980002de068168f2e8712a224e2b4356e7fcd399bd836584309e64c9f63d91c57c0048c6645bd8dedbce33b7fa88773a7dd146ccb191c04e8674994bc21f7b98154c46c44d9b9494ef4c1896c3fc601ac8d3fb0d81f3313b7937278a46915d74a781a595366abfab9b09fc2a388ea373dab45369a6a7182a9c12f06d5691c6c6a5bc04d03aa4c1ba6acfbac215074c0ccb5fbb7a5758151c8ce8d84789e9f31bc961e71a184bbb64bba059bf79d6f14594ea5f2f881466d203e2e558d6f2acd4875001c8b595549b214",
+    ]
+    let packets: Vec<Vec<u8>> = []
+    for hex in hexes { packets.push(conceal_packet(hex)?) }
+    packets
+}
+
+priv fn conceal_rms(samples: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for x in samples { sum += x * x }
+    if samples.len() == 0 { 0.0 } else { std.f32.sqrt(sum / samples.len().to_f32()) }
+}
+
+priv fn conceal_max_diff(a: [f32], b: [f32]) -> f32 {
+    let worst: f32 = 0.0
+    for i in 0..a.len() {
+        let d = std.f32.abs(a[i] - b[i])
+        if d > worst { worst = d }
+    }
+    worst
+}
+
+priv fn conceal_fill_tone(mut c: CeltDecoder, hz: f64, amp: f32) {
+    for i in 0..2048u64 {
+        let v = amp * std.f64.sin(std.f64.TAU * hz * i.to_f64() / 48000.0).to_f32() * 32768.0
+        c.decode_mem[i] = v
+    }
+}
+
+/// The period in samples found by autocorrelation of a 440 Hz tone.
+priv fn conceal_tone_lag(samples: [f32]) -> u64 {
+    let best_lag: u64 = 0
+    let best: f32 = -2.0
+    for lag in 60..201u64 {
+        let dot: f32 = 0.0
+        for i in 200..600u64 { dot += samples[i] * samples[i + lag] }
+        if dot > best {
+            best = dot
+            best_lag = lag
+        }
+    }
+    best_lag
+}
+
+test "a lost frame in a 440 Hz tone keeps its level and pitch" {
+    let c = CeltDecoder.new(1)
+    conceal_fill_tone(mut c, 440.0, 0.1)
+    let reference = CeltDecoder.new(1)
+    conceal_fill_tone(mut reference, 440.0, 0.1)
+    let before: Vec<f32> = []
+    celt_deemphasis(mut reference, 960, 1, mut before)
+    let out: Vec<f32> = []
+    c.conceal(960, mut out)
+    assert out.len() == 960
+    let level_before = conceal_rms(before)
+    let level_after = conceal_rms(out)
+    assert level_before > 0.1
+    assert std.f32.abs(level_after - level_before) < 0.05 * level_before
+    let lag = conceal_tone_lag(out)
+    assert lag >= 105 && lag <= 114
+    let hz = 48000.0 / lag.to_f32()
+    assert std.f32.abs(hz - 440.0) < 20.0
+}
+
+test "ten lost frames in a CELT stream fade" {
+    let packets = conceal_vector1_packets()?
+    let d = OpusDecoder.new(2)
+    let out: Vec<f32> = []
+    d.decode(packets[0], mut out)?
+    d.decode(packets[1], mut out)?
+    let good = out.len()
+    let last_good = conceal_rms(out[good - 1920..good])
+    let levels: [f32; 10] = [0.0; 10]
+    for lost in 0..10u64 {
+        let before = out.len()
+        d.lost(mut out)
+        assert out.len() == before + 1920
+        levels[lost] = conceal_rms(out[before..before + 1920])
+    }
+    assert levels[0] > 0.5 * last_good && levels[0] < 1.5 * last_good
+    assert levels[1] < levels[0]
+    assert levels[9] < 0.5 * levels[0]
+    assert levels[9] < 0.5 * last_good
+}
+
+test "a decoder that never heard anything gives silence" {
+    let d = OpusDecoder.new(2)
+    let out: Vec<f32> = []
+    for _ in 0..10 { d.lost(mut out) }
+    assert out.len() == 10 * 1920
+    assert out.all(|x| x == 0.0)
+    let c = CeltDecoder.new(1)
+    let one: Vec<f32> = []
+    c.conceal(120, mut one)
+    assert one == Vec.filled<f32>(120, 0.0)
+}
+
+test "after a loss the next good CELT frames match again within four frames" {
+    let packets = conceal_vector1_packets()?
+    let good = OpusDecoder.new(2)
+    let bad = OpusDecoder.new(2)
+    let good_out: Vec<f32> = []
+    let bad_out: Vec<f32> = []
+    for i in 0..packets.len() {
+        let p = packets[i]
+        good.decode(p, mut good_out)?
+        if i == 2 {
+            bad.lost(mut bad_out)
+        } else {
+            bad.decode(p, mut bad_out)?
+        }
+    }
+    assert good_out.len() == bad_out.len()
+    let first = conceal_max_diff(good_out[3 * 1920..4 * 1920], bad_out[3 * 1920..4 * 1920])
+    let second = conceal_max_diff(good_out[4 * 1920..5 * 1920], bad_out[4 * 1920..5 * 1920])
+    let third = conceal_max_diff(good_out[5 * 1920..6 * 1920], bad_out[5 * 1920..6 * 1920])
+    let fourth = conceal_max_diff(good_out[6 * 1920..7 * 1920], bad_out[6 * 1920..7 * 1920])
+    assert first > 0.0
+    assert second < first
+    assert third < second
+    assert fourth < 0.02
+    assert fourth < 0.1 * conceal_rms(good_out[6 * 1920..7 * 1920])
+}
+
+test "a lost hybrid frame adds noise in the bands above 8 kHz" {
+    let d = OpusDecoder.new(1)
+    let out: Vec<f32> = []
+    let first = conceal_packet("68a93c7df656a9a0546214111cd467e9f805e2c711b4e45ed39730e7d54581355f2d55a6d58ea830987bb1c2df9016f4b9f1599666aa")?
+    let second = conceal_packet("68a4037e4504cf991bccce23d0a15f6188afacb7ab8e12d36f7b5737edf23cf22c3a523cc647726d4ad2dbeb7b95cd0d8326f62a851c3818b97c31")?
+    d.decode(first, mut out)?
+    d.decode(second, mut out)?
+    assert d.celt.start == 17
+    let before = out.len()
+    d.lost(mut out)
+    assert out.len() == before + 960
+    let concealed = out[before..before + 960]
+    assert concealed.all(|x| x >= -1.0 && x <= 1.0)
+    assert conceal_rms(concealed) > 0.0
+}
+
+test "conceal accepts every CELT frame size" {
+    let sizes: [u64; 4] = [120, 240, 480, 960]
+    for size in sizes {
+        let c = CeltDecoder.new(1)
+        conceal_fill_tone(mut c, 440.0, 0.1)
+        let out: Vec<f32> = []
+        c.conceal(size, mut out)
+        assert out.len() == size
+        assert conceal_rms(out) > 0.0
+    }
+}

@@ -30,6 +30,8 @@ pub struct CeltDecoder {
     priv rng: u64,
     priv last_pitch_index: u64,
     priv loss_count: u64,
+    priv start: u64,
+    priv end: u64,
     priv postfilter_period: i64,
     priv postfilter_period_old: i64,
     priv postfilter_gain: f32,
@@ -88,6 +90,8 @@ pub fn CeltDecoder.new(channels: u64) -> CeltDecoder requires channels == 1 || c
         rng: 0,
         last_pitch_index: 0,
         loss_count: 0,
+        start: 0,
+        end: 21,
         postfilter_period: 0,
         postfilter_period_old: 0,
         postfilter_gain: 0.0,
@@ -198,6 +202,8 @@ pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKin
         .SuperWide => 19,
         .Full => 21,
     }
+    c.start = start
+    c.end = end
     if r.len() <= 1 {
         c.loss_count += 1
         for _ in 0..frame_size * out_channels { out.push(0.0) }
@@ -369,9 +375,4 @@ pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKin
     }
     c.rng = r.range() & 0xffff_ffff
     celt_deemphasis(mut c, frame_size, out_channels, mut out)
-}
-
-/// Appends what probably was in a frame that is lost.
-pub fn CeltDecoder.conceal(mut c: CeltDecoder, samples: u64, mut out: Vec<f32>) {
-    for _ in 0..samples * c.channels { out.push(0.0) }
 }
