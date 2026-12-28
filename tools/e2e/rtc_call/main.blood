@@ -54,6 +54,9 @@ pub struct Caller {
     priv voices: Vec<Voice>,
     priv post: Option<Post>,
     priv location: Option<str>,
+    /// The ICE usernames of the last offer and answer, and how often both were new.
+    priv login: Option<(str, str)>,
+    priv restarts: u64,
     priv connected_at: Option<u64>,
     priv next_frame: u64,
     priv channel: Option<u16>,
@@ -153,8 +156,14 @@ priv fn Caller.accept(mut c: Caller, post: Post, mut io: evloop.Io) {
     if post.status > 299 { c.end("HTTP ${post.status} ${text}", mut io); return }
     c.said.push(text.clone())
     c.peer.accept(io.now, text) catch { rtc.BadSdp { why } => { c.end(why, mut io); return } }
+    let login = (ice_username(post.offer), ice_username(text))
+    if c.login is .Some(old) && old.0 != login.0 && old.1 != login.1 { c.restarts += 1 }
+    c.login = .Some(login)
     c.next_frame = std.num.min<u64>(c.next_frame, io.now)
 }
+
+/// `sdp` has one, or the peer would not have taken it.
+priv fn ice_username(sdp: str) -> str { sdp.split("a=ice-ufrag:")[1].split("\r\n")[0].clone() }
 
 /// Gives what has arrived to the call, as far as the network of the plan lets it through.
 priv fn Caller.hear(mut c: Caller, arrived: [lines.Arrival], mut io: evloop.Io) {
@@ -291,6 +300,7 @@ priv fn Caller.end(mut c: Caller, error: str, mut io: evloop.Io) {
     json.field_str("error", error)
     json.field_str("via", match c.via { .Some(via) => "$via", .None => "none" })
     json.field_u64("messages", c.messages)
+    json.field_u64("restarts", c.restarts)
     if c.voices.len() > 0 { c.voices[0].write(mut json) }
     json.key("tracks")
     json.begin_array()
@@ -353,7 +363,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
     for _ in 0..plan.tracks { voices.push(new_voice(peer.add_audio(plan.direction)?)) }
     if plan.data { peer.open_channel("test")? }
     let caller = Caller {
-        plan, identity, peer, lines: in_and_out, voices, post: .None, location: .None, connected_at: .None, next_frame: u64.MAX,
+        plan, identity, peer, lines: in_and_out, voices, post: .None, location: .None, login: .None, restarts: 0, connected_at: .None, next_frame: u64.MAX,
         channel: .None, next_message: 0, messages: 0, via: .None, ends_at: 0, ended: false, said: [],
     }
     let going = true

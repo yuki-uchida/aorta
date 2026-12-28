@@ -32,15 +32,24 @@ async function serve(answer) {
   return { url: `http://127.0.0.1:${server.address().port}/`, close: () => server.close() };
 }
 
-/** Each track of rtc_call carries a tone of its own, so this also finds tracks that got mixed up. */
-function assertHeardTones(result, tracks) {
+/**
+ * Each track of rtc_call carries a tone of its own, so this also finds tracks that got mixed up. `starts`
+ * has the second of the call at which each track was added. A track must be heard from then to the end.
+ */
+function assertHeardTones(result, starts) {
   assert.equal(result.error, '');
-  assert.equal(result.tracks.length, tracks);
-  assert.ok(result.heard > SECONDS * 50 - 20, `heard only ${result.heard} frames`);
+  assert.equal(result.tracks.length, starts.length);
   result.tracks.forEach((track, i) => {
     assert.equal(track.codec, 'Codec.Opus');
     assert.ok(Math.abs(track.hz - (440 + 220 * i)) < 10, `track ${i} came back with ${track.hz} Hz`);
+    const frames = (SECONDS - starts[i]) * 50;
+    assert.ok(track.heard > frames - 25, `heard only ${track.heard} of ${frames} frames of track ${i}`);
   });
+}
+
+/** rtc_call sends a message every second and once at the start. The last one may still be on its way. */
+function assertEveryMessage(result) {
+  assert.ok(result.messages >= SECONDS - 1, `only ${result.messages} messages came back`);
 }
 
 /** Runs in the page: answers every offer of one call and sends back all that it hears and reads. */
@@ -100,6 +109,7 @@ async function callFromPage(url, onlyTcp) {
     if (onlyTcp) sdp = sdp.replaceAll(/a=candidate:\S+ \d+ udp .*\r\n/gi, '');
     await pc.setRemoteDescription({ type: 'answer', sdp });
   };
+  const logins = () => [pc.localDescription, pc.remoteDescription].map(({ sdp }) => sdp.match(/a=ice-ufrag:(\S+)/)[1]);
   const until = async (what, done) => {
     for (let i = 0; i < 200; i++) {
       if (await done()) return;
@@ -124,24 +134,27 @@ async function callFromPage(url, onlyTcp) {
   channel.send('before');
   await until('two tones', hears(440, 660));
 
+  const before = logins();
   addTone(880);
   pc.restartIce();
   await negotiate();
+  const restarted = logins().every((name, i) => name !== before[i]);
   await until('three tones', hears(440, 660, 880));
   channel.send('after');
   await until('two messages', () => messages.length === 2);
 
   const stats = [...(await pc.getStats()).values()];
   const pair = stats.find((s) => s.id === stats.find((t) => t.type === 'transport').selectedCandidatePairId);
-  return { messages, protocol: stats.find((s) => s.id === pair.remoteCandidateId).protocol };
+  return { messages, restarted, protocol: stats.find((s) => s.id === pair.remoteCandidateId).protocol };
 }
 
 test('our caller and our echo keep every tone and message while the call grows and ICE starts again', async () => {
   const echo = await startEcho();
   try {
     const result = await callTo(echo.url, 'tracks=2', 'data', 'more=1', 'restart=2');
-    assertHeardTones(result, 3);
-    assert.ok(result.messages > 0, 'no message came back');
+    assertHeardTones(result, [0, 0, 1]);
+    assert.equal(result.restarts, 1);
+    assertEveryMessage(result);
   } finally {
     await echo.stop();
   }
@@ -151,9 +164,9 @@ test('our caller and our echo talk when only TCP gets through', async () => {
   const echo = await startEcho('tcp', 'only=tcp');
   try {
     const result = await callTo(echo.url, 'tcp', 'only=tcp', 'data');
-    assertHeardTones(result, 1);
+    assertHeardTones(result, [0]);
     assert.equal(result.via, 'Via.Tcp');
-    assert.ok(result.messages > 0, 'no message came back');
+    assertEveryMessage(result);
   } finally {
     await echo.stop();
   }
@@ -169,8 +182,9 @@ test('Chrome answers our offers as DTLS client and as DTLS server while the call
       ));
       try {
         const result = await callTo(server.url, 'tracks=2', 'data', 'more=1', 'restart=2');
-        assertHeardTones(result, 3);
-        assert.ok(result.messages > 0, 'no message came back');
+        assertHeardTones(result, [0, 0, 1]);
+        assert.equal(result.restarts, 1);
+        assertEveryMessage(result);
       } finally {
         server.close();
       }
@@ -193,7 +207,7 @@ test('Chrome calls our echo over UDP and over TCP, adds a track and starts ICE a
     await Promise.all(['udp', 'tcp'].map(async (protocol) => {
       const page = await browser.open(site.url);
       const result = await page.evaluate(`(${callFromPage})('${site.url}', ${protocol === 'tcp'})`, { timeoutMs: 40_000 });
-      assert.deepEqual(result, { messages: ['before', 'after'], protocol });
+      assert.deepEqual(result, { messages: ['before', 'after'], restarted: true, protocol });
     }));
   } finally {
     await browser.close();
