@@ -1,0 +1,128 @@
+namespace sound
+
+priv fn encode_decode_check(mut enc: OpusEncoder, mut dec: OpusDecoder, samples: [f32], size: u64)
+        fails { BadOpus } {
+    let packet = std.bytes.Bytes.new()
+    enc.encode(samples, mut packet)
+    assert packet.len() == size
+    let pcm: Vec<f32> = []
+    dec.decode(packet.view_of(), mut pcm)?
+    assert pcm.len() == 960
+    assert dec.last_range() == enc.last_range()
+}
+
+test "random input encodes to packets the decoder reads with the same range" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for size in [60u64, 80, 120] {
+        let enc = OpusEncoder.new(size)
+        let dec = OpusDecoder.new(1)
+        for f in 0..10 {
+            let samples: Vec<f32> = []
+            for i in 0..960 {
+                let r = rng.next()
+                let v = match f % 5 {
+                    0 => ((r % 2000).to_f64() / 1000.0 - 1.0) * 0.5,
+                    1 => {
+                        let hz = 100.0 + (r % 3000).to_f64()
+                        std.f64.sin(std.f64.TAU * hz * i.to_f64() / 48000.0) * 0.7
+                    }
+                    2 => if i < 480 { 0.0 } else { ((r % 1000).to_f64() / 500.0 - 1.0) * 0.8 },
+                    3 => if i == 0 { 2.0 } else { 0.0 },
+                    _ => ((r % 1000).to_f64() / 500.0 - 1.0) * 0.05,
+                }
+                samples.push(v.to_f32())
+            }
+            encode_decode_check(mut enc, mut dec, samples, size)?
+        }
+    }
+}
+
+test "a 1 kHz tone comes back at its level and frequency" {
+    let enc = OpusEncoder.new(80)
+    let dec = OpusDecoder.new(1)
+    let all: Vec<f32> = []
+    for f in 0..10 {
+        let samples: Vec<f32> = []
+        for i in 0..960 {
+            let t = (f * 960 + i).to_f64() / 48000.0
+            samples.push((std.f64.sin(std.f64.TAU * 1000.0 * t) * 0.5).to_f32())
+        }
+        let packet = std.bytes.Bytes.new()
+        enc.encode(samples, mut packet)
+        let pcm: Vec<f32> = []
+        dec.decode(packet.view_of(), mut pcm)?
+        assert dec.last_range() == enc.last_range()
+        for s in pcm { all.push(s) }
+    }
+    let start: u64 = 2400
+    let end: u64 = 9000
+    let energy: f32 = 0.0
+    let ups: u64 = 0
+    for i in start..end {
+        energy += all[i] * all[i]
+        if all[i - 1] <= 0.0 && all[i] > 0.0 { ups += 1 }
+    }
+    let rms = std.f32.sqrt(energy / (end - start).to_f32())
+    let seconds = (end - start).to_f64() / 48000.0
+    let frequency = ups.to_f64() / seconds
+    assert rms > 0.30 && rms < 0.40
+    assert frequency > 960.0 && frequency < 1040.0
+}
+
+test "digital silence stays silent and goes out in three bytes" {
+    let enc = OpusEncoder.new(80)
+    let dec = OpusDecoder.new(1)
+    let samples = Vec.filled<f32>(960, 0.0)
+    for _ in 0..3 {
+        let packet = std.bytes.Bytes.new()
+        enc.encode(samples, mut packet)
+        assert packet.len() == 3
+        let pcm: Vec<f32> = []
+        dec.decode(packet.view_of(), mut pcm)?
+        assert dec.last_range() == enc.last_range()
+        for s in pcm { assert std.f32.abs(s) < 1e-7 }
+    }
+}
+
+test "non-finite and overflowing input never traps and later packets stay correct" {
+    let enc = OpusEncoder.new(80)
+    let dec = OpusDecoder.new(1)
+    let specials: [f32; 6] = [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, 1e30, -2.0, 2.0]
+    for k in 0..18 {
+        let samples: Vec<f32> = []
+        for i in 0..960 {
+            let v = if k % 3 == 0 {
+                specials[(i + k) % 6]
+            } else if k % 3 == 1 {
+                specials[k % 6] * (i.to_f32() / 960.0)
+            } else {
+                ((i + k) % 7).to_f32() - 3.0
+            }
+            samples.push(v)
+        }
+        let packet = std.bytes.Bytes.new()
+        enc.encode(samples, mut packet)
+        assert packet.len() == 3 || packet.len() == 80
+        let pcm: Vec<f32> = []
+        dec.decode(packet.view_of(), mut pcm)?
+        assert pcm.len() == 960
+        assert dec.last_range() == enc.last_range()
+    }
+    for f in 0..2 {
+        let samples: Vec<f32> = []
+        for i in 0..960 {
+            let t = (f * 960 + i).to_f64() / 48000.0
+            samples.push((std.f64.sin(std.f64.TAU * 1000.0 * t) * 0.5).to_f32())
+        }
+        let packet = std.bytes.Bytes.new()
+        enc.encode(samples, mut packet)
+        let pcm: Vec<f32> = []
+        dec.decode(packet.view_of(), mut pcm)?
+        assert dec.last_range() == enc.last_range()
+        if f == 1 {
+            let energy: f32 = 0.0
+            for s in pcm { energy += s * s }
+            assert std.f32.sqrt(energy / 960.0) > 0.25
+        }
+    }
+}

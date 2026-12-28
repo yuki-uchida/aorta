@@ -1,0 +1,223 @@
+/// Encodes the speech of one speaker for Opus: one channel, up to 8 kHz of sound, 20 ms a packet,
+/// CELT wideband only (RFC 6716, section 4.3). There is no pitch pre-filter.
+namespace sound
+
+/// CELT up to 8 kHz, 20 ms, one channel, one frame (RFC 6716, section 3.1).
+priv const ENC_TOC: u8 = 184
+/// Enough for the bit that says silence.
+priv const ENC_SILENCE_PAYLOAD: u64 = 2
+
+/// Encodes the packets of one stream.
+pub struct OpusEncoder {
+    priv bytes: u64,
+    priv first: bool,
+    priv last_range: u64,
+    priv consec_transient: u64,
+    priv preemph_mem: f32,
+    priv history: Vec<f32>,
+    priv old_band_e: Vec<f32>,
+    priv error_band: Vec<f32>,
+    priv band_e: Vec<f32>,
+    priv band_log_e: Vec<f32>,
+    priv pulses: Vec<i64>,
+    priv ebits: Vec<i64>,
+    priv fine_priority: Vec<i64>,
+    priv offsets: Vec<i64>,
+    priv cap: Vec<i64>,
+    priv input: Vec<f32>,
+    priv freq: Vec<f32>,
+    priv x: Vec<f32>,
+    priv analysis: Vec<f32>,
+    priv tables: CeltTables,
+    priv mdct_f: Vec<f32>,
+    priv mdct_out: Vec<f32>,
+}
+
+/// An encoder for packets of `bytes` bytes: 80 for 32 kbit/s. Silence takes only 3.
+pub fn OpusEncoder.new(bytes: u64) -> OpusEncoder requires bytes >= 20 && bytes <= 1276 {
+    let e = OpusEncoder {
+        bytes,
+        first: true,
+        last_range: 0,
+        consec_transient: 0,
+        preemph_mem: 0.0,
+        history: Vec.filled<f32>(CELT_OVERLAP, 0.0),
+        old_band_e: Vec.filled<f32>(21, 0.0),
+        error_band: Vec.filled<f32>(21, 0.0),
+        band_e: Vec.filled<f32>(21, 0.0),
+        band_log_e: Vec.filled<f32>(21, 0.0),
+        pulses: Vec.filled<i64>(21, 0),
+        ebits: Vec.filled<i64>(21, 0),
+        fine_priority: Vec.filled<i64>(21, 0),
+        offsets: Vec.filled<i64>(21, 0),
+        cap: Vec.filled<i64>(21, 0),
+        input: Vec.filled<f32>(CELT_MAX_FRAME + CELT_OVERLAP, 0.0),
+        freq: Vec.filled<f32>(CELT_MAX_FRAME, 0.0),
+        x: Vec.filled<f32>(CELT_MAX_FRAME, 0.0),
+        analysis: Vec.filled<f32>(CELT_MAX_FRAME + CELT_OVERLAP, 0.0),
+        tables: celt_tables(),
+        mdct_f: Vec.filled<f32>(CELT_MAX_FRAME, 0.0),
+        mdct_out: Vec.filled<f32>(CELT_MAX_FRAME, 0.0),
+    }
+    e
+}
+
+/// The range after the last packet, which is the decoder's if every symbol was written right.
+pub fn OpusEncoder.last_range(e: OpusEncoder) -> u64 { e.last_range }
+
+/// Appends one packet for 960 samples at 48 kHz.
+pub fn OpusEncoder.encode(mut e: OpusEncoder, samples: [f32], mut out: std.bytes.Bytes) requires samples.len == 960 {
+    encode_preemphasize(mut e, samples)
+    if encode_is_silence(samples) {
+        encode_silence_frame(mut e, mut out, ENC_SILENCE_PAYLOAD)
+    } else {
+        encode_live_frame(mut e, e.bytes - 1, mut out)
+    }
+}
+
+priv fn encode_live_frame(mut e: OpusEncoder, payload: u64, mut out: std.bytes.Bytes) {
+    let rc = RangeEncoder.new(payload)
+    let total_bits = payload * 8
+    rc.bit(false, 15)
+    if rc.tell() + 16 <= total_bits { rc.bit(false, 1) }
+    let want_transient = encode_is_transient(mut e)
+    let is_transient = want_transient && rc.tell() + 3 <= total_bits
+    if rc.tell() + 3 <= total_bits { rc.bit(want_transient, 3) }
+    encode_frame_mdct(mut e, is_transient)
+    encode_band_energies(mut e)
+    encode_coarse_energy(mut e, mut rc, e.first, total_bits)
+    encode_tf_bits(mut rc, is_transient, payload)
+    if rc.tell() + 4 <= total_bits { rc.symbol(2, CELT_SPREAD_ICDF, 5) }
+    celt_init_caps(mut e.cap, ENC_LM, 1)
+    encode_dynalloc_analysis(mut e, is_transient, payload)
+    encode_dynalloc(mut e, mut rc, total_bits)
+    let alloc_trim = encode_trim(mut rc, total_bits, encode_trim_analysis(e, payload))
+    let bits = (payload * 64).to_i64() - rc.tell_frac().to_i64() - 1
+    let anti_rsv: i64 = if is_transient && bits >= ((ENC_LM + 2) << 3).to_i64() { 8 } else { 0 }
+    let alloc_bits = bits - anti_rsv
+    let intensity: i64 = 0
+    let dual_stereo: bool = false
+    let balance: i64 = 0
+    let coded_bands = celt_compute_allocation(mut rc, 0, ENC_BANDS_END, e.offsets, e.cap, alloc_trim,
+        1, ENC_LM, alloc_bits, mut intensity, mut dual_stereo, mut balance,
+        mut e.pulses, mut e.ebits, mut e.fine_priority)
+    encode_fine_energy(mut e, mut rc)
+    encode_all_bands(mut e, mut rc, coded_bands, balance, is_transient, payload, anti_rsv)
+    if anti_rsv > 0 {
+        let on = e.consec_transient < 2
+        rc.raw(if on { 1 } else { 0 }, 1)
+    }
+    encode_finalise_energy(mut e, mut rc, payload)
+    if is_transient { e.consec_transient += 1 } else { e.consec_transient = 0 }
+    e.last_range = rc.range()
+    e.first = false
+    for i in ENC_BANDS_END..21 { e.old_band_e[i] = 0.0 }
+    let frame = rc.finish() catch {
+        FrameTooSmall {} => { return encode_silence_frame(mut e, mut out, payload) }
+    }
+    encode_append(mut out, frame)
+}
+
+priv fn encode_silence_frame(mut e: OpusEncoder, mut out: std.bytes.Bytes, payload: u64) {
+    let rc = RangeEncoder.new(payload)
+    rc.bit(true, 15)
+    let range = rc.range()
+    let frame = rc.finish() catch { FrameTooSmall {} => Vec.filled<u8>(payload, 0) }
+    e.last_range = range
+    e.first = true
+    e.consec_transient = 0
+    for i in 0..21 { e.old_band_e[i] = -28.0 }
+    encode_append(mut out, frame)
+}
+
+priv fn encode_append(mut out: std.bytes.Bytes, frame: [u8]) {
+    out.push_byte(ENC_TOC)
+    out.push_bytes(frame)
+}
+
+priv fn encode_tf_bits(mut rc: RangeEncoder, is_transient: bool, payload: u64) {
+    let budget = payload * 8
+    let tell = rc.tell()
+    let logp: u64 = if is_transient { 2 } else { 4 }
+    let rsv: u64 = if tell + logp + 1 <= budget { 1 } else { 0 }
+    let limit = budget - rsv
+    let curr: i64 = 0
+    let changed: i64 = 0
+    let path: i64 = if is_transient { 1 } else { 0 }
+    for _ in 0..ENC_BANDS_END {
+        if tell + logp <= limit {
+            let toggle = (path ^ curr) != 0
+            rc.bit(toggle, logp)
+            tell = rc.tell()
+            curr = path
+            changed |= curr
+        }
+        logp = if is_transient { 4 } else { 5 }
+    }
+    let row = ENC_LM * 8 + 4 * (if is_transient { 1 } else { 0 })
+    let i0 = row + changed.to_u64()
+    if rsv > 0 && CELT_TF_SELECT_TABLE[i0] != CELT_TF_SELECT_TABLE[i0 + 2] { rc.bit(false, 1) }
+}
+
+priv fn encode_dynalloc(mut e: OpusEncoder, mut rc: RangeEncoder, total_bits: u64) {
+    let total_frac = (total_bits * 8).to_i64()
+    let m = 1u64 << ENC_LM
+    let dynalloc_logp: u64 = 6
+    for i in 0..ENC_BANDS_END {
+        let width = m * (CELT_BANDS[i + 1] - CELT_BANDS[i])
+        let quanta = std.num.min<u64>(width << 3, std.num.max<u64>(48, width)).to_i64()
+        let want = e.offsets[i]
+        let loop_logp: u64 = dynalloc_logp
+        let boost: i64 = 0
+        let j: i64 = 0
+        while rc.tell_frac().to_i64() + (loop_logp << 3).to_i64() < total_frac && boost < e.cap[i] {
+            let flag = j < want
+            rc.bit(flag, loop_logp)
+            if !flag { break }
+            boost += quanta
+            total_frac -= quanta
+            loop_logp = 1
+            j += 1
+        }
+        e.offsets[i] = boost
+        if boost > 0 && dynalloc_logp > 2 { dynalloc_logp -= 1 }
+    }
+}
+
+priv fn encode_trim(mut rc: RangeEncoder, total_bits: u64, want: i64) -> i64 {
+    let tell_frac = rc.tell_frac().to_i64()
+    let total_frac = (total_bits * 8).to_i64()
+    if tell_frac + 48 <= total_frac {
+        rc.symbol(want.to_u64(), CELT_TRIM_ICDF, 7)
+        want
+    } else {
+        5
+    }
+}
+
+priv fn encode_all_bands(mut e: OpusEncoder, mut rc: RangeEncoder, coded_bands: u64,
+        balance_in: i64, is_transient: bool, payload: u64, anti_rsv: i64) {
+    let total_bits = (payload * 64).to_i64() - anti_rsv
+    let blocks: u64 = if is_transient { 8 } else { 1 }
+    let balance = balance_in
+    let m = 1u64 << ENC_LM
+    for i in 0..ENC_BANDS_END {
+        let tell = rc.tell_frac().to_i64()
+        if i != 0 { balance -= tell }
+        let rem = total_bits - tell - 1
+        let n_local = m * (CELT_BANDS[i + 1] - CELT_BANDS[i])
+        let n_start = m * CELT_BANDS[i]
+        let b: i64 = if i < coded_bands {
+            let denom = std.num.min<u64>(3, coded_bands - i)
+            let curr_balance = balance / denom.to_i64()
+            let want = e.pulses[i] + curr_balance
+            std.num.max<i64>(0, std.num.min<i64>(16383, std.num.min<i64>(rem + 1, want)))
+        } else {
+            0
+        }
+        let rbits = rem
+        encode_band(mut rc, mut e.x, i, n_start, n_local, b, 2, blocks, ENC_LM.to_i64(), 0,
+            mut rbits)
+        balance += e.pulses[i] + tell
+    }
+}

@@ -1,0 +1,136 @@
+/// Encoder-side choices that steer the bit allocation: dynalloc boosts and the allocation trim
+/// (RFC 6716, section 4.3.3).
+namespace sound
+
+priv fn enc_median3(a: f32, b: f32, c: f32) -> f32 {
+    let t0 = a
+    let t1 = b
+    if a > b {
+        t0 = b
+        t1 = a
+    }
+    if t1 < c { t1 } else if t0 < c { c } else { t0 }
+}
+
+priv fn enc_median5(x: [f32], at: u64) -> f32 {
+    let t0 = x[at]
+    let t1 = x[at + 1]
+    if x[at] > x[at + 1] {
+        t0 = x[at + 1]
+        t1 = x[at]
+    }
+    let t3 = x[at + 3]
+    let t4 = x[at + 4]
+    if x[at + 3] > x[at + 4] {
+        t3 = x[at + 4]
+        t4 = x[at + 3]
+    }
+    let t2 = x[at + 2]
+    if t0 > t3 {
+        let sw = t0
+        t0 = t3
+        t3 = sw
+        let sw2 = t1
+        t1 = t4
+        t4 = sw2
+    }
+    if t2 > t1 {
+        if t1 < t3 { std.num.min<f32>(t2, t3) } else { std.num.min<f32>(t4, t1) }
+    } else if t2 < t3 {
+        std.num.min<f32>(t1, t3)
+    } else {
+        std.num.min<f32>(t2, t4)
+    }
+}
+
+priv fn enc_noise_floor(i: u64) -> f32 {
+    let b = i.to_f64() + 5.0
+    0.0625 * CELT_LOG_N[i].to_f32() + 0.5 - 15.0 - CELT_E_MEANS[i] + 0.0062 * (b * b).to_f32()
+}
+
+/// Computes how many dynalloc quanta each band asks for from the energy curve, and writes them
+/// into `e.offsets` as counts.
+priv fn encode_dynalloc_analysis(mut e: OpusEncoder, is_transient: bool, payload: u64) {
+    for i in 0..ENC_BANDS_END { e.offsets[i] = 0 }
+    if payload <= 50 { return }
+    let follower: [f32; 21] = [0.0; 21]
+    let floor: [f32; 21] = [0.0; 21]
+    for i in 0..ENC_BANDS_END { floor[i] = enc_noise_floor(i) }
+    follower[0] = e.band_log_e[0]
+    let last: u64 = 0
+    for i in 1..ENC_BANDS_END {
+        if e.band_log_e[i] > e.band_log_e[i - 1] + 0.5 { last = i }
+        follower[i] = std.num.min<f32>(follower[i - 1] + 1.5, e.band_log_e[i])
+    }
+    let j = last
+    while j > 0 {
+        j -= 1
+        follower[j] = std.num.min<f32>(follower[j], std.num.min<f32>(follower[j + 1] + 2.0, e.band_log_e[j]))
+    }
+    encode_dynalloc_median(mut follower, e.band_log_e)
+    for i in 0..ENC_BANDS_END { follower[i] = std.num.max<f32>(follower[i], floor[i]) }
+    for i in 0..ENC_BANDS_END { follower[i] = std.num.max<f32>(0.0, e.band_log_e[i] - follower[i]) }
+    if !is_transient {
+        for i in 0..ENC_BANDS_END { follower[i] *= 0.5 }
+    }
+    for i in 0..ENC_BANDS_END {
+        if i < 8 { follower[i] *= 2.0 }
+        if i >= 12 { follower[i] *= 0.5 }
+    }
+    encode_dynalloc_offsets(mut e, follower, payload)
+}
+
+priv fn encode_dynalloc_median(mut follower: [f32], log_e: [f32]) {
+    for i in 2..(ENC_BANDS_END - 2) {
+        let m = enc_median5(log_e, i - 2) - 1.0
+        if m > follower[i] { follower[i] = m }
+    }
+    let first = enc_median3(log_e[0], log_e[1], log_e[2]) - 1.0
+    if first > follower[0] { follower[0] = first }
+    if first > follower[1] { follower[1] = first }
+    let n = ENC_BANDS_END
+    let tail = enc_median3(log_e[n - 3], log_e[n - 2], log_e[n - 1]) - 1.0
+    if tail > follower[n - 2] { follower[n - 2] = tail }
+    if tail > follower[n - 1] { follower[n - 1] = tail }
+}
+
+priv fn encode_dynalloc_offsets(mut e: OpusEncoder, follower: [f32], payload: u64) {
+    let m = 1u64 << ENC_LM
+    let limit = (2 * payload / 3).to_i64() * 64
+    let used: i64 = 0
+    let blocked = false
+    for i in 0..ENC_BANDS_END {
+        let f = std.num.min<f32>(follower[i], 4.0)
+        let width = m * (CELT_BANDS[i + 1] - CELT_BANDS[i])
+        let quanta = std.num.min<i64>((width << 3).to_i64(),
+            std.num.max<i64>(48, width.to_i64()))
+        let boost: i64 = if width < 6 {
+            f.to_i64()
+        } else if width > 48 {
+            (f * 8.0).to_i64()
+        } else {
+            (f * width.to_f32() / 6.0).to_i64()
+        }
+        let cap_count = (limit - used) / quanta
+        let allowed = std.num.max<i64>(0, std.num.min<i64>(boost, cap_count))
+        if !blocked {
+            e.offsets[i] = allowed
+            used += allowed * quanta
+            if allowed < boost { blocked = true }
+        }
+    }
+}
+
+/// Chooses the allocation trim from the bit rate and spectral tilt.
+priv fn encode_trim_analysis(e: OpusEncoder, payload: u64) -> i64 {
+    let equiv_rate = (payload * 8 * 50).to_i64()
+    let trim: f32 = if equiv_rate < 64000 { 4.0 } else if equiv_rate < 80000 { 4.0 + 0.0625 * ((equiv_rate - 64000) >> 10).to_f32() } else { 5.0 }
+    let diff: f32 = 0.0
+    let n = ENC_BANDS_END
+    for i in 0..(n - 1) {
+        diff += e.band_log_e[i] * (2 + 2 * i.to_i64() - n.to_i64()).to_f32()
+    }
+    diff /= (n - 1).to_f32()
+    let tilt_corr = std.num.clamp<f32>((diff + 1.0) / 6.0, -2.0, 2.0)
+    std.num.clamp<i64>(std.f32.floor(0.5 + trim - tilt_corr).to_i64(), 0, 10)
+}

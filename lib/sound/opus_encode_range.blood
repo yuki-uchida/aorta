@@ -1,0 +1,38 @@
+/// Range encoder helpers that mirror the CELT decoder (RFC 6716, sections 4.3.2.1 and 5.1).
+namespace sound
+
+/// Writes one coarse energy residual with the Laplace model of `celt_laplace_decode` and returns
+/// the value the decoder will read, which can differ from `value` when it is out of reach.
+@overflow(wrap)
+priv fn celt_laplace_encode(mut e: RangeEncoder, value: i64, fs0: u64, decay: u64) -> i64 {
+    let fs0_i = fs0.to_i64()
+    let decay_i = decay.to_i64()
+    if value == 0 {
+        e.put(0, fs0, 32768)
+        return 0
+    }
+    let s: i64 = if value < 0 { -1 } else { 0 }
+    let val = (value + s) ^ s
+    let fl = fs0_i
+    let fs = celt_laplace_freq1(fs0, decay).to_i64()
+    let i: i64 = 1
+    let cur = fs
+    while cur > 0 && i < val {
+        cur *= 2
+        fl += cur + 2
+        cur = (cur * decay_i) >> 15
+        i += 1
+    }
+    if cur == 0 {
+        let ndi_max = ((32768 - fl) - s) >> 1
+        let di = std.num.min<i64>(val - i, ndi_max - 1)
+        let out_fl = fl + 2 * di + 1 + s
+        let width = std.num.min<i64>(1, 32768 - out_fl)
+        e.put(out_fl.to_u64(), (out_fl + width).to_u64(), 32768)
+        return (i + di + s) ^ s
+    }
+    let width = cur + 1
+    let out_fl = fl + (width & ~s)
+    e.put(out_fl.to_u64(), (out_fl + width).to_u64(), 32768)
+    value
+}

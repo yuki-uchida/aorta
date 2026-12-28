@@ -1,0 +1,257 @@
+/// CELT band shapes, pulse pyramids and theta on the encoding side (RFC 6716, section 4.3.4).
+namespace sound
+
+/// Writes which of all vectors of `n` whole numbers with `k` pulses `y` is (RFC 6716, section 4.3.4.2).
+priv fn encode_pulses(mut rc: RangeEncoder, y: [i64], n: u64, k: u64) {
+    // `u` counts the vectors of a growing tail of `y` that start with a pulse, for each number of pulses.
+    let u: [u64; 136] = [0; 136]
+    for i in 1..(k + 2) { u[i] = 2 * i - 1 }
+    let pulses = y[n - 1].unsigned_abs()
+    let index: u64 = if y[n - 1] < 0 { 1 } else { 0 }
+    let j = n - 1
+    while j > 0 {
+        j -= 1
+        if j + 2 < n { celt_unext(mut u, 0, k + 2, 0) }
+        index += u[pulses]
+        pulses += y[j].unsigned_abs()
+        if y[j] < 0 { index += u[pulses + 1] }
+    }
+    rc.uniform(index & 0xffff_ffff, (u[k] + u[k + 1]) & 0xffff_ffff)
+}
+
+/// The PVQ search of the encoder: the K-pulse vector that best matches `x[base..base+n]`.
+priv fn encode_pvq_search(mut x: [f32], base: u64, n: u64, k: u64, mut iy: [i64]) {
+    let signx: [bool; 176] = [false; 176]
+    let y: [f32; 176] = [0.0; 176]
+    let sum: f32 = 0.0
+    for j in 0..n {
+        let v = x[base + j]
+        signx[j] = v < 0.0
+        let av = std.f32.abs(v)
+        x[base + j] = av
+        iy[j] = 0
+        y[j] = 0.0
+        sum += av
+    }
+    let xy: f32 = 0.0
+    let yy: f32 = 0.0
+    let pulses_left: i64 = k.to_i64()
+    if k > (n >> 1) {
+        if !(sum > 1e-15 && sum < 64.0) {
+            x[base] = 1.0
+            for j in 1..n { x[base + j] = 0.0 }
+            sum = 1.0
+        }
+        let rcp = (k.to_f32() + 0.8) / sum
+        for j in 0..n {
+            let p = std.f32.floor(rcp * x[base + j]).to_i64()
+            iy[j] = p
+            let yf = p.to_f32()
+            y[j] = yf
+            yy += yf * yf
+            xy += x[base + j] * yf
+            y[j] = 2.0 * yf
+            pulses_left -= p
+        }
+    }
+    if pulses_left > (n + 3).to_i64() {
+        iy[0] += pulses_left
+        pulses_left = 0
+    }
+    let i: i64 = 0
+    while i < pulses_left {
+        yy += 1.0
+        let best_id: u64 = 0
+        let best_den = yy + y[0]
+        let r = xy + x[base]
+        let best_num = r * r
+        for j in 1..n {
+            let rj = xy + x[base + j]
+            let den = yy + y[j]
+            let num = rj * rj
+            if best_den * num > den * best_num {
+                best_den = den
+                best_num = num
+                best_id = j
+            }
+        }
+        xy += x[base + best_id]
+        yy += y[best_id]
+        y[best_id] += 2.0
+        iy[best_id] += 1
+        i += 1
+    }
+    for j in 0..n {
+        if signx[j] { iy[j] = -iy[j] }
+    }
+}
+
+/// Rotates `x`, searches the best pulses and writes their pyramid index.
+priv fn encode_alg_quant(mut rc: RangeEncoder, mut x: [f32], base: u64, n: u64, k: u64,
+        spread: u64, blocks: u64) {
+    celt_exp_rotation(mut x, base, n, true, blocks, k, spread)
+    let iy: [i64; 176] = [0; 176]
+    encode_pvq_search(mut x, base, n, k, mut iy)
+    encode_pulses(mut rc, iy, n, k)
+}
+
+/// The angle between two halves of a split band, in 0..16384.
+priv fn encode_itheta(x: [f32], x_base: u64, y_base: u64, n: u64) -> i64 {
+    let emid: f32 = 1e-15
+    let eside: f32 = 1e-15
+    for j in 0..n {
+        let a = x[x_base + j]
+        let b = x[y_base + j]
+        emid += a * a
+        eside += b * b
+    }
+    let mid = std.f32.sqrt(emid)
+    let side = std.f32.sqrt(eside)
+    let v = 16384.0 * 0.63662 * std.f32.atan2(side, mid)
+    std.num.clamp<i64>(std.f32.floor(0.5 + v).to_i64(), 0, 16384)
+}
+
+/// Chooses and writes the theta of a split band; returns its scaled angle, its cost in 1/8 bits
+/// and the mid/side bit bias.
+priv fn encode_theta(mut rc: RangeEncoder, x: [f32], x_base: u64, band: u64, n: u64,
+        b: i64, lm: i64, b0: u64) -> (i64, i64, i64) {
+    let pulse_cap = CELT_LOG_N[band] + lm * 8
+    let offset = (pulse_cap >> 1) - 4
+    let qn = celt_compute_qn(n, b, offset, pulse_cap, false)
+    let itheta_q: i64 = if qn != 1 {
+        let raw = encode_itheta(x, x_base, x_base + n, n)
+        std.num.clamp<i64>((raw * qn + 8192) >> 14, 0, qn)
+    } else {
+        0
+    }
+    let tell = rc.tell_frac()
+    if qn != 1 {
+        if b0 > 1 {
+            rc.uniform(itheta_q.to_u64(), (qn + 1).to_u64())
+        } else {
+            let half = qn >> 1
+            let ft = (half + 1) * (half + 1)
+            let fs = if itheta_q <= half { itheta_q + 1 } else { qn + 1 - itheta_q }
+            let fl = if itheta_q <= half {
+                (itheta_q * (itheta_q + 1)) >> 1
+            } else {
+                ft - (((qn + 1 - itheta_q) * (qn + 2 - itheta_q)) >> 1)
+            }
+            rc.put(fl.to_u64(), (fl + fs).to_u64(), ft.to_u64())
+        }
+    }
+    let qalloc = rc.tell_frac().to_i64() - tell.to_i64()
+    let itheta = itheta_q * 16384 / qn
+    let imid: i64 = 0
+    let iside: i64 = 0
+    let delta: i64 = 0
+    if itheta == 0 {
+        imid = 32767
+        iside = 0
+        delta = -16384
+    } else if itheta == 16384 {
+        imid = 0
+        iside = 32767
+        delta = 16384
+    } else {
+        imid = celt_bitexact_cos(itheta)
+        iside = celt_bitexact_cos(16384 - itheta)
+        delta = celt_frac_mul16((n.to_i64() - 1) << 7, celt_bitexact_log2tan(iside, imid))
+    }
+    (itheta, qalloc, delta)
+}
+
+/// Turns the interleaved short-block spectrum of a band into its time-ordered blocks.
+priv fn encode_deinterleave(mut x: [f32], base: u64, n0: u64, stride: u64) {
+    let tmp: [f32; 176] = [0.0; 176]
+    for i in 0..stride {
+        for j in 0..n0 { tmp[i * n0 + j] = x[base + j * stride + i] }
+    }
+    for k in 0..(n0 * stride) { x[base + k] = tmp[k] }
+}
+
+/// Encodes one band or split half, matching `celt_quant_band` of the decoder.
+priv fn encode_band(mut rc: RangeEncoder, mut x: [f32], band: u64, x_base: u64,
+        n_in: u64, b_in: i64, spread: u64, blocks_in: u64, lm_in: i64,
+        level: u64, mut remaining_bits: i64) {
+    if n_in == 1 {
+        if remaining_bits >= 8 {
+            let sign = x[x_base] < 0.0
+            rc.raw(if sign { 1 } else { 0 }, 1)
+            remaining_bits -= 8
+        }
+        return
+    }
+    let b0 = blocks_in
+    if level == 0 && blocks_in > 1 {
+        encode_deinterleave(mut x, x_base, n_in / blocks_in, blocks_in)
+    }
+    let cache_index = CELT_CACHE_INDEX[(lm_in + 1).to_u64() * 21 + band]
+    let split = false
+    if lm_in != -1 && cache_index >= 0 {
+        let base = cache_index.to_u64()
+        let top = CELT_CACHE_BITS[base].to_u64()
+        let max_bits = CELT_CACHE_BITS[base + top].to_i64()
+        if b_in > max_bits + 12 && n_in > 2 { split = true }
+    }
+    if split {
+        encode_split_band(mut rc, mut x, band, x_base, n_in, b_in, b0, spread, blocks_in, lm_in, level,
+            mut remaining_bits)
+        return
+    }
+    let q = celt_bits2pulses(band, lm_in, b_in)
+    let curr_bits = celt_pulses2bits(band, lm_in, q)
+    remaining_bits -= curr_bits
+    let qq = q
+    let curr = curr_bits
+    while remaining_bits < 0 && qq > 0 {
+        remaining_bits += curr
+        qq -= 1
+        let next_bits = celt_pulses2bits(band, lm_in, qq)
+        remaining_bits -= next_bits
+    }
+    if qq != 0 {
+        let k = celt_get_pulses(qq.to_u64())
+        encode_alg_quant(mut rc, mut x, x_base, n_in, k, spread, blocks_in)
+    }
+}
+
+priv fn encode_split_band(mut rc: RangeEncoder, mut x: [f32], band: u64, x_base: u64,
+        n_in: u64, b_in: i64, b0: u64, spread: u64, blocks_in: u64, lm_in: i64, level: u64,
+        mut remaining_bits: i64) {
+    let n = n_in >> 1
+    let lm = lm_in - 1
+    let blocks = (blocks_in + 1) >> 1
+    let (itheta, qalloc, delta) = encode_theta(mut rc, x, x_base, band, n, b_in, lm, b0)
+    let b = b_in - qalloc
+    let delta2 = delta
+    if b0 > 1 && (itheta & 0x3fff) != 0 {
+        if itheta > 8192 {
+            delta2 -= delta2 >> (4 - lm)
+        } else {
+            let add = (n.to_i64() << 3) >> (5 - lm)
+            let sum = delta2 + add
+            delta2 = if sum < 0 { sum } else { 0 }
+        }
+    }
+    let mbits = std.num.max<i64>(0, std.num.min<i64>(b, (b - delta2) / 2))
+    let sbits = b - mbits
+    remaining_bits -= qalloc
+    if mbits >= sbits {
+        let before = remaining_bits
+        encode_band(mut rc, mut x, band, x_base, n, mbits, spread, blocks, lm, level + 1,
+            mut remaining_bits)
+        let rebalance = mbits - (before - remaining_bits)
+        let sbits2 = if rebalance > 24 && itheta != 0 { sbits + rebalance - 24 } else { sbits }
+        encode_band(mut rc, mut x, band, x_base + n, n, sbits2, spread, blocks, lm, level + 1,
+            mut remaining_bits)
+    } else {
+        let before = remaining_bits
+        encode_band(mut rc, mut x, band, x_base + n, n, sbits, spread, blocks, lm, level + 1,
+            mut remaining_bits)
+        let rebalance = sbits - (before - remaining_bits)
+        let mbits2 = if rebalance > 24 && itheta != 16384 { mbits + rebalance - 24 } else { mbits }
+        encode_band(mut rc, mut x, band, x_base, n, mbits2, spread, blocks, lm, level + 1,
+            mut remaining_bits)
+    }
+}

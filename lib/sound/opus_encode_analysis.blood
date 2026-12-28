@@ -1,0 +1,86 @@
+/// Time-domain choices of the CELT encoder: pre-emphasis and transient detection (RFC 6716,
+/// section 4.3.6).
+namespace sound
+
+priv const ENC_INV_TABLE: [u8; 128] = [
+    255, 255, 156, 110, 86, 70, 59, 51, 45, 40, 37, 33, 31, 28, 26, 25,
+    23, 22, 21, 20, 19, 18, 17, 16, 16, 15, 15, 14, 13, 13, 12, 12,
+    12, 12, 11, 11, 11, 10, 10, 10, 9, 9, 9, 9, 9, 9, 8, 8,
+    8, 8, 8, 7, 7, 7, 7, 7, 7, 6, 6, 6, 6, 6, 6, 6,
+    6, 6, 6, 6, 6, 6, 6, 6, 6, 5, 5, 5, 5, 5, 5, 5,
+    5, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2,
+]
+
+/// Applies the pre-emphasis filter and leaves the windowed input `e.input` (overlap history plus
+/// this frame). Non-finite samples count as zero and the rest is clamped to -1..1.
+priv fn encode_preemphasize(mut e: OpusEncoder, samples: [f32]) {
+    for i in 0..CELT_OVERLAP { e.input[i] = e.history[i] }
+    let coef: f32 = 0.85000610
+    let mem = e.preemph_mem
+    for i in 0..960 {
+        let raw = samples[i]
+        let clamped = if std.f32.is_finite(raw) { std.f32.clamp(raw, -1.0, 1.0) } else { 0.0 }
+        let x = clamped * 32768.0
+        e.input[CELT_OVERLAP + i] = x - mem
+        mem = coef * x
+    }
+    e.preemph_mem = mem
+    for i in 0..CELT_OVERLAP { e.history[i] = e.input[960 + i] }
+}
+
+/// Whether every sample of the frame is digital silence.
+priv fn encode_is_silence(samples: [f32]) -> bool {
+    for i in 0..960 {
+        let v = samples[i]
+        if std.f32.is_finite(v) && v != 0.0 { return false }
+    }
+    true
+}
+
+/// Decides whether the frame needs eight short MDCTs by comparing forward and backward masking
+/// of the high-passed energy, as the reference does.
+priv fn encode_is_transient(mut e: OpusEncoder) -> bool {
+    let len: u64 = e.input.len()
+    let len2 = len / 2
+    let mem0: f32 = 0.0
+    let mem1: f32 = 0.0
+    for i in 0..len {
+        let x = e.input[i]
+        let y = mem0 + x
+        mem0 = mem1 + y - 2.0 * x
+        mem1 = x - 0.5 * y
+        e.analysis[i] = y
+    }
+    for i in 0..12 { e.analysis[i] = 0.0 }
+    let mean: f32 = 0.0
+    let f0: f32 = 0.0
+    for i in 0..len2 {
+        let x2 = e.analysis[2 * i] * e.analysis[2 * i] + e.analysis[2 * i + 1] * e.analysis[2 * i + 1]
+        mean += x2
+        e.analysis[i] = f0 + 0.0625 * (x2 - f0)
+        f0 = e.analysis[i]
+    }
+    let b0: f32 = 0.0
+    let max_e: f32 = 0.0
+    let i = len2
+    while i > 0 {
+        i -= 1
+        e.analysis[i] = b0 + 0.125 * (e.analysis[i] - b0)
+        b0 = e.analysis[i]
+        if b0 > max_e { max_e = b0 }
+    }
+    let geo = std.f32.sqrt(mean * max_e * 0.5 * len2.to_f32())
+    let norm = len2.to_f32() / (1e-15 + geo)
+    let unmask: i64 = 0
+    let k: u64 = 12
+    while k < len2 - 5 {
+        let raw = std.f32.floor(64.0 * norm * (e.analysis[k] + 1e-15)).to_i64()
+        let id = std.num.clamp<i64>(raw, 0, 127)
+        unmask += ENC_INV_TABLE[id.to_u64()].to_i64()
+        k += 4
+    }
+    let metric = 64 * unmask * 4 / (6 * (len2.to_i64() - 17))
+    metric > 200
+}

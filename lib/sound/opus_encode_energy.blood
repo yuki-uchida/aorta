@@ -1,0 +1,119 @@
+/// CELT band energies on the encoding side (RFC 6716, section 4.3.2).
+namespace sound
+
+priv const ENC_BANDS_END: u64 = 17
+priv const ENC_LM: u64 = 3
+
+/// Measures the amplitude and log2 energy of each wideband band and normalises the MDCT into
+/// `e.x` for the PVQ search.
+priv fn encode_band_energies(mut e: OpusEncoder) {
+    let m = 1u64 << ENC_LM
+    for i in 0..ENC_BANDS_END {
+        let b0 = m * CELT_BANDS[i]
+        let b1 = m * CELT_BANDS[i + 1]
+        let sum: f32 = 1e-27
+        for j in b0..b1 {
+            let v = e.freq[j]
+            sum += v * v
+        }
+        let amp = std.f32.sqrt(sum)
+        e.band_e[i] = amp
+        e.band_log_e[i] = std.f32.log2(amp) - CELT_E_MEANS[i]
+        let gain = 1.0 / amp
+        for j in b0..b1 { e.x[j] = e.freq[j] * gain }
+    }
+}
+
+/// Encodes the coarse log2 energy of every band, with prediction unless `want_intra`, and leaves
+/// `e.old_band_e` and `e.error_band` as the decoder has them.
+priv fn encode_coarse_energy(mut e: OpusEncoder, mut rc: RangeEncoder, want_intra: bool, total_bits: u64) {
+    let intra = want_intra && rc.tell() + 3 <= total_bits
+    if rc.tell() + 3 <= total_bits { rc.bit(intra, 3) }
+    let coef: f32 = if intra { 0.0 } else { CELT_PRED_COEF[ENC_LM] }
+    let beta: f32 = if intra { CELT_BETA_INTRA } else { CELT_BETA_COEF[ENC_LM] }
+    let payload = e.bytes - 1
+    let max_decay = std.num.min<f32>(16.0, 0.125 * payload.to_f32())
+    let prob_base = (ENC_LM * 2 + (if intra { 1 } else { 0 })) * 42
+    let prev: f32 = 0.0
+    for i in 0..ENC_BANDS_END {
+        let x = e.band_log_e[i]
+        let old_e = std.num.max<f32>(e.old_band_e[i], -9.0)
+        let f = x - coef * old_e - prev
+        let qi = std.f32.floor(0.5 + f).to_i64()
+        let decay_bound = std.num.max<f32>(e.old_band_e[i], -28.0) - max_decay
+        if qi < 0 && x < decay_bound {
+            qi += (decay_bound - x).to_i64()
+            if qi > 0 { qi = 0 }
+        }
+        let tell = rc.tell()
+        let bits_left = total_bits.to_i64() - tell.to_i64() - 3 * (ENC_BANDS_END - i).to_i64()
+        if i != 0 && bits_left < 30 {
+            if bits_left < 24 && qi > 1 { qi = 1 }
+            if bits_left < 16 && qi < -1 { qi = -1 }
+        }
+        let room = if total_bits >= tell { total_bits - tell } else { 0 }
+        let pi = 2 * std.num.min<u64>(i, 20)
+        let fs = CELT_E_PROB_MODEL[prob_base + pi].to_u64() << 7
+        let decay = CELT_E_PROB_MODEL[prob_base + pi + 1].to_u64() << 6
+        let coded = encode_coarse_symbol(mut rc, qi, room, fs, decay)
+        e.error_band[i] = f - coded.to_f32()
+        let q = coded.to_f32()
+        let clamped = std.num.max<f32>(e.old_band_e[i], -9.0)
+        e.old_band_e[i] = coef * clamped + prev + q
+        prev = prev + q - beta * q
+    }
+}
+
+priv fn encode_coarse_symbol(mut rc: RangeEncoder, qi_in: i64, room: u64, fs: u64, decay: u64) -> i64 {
+    if room >= 15 {
+        return celt_laplace_encode(mut rc, qi_in, fs, decay)
+    }
+    if room >= 2 {
+        let qi = std.num.clamp<i64>(qi_in, -1, 1)
+        let sym = ((qi << 1) ^ (if qi < 0 { -1 } else { 0 })).to_u64()
+        rc.symbol(sym, CELT_SMALL_ENERGY_ICDF, 2)
+        return qi
+    }
+    if room >= 1 {
+        let qi = std.num.min<i64>(0, qi_in)
+        rc.bit(qi < 0, 1)
+        return qi
+    }
+    -1
+}
+
+/// Writes fine energy bits and adds their offset to `e.old_band_e`.
+priv fn encode_fine_energy(mut e: OpusEncoder, mut rc: RangeEncoder) {
+    for i in 0..ENC_BANDS_END {
+        let fq = e.ebits[i]
+        if fq <= 0 { continue }
+        let frac_i = 1u64 << fq.to_u64()
+        let frac = frac_i.to_f32()
+        let q2 = std.f32.floor((e.error_band[i] + 0.5) * frac).to_i64()
+        if q2 > frac_i.to_i64() - 1 { q2 = frac_i.to_i64() - 1 }
+        if q2 < 0 { q2 = 0 }
+        rc.raw(q2.to_u64(), fq.to_u64())
+        let offset = (q2.to_f32() + 0.5) * (1u64 << (14 - fq.to_u64())).to_f32() * (1.0 / 16384.0) - 0.5
+        e.old_band_e[i] += offset
+        e.error_band[i] -= offset
+    }
+}
+
+/// Uses the last raw bits for one more fine energy step where the allocation asks for low priority.
+priv fn encode_finalise_energy(mut e: OpusEncoder, mut rc: RangeEncoder, payload: u64) {
+    let bits_left = (payload * 8).to_i64() - rc.tell().to_i64()
+    let left = bits_left
+    for prio in 0..2 {
+        for i in 0..ENC_BANDS_END {
+            if left < 1 { break }
+            let fq = e.ebits[i]
+            if fq >= 8 || e.fine_priority[i] != prio.to_i64() { continue }
+            let q2: i64 = if e.error_band[i] < 0.0 { 0 } else { 1 }
+            rc.raw(q2.to_u64(), 1)
+            let offset = (q2.to_f32() - 0.5) * (1u64 << (14 - fq.to_u64() - 1)).to_f32() * (1.0 / 16384.0)
+            e.old_band_e[i] += offset
+            e.error_band[i] -= offset
+            left -= 1
+        }
+    }
+}

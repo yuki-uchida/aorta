@@ -1,0 +1,85 @@
+/// Forward CELT MDCT (RFC 6716, section 4.3.7).
+namespace sound
+
+/// The forward FFT of `e.mdct_f` into `e.mdct_out`, divided by its number of points. It is the inverse
+/// one with every imaginary part negated before and after.
+priv fn encode_fft(mut e: OpusEncoder, shift: u64) {
+    let points = CELT_FFT_POINTS >> shift
+    let scale = 1.0 / points.to_f32()
+    for i in 0..points {
+        e.mdct_f[2 * i] *= scale
+        e.mdct_f[2 * i + 1] *= -scale
+    }
+    celt_ifft(e.tables, e.mdct_f, mut e.mdct_out, shift)
+    for i in 0..points { e.mdct_out[2 * i + 1] = -e.mdct_out[2 * i + 1] }
+}
+
+/// The forward MDCT of one windowed block starting at `in_base` of `e.input`, written to
+/// `e.freq` with `stride` between bins, starting at `out_base`.
+priv fn encode_mdct_forward(mut e: OpusEncoder, in_base: u64, out_base: u64, shift: u64, stride: u64) {
+    let n = CELT_MDCT_N >> shift
+    let n2 = n >> 1
+    let n4 = n >> 2
+    let pi: f32 = 3.141592653
+    let sine = 2.0 * pi * 0.125 / n.to_f32()
+    let q = CELT_OVERLAP >> 2
+    let x1 = in_base + (CELT_OVERLAP >> 1)
+    let x2 = in_base + n2 - 1 + (CELT_OVERLAP >> 1)
+    let w1 = CELT_OVERLAP >> 1
+    let w2 = (CELT_OVERLAP >> 1) - 1
+    for i in 0..q {
+        let xp1 = x1 + 2 * i
+        let xp2 = x2 - 2 * i
+        let wp1 = w1 + 2 * i
+        let wp2 = w2 - 2 * i
+        e.mdct_f[2 * i] = e.tables.window[wp2] * e.input[xp1 + n2] + e.tables.window[wp1] * e.input[xp2]
+        e.mdct_f[2 * i + 1] = e.tables.window[wp1] * e.input[xp1] - e.tables.window[wp2] * e.input[xp2 - n2]
+    }
+    for i in q..(n4 - q) {
+        let xp1 = x1 + 2 * i
+        let xp2 = x2 - 2 * i
+        e.mdct_f[2 * i] = e.input[xp2]
+        e.mdct_f[2 * i + 1] = e.input[xp1]
+    }
+    for i in (n4 - q)..n4 {
+        let xp1 = x1 + 2 * i
+        let xp2 = x2 - 2 * i
+        let k = i - (n4 - q)
+        let wp1 = 2 * k
+        let wp2 = CELT_OVERLAP - 1 - 2 * k
+        e.mdct_f[2 * i] = -e.tables.window[wp1] * e.input[xp1 - n2] + e.tables.window[wp2] * e.input[xp2]
+        e.mdct_f[2 * i + 1] = e.tables.window[wp2] * e.input[xp1] + e.tables.window[wp1] * e.input[xp2 + n2]
+    }
+    for i in 0..n4 {
+        let re = e.mdct_f[2 * i]
+        let im = e.mdct_f[2 * i + 1]
+        let t0 = e.tables.trig[i << shift]
+        let t1 = e.tables.trig[(n4 - i) << shift]
+        let yr = -re * t0 - im * t1
+        let yi = -im * t0 + re * t1
+        e.mdct_f[2 * i] = yr + yi * sine
+        e.mdct_f[2 * i + 1] = yi - yr * sine
+    }
+    encode_fft(mut e, shift)
+    let yp1 = out_base
+    let yp2 = out_base + stride * (n2 - 1)
+    for i in 0..n4 {
+        let re = e.mdct_out[2 * i]
+        let im = e.mdct_out[2 * i + 1]
+        let t0 = e.tables.trig[i << shift]
+        let t1 = e.tables.trig[(n4 - i) << shift]
+        let yr = im * t1 + re * t0
+        let yi = re * t1 - im * t0
+        e.freq[yp1 + i * 2 * stride] = yr - yi * sine
+        e.freq[yp2 - i * 2 * stride] = yi + yr * sine
+    }
+}
+
+/// Runs the forward MDCTs of a 20 ms frame: one long block or eight short interleaved blocks.
+priv fn encode_frame_mdct(mut e: OpusEncoder, short_blocks: bool) {
+    if short_blocks {
+        for b in 0..8 { encode_mdct_forward(mut e, b * CELT_SHORT_MDCT, b, 3, 8) }
+    } else {
+        encode_mdct_forward(mut e, 0, 0, 0, 1)
+    }
+}
