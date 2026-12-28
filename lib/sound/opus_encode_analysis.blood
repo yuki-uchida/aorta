@@ -44,7 +44,7 @@ priv fn encode_is_transient(mut e: OpusEncoder) -> bool {
     let pairs = e.analysis.len()
     let mean: f32 = 0.0
     let after: f32 = 0.0
-    // The third difference is the high-pass filter, so the first pair has no value.
+    // The third difference is the high-pass filter, so the first two pairs have no whole value.
     e.analysis[0] = 0.0
     e.analysis[1] = 0.0
     for i in 2..pairs {

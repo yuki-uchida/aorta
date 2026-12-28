@@ -1,8 +1,6 @@
 /// CELT band shapes, pulse pyramids and theta on the encoding side (RFC 6716, section 4.3.4).
+/// The widest band that is sent has 48 lines.
 namespace sound
-
-/// The lines of the widest band that is sent.
-priv const ENC_BAND_LINES: u64 = 48
 
 /// Writes which of all vectors with `k` pulses `y` is (RFC 6716, section 4.3.4.2).
 priv fn encode_pulses(mut rc: RangeEncoder, y: [i64], k: u64) {
