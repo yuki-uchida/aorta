@@ -118,6 +118,23 @@ test "the first section of the group that we use speaks for the transport" {
     assert s.answer(all([head("0 1"), video("0", "abcd"), audio("1", "efgh")]))?.agreement.remote.login.ufrag == "efgh"
 }
 
+test "the first used section of the group carries the transport, and our answer names it first" {
+    let s = new_session(1)
+    let first = s.answer(all([head("1 0"), audio("0", "abcd"), audio("1", "abcd")]))?
+    assert first.sdp.contains("a=group:BUNDLE 1 0\r\n") && first.agreement.carrier == .Some("1")
+    // Our own offer keeps it.
+    let _ = s.add_audio(.SendRecv)?
+    assert s.offer().contains("a=group:BUNDLE 1 0 ")
+    let second = s.answer(all([head("1 0"), audio("0", "efgh"), refusal("audio", "1")]))?
+    assert second.sdp.contains("a=group:BUNDLE 0\r\n") && second.agreement.carrier == .Some("0")
+    // An answer decides about an offer of ours.
+    let caller = new_session(2)
+    for _ in 0..2 { let _ = caller.add_audio(.SendRecv)? }
+    let _ = caller.offer()
+    let answer = all([head("1 0"), audio("0", "abcd"), audio("1", "abcd")]).replace("a=setup:actpass", "a=setup:active")
+    assert caller.accept(answer)?.get()?.carrier == .Some("1")
+}
+
 test "without a group only one section can be used" {
     let s = new_session(1)
     let offer = all([head(""), audio("0", "abcd"), audio("1", "efgh")]).replace("a=group:BUNDLE\r\n", "")
@@ -192,6 +209,12 @@ test "our part in ICE follows from the first agreement and stays" {
     let settled = a.answer(b.offer())?
     assert settled.agreement.ice == .Controlling
     assert b.accept(settled.sdp)?.get()?.ice == .Lite
+}
+
+test "as a DTLS client we make checks ourselves, because we send before we have heard anything" {
+    let s = new_session(1)
+    let settled = s.answer(all([head("0"), audio("0", "abcd")]).replace("a=setup:actpass", "a=setup:passive"))?
+    assert settled.agreement.dtls_client && settled.agreement.ice == .Controlled && !settled.sdp.contains("a=ice-lite")
 }
 
 test "every way to reach us is a candidate" {
@@ -332,7 +355,9 @@ test "an answer to several sections has to put them on one transport" {
     let _ = s.add_audio(.SendRecv)?
     let _ = s.offer()
     let both = all([audio("0", "abcd"), audio("1", "efgh")]).replace("a=setup:actpass", "a=setup:passive")
-    match try s.accept(all([head("0"), both.clone()])) { .Ok(_) => assert false, .Err(e) => assert e.why == "the answer wants more than one transport" }
+    for group in ["0", "1", ""] {
+        match try s.accept(all([head(group), both.clone()])) { .Ok(_) => assert false, .Err(e) => assert e.why == "the answer wants more than one transport" }
+    }
     match try s.accept(all([head("0 1"), both.replace("a=mid:0\r\n", "")])) { .Ok(_) => assert false, .Err(e) => assert e.why == "the answer changes the sections of the offer" }
     assert s.accept(all([head("0 1"), both]))?.get()?.tracks.len() == 2
 }

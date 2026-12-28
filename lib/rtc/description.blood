@@ -454,6 +454,8 @@ priv struct Outline {
     fingerprint: [u8; 32],
     setup: Setup,
     reach: Reach,
+    /// The mids of the sections that share one transport. The first one speaks for it.
+    group: Vec<str>,
     mid_extension: Option<u8>,
 }
 
@@ -466,9 +468,7 @@ priv fn write_description(o: Outline, lines: [Line]) -> str {
     let family = if o.reach.udp.is_v6 { "IP6 ::" } else { "IP4 0.0.0.0" }
     let out = "v=0\r\no=- ${o.session} ${o.version} IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
     if o.lite { out.push("a=ice-lite\r\n") }
-    out.push("a=group:BUNDLE")
-    for line in lines { if !(line.says is .Refused { .. }) { out.push(" ${line.mid}") } }
-    out.push("\r\n")
+    if !o.group.is_empty() { out.push("a=group:BUNDLE ${std.text.join(o.group, " ")}\r\n") }
     for line in lines {
         let port: u64 = if line.says is .Refused { .. } { 0 } else { 9 }
         out.push("m=${line.kind} $port ${line.protocol} ${std.text.join(line.formats(), " ")}\r\nc=IN $family\r\n")

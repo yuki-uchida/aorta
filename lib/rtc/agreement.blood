@@ -53,7 +53,8 @@ pub struct Agreement {
     pub remote: Remote,
     pub ice: IceRole,
     pub dtls_client: bool,
-    /// The mid of the first section in use, whose transport the others share (RFC 9143, section 7).
+    /// The mid of the section whose transport the others share: the first of the group that is in use (RFC 9143,
+    /// section 7).
     pub carrier: Option<str>,
     pub tracks: Vec<AgreedTrack>,
     pub data: Option<DataSection>,

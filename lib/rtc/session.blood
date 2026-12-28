@@ -115,8 +115,9 @@ pub fn Session.answer(mut s: Session, offer: str) -> Settled fails { BadSdp } {
     let lines: Vec<Line> = []
     for i in 0..used.len() { lines.push(s.answer_section(theirs.sections[i], used[i], i)) }
     let mid_extension = shared_extension(theirs.sections, used)
-    let sdp = s.write(lines, local, if dtls_client { .Active } else { .Passive }, ice, mid_extension)
-    let agreement = settle(lines, theirs.sections, local, remote, ice, dtls_client, mid_extension)
+    let group = used_mids(lines, theirs.bundle)
+    let sdp = s.write(lines, group.clone(), local, if dtls_client { .Active } else { .Passive }, ice, mid_extension)
+    let agreement = settle(lines, theirs.sections, group, local, remote, ice, dtls_client, mid_extension)
     s.keep(s.lines.clone(), lines, agreement.clone())
     Settled { sdp, agreement }
 }
@@ -135,13 +136,17 @@ pub fn Session.offer(mut s: Session) -> str {
     let ice: IceRole = .Controlling
     let mid_extension: Option<u8> = .Some(OUR_MID_EXTENSION)
     let login: Option<IceLogin> = .None
+    let mids: Vec<str> = []
     if s.agreed is .Some(agreed) {
         ice = agreed.ice
+        // The section that carries the transport goes on doing so.
+        if agreed.carrier is .Some(carrier) { mids.push(carrier.clone()) }
         mid_extension = .Some(agreed.mid_extension ?? OUR_MID_EXTENSION)
         if !s.restarting { login = .Some(agreed.local.clone()) }
     }
+    for line in lines { if !mids.contains(line.mid) { mids.push(line.mid.clone()) } }
     let login = login ?? s.new_login()
-    let sdp = s.write(lines, login, .ActPass, ice, mid_extension)
+    let sdp = s.write(lines, used_mids(lines, mids), login, .ActPass, ice, mid_extension)
     s.open = .Some(OpenOffer { sdp: sdp.clone(), lines, login, restarts: true })
     sdp
 }
@@ -157,7 +162,10 @@ pub fn Session.accept(mut s: Session, answer: str) -> Option<Agreement> fails { 
     let lines = open.lines.clone()
     for i in 0..lines.len() { lines[i].follow_answer(theirs.sections[i], used[i]) }
     s.note_numbers(theirs.sections)
-    let agreement = settle(lines, theirs.sections, open.login.clone(), remote, ice, dtls_client, shared_extension(theirs.sections, used))
+    let agreement = settle(
+        lines, theirs.sections, used_mids(lines, theirs.bundle), open.login.clone(), remote, ice, dtls_client,
+        shared_extension(theirs.sections, used),
+    )
     if open.restarts { s.restarting = false }
     s.keep(open.lines, lines, agreement.clone())
     .Some(agreement)
@@ -220,9 +228,10 @@ priv fn match_answer(ours: [Line], mut theirs: Description) -> Vec<bool> fails {
             fail BadSdp { why: "the answer changes the sections of the offer" }
         }
         if section.flaw() is .Some(why) { fail BadSdp { why } }
-        if used[..i].any(|u| u) && !theirs.bundle.contains(section.mid) {
-            fail BadSdp { why: "the answer wants more than one transport" }
-        }
+    }
+    let alone = used.filter(|u| u).len() < 2
+    for i in 0..ours.len {
+        if used[i] && !alone && !theirs.bundle.contains(ours[i].mid) { fail BadSdp { why: "the answer wants more than one transport" } }
     }
     used
 }
@@ -245,8 +254,9 @@ priv fn Session.meet(s: Session, move link: Option<Link>, answered: bool, nothin
     }
     let ice: IceRole = if answered || remote.lite {
         .Controlling
-    } else if s.reach.mapped is .Some(_) || s.reach.relay is .Some(_) {
-        // Behind such an address nothing comes in before we have sent something.
+    } else if s.reach.mapped is .Some(_) || s.reach.relay is .Some(_) || setup == .Some(.Passive) {
+        // Behind such an address nothing comes in before we have sent something. And a DTLS client speaks first,
+        // so it has to know that the address is not a forged one.
         .Controlled
     } else {
         .Lite
@@ -270,13 +280,25 @@ priv fn Session.answer_section(mut s: Session, theirs: Section, used: bool, at: 
     Line { kind: theirs.kind.clone(), protocol: theirs.protocol.clone(), mid: theirs.mid.clone(), says }
 }
 
-/// What our `lines` and the sections of the other side make together.
+/// Those of `mids` whose sections are in use.
+priv fn used_mids(lines: [Line], mids: Vec<str>) -> Vec<str> {
+    mids.filter(|mid| lines.any(|line| line.mid == mid && !(line.says is .Refused { .. })))
+}
+
+/// What our `lines` and the sections of the other side make together. `group` has the mids that share a transport,
+/// unless only one section is in use.
 priv fn settle(
-    lines: [Line], theirs: [Section], move local: IceLogin, move remote: Remote, ice: IceRole, dtls_client: bool, mid_extension: Option<u8>,
+    lines: [Line], theirs: [Section], group: [str], move local: IceLogin, move remote: Remote, ice: IceRole, dtls_client: bool, mid_extension: Option<u8>,
 ) -> Agreement {
     let tracks: Vec<AgreedTrack> = []
     let data: Option<DataSection> = .None
-    let carrier: Option<str> = if lines.find_index(|l| !(l.says is .Refused { .. })) is .Some(i) { .Some(lines[i].mid.clone()) } else { .None }
+    let carrier: Option<str> = if !group.is_empty() {
+        .Some(group[0].clone())
+    } else if lines.find_index(|l| !(l.says is .Refused { .. })) is .Some(i) {
+        .Some(lines[i].mid.clone())
+    } else {
+        .None
+    }
     for i in 0..lines.len {
         match lines[i].says {
             .Refused { .. } => {},
@@ -304,11 +326,11 @@ priv fn shared_extension(theirs: [Section], used: [bool]) -> Option<u8> {
 }
 
 priv fn Session.write(
-    mut s: Session, lines: [Line], login: IceLogin, setup: Setup, ice: IceRole, mid_extension: Option<u8>,
+    mut s: Session, lines: [Line], move group: Vec<str>, login: IceLogin, setup: Setup, ice: IceRole, mid_extension: Option<u8>,
 ) -> str {
     s.version += 1
     let outline = Outline {
-        session: s.id, version: s.version, lite: ice == .Lite, login: login.clone(), fingerprint: s.fingerprint, setup, reach: s.reach.clone(), mid_extension,
+        session: s.id, version: s.version, lite: ice == .Lite, login: login.clone(), fingerprint: s.fingerprint, setup, reach: s.reach.clone(), group, mid_extension,
     }
     write_description(outline, lines)
 }

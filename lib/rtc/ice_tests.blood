@@ -148,10 +148,10 @@ test "the nomination is repeated twice a second until the peer sends more than S
         assert caller.selected() == .Some(it_addr(2, 5000))
     }
     // An answer that gets lost does not slow it down.
-    for s in it_run(mut caller, 5050 * IT_MS, 8 * IT_SEC) { assert s.0 % (500 * IT_MS) == 50 * IT_MS }
+    for s in it_run(mut caller, 5050 * IT_MS, 7 * IT_SEC) { assert s.0 % (500 * IT_MS) == 50 * IT_MS }
     caller.heard_from(caller.deadline() ?? 0, it_addr(2, 5000))
     it_exchange(mut caller, mut answerer, caller.deadline() ?? 0)
-    let settled_at = 8050 * IT_MS
+    let settled_at = 7050 * IT_MS
     assert (caller.deadline() ?? 0) >= settled_at + 4 * IT_SEC
 }
 
@@ -352,7 +352,28 @@ priv fn it_answer_check(mut ice: Ice, addr: Addr, now: u64, check: [u8]) {
     for reply in move replies { ice.receive(now, addr, reply.bytes, mut []) }
 }
 
-test "a controlled agent checks candidates, never nominates and selects the address a signed use-candidate came from" {
+priv fn it_use_candidate() -> Vec<u8> {
+    it_wire(
+        Check { transaction: [2; 12], priority: 1, tie_breaker: 5, controlling: true, use_candidate: true },
+        "ours:them", it_ours().password,
+    )
+}
+
+/// The peer nominates `addr` and answers the check that follows there. Returns when it did.
+priv fn it_nominate(mut ice: Ice, start: u64, addr: Addr) -> u64 {
+    ice.receive(start, addr, it_use_candidate(), mut [])
+    let now = start
+    let checks: Vec<Transmit> = []
+    while !checks.any(|c| c.to == addr) {
+        checks.clear()
+        now = std.num.max<u64>(now, ice.deadline() ?? now)
+        ice.tick(now, mut checks)
+    }
+    ice.receive(now, addr, it_answer(transaction_of(checks[0].bytes), it_theirs().password), mut [])
+    now
+}
+
+test "a controlled agent checks candidates, never nominates and selects the nominated address once a check succeeds there" {
     let controlled = Ice.new(.Controlled, it_ours(), it_theirs(), [it_addr(2, 5000)], [7; 32], 0)
     let first: Vec<Transmit> = []
     controlled.tick(0, mut first)
@@ -368,14 +389,11 @@ test "a controlled agent checks candidates, never nominates and selects the addr
         assert check.is_controlled && !check.use_candidate
     }
 
-    let nomination = it_wire(
-        Check { transaction: [2; 12], priority: 1, tie_breaker: 5, controlling: true, use_candidate: true },
-        "ours:them", it_ours().password,
-    )
     let out: Vec<Transmit> = []
-    controlled.receive(3 * IT_SEC, it_addr(3, 6000), nomination, mut out)
+    controlled.receive(3 * IT_SEC, it_addr(3, 6000), it_use_candidate(), mut out)
     assert out.len() == 1 && it_reply_error(out[0].bytes, it_ours().password) == 0
-    assert controlled.has(it_addr(3, 6000))
+    assert controlled.has(it_addr(3, 6000)) && controlled.selected() == .None
+    assert it_nominate(mut controlled, 3 * IT_SEC, it_addr(3, 6000)) == 3 * IT_SEC
     assert controlled.selected() == .Some(it_addr(3, 6000))
     let quiet = it_run(mut controlled, 3 * IT_SEC, 5 * IT_SEC)
     assert quiet.is_empty()
@@ -386,16 +404,35 @@ test "a controlled agent checks candidates, never nominates and selects the addr
     assert consent.len() == 1 && consent[0].to == it_addr(3, 6000)
     let ask = it_sent_check(consent[0].bytes)?
     assert ask.is_controlled && !ask.use_candidate
+    // This one has answered before.
+    controlled.receive(consent_at, it_addr(2, 5000), it_use_candidate(), mut [])
+    assert controlled.selected() == .Some(it_addr(2, 5000))
+}
+
+test "a nomination from a forged address gets checks and changes nothing" {
+    let controlled = Ice.new(.Controlled, it_ours(), it_theirs(), [], [7; 32], 0)
+    let _ = it_nominate(mut controlled, 0, it_addr(2, 5000))
+    for host in 100..200u8 { controlled.receive(IT_SEC, it_addr(host, 5000), it_use_candidate(), mut []) }
+    assert controlled.selected() == .Some(it_addr(2, 5000)) && controlled.targets.len() <= MAX_REMOTE_CANDIDATES
+    // Only the last one is checked, and consent for the address in use is still asked for.
+    let sent = it_run(mut controlled, IT_SEC, 10 * IT_SEC)
+    assert sent.all(|s| s.1.to == it_addr(199, 5000) || s.1.to == it_addr(2, 5000))
+    assert sent.any(|s| s.1.to == it_addr(2, 5000)) && controlled.selected() == .Some(it_addr(2, 5000))
+}
+
+test "each nomination of an address hurries the check there" {
+    let controlled = Ice.new(.Controlled, it_ours(), it_theirs(), [], [7; 32], 0)
+    let sent: Vec<Transmit> = []
+    for i in 0..4 {
+        controlled.receive(i * 100 * IT_MS, it_addr(2, 5000), it_use_candidate(), mut [])
+        controlled.tick(i * 100 * IT_MS, mut sent)
+    }
+    assert sent.len() == 4 && sent.all(|t| transaction_of(t.bytes) == transaction_of(sent[0].bytes))
 }
 
 test "a controlled agent asks for consent and expires when its own requests get no answer" {
     let controlled = Ice.new(.Controlled, it_ours(), it_theirs(), [it_addr(2, 5000)], [7; 32], 0)
-    let nomination = it_wire(
-        Check { transaction: [2; 12], priority: 1, tie_breaker: 5, controlling: true, use_candidate: true },
-        "ours:them", it_ours().password,
-    )
-    let out: Vec<Transmit> = []
-    controlled.receive(0, it_addr(2, 5000), nomination, mut out)
+    let _ = it_nominate(mut controlled, 0, it_addr(2, 5000))
     assert controlled.selected() == .Some(it_addr(2, 5000))
     let asked = controlled.deadline() ?? 0
     let checks: Vec<Transmit> = []
@@ -444,13 +481,13 @@ test "a controlling agent answers 487 when it wins a role conflict and switches 
     lost.receive(0, it_addr(6, 6000), challenge, mut out2)
     assert out2.len() == 1 && it_reply_error(out2[0].bytes, it_ours().password) == 0
     assert lost.has(it_addr(6, 6000))
-    assert lost.selected() == .Some(it_addr(6, 6000))
-    let consent_at = lost.deadline() ?? 0
-    let consent: Vec<Transmit> = []
-    lost.tick(consent_at, mut consent)
-    assert consent.len() == 1 && consent[0].to == it_addr(6, 6000)
-    let now_controlled = it_sent_check(consent[0].bytes)?
+    let check: Vec<Transmit> = []
+    lost.tick(0, mut check)
+    assert check.len() == 1 && check[0].to == it_addr(6, 6000)
+    let now_controlled = it_sent_check(check[0].bytes)?
     assert now_controlled.is_controlled && !now_controlled.is_controlling
+    lost.receive(0, it_addr(6, 6000), it_answer(transaction_of(check[0].bytes), it_theirs().password), mut [])
+    assert lost.selected() == .Some(it_addr(6, 6000))
 }
 
 test "a controlled agent switches to controlling when it wins a role conflict and answers 487 when it loses" {
@@ -693,7 +730,9 @@ test "a TCP address a signed use-candidate came from is selected by lite and con
         let out: Vec<Transmit> = []
         ice.receive(0, tcp, request, mut out)
         assert out.len() == 1 && it_reply_error(out[0].bytes, it_ours().password) == 0
-        assert ice.has(tcp) && ice.selected() == .Some(tcp)
+        assert ice.has(tcp) && ice.selected() == (if role == .Lite { .Some(tcp) } else { .None })
+        if role == .Controlled { let _ = it_nominate(mut ice, 0, tcp) }
+        assert ice.selected() == .Some(tcp)
     }
 }
 
@@ -734,8 +773,7 @@ test "forgetting the selected address makes a controlled agent check again and a
         "ours:them", it_ours().password,
     )
     let controlled = Ice.new(.Controlled, it_ours(), it_theirs(), [udp], [17; 32], 0)
-    let out: Vec<Transmit> = []
-    controlled.receive(100 * IT_MS, tcp, request, mut out)
+    let _ = it_nominate(mut controlled, 0, tcp)
     assert controlled.selected() == .Some(tcp) && controlled.has(tcp)
     controlled.forget(200 * IT_MS, tcp)
     assert !controlled.has(tcp) && controlled.selected() == .None
@@ -752,6 +790,75 @@ test "forgetting the selected address makes a controlled agent check again and a
     let out3: Vec<Transmit> = []
     lite.receive(5 * IT_SEC, udp, request, mut out3)
     assert lite.selected() == .Some(udp)
+}
+
+/// A caller that nominates `first` and knows `second`.
+priv fn it_nominating(first: Addr, second: Addr) -> Ice {
+    let caller = Ice.new(.Controlling, it_ours(), it_theirs(), [first, second], [17; 32], 0)
+    let checks: Vec<Transmit> = []
+    caller.tick(IT_SEC, mut checks)
+    it_answer_check(mut caller, first, IT_SEC, checks[0].bytes)
+    caller
+}
+
+test "losing the TCP connection that is being nominated leaves the others in play" {
+    let (tcp, relay) = (it_via(2, 5000, .Tcp), it_via(3, 5000, .Relay))
+    let caller = it_nominating(tcp, relay)
+    caller.forget(IT_SEC + IT_MS, tcp)
+    let sent = it_run(mut caller, IT_SEC + IT_MS, 4 * IT_SEC)
+    assert !sent.is_empty() && sent.all(|s| s.1.to == relay)
+}
+
+test "a nominated address that falls silent before the peer uses it gives way to another" {
+    let (first, second) = (it_addr(2, 5000), it_addr(3, 5000))
+    // The nomination itself gets no answer, or only the first one does.
+    for is_answered in [false, true] {
+        let caller = it_nominating(first, second)
+        if is_answered {
+            let nominations: Vec<Transmit> = []
+            caller.tick(IT_SEC + 50 * IT_MS, mut nominations)
+            it_answer_check(mut caller, first, IT_SEC + 50 * IT_MS, nominations[0].bytes)
+        }
+        assert caller.selected().is_some() == is_answered
+        let now = IT_SEC + 100 * IT_MS
+        while now < 6 * IT_SEC {
+            now = std.num.max<u64>(now + 1, caller.deadline() ?? now)
+            let checks: Vec<Transmit> = []
+            caller.tick(now, mut checks)
+            for check in checks {
+                if check.to != second { continue }
+                // What still comes from the first one doesn't show that the peer uses this one.
+                caller.heard_from(now, first)
+                it_answer_check(mut caller, second, now, check.bytes)
+            }
+        }
+        assert caller.selected() == .Some(second)
+        assert (caller.deadline() ?? 0) <= now + 500 * IT_MS
+    }
+}
+
+test "an address the peer already uses is not given up when answers get lost" {
+    let caller = it_nominating(it_addr(2, 5000), it_addr(3, 5000))
+    let nominations: Vec<Transmit> = []
+    caller.tick(IT_SEC + 50 * IT_MS, mut nominations)
+    it_answer_check(mut caller, it_addr(2, 5000), IT_SEC + 50 * IT_MS, nominations[0].bytes)
+    caller.heard_from(IT_SEC + 60 * IT_MS, it_addr(2, 5000))
+    assert it_run(mut caller, IT_SEC + 100 * IT_MS, 10 * IT_SEC).all(|s| s.1.to == it_addr(2, 5000))
+}
+
+test "only the address in use keeps the consent of a lite agent" {
+    let lite = it_answerer()
+    let request = it_wire(
+        Check { transaction: [2; 12], priority: 1, tie_breaker: 5, controlling: true, use_candidate: true },
+        "them:ours", it_theirs().password,
+    )
+    lite.receive(0, it_addr(2, 5000), request, mut [])
+    let other = it_wire(
+        Check { transaction: [3; 12], priority: 1, tie_breaker: 5, controlling: true, use_candidate: false },
+        "them:ours", it_theirs().password,
+    )
+    lite.receive(20 * IT_SEC, it_addr(3, 5000), other, mut [])
+    assert lite.expired(30 * IT_SEC)
 }
 
 test "two ICE generations with different logins tell requests and answers apart" {
