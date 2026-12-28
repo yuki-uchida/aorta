@@ -38,9 +38,9 @@ blood run --release studio_app.main -- \
     --tts http://127.0.0.1:8001/v1 --tts-model tts-1 --voice alloy
 ```
 
-When UDP can't get through, the builder can take calls over TCP (`--tcp-port PORT`) or through a TURN server (`--turn turn:192.0.2.1:3478 --turn-user NAME`, with the password in the environment variable `STUDIO_TURN_PASSWORD`).
-
 `-- --help` lists every option. The pages of both apps open only on your own computer (`127.0.0.1`).
+
+When the builder runs on another computer, forward its port to the same port of yours with SSH. The audio of a call doesn't go through that tunnel. If your network lets no UDP out, start the builder with `--tcp-port PORT` to take calls over TCP too. If the builder's computer can't be reached from outside, give it a TURN server: `--turn turn:192.0.2.1:3478 --turn-user NAME`, with the password in the environment variable `STUDIO_TURN_PASSWORD`.
 
 ## Use one library
 

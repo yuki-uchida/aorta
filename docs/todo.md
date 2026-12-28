@@ -9,6 +9,7 @@ Weak points that design discussions and reviews found and that we put off. The o
 - A warning for a `branch` case that can never be chosen because an earlier one hides it.
 - When a language model takes more than 10 seconds to load for the first time, the request times out before the answer comes. Make the wait configurable.
 - Secret values. An API key written in `headers` stays in the flow's file. Add `secret` to `inputs` and fill it from the server's environment variables.
+- ICE servers for the browser's side of a call, and an address to announce that isn't the one we listen at. Now a builder behind a router needs `--turn`, and a browser that may use only a TURN server can't call.
 - Treat a node of an unknown `type` as a problem of that node, so that the file still opens.
 - An exit that can be taken from anywhere, such as "cancel at any time". Handing over to a person. Detecting an answering machine. Flows as parts of other flows.
 
@@ -27,6 +28,8 @@ Weak points that design discussions and reviews found and that we put off. The o
 ## rtc
 - What [webrtc-interop.md](webrtc-interop.md) lists as missing, in its order.
 - Wipe the SRTP keys from memory when a call closes.
+- Give up on SCTP when nothing is acknowledged for long (RFC 9260, section 8.1). Now it asks every few seconds until the call ends.
+- Say in our answers to checks over an accepted TCP connection where it comes from. Blood can't tell on Windows, so a stand-in address goes there. Browsers don't mind.
 - SCTP keeps its congestion window while a data channel is silent, so the first burst afterwards may be too big for a network that has changed (RFC 9260, section 7.2.1, wants it to shrink).
 - Until DTLS has its keys, data that forges the peer's address and port can't be told from the real data. The peer's retransmission repairs a forged `ClientHello` or early `Finished`, but if something like a forged certificate arrives first, the call fails to start. Wait for the real retransmission instead of failing.
 
