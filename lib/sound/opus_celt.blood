@@ -17,6 +17,8 @@ priv const CELT_MDCT_N: u64 = 1920
 /// What the CELT layer keeps from frame to frame.
 pub struct CeltDecoder {
     priv channels: u64,
+    /// One sample comes out for so many at 48 kHz.
+    priv step: u64,
     priv decode_mem: Vec<f32>,
     priv lpc: Vec<f32>,
     priv old_band_e: Vec<f32>,
@@ -75,10 +77,12 @@ priv struct CeltFrame {
     priv mdct_f2: [f32; 960],
 }
 
-/// A decoder that writes 1 or 2 channels at 48 kHz.
-pub fn CeltDecoder.new(channels: u64) -> CeltDecoder requires channels == 1 || channels == 2 {
+/// A decoder that writes 1 or 2 channels, at 48 kHz for a `step` of 1 and at 16 kHz for 3.
+pub fn CeltDecoder.new(channels: u64, step: u64) -> CeltDecoder
+    requires (channels == 1 || channels == 2) && (step == 1 || step == 3) {
     CeltDecoder {
         channels,
+        step,
         decode_mem: Vec.filled<f32>(channels * CELT_CHANNEL_MEM, 0.0),
         lpc: Vec.filled<f32>(48, 0.0),
         old_band_e: Vec.filled<f32>(42, 0.0),
@@ -381,8 +385,11 @@ priv fn celt_update_state(mut c: CeltDecoder, mut f: CeltFrame, r: RangeDecoder)
     c.rng = r.range() & 0xffff_ffff
 }
 
-/// Decodes the CELT part of one frame, which in a hybrid one is the audio above 8 kHz. Appends
-/// `kind.samples` samples per channel, interleaved, in -1 to 1 after de-emphasis.
+/// The first band that can't be heard when a frame has `end` bands. At 16 kHz that is the one at 8 kHz.
+priv fn celt_heard_bands(c: CeltDecoder, end: u64) -> u64 { if c.step == 1 { end } else { std.num.min(end, 17) } }
+
+/// Decodes the CELT part of one frame, which in a hybrid one is the audio above 8 kHz. Appends its
+/// samples, interleaved, in -1 to 1 after de-emphasis.
 pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKind, mut out: Vec<f32>)
     requires kind.mode != .Silk && r.len() > 1 {
     let frame_size = kind.samples
@@ -411,5 +418,5 @@ pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKin
     celt_synthesise(mut c, mut f)
     celt_apply_postfilter(mut c, f)
     celt_update_state(mut c, mut f, r)
-    celt_deemphasis(mut c, f.samples, c.channels, mut out)
+    celt_deemphasis(mut c, f.samples, mut out)
 }

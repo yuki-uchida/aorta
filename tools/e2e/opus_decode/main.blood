@@ -1,6 +1,6 @@
-/// `opus_decode BIT PCM CHANNELS`: decodes a test vector to 16-bit samples. A vector is a list of
+/// `opus_decode BIT PCM CHANNELS HZ`: decodes a test vector to 16-bit samples. A vector is a list of
 /// packets, each after its length and the encoder's final range. Says for each kind of packet how many
-/// there were and after how many the decoder's range was a different one.
+/// there were and after how many the decoder's range was a different one, which it can't know at 16 kHz.
 namespace opus_decode
 
 priv struct Count {
@@ -13,7 +13,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, sound.
     provide { std.sys.Host } {
         let args = std.os.args()
         let bits = std.sys.Fs.read(args[0])?
-        let decoder = sound.OpusDecoder.new(std.num.parse_u64(args[2])?)
+        let rate_hz = std.num.parse_u64(args[3])?
+        let decoder = sound.OpusDecoder.new(std.num.parse_u64(args[2])?, rate_hz)
         let samples: Vec<f32> = []
         let counts: Vec<Count> = []
         let at: u64 = 0
@@ -23,7 +24,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, sound.
             let packet = bits[at + 8..at + 8 + len]
             at += 8 + len
             decoder.decode(packet, mut samples)?
-            count_packet(mut counts, sound.OpusPacket.read(packet)?.kind, decoder.last_range() != range)
+            let wrong = rate_hz == 48000 && decoder.last_range() != range
+            count_packet(mut counts, sound.OpusPacket.read(packet)?.kind, wrong)
         }
         let pcm = std.bytes.Bytes.new()
         sound.encode_pcm16(samples, mut pcm)

@@ -1,7 +1,7 @@
 namespace sound
 
 test "the inverse FFT matches the direct transform for every CELT size" {
-    let c = CeltDecoder.new(1)
+    let c = CeltDecoder.new(1, 1)
     let f = celt_frame_new(960, 1, 0, 21)
     let shifts: [u64; 4] = [0, 1, 2, 3]
     let sizes: [u64; 4] = [480, 240, 120, 60]
@@ -34,7 +34,7 @@ test "the inverse FFT matches the direct transform for every CELT size" {
 }
 
 test "inverse MDCT matches a direct evaluation" {
-    let c = CeltDecoder.new(1)
+    let c = CeltDecoder.new(1, 1)
     let f = celt_frame_new(960, 1, 0, 21)
     for i in 0..960 {
         let v = (((i * 37 + 11) % 29).to_i64() - 14).to_f32() / 10.0
@@ -50,7 +50,7 @@ test "inverse MDCT matches a direct evaluation" {
 }
 
 test "FFT bit-reversal tables match the RFC reference" {
-    let c = CeltDecoder.new(1)
+    let c = CeltDecoder.new(1, 1)
     assert c.tables.bitrev[0] == 0
     assert c.tables.bitrev[1] == 15
     assert c.tables.bitrev[2] == 30

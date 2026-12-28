@@ -60,12 +60,12 @@ priv fn conceal_tone_lag(samples: [f32]) -> u64 {
 }
 
 test "a lost frame in a 440 Hz tone keeps its level and pitch" {
-    let c = CeltDecoder.new(1)
+    let c = CeltDecoder.new(1, 1)
     conceal_fill_tone(mut c, 440.0, 0.1)
-    let reference = CeltDecoder.new(1)
+    let reference = CeltDecoder.new(1, 1)
     conceal_fill_tone(mut reference, 440.0, 0.1)
     let before: Vec<f32> = []
-    celt_deemphasis(mut reference, 960, 1, mut before)
+    celt_deemphasis(mut reference, 960, mut before)
     let out: Vec<f32> = []
     c.conceal(960, mut out)
     assert out.len() == 960
@@ -81,7 +81,7 @@ test "a lost frame in a 440 Hz tone keeps its level and pitch" {
 
 test "ten lost frames in a CELT stream fade" {
     let packets = conceal_vector1_packets()?
-    let d = OpusDecoder.new(2)
+    let d = OpusDecoder.new(2, 48000)
     let out: Vec<f32> = []
     d.decode(packets[0], mut out)?
     d.decode(packets[1], mut out)?
@@ -101,12 +101,12 @@ test "ten lost frames in a CELT stream fade" {
 }
 
 test "a decoder that never heard anything gives silence" {
-    let d = OpusDecoder.new(2)
+    let d = OpusDecoder.new(2, 48000)
     let out: Vec<f32> = []
     for _ in 0..10 { d.lost(mut out) }
     assert out.len() == 10 * 1920
     assert out.all(|x| x == 0.0)
-    let c = CeltDecoder.new(1)
+    let c = CeltDecoder.new(1, 1)
     let one: Vec<f32> = []
     c.conceal(120, mut one)
     assert one == Vec.filled<f32>(120, 0.0)
@@ -114,8 +114,8 @@ test "a decoder that never heard anything gives silence" {
 
 test "after a loss the next good CELT frames match again within four frames" {
     let packets = conceal_vector1_packets()?
-    let good = OpusDecoder.new(2)
-    let bad = OpusDecoder.new(2)
+    let good = OpusDecoder.new(2, 48000)
+    let bad = OpusDecoder.new(2, 48000)
     let good_out: Vec<f32> = []
     let bad_out: Vec<f32> = []
     for i in 0..packets.len() {
@@ -140,7 +140,7 @@ test "after a loss the next good CELT frames match again within four frames" {
 }
 
 test "a lost hybrid frame adds noise in the bands above 8 kHz" {
-    let d = OpusDecoder.new(1)
+    let d = OpusDecoder.new(1, 48000)
     let out: Vec<f32> = []
     // Packets 10 and 58 of testvector05.bit in the RFC 8251 test vectors.
     let first = conceal_packet("68a93c7df656a9a0546214111cd467e9f805e2c711b4e45ed39730e7d54581355f2d55a6d58ea830987bb1c2df9016f4b9f1599666aa")?
@@ -162,7 +162,7 @@ test "a lost hybrid frame adds noise in the bands above 8 kHz" {
 test "conceal accepts every CELT frame size" {
     let sizes: [u64; 4] = [120, 240, 480, 960]
     for size in sizes {
-        let c = CeltDecoder.new(1)
+        let c = CeltDecoder.new(1, 1)
         conceal_fill_tone(mut c, 440.0, 0.1)
         let out: Vec<f32> = []
         c.conceal(size, mut out)

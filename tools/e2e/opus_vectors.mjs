@@ -1,4 +1,4 @@
-// Decodes the official Opus test vectors and compares them as RFC 6716, section 6.1 asks.
+// Decodes the official Opus test vectors at 48 and 16 kHz and compares them as RFC 6716, section 6.1 asks.
 //   node tools/e2e/opus_vectors.mjs DIR [NUMBER...]
 // DIR holds testvector01.bit, .dec and m.dec up to 12, from
 // https://opus-codec.org/static/testvectors/opus_testvectors-rfc8251.tar.gz (75 MB, so not in here).
@@ -17,35 +17,46 @@ const STEP = 120;
 const AT_ONCE = 6;
 
 const run = promisify(execFile);
-const window = Float64Array.from({ length: WINDOW }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (WINDOW - 1)));
-const cosines = Float64Array.from({ length: WINDOW }, (_, i) => Math.cos((2 * Math.PI * i) / WINDOW));
-const sines = Float64Array.from({ length: WINDOW }, (_, i) => Math.sin((2 * Math.PI * i) / WINDOW));
 
-/** For each step of the transform: what to add up, with which turn, for every place of the result. */
-const steps = [];
-for (let done = 1, factors = [2, 2, 2, 2, 2, 3, 5]; factors.length > 0;) {
-  const factor = factors.shift();
-  const left = WINDOW / done / factor;
-  const from = new Uint16Array(WINDOW * factor);
-  const turn = new Uint16Array(WINDOW * factor);
-  for (let block = 0, at = 0; block < left; block++) {
-    for (let k = 0; k < done * factor; k++) {
-      for (let part = 0; part < factor; part++, at++) {
-        from[at] = (block + part * left) * done + (k % done);
-        turn[at] = (part * k * left) % WINDOW;
+/** What a transform of `size` complex values needs: the window before it, the turns, and for each step
+ * what to add up, with which turn, for every place of the result. */
+function plan(size, factors) {
+  const of = (f) => Float64Array.from({ length: size }, (_, i) => f(i));
+  const steps = [];
+  for (let done = 1; factors.length > 0;) {
+    const factor = factors.shift();
+    const left = size / done / factor;
+    const from = new Uint16Array(size * factor);
+    const turn = new Uint16Array(size * factor);
+    for (let block = 0, at = 0; block < left; block++) {
+      for (let k = 0; k < done * factor; k++) {
+        for (let part = 0; part < factor; part++, at++) {
+          from[at] = (block + part * left) * done + (k % done);
+          turn[at] = (part * k * left) % size;
+        }
       }
     }
+    steps.push({ factor, from, turn });
+    done *= factor;
   }
-  steps.push({ factor, from, turn });
-  done *= factor;
+  return {
+    size,
+    steps,
+    window: of((i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (size - 1))),
+    cosines: of((i) => Math.cos((2 * Math.PI * i) / size)),
+    sines: of((i) => Math.sin((2 * Math.PI * i) / size)),
+  };
 }
 
-/** The discrete Fourier transform of 480 complex values. */
-function transform(re, im) {
+/** By how many samples at 48 kHz there are for each one. */
+const plans = { 1: plan(WINDOW, [2, 2, 2, 2, 2, 3, 5]), 3: plan(WINDOW / 3, [2, 2, 2, 2, 2, 5]) };
+
+/** The discrete Fourier transform of complex values. */
+function transform({ size, steps, cosines, sines }, re, im) {
   for (const { factor, from, turn } of steps) {
-    const outRe = new Float64Array(WINDOW);
-    const outIm = new Float64Array(WINDOW);
-    for (let i = 0, at = 0; i < WINDOW; i++) {
+    const outRe = new Float64Array(size);
+    const outIm = new Float64Array(size);
+    for (let i = 0, at = 0; i < size; i++) {
       for (let part = 0; part < factor; part++, at++) {
         const [a, b, c, s] = [re[from[at]], im[from[at]], cosines[turn[at]], sines[turn[at]]];
         outRe[i] += a * c + b * s;
@@ -58,35 +69,41 @@ function transform(re, im) {
   return [re, im];
 }
 
-/** The power of each frequency, frame and channel of interleaved `samples`. */
-function spectrum(samples, channels, frames) {
+/** The power of each frequency, frame and channel of interleaved `samples`, one for `every` at 48 kHz. */
+function spectrum(samples, channels, frames, every) {
   const power = new Float32Array(frames * FREQUENCIES * channels);
-  const re = new Float64Array(WINDOW);
-  const im = new Float64Array(WINDOW);
+  const { size, window } = plans[every];
+  const re = new Float64Array(size);
+  const im = new Float64Array(size);
+  const step = STEP / every;
+  const scale = every ** 2 / 4;
   for (let f = 0; f < frames; f++) {
-    for (let i = 0; i < WINDOW; i++) {
-      re[i] = window[i] * samples[(f * STEP + i) * channels];
-      im[i] = channels === 2 ? window[i] * samples[(f * STEP + i) * channels + 1] : 0;
+    for (let i = 0; i < size; i++) {
+      re[i] = window[i] * samples[(f * step + i) * channels];
+      im[i] = channels === 2 ? window[i] * samples[(f * step + i) * channels + 1] : 0;
     }
-    const [a, b] = transform(re, im);
-    for (let k = 0; k < FREQUENCIES; k++) {
-      const mirror = (WINDOW - k) % WINDOW;
+    const [a, b] = transform(plans[every], re, im);
+    for (let k = 0; k < Math.min(FREQUENCIES, size / 2); k++) {
+      const mirror = (size - k) % size;
       const at = (f * FREQUENCIES + k) * channels;
       // Two real signals went in as one complex one.
-      power[at] = ((a[k] + a[mirror]) ** 2 + (b[k] - b[mirror]) ** 2) / 4 + 100000;
-      if (channels === 2) power[at + 1] = ((b[k] + b[mirror]) ** 2 + (a[mirror] - a[k]) ** 2) / 4 + 100000;
+      power[at] = ((a[k] + a[mirror]) ** 2 + (b[k] - b[mirror]) ** 2) * scale + 100000;
+      if (channels === 2) power[at + 1] = ((b[k] + b[mirror]) ** 2 + (a[mirror] - a[k]) ** 2) * scale + 100000;
     }
   }
   return power;
 }
 
-/** The quality metric of `opus_compare`: 100 is the same signal, and below 0 fails. */
-export function quality(reference, decoded, channels) {
-  if (reference.length !== decoded.length) throw new Error(`${decoded.length} samples instead of ${reference.length}`);
+/** The quality metric of `opus_compare`: 100 is the same signal, and below 0 fails. `decoded` has one
+ * sample for `every` ones of `reference`. */
+export function quality(reference, decoded, channels, every = 1) {
+  if (reference.length !== decoded.length * every) throw new Error(`${decoded.length * every} samples instead of ${reference.length}`);
   const frames = Math.floor((reference.length / channels - WINDOW + STEP) / STEP);
-  const x = spectrum(reference, channels, frames);
-  const y = spectrum(decoded, channels, frames);
+  const x = spectrum(reference, channels, frames, 1);
+  const y = spectrum(decoded, channels, frames, every);
   const bandCount = BANDS.length - 1;
+  // At 16 kHz the last 300 Hz don't count, because filters may end there in different ways.
+  const compared = every === 1 ? BANDS.at(-1) : 77;
   let before = null;
   for (let f = 0; f < frames; f++) {
     const energy = Array.from({ length: channels }, () => new Float64Array(bandCount));
@@ -125,7 +142,7 @@ export function quality(reference, decoded, channels) {
     let frameError = 0;
     for (let b = 0; b < bandCount; b++) {
       let bandError = 0;
-      for (let k = BANDS[b]; k < BANDS[b + 1]; k++) {
+      for (let k = BANDS[b]; k < Math.min(BANDS[b + 1], compared); k++) {
         for (let c = 0; c < channels; c++) {
           const at = f * row + k * channels + c;
           // The mean of two frames makes the comparison a little less strict.
@@ -159,28 +176,29 @@ function readReference(file, channels) {
 }
 
 /** Decodes one vector and returns the line to print, which starts with PASS or FAIL. */
-async function tryVector(dir, number, channels) {
+async function tryVector(dir, number, channels, rate) {
   const name = path.join(dir, `testvector${String(number).padStart(2, '0')}`);
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'opus-vector-'));
   const output = path.join(temp, 'decoded.pcm');
   const began = performance.now();
-  const { stdout } = await run(buildApp('opus_decode'), [`${name}.bit`, output, String(channels)]);
+  const { stdout } = await run(buildApp('opus_decode'), [`${name}.bit`, output, String(channels), String(rate)]);
   const seconds = ((performance.now() - began) / 1000).toFixed(1);
   const decoded = readPcm(output);
   fs.rmSync(temp, { recursive: true });
   // RFC 8251, section 11: matching one of the two is enough.
-  let best = quality(readReference(`${name}.dec`, channels), decoded, channels);
-  if (best < 0) best = Math.max(best, quality(readReference(`${name}m.dec`, channels), decoded, channels));
+  const every = 48000 / rate;
+  let best = quality(readReference(`${name}.dec`, channels), decoded, channels, every);
+  if (best < 0) best = Math.max(best, quality(readReference(`${name}m.dec`, channels), decoded, channels, every));
   const wrong = stdout.trim().split('\n').filter((line) => !line.trim().endsWith('wrong_range=0'));
   const verdict = best >= 0 && wrong.length === 0 ? 'PASS' : 'FAIL';
   const kind = channels === 1 ? 'mono  ' : 'stereo';
-  return `${verdict} ${number} ${kind} quality ${best.toFixed(1)}, decoded in ${seconds} s${wrong.map((line) => `\n     ${line}`).join('')}`;
+  return `${verdict} ${number} ${kind} ${rate / 1000} kHz quality ${best.toFixed(1)}, decoded in ${seconds} s${wrong.map((line) => `\n     ${line}`).join('')}`;
 }
 
 /** Runs this file again for each vector, a few at once, because one process compares on one core. */
 async function tryAll(dir, numbers) {
   process.env.OPUS_DECODE_EXE = buildApp('opus_decode');
-  const jobs = numbers.flatMap((number) => [[number, 1], [number, 2]]);
+  const jobs = numbers.flatMap((number) => [48000, 16000].flatMap((rate) => [[number, 1, rate], [number, 2, rate]]));
   const results = jobs.map(() => '');
   await Promise.all(Array.from({ length: AT_ONCE }, async () => {
     for (let next = jobs.findIndex(Boolean); next >= 0; next = jobs.findIndex(Boolean)) {
@@ -193,8 +211,8 @@ async function tryAll(dir, numbers) {
 }
 
 if (process.argv[2] === '--one') {
-  const [dir, number, channels] = process.argv.slice(3);
-  console.log(await tryVector(dir, Number(number), Number(channels)));
+  const [dir, number, channels, rate] = process.argv.slice(3);
+  console.log(await tryVector(dir, Number(number), Number(channels), Number(rate)));
 } else if (process.argv[1] === import.meta.filename) {
   const [dir, ...numbers] = process.argv.slice(2);
   const wanted = numbers.length > 0 ? numbers.map(Number) : Array.from({ length: 12 }, (_, i) => i + 1);

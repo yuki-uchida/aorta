@@ -4,7 +4,7 @@ test "test vector 02 reads a 60 ms narrowband mono frame" {
     let packet: [u8; 30] = [24, 0, 117, 35, 193, 30, 132, 212, 10, 126, 208, 7, 81, 52, 218, 159, 252, 5, 41, 239, 159, 65, 1, 87, 181, 124, 31, 132, 62, 64]
     let p = OpusPacket.read(packet)?
     let r = RangeDecoder.new(p.frames[0])
-    let s = SilkDecoder.new(1)
+    let s = SilkDecoder.new(1, 1)
     let audio: Vec<f32> = []
     s.decode(mut r, p.kind, mut audio)
     assert r.range() == 0x50373c71
@@ -15,7 +15,7 @@ test "test vector 02 reads a 10 ms narrowband stereo frame" {
     let packet: [u8; 28] = [4, 168, 113, 50, 198, 42, 76, 130, 142, 248, 124, 136, 189, 167, 64, 25, 35, 48, 246, 184, 99, 0, 211, 96, 76, 119, 167, 144]
     let p = OpusPacket.read(packet)?
     let r = RangeDecoder.new(p.frames[0])
-    let s = SilkDecoder.new(2)
+    let s = SilkDecoder.new(2, 1)
     let audio: Vec<f32> = []
     s.decode(mut r, p.kind, mut audio)
     assert r.range() == 0x2b1dd5a
@@ -26,7 +26,7 @@ test "test vector 03 reads a 60 ms mediumband mono frame" {
     let packet: [u8; 31] = [56, 3, 14, 80, 200, 119, 148, 48, 155, 9, 198, 146, 241, 122, 246, 76, 107, 135, 237, 80, 110, 84, 39, 226, 105, 2, 179, 46, 222, 58, 116]
     let p = OpusPacket.read(packet)?
     let r = RangeDecoder.new(p.frames[0])
-    let s = SilkDecoder.new(1)
+    let s = SilkDecoder.new(1, 1)
     let audio: Vec<f32> = []
     s.decode(mut r, p.kind, mut audio)
     assert r.range() == 0xf00f0c
@@ -37,7 +37,7 @@ test "test vector 04 reads a 60 ms wideband mono frame" {
     let packet: [u8; 38] = [88, 3, 40, 42, 22, 80, 57, 240, 209, 43, 200, 24, 60, 254, 48, 93, 145, 228, 238, 213, 110, 156, 135, 107, 255, 67, 187, 255, 99, 130, 33, 195, 131, 82, 244, 149, 125, 34]
     let p = OpusPacket.read(packet)?
     let r = RangeDecoder.new(p.frames[0])
-    let s = SilkDecoder.new(1)
+    let s = SilkDecoder.new(1, 1)
     let audio: Vec<f32> = []
     s.decode(mut r, p.kind, mut audio)
     assert r.range() == 0x1b6ce77
@@ -48,7 +48,7 @@ test "test vector 04 reads a 10 ms wideband stereo frame" {
     let packet: [u8; 21] = [68, 135, 251, 207, 220, 72, 215, 195, 170, 11, 237, 84, 79, 137, 147, 25, 19, 168, 67, 134, 128]
     let p = OpusPacket.read(packet)?
     let r = RangeDecoder.new(p.frames[0])
-    let s = SilkDecoder.new(2)
+    let s = SilkDecoder.new(2, 1)
     let audio: Vec<f32> = []
     s.decode(mut r, p.kind, mut audio)
     assert r.range() == 0x94b1a0

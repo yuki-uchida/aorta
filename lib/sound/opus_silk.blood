@@ -5,16 +5,20 @@ namespace sound
 /// configuration of the previous frame.
 pub struct SilkDecoder {
     priv channels: u64,
+    /// One sample comes out for so many at 48 kHz.
+    priv step: u64,
     priv ch: [SilkChannel; 2],
     priv stereo: SilkStereoState,
     priv prev_internal: i32,
     priv prev_decode_only_middle: bool,
 }
 
-/// A decoder that writes 1 or 2 channels at 48 kHz.
-pub fn SilkDecoder.new(channels: u64) -> SilkDecoder requires channels == 1 || channels == 2 {
+/// A decoder that writes 1 or 2 channels, at 48 kHz for a `step` of 1 and at 16 kHz for 3.
+pub fn SilkDecoder.new(channels: u64, step: u64) -> SilkDecoder
+    requires (channels == 1 || channels == 2) && (step == 1 || step == 3) {
     SilkDecoder {
         channels,
+        step,
         ch: [silk_channel_new(), silk_channel_new()],
         stereo: silk_stereo_state_new(),
         prev_internal: 0,
@@ -31,7 +35,7 @@ pub fn SilkDecoder.reset(mut s: SilkDecoder) {
     s.prev_decode_only_middle = false
 }
 
-/// Decodes the SILK part of one frame. Appends `kind.samples` samples per channel, interleaved.
+/// Decodes the SILK part of one frame and appends its samples, interleaved.
 pub fn SilkDecoder.decode(mut s: SilkDecoder, mut r: RangeDecoder, kind: OpusKind, mut out: Vec<f32>)
     requires kind.mode != .Celt {
     let channels_internal: i32 = if kind.stereo { 2 } else { 1 }
@@ -56,11 +60,11 @@ pub fn SilkDecoder.decode(mut s: SilkDecoder, mut r: RangeDecoder, kind: OpusKin
     }
 }
 
-/// Appends what probably was in a frame that is lost, `samples` per channel, from the pitch and
-/// filter of the last received frame (RFC 6716, section 4.4). Silence before any received frame.
+/// Appends what probably was in a frame that is lost, `samples` per channel at 48 kHz, from the pitch
+/// and filter of the last received frame (RFC 6716, section 4.4). Silence before any received frame.
 pub fn SilkDecoder.conceal(mut s: SilkDecoder, samples: u64, mut out: Vec<f32>) {
     let before = out.len()
-    let want = samples * s.channels
+    let want = samples / s.step * s.channels
     if s.prev_internal == 0 || samples == 0 {
         for _ in 0..want {
             out.push(0.0)

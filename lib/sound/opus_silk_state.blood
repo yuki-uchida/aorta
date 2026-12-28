@@ -109,7 +109,7 @@ priv fn silk_cng_new() -> SilkCng {
     }
 }
 
-/// The resampler from the SILK rate to 48 kHz (RFC 6716, section 4.2.9).
+/// The resampler from the SILK rate to the decoder's (RFC 6716, section 4.2.9).
 priv struct SilkResampler {
     s_iir: [i32; 6],
     s_fir: [i32; 8],
@@ -117,6 +117,7 @@ priv struct SilkResampler {
     batch_size: i32,
     inv_ratio_q16: i32,
     fs_in_khz: i32,
+    fs_out_khz: i32,
     input_delay: i32,
 }
 
@@ -128,6 +129,7 @@ priv fn silk_resampler_new() -> SilkResampler {
         batch_size: 0,
         inv_ratio_q16: 0,
         fs_in_khz: 0,
+        fs_out_khz: 0,
         input_delay: 0,
     }
 }
@@ -160,7 +162,6 @@ priv struct SilkChannel {
     last_gain_index: i32,
     prev_nlsf_q15: [i32; 16],
     first_frame_after_reset: bool,
-    fs_api_hz: i32,
     n_frames_decoded: i32,
     ec_prev_signal_type: i32,
     ec_prev_lag_index: i32,
@@ -192,7 +193,6 @@ priv fn silk_channel_new() -> SilkChannel {
         last_gain_index: 0,
         prev_nlsf_q15: [0; 16],
         first_frame_after_reset: true,
-        fs_api_hz: 0,
         n_frames_decoded: 0,
         ec_prev_signal_type: 0,
         ec_prev_lag_index: 0,

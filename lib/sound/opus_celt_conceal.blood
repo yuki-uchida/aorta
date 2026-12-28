@@ -345,7 +345,7 @@ priv fn celt_conceal_pitch(mut c: CeltDecoder, samples: u64, mut out: Vec<f32>) 
     for ch in 0..c.channels {
         celt_conceal_pitch_channel(mut c, mut w, samples, ch, pitch, fade)
     }
-    celt_deemphasis(mut c, samples, c.channels, mut out)
+    celt_deemphasis(mut c, samples, mut out)
     c.loss_count += 1
 }
 
@@ -383,15 +383,16 @@ priv fn celt_conceal_noise(mut c: CeltDecoder, samples: u64, mut out: Vec<f32>) 
         for i in (m * CELT_BANDS[end])..samples { f.x_buf[ch_off + i] = 0.0 }
     }
     c.rng = seed
+    let heard = celt_heard_bands(c, end)
     for ch in 0..channels {
         let ch_off = ch * samples
-        for i in 0..end {
+        for i in 0..heard {
             let g = f.band_e[i + ch * 21]
             for j in (m * CELT_BANDS[i])..(m * CELT_BANDS[i + 1]) {
                 f.freq[ch_off + j] = f.x_buf[ch_off + j] * g
             }
         }
-        for j in (m * CELT_BANDS[end])..samples { f.freq[ch_off + j] = 0.0 }
+        for j in (m * CELT_BANDS[heard])..samples { f.freq[ch_off + j] = 0.0 }
     }
     for ch in 0..channels {
         for j in 0..CELT_OVERLAP { f.imdct_x[j] = 0.0 }
@@ -405,7 +406,7 @@ priv fn celt_conceal_noise(mut c: CeltDecoder, samples: u64, mut out: Vec<f32>) 
         for j in CELT_OVERLAP..samples { c.decode_mem[out_syn + j] = f.imdct_x[j] }
         for j in 0..CELT_OVERLAP { c.decode_mem[overlap_abs + j] = f.imdct_x[samples + j] }
     }
-    celt_deemphasis(mut c, samples, channels, mut out)
+    celt_deemphasis(mut c, samples, mut out)
     c.loss_count += 1
 }
 

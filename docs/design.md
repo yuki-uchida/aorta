@@ -138,7 +138,7 @@ Deframer.new(kind)  .push(bytes, mut packets)   frame(packet, mut out)    // dat
 ```blood
 decode_pcm16 / encode_pcm16        // between 16-bit integers and [f32]
 ulaw / alaw / G722Encoder / G722Decoder
-OpusDecoder.new(channels)  .decode(packet, mut out) fails { BadOpus }  .lost(mut out)   // 48 kHz
+OpusDecoder.new(channels, rate_hz)  .decode(packet, mut out) fails { BadOpus }  .lost(mut out)   // 48000 or 16000
 OpusEncoder.new(bytes)     .encode(samples, mut out)                     // 20 ms of 48 kHz mono into packets of that size, or of 3 bytes for silence
 Resampler.new(from_hz, to_hz)      // a windowed sinc without breaks between calls
 Gate                               // finds the start and end of speech from the energy

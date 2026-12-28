@@ -12,13 +12,10 @@ priv const SILK_MAX_PULSES: i32 = 16
 
 /// Sets the sampling rate and frame lengths of a channel, resetting its predictor state when the
 /// rate changes (RFC 6716, section 4.2.2).
-priv fn silk_channel_set_fs(mut ch: SilkChannel, fs_khz: i32, api_hz: i32) {
+priv fn silk_channel_set_fs(mut ch: SilkChannel, fs_khz: i32, api_khz: i32) {
     ch.subfr_length = 5 * fs_khz
     let frame_length = ch.nb_subfr * ch.subfr_length
-    if ch.fs_khz != fs_khz || ch.fs_api_hz != api_hz {
-        silk_resampler_init(mut ch.resampler, fs_khz)
-        ch.fs_api_hz = api_hz
-    }
+    if ch.fs_khz != fs_khz { silk_resampler_init(mut ch.resampler, fs_khz, api_khz) }
     if ch.fs_khz != fs_khz || frame_length != ch.frame_length {
         if ch.fs_khz != fs_khz {
             ch.ltp_mem_length = 20 * fs_khz
@@ -326,7 +323,7 @@ priv fn silk_step_setup(mut s: SilkDecoder, channels_internal: i32, fs_khz: i32,
         for n in 0..channels_internal {
             let idx = n.to_u64()
             s.ch[idx].nb_subfr = nb_subfr
-            silk_channel_set_fs(mut s.ch[idx], fs_khz, 48000)
+            silk_channel_set_fs(mut s.ch[idx], fs_khz, 48 / s.step.to_i32())
         }
     }
     if s.channels == 2 && channels_internal == 2 && prev_internal == 1 {
@@ -420,11 +417,11 @@ priv fn silk_step_stereo(mut s: SilkDecoder, mut r: RangeDecoder, channels_inter
     (pred.0, pred.1, decode_only)
 }
 
-/// Turns the two SILK channels of one frame into 48 kHz samples and appends them to `out`.
+/// Resamples the two SILK channels of one frame and appends them to `out`.
 priv fn silk_step_output(mut s: SilkDecoder, mut audio: SilkStepAudio, mut out: Vec<f32>) {
     let fs_used = s.ch[0].fs_khz
     let frame_length_out = s.ch[0].frame_length
-    let n_samples_out = frame_length_out * 48 / fs_used
+    let n_samples_out = frame_length_out * 48 / fs_used / s.step.to_i32()
     let res_l: [i32; 960] = [0; 960]
     let res_r: [i32; 960] = [0; 960]
     if s.channels == 2 && s.prev_internal == 2 {

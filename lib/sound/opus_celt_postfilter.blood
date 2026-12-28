@@ -60,17 +60,22 @@ priv fn celt_comb_filter(mut c: CeltDecoder, base_abs: u64, k: CeltCombFilter) {
     }
 }
 
-/// Filters the decoded frame, appends its de-emphasised samples interleaved to `out`.
-priv fn celt_deemphasis(mut c: CeltDecoder, frame_size: u64, channels: u64, mut out: Vec<f32>) {
+/// Appends the decoded frame, de-emphasised and interleaved, to `out`: every sample at 48 kHz, or every
+/// third one, where nothing above 8 kHz is left that could fold over.
+priv fn celt_deemphasis(mut c: CeltDecoder, frame_size: u64, mut out: Vec<f32>) {
     let coef: f32 = 0.85000610
+    let until_next: u64 = 1
     for j in 0..frame_size {
-        for ch in 0..channels {
+        until_next -= 1
+        let keep = until_next == 0
+        if keep { until_next = c.step }
+        for ch in 0..c.channels {
             let at = ch * CELT_CHANNEL_MEM + (CELT_DECODE_BUFFER - frame_size) + j
             let x = c.decode_mem[at]
             let m = c.preemph_mem[ch]
             let tmp = x + m
             c.preemph_mem[ch] = coef * tmp
-            out.push(tmp * (1.0 / 32768.0))
+            if keep { out.push(tmp * (1.0 / 32768.0)) }
         }
     }
 }

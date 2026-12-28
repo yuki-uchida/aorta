@@ -15,7 +15,7 @@ test "random input encodes to packets the decoder reads with the same range" (se
     let rng = std.rand.seeded(seed)
     for size in [60u64, 80, 120] {
         let enc = OpusEncoder.new(size)
-        let dec = OpusDecoder.new(1)
+        let dec = OpusDecoder.new(1, 48000)
         for f in 0..10 {
             let samples: Vec<f32> = []
             for i in 0..960 {
@@ -39,7 +39,7 @@ test "random input encodes to packets the decoder reads with the same range" (se
 
 test "a 1 kHz tone comes back at its level and frequency" {
     let enc = OpusEncoder.new(80)
-    let dec = OpusDecoder.new(1)
+    let dec = OpusDecoder.new(1, 48000)
     let all: Vec<f32> = []
     for f in 0..10 {
         let samples: Vec<f32> = []
@@ -71,7 +71,7 @@ test "a 1 kHz tone comes back at its level and frequency" {
 
 test "digital silence stays silent and goes out in three bytes" {
     let enc = OpusEncoder.new(80)
-    let dec = OpusDecoder.new(1)
+    let dec = OpusDecoder.new(1, 48000)
     let samples = Vec.filled<f32>(960, 0.0)
     for _ in 0..3 {
         let packet = std.bytes.Bytes.new()
@@ -86,7 +86,7 @@ test "digital silence stays silent and goes out in three bytes" {
 
 test "non-finite and overflowing input never traps and later packets stay correct" {
     let enc = OpusEncoder.new(80)
-    let dec = OpusDecoder.new(1)
+    let dec = OpusDecoder.new(1, 48000)
     let specials: [f32; 6] = [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, 1e30, -2.0, 2.0]
     for k in 0..18 {
         let samples: Vec<f32> = []
@@ -129,7 +129,7 @@ test "non-finite and overflowing input never traps and later packets stay correc
 
 test "an impulse after a constant level keeps both ranges equal" {
     let enc = OpusEncoder.new(101)
-    let dec = OpusDecoder.new(1)
+    let dec = OpusDecoder.new(1, 48000)
     encode_decode_check(mut enc, mut dec, Vec.filled<f32>(960, 1.0), 101)?
     let samples = Vec.filled<f32>(960, 0.0)
     samples[700] = 1.0
@@ -142,13 +142,13 @@ test "two tones in a small packet keep both ranges equal" {
         ((std.f64.sin(1100.0 * t) + std.f64.sin(6100.0 * t)) / 2.0).to_f32()
     })
     let enc = OpusEncoder.new(52)
-    let dec = OpusDecoder.new(1)
+    let dec = OpusDecoder.new(1, 48000)
     encode_decode_check(mut enc, mut dec, samples, 52)?
 }
 
 test "a tone that stops between two frames ends without a click" {
     let enc = OpusEncoder.new(80)
-    let dec = OpusDecoder.new(1)
+    let dec = OpusDecoder.new(1, 48000)
     let said: Vec<f32> = []
     for i in 0..4800 {
         said.push((std.f64.sin(std.f64.TAU * 440.0 * i.to_f64() / 48000.0) * 0.5).to_f32())

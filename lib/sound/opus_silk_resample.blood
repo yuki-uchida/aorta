@@ -1,21 +1,22 @@
-/// Resampling SILK's internal rate to 48 kHz (RFC 6716, section 4.2.9, with the buffer
+/// Resampling SILK's internal rate to 48 or 16 kHz (RFC 6716, section 4.2.9, with the buffer
 /// corrections of RFC 8251 section 5).
 namespace sound
 
-
-/// Prepares a resampler for the internal rate `fs_in_khz` to 48 kHz.
+/// Prepares a resampler from the internal rate `fs_in_khz` to `fs_out_khz`, which is 48 or 16.
 @overflow(wrap)
-priv fn silk_resampler_init(mut s: SilkResampler, fs_in_khz: i32) {
+priv fn silk_resampler_init(mut s: SilkResampler, fs_in_khz: i32, fs_out_khz: i32) {
     s.s_iir = [0; 6]
     s.s_fir = [0; 8]
     s.delay_buf = [0; 48]
     s.fs_in_khz = fs_in_khz
+    s.fs_out_khz = fs_out_khz
     s.batch_size = fs_in_khz * 10
     let row: u64 = if fs_in_khz == 8 { 0 } else if fs_in_khz == 12 { 1 } else { 2 }
-    s.input_delay = SILK_RESAMPLER_DELAY_DEC[row * 5 + 4]
+    s.input_delay = SILK_RESAMPLER_DELAY_DEC[row * 5 + (if fs_out_khz == 16 { 2 } else { 4 })]
     let fs_hz = fs_in_khz * 1000
-    s.inv_ratio_q16 = silk_lshift(silk_lshift(fs_hz, 15) / 48000, 2)
-    while silk_smulww(s.inv_ratio_q16, 48000) < silk_lshift(fs_hz, 1) {
+    let fs_out_hz = fs_out_khz * 1000
+    s.inv_ratio_q16 = silk_lshift(silk_lshift(fs_hz, 15) / fs_out_hz, 2)
+    while silk_smulww(s.inv_ratio_q16, fs_out_hz) < silk_lshift(fs_hz, 1) {
         s.inv_ratio_q16 += 1
     }
 }
@@ -24,7 +25,7 @@ priv fn silk_resampler_init(mut s: SilkResampler, fs_in_khz: i32) {
 @overflow(wrap)
 priv fn silk_resampler_up2_hq(
     mut s: [i32; 6],
-    mut buf: [i32; 968],
+    mut buf: [i32],
     base: u64,
     inp: [i32],
     inp_start: u64,
@@ -136,7 +137,21 @@ priv fn silk_resampler_iir_fir(
     out_at
 }
 
-/// Resamples `in_len` samples of `inp` to 48 kHz, returning how many samples were written.
+/// Resamples `len` samples of `inp` from `inp_start` on in the way that the two rates ask for.
+@overflow(wrap)
+priv fn silk_resampler_run(mut s: SilkResampler, mut out: [i32; 960], out_start: u64, inp: [i32], inp_start: u64, len: i32) -> u64 {
+    if s.fs_out_khz == s.fs_in_khz {
+        for i in 0..len.to_u64() { out[out_start + i] = inp[inp_start + i] }
+        return out_start + len.to_u64()
+    }
+    if s.fs_out_khz == 2 * s.fs_in_khz {
+        silk_resampler_up2_hq(mut s.s_iir, mut out, out_start, inp, inp_start, len)
+        return out_start + 2 * len.to_u64()
+    }
+    silk_resampler_iir_fir(mut s, mut out, out_start, inp, inp_start, len)
+}
+
+/// Resamples `in_len` samples of `inp`, returning how many samples were written.
 @overflow(wrap)
 priv fn silk_resampler_process(mut s: SilkResampler, mut out: [i32; 960], inp: [i32], in_len: i32) -> u64 {
     let n_samples = s.fs_in_khz - s.input_delay
@@ -144,8 +159,8 @@ priv fn silk_resampler_process(mut s: SilkResampler, mut out: [i32; 960], inp: [
         s.delay_buf[(s.input_delay + k).to_u64()] = inp[k.to_u64()]
     }
     let head: [i32; 48] = s.delay_buf
-    let out_at = silk_resampler_iir_fir(mut s, mut out, 0, head, 0, s.fs_in_khz)
-    let out_at2 = silk_resampler_iir_fir(mut s, mut out, out_at, inp, n_samples.to_u64(), in_len - s.fs_in_khz)
+    let out_at = silk_resampler_run(mut s, mut out, 0, head, 0, s.fs_in_khz)
+    let out_at2 = silk_resampler_run(mut s, mut out, out_at, inp, n_samples.to_u64(), in_len - s.fs_in_khz)
     for k in 0..s.input_delay {
         s.delay_buf[k.to_u64()] = inp[(in_len - s.input_delay + k).to_u64()]
     }

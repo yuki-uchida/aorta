@@ -351,14 +351,15 @@ priv fn celt_mdct_backward(c: CeltDecoder, mut f: CeltFrame, in_base: u64, out_b
     }
 }
 
-/// Scales the normalized band shapes by their amplitudes into the frequency bins.
-priv fn celt_denormalise(mut f: CeltFrame, channels: u64) {
+/// Scales the normalized band shapes by their amplitudes into the frequency bins, and leaves the bands
+/// from `end` on silent.
+priv fn celt_denormalise(mut f: CeltFrame, channels: u64, end: u64) {
     let frame_size = f.samples
     let stream_channels = f.stream_channels
     let m = 1u64 << f.lm
     for ch in 0..stream_channels {
         let ch_base = ch * frame_size
-        for i in 0..f.end {
+        for i in 0..end {
             let g = f.band_e[i + ch * 21]
             let b0 = m * CELT_BANDS[i]
             let b1 = m * CELT_BANDS[i + 1]
@@ -366,7 +367,7 @@ priv fn celt_denormalise(mut f: CeltFrame, channels: u64) {
                 f.freq[ch_base + j] = f.x_buf[ch_base + j] * g
             }
         }
-        let tail = m * CELT_BANDS[f.end]
+        let tail = m * CELT_BANDS[end]
         for j in tail..frame_size { f.freq[ch_base + j] = 0.0 }
     }
     if channels == 2 && stream_channels == 1 {
@@ -385,7 +386,7 @@ priv fn celt_synthesise(mut c: CeltDecoder, mut f: CeltFrame) {
     let channels = c.channels
     let short_blocks = f.short_blocks
     let lm = f.lm
-    celt_denormalise(mut f, channels)
+    celt_denormalise(mut f, channels, celt_heard_bands(c, f.end))
     for ch in 0..channels {
         let ch_mem = ch * CELT_CHANNEL_MEM
         for j in 0..(CELT_DECODE_BUFFER - frame_size) {

@@ -15,7 +15,6 @@ pub struct RtcSound {
     priv opus_out: sound.OpusEncoder,
     priv opus_in: sound.OpusDecoder,
     priv to_opus: sound.Resampler,
-    priv from_opus: sound.Resampler,
     /// The codec of the last packet that came.
     priv heard: Option<rtc.Codec>,
     /// The last frame we heard, which fades out when a packet is lost.
@@ -26,8 +25,8 @@ pub fn RtcSound.new() -> RtcSound {
     RtcSound {
         g722_out: sound.G722Encoder.new(), g722_in: sound.G722Decoder.new(),
         g711_out: sound.Resampler.new(16000, 8000), g711_in: sound.Resampler.new(8000, 16000),
-        opus_out: sound.OpusEncoder.new(OPUS_BYTES), opus_in: sound.OpusDecoder.new(1),
-        to_opus: sound.Resampler.new(16000, 48000), from_opus: sound.Resampler.new(48000, 16000),
+        opus_out: sound.OpusEncoder.new(OPUS_BYTES), opus_in: sound.OpusDecoder.new(1, 16000),
+        to_opus: sound.Resampler.new(16000, 48000),
         heard: .None, last: Vec.filled(FRAME_SAMPLES, 0.0),
     }
 }
@@ -58,10 +57,7 @@ pub fn RtcSound.decode(mut s: RtcSound, codec: rtc.Codec, payload: [u8], mut out
     let start = out.len()
     let other: Vec<f32> = []
     match codec {
-        .Opus => {
-            s.opus_in.decode(payload, mut other) catch { sound.BadOpus { .. } => s.opus_in.lost(mut other) }
-            s.from_opus.push(other, mut out)
-        },
+        .Opus => s.opus_in.decode(payload, mut out) catch { sound.BadOpus { .. } => s.opus_in.lost(mut out) },
         .G722 => s.g722_in.decode(payload, mut out),
         .Pcmu => {
             sound.decode_ulaw(payload, mut other)
@@ -78,9 +74,7 @@ pub fn RtcSound.decode(mut s: RtcSound, codec: rtc.Codec, payload: [u8], mut out
 /// Appends what stands in for a lost packet.
 pub fn RtcSound.lost(mut s: RtcSound, mut out: Vec<f32>) {
     if s.heard == .Some(.Opus) {
-        let other: Vec<f32> = []
-        s.opus_in.lost(mut other)
-        s.from_opus.push(other, mut out)
+        s.opus_in.lost(mut out)
         return
     }
     for i in 0..FRAME_SAMPLES {
