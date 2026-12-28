@@ -1,0 +1,7 @@
+/// Test-only OpenSSL interop helper: it prints our exported SRTP keys to stdout on purpose.
+Package {
+    name: "dtls_echo"
+    version: "0.1.0"
+    caps: [.Net, .Stdio, .Env]
+    deps: [Dep { name: "rtc" }]
+}

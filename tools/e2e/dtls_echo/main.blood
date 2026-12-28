@@ -1,0 +1,51 @@
+namespace dtls_echo
+
+priv fn fail_write(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let b = std.bytes.of_str(s)
+    std.sys.Stdio.write_out(b.view_of())?
+}
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() < 2 { return 2u8 }
+    let fp_vec = std.enc.hex_decode_vec(args[0])?
+    if fp_vec.len() != 32 { return 2u8 }
+    let fp: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut fp, fp_vec.view_of())
+    let port = std.num.parse_u64(args[1])?
+    if port > 65535u64 { return 2u8 }
+    let identity = rtc.Identity.new([9u8; 32], 1_798_000_000u64)
+    let server = rtc.DtlsServer.new(fp, [7u8; 32], std.perf.now_ns())
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.localhost(port.to_u16()))?
+    defer std.sys.Net.close_quiet(move fd)
+    let peer = rtc.Addr { is_v6: false, ip: [127u8, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 50000 }
+    let rx = std.bytes.Bytes.new()
+    let out: Vec<Vec<u8>> = []
+    let done: bool = false
+    while !done {
+        rx.clear()
+        let info = std.sys.Net.recv_from(fd, mut rx, 65535u64)?
+        let p = server.receive(std.perf.now_ns(), identity, peer, rx.view_of(), mut out)
+        for dg in out {
+            let _ = std.sys.Net.send_to(fd, info.addr, dg.view_of())?
+        }
+        out.clear()
+        match p {
+            .Connected => {
+                let keys_opt = server.srtp_keys()
+                let .Some(keys) = keys_opt else { return 2u8 }
+                let line: str = "SRTP="
+                line.push(std.enc.hex_str(keys.client_key()))
+                line.push(std.enc.hex_str(keys.server_key()))
+                line.push(std.enc.hex_str(keys.client_salt()))
+                line.push(std.enc.hex_str(keys.server_salt()))
+                line.push("\n")
+                fail_write(line)?
+                done = true
+            },
+            .Closed { .. } => { fail_write("CLOSED\n")?; return 1u8 },
+            .Nothing => {},
+        }
+    }
+    0u8
+}
