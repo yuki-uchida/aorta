@@ -8,24 +8,29 @@ priv struct CeltTables {
     trig: Vec<f32>,
     /// Real and imaginary parts of the FFT's roots of unity.
     twiddles: Vec<f32>,
-    /// The read orders of the four FFT sizes.
+    /// The read orders of the FFT sizes.
     bitrev: Vec<u64>,
 }
 
 /// The longest FFT.
 priv const CELT_FFT_POINTS: u64 = 480
 
-/// Factor pairs (p, m) of the four inverse FFT sizes, indexed by shift 0 to 3; unused pairs end in 1.
-priv const CELT_FFT_FACTORS: [[u64; 10]; 4] = [
+/// The points of each FFT size: four for a frame at 48 kHz and its parts, and the longest and the
+/// shortest at 16 kHz.
+priv const CELT_FFT_SIZES: [u64; 6] = [480, 240, 120, 60, 160, 20]
+/// Factor pairs (p, m) of each FFT size; unused pairs end in 1.
+priv const CELT_FFT_FACTORS: [[u64; 10]; 6] = [
     [4, 120, 4, 30, 2, 15, 3, 5, 5, 1],
     [4, 60, 4, 15, 3, 5, 5, 1, 1, 1],
     [4, 30, 2, 15, 3, 5, 5, 1, 1, 1],
     [4, 15, 3, 5, 5, 1, 1, 1, 1, 1],
+    [4, 40, 4, 10, 2, 5, 5, 1, 1, 1],
+    [4, 5, 5, 1, 1, 1, 1, 1, 1, 1],
 ]
 /// Where each FFT size's read order starts in `bitrev`.
-priv const CELT_FFT_BASES: [u64; 4] = [420, 180, 60, 0]
+priv const CELT_FFT_BASES: [u64; 6] = [420, 180, 60, 0, 900, 1060]
 /// How many stages each FFT size has.
-priv const CELT_FFT_STAGES: [u64; 4] = [5, 4, 4, 3]
+priv const CELT_FFT_STAGES: [u64; 6] = [5, 4, 4, 3, 4, 2]
 
 /// Fills the factor-reversed read order of one FFT size, as `compute_bitrev_table`.
 priv fn celt_fft_bitrev_fill(mut out: [u64], start: u64, fstride: u64,
@@ -63,8 +68,8 @@ priv fn celt_tables() -> CeltTables {
         twiddles.push(std.f64.cos(phase).to_f32())
         twiddles.push(std.f64.sin(phase).to_f32())
     }
-    let bitrev: Vec<u64> = Vec.filled<u64>(900, 0)
-    for size in 0..4u64 {
+    let bitrev: Vec<u64> = Vec.filled<u64>(1080, 0)
+    for size in 0..6u64 {
         celt_fft_bitrev_fill(mut bitrev, CELT_FFT_BASES[size], 1, CELT_FFT_FACTORS[size], 0, 0)
     }
     CeltTables { window, trig, twiddles, bitrev }
@@ -253,18 +258,18 @@ priv fn celt_ifft_bfly5(mut f: [f32], tw: [f32], fstride: u64, m: u64, n_blocks:
     }
 }
 
-/// The inverse complex FFT of `input` with `CELT_FFT_POINTS >> shift` points, real and imaginary parts
-/// in turn.
-priv fn celt_ifft(tables: CeltTables, input: [f32], mut out: [f32], shift: u64) {
-    let n_fft = CELT_FFT_POINTS >> shift
-    let rev_base = CELT_FFT_BASES[shift]
+/// The inverse complex FFT of `input` with `CELT_FFT_SIZES[size]` points, real and imaginary parts in
+/// turn.
+priv fn celt_ifft(tables: CeltTables, input: [f32], mut out: [f32], size: u64) {
+    let n_fft = CELT_FFT_SIZES[size]
+    let rev_base = CELT_FFT_BASES[size]
     for i in 0..n_fft {
         let dst = 2 * tables.bitrev[rev_base + i]
         out[dst] = input[2 * i]
         out[dst + 1] = input[2 * i + 1]
     }
-    let factors = CELT_FFT_FACTORS[shift]
-    let l_stages = CELT_FFT_STAGES[shift]
+    let factors = CELT_FFT_FACTORS[size]
+    let l_stages = CELT_FFT_STAGES[size]
     let p_stage: [u64; 5] = [0; 5]
     let m_stage: [u64; 5] = [0; 5]
     for i in 0..l_stages {
@@ -279,7 +284,7 @@ priv fn celt_ifft(tables: CeltTables, input: [f32], mut out: [f32], shift: u64) 
     while stage > 0 {
         stage -= 1
         let m2 = if stage != 0 { m_stage[stage - 1] } else { 1 }
-        let sf = fstride[stage] << shift
+        let sf = fstride[stage] * (CELT_FFT_POINTS / n_fft)
         match p_stage[stage] {
             2 => celt_ifft_bfly2(mut out, tables.twiddles, sf, m, fstride[stage], m2),
             4 => celt_ifft_bfly4(mut out, tables.twiddles, sf, m, fstride[stage], m2),

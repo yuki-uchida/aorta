@@ -2,6 +2,10 @@
 /// section 4.3.6).
 namespace sound
 
+/// Samples in a frame at 16 kHz, and in the part that two frames share.
+priv const ENC_FRAME: u64 = 320
+priv const ENC_OVERLAP: u64 = 40
+
 priv const ENC_INV_TABLE: [u8; 128] = [
     255, 255, 156, 110, 86, 70, 59, 51, 45, 40, 37, 33, 31, 28, 26, 25,
     23, 22, 21, 20, 19, 18, 17, 16, 16, 15, 15, 14, 13, 13, 12, 12,
@@ -13,74 +17,59 @@ priv const ENC_INV_TABLE: [u8; 128] = [
     3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2,
 ]
 
-/// Applies the pre-emphasis filter and leaves the windowed input `e.input` (overlap history plus
-/// this frame). Non-finite samples count as zero and the rest is clamped to -1..1.
+/// The filter that turns samples at 16 kHz into every third sample of the pre-emphasised signal at
+/// 48 kHz. It is the converter's filter for the second of each three samples, less 0.85 times that for
+/// the first, at the level that CELT works with.
+priv fn encode_emphasis_filter() -> Vec<f32> {
+    let r = Resampler.new(16000, 48000)
+    Vec.from_fn(r.taps) { k => 32768.0 * (r.phases[r.taps + k] - 0.85000610 * r.phases[k]) }
+}
+
+/// Leaves in `e.input` the end of the last frame and this one after pre-emphasis. Non-finite samples
+/// count as zero and the rest is clamped to -1..1.
 priv fn encode_preemphasize(mut e: OpusEncoder, samples: [f32]) {
-    for i in 0..CELT_OVERLAP { e.input[i] = e.history[i] }
-    let coef: f32 = 0.85000610
-    let mem = e.preemph_mem
-    for i in 0..960 {
-        let raw = samples[i]
-        let clamped = if std.f32.is_finite(raw) { std.f32.clamp(raw, -1.0, 1.0) } else { 0.0 }
-        let x = clamped * 32768.0
-        e.input[CELT_OVERLAP + i] = x - mem
-        mem = coef * x
+    let taps = e.emphasis.len()
+    e.history.copy_within(0, ENC_FRAME, taps - 1)
+    for i in 0..ENC_FRAME {
+        let x = samples[i]
+        e.history[taps - 1 + i] = if std.f32.is_finite(x) { std.f32.clamp(x, -1.0, 1.0) } else { 0.0 }
     }
-    e.preemph_mem = mem
-    for i in 0..CELT_OVERLAP { e.history[i] = e.input[960 + i] }
+    e.input.copy_within(0, ENC_FRAME, ENC_OVERLAP)
+    for i in 0..ENC_FRAME { e.input[ENC_OVERLAP + i] = dot(e.history[i..i + taps], e.emphasis) }
 }
 
-/// Whether every sample of the frame is digital silence.
-priv fn encode_is_silence(samples: [f32]) -> bool {
-    for i in 0..960 {
-        let v = samples[i]
-        if std.f32.is_finite(v) && v != 0.0 { return false }
-    }
-    true
-}
-
-/// Decides whether the frame needs eight short MDCTs by comparing forward and backward masking
-/// of the high-passed energy, as the reference does.
+/// Decides whether the frame needs eight short MDCTs. Compares the energy of the treble with how much
+/// of it the ear would miss after, and before, something louder, as the reference does.
 priv fn encode_is_transient(mut e: OpusEncoder) -> bool {
-    let len: u64 = e.input.len()
-    let len2 = len / 2
-    let mem0: f32 = 0.0
-    let mem1: f32 = 0.0
-    for i in 0..len {
-        let x = e.input[i]
-        let y = mem0 + x
-        mem0 = mem1 + y - 2.0 * x
-        mem1 = x - 0.5 * y
-        e.analysis[i] = y
-    }
-    for i in 0..12 { e.analysis[i] = 0.0 }
+    let pairs = e.analysis.len()
     let mean: f32 = 0.0
-    let f0: f32 = 0.0
-    for i in 0..len2 {
-        let x2 = e.analysis[2 * i] * e.analysis[2 * i] + e.analysis[2 * i + 1] * e.analysis[2 * i + 1]
-        mean += x2
-        e.analysis[i] = f0 + 0.0625 * (x2 - f0)
-        f0 = e.analysis[i]
+    let after: f32 = 0.0
+    // The third difference is the high-pass filter, so the first pair has no value.
+    e.analysis[0] = 0.0
+    e.analysis[1] = 0.0
+    for i in 2..pairs {
+        let at = 2 * i
+        let a = e.input[at] - 3.0 * (e.input[at - 1] - e.input[at - 2]) - e.input[at - 3]
+        let b = e.input[at + 1] - 3.0 * (e.input[at] - e.input[at - 1]) - e.input[at - 2]
+        let energy = a * a + b * b
+        mean += energy
+        after += 0.176 * (energy - after)
+        e.analysis[i] = after
     }
-    let b0: f32 = 0.0
-    let max_e: f32 = 0.0
-    let i = len2
-    while i > 0 {
-        i -= 1
-        e.analysis[i] = b0 + 0.125 * (e.analysis[i] - b0)
-        b0 = e.analysis[i]
-        if b0 > max_e { max_e = b0 }
+    let before: f32 = 0.0
+    let most: f32 = 0.0
+    for k in 0..pairs {
+        let i = pairs - 1 - k
+        before += 0.33 * (e.analysis[i] - before)
+        e.analysis[i] = before
+        most = std.num.max<f32>(most, before)
     }
-    let geo = std.f32.sqrt(mean * max_e * 0.5 * len2.to_f32())
-    let norm = len2.to_f32() / (1e-15 + geo)
-    let unmask: i64 = 0
-    let k: u64 = 12
-    while k < len2 - 5 {
-        let raw = std.f32.floor(64.0 * norm * (e.analysis[k] + 1e-15)).to_i64()
-        let id = std.num.clamp<i64>(raw, 0, 127)
-        unmask += ENC_INV_TABLE[id.to_u64()].to_i64()
-        k += 4
+    let count = pairs.to_f32()
+    let norm = count / (1e-15 + std.f32.sqrt(mean * most * 0.5 * count))
+    let unmask: u64 = 0
+    for i in 4..pairs - 2 {
+        let level = std.f32.floor(64.0 * norm * (e.analysis[i] + 1e-15)).to_i64()
+        unmask += ENC_INV_TABLE[std.num.clamp<i64>(level, 0, 127).to_u64()].to_u64()
     }
-    let metric = 64 * unmask * 4 / (6 * (len2.to_i64() - 17))
-    metric > 200
+    64 * unmask / (6 * (pairs - 6)) > 200
 }

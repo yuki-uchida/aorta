@@ -3,18 +3,15 @@ namespace sound
 test "the inverse FFT matches the direct transform for every CELT size" {
     let c = CeltDecoder.new(1, 1)
     let f = celt_frame_new(960, 1, 0, 21)
-    let shifts: [u64; 4] = [0, 1, 2, 3]
-    let sizes: [u64; 4] = [480, 240, 120, 60]
-    for which in 0..4 {
-        let shift = shifts[which]
-        let n = sizes[which]
+    for size in 0..CELT_FFT_SIZES.len() {
+        let n = CELT_FFT_SIZES[size]
         for i in 0..n {
             let real = ((i * 37 + 11) % 29).to_i64().to_f32() - 14.0
             let imag = ((i * 19 + 7) % 23).to_i64().to_f32() - 11.0
             f.mdct_f2[2 * i] = real
             f.mdct_f2[2 * i + 1] = imag
         }
-        celt_ifft(c.tables, f.mdct_f2, mut f.mdct_f, shift)
+        celt_ifft(c.tables, f.mdct_f2, mut f.mdct_f, size)
         for k in 0..n {
             let er: f64 = 0.0
             let ei: f64 = 0.0

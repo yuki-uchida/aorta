@@ -1,5 +1,7 @@
 /// Encodes the speech of one speaker for Opus: one channel, up to 8 kHz of sound, 20 ms a packet,
-/// CELT wideband only (RFC 6716, section 4.3). There is no pitch pre-filter.
+/// CELT wideband only (RFC 6716, section 4.3). There is no pitch pre-filter. The reference works at
+/// 48 kHz. This works at 16 kHz with every third sample of its windows, which gives the same bands with a
+/// third of the work.
 namespace sound
 
 /// CELT up to 8 kHz, 20 ms, one channel, one frame (RFC 6716, section 3.1).
@@ -13,8 +15,9 @@ pub struct OpusEncoder {
     priv first: bool,
     priv last_range: u64,
     priv consec_transient: u64,
-    priv preemph_mem: f32,
+    /// The input that the pre-emphasis filter still needs.
     priv history: Vec<f32>,
+    priv emphasis: Vec<f32>,
     priv old_band_e: Vec<f32>,
     priv error_band: Vec<f32>,
     priv band_e: Vec<f32>,
@@ -24,6 +27,7 @@ pub struct OpusEncoder {
     priv fine_priority: Vec<i64>,
     priv offsets: Vec<i64>,
     priv cap: Vec<i64>,
+    /// The end of the last frame and this one, after pre-emphasis.
     priv input: Vec<f32>,
     priv freq: Vec<f32>,
     priv x: Vec<f32>,
@@ -35,13 +39,14 @@ pub struct OpusEncoder {
 
 /// An encoder for packets of `bytes` bytes: 80 for 32 kbit/s. Silence takes only 3.
 pub fn OpusEncoder.new(bytes: u64) -> OpusEncoder requires bytes >= 20 && bytes <= 1276 {
+    let emphasis = encode_emphasis_filter()
     let e = OpusEncoder {
         bytes,
         first: true,
         last_range: 0,
         consec_transient: 0,
-        preemph_mem: 0.0,
-        history: Vec.filled<f32>(CELT_OVERLAP, 0.0),
+        history: Vec.filled<f32>(emphasis.len() - 1 + ENC_FRAME, 0.0),
+        emphasis,
         old_band_e: Vec.filled<f32>(21, 0.0),
         error_band: Vec.filled<f32>(21, 0.0),
         band_e: Vec.filled<f32>(21, 0.0),
@@ -51,13 +56,13 @@ pub fn OpusEncoder.new(bytes: u64) -> OpusEncoder requires bytes >= 20 && bytes 
         fine_priority: Vec.filled<i64>(21, 0),
         offsets: Vec.filled<i64>(21, 0),
         cap: Vec.filled<i64>(21, 0),
-        input: Vec.filled<f32>(CELT_MAX_FRAME + CELT_OVERLAP, 0.0),
-        freq: Vec.filled<f32>(CELT_MAX_FRAME, 0.0),
-        x: Vec.filled<f32>(CELT_MAX_FRAME, 0.0),
-        analysis: Vec.filled<f32>(CELT_MAX_FRAME + CELT_OVERLAP, 0.0),
+        input: Vec.filled<f32>(ENC_FRAME + ENC_OVERLAP, 0.0),
+        freq: Vec.filled<f32>(ENC_FRAME, 0.0),
+        x: Vec.filled<f32>(ENC_FRAME, 0.0),
+        analysis: Vec.filled<f32>((ENC_FRAME + ENC_OVERLAP) / 2, 0.0),
         tables: celt_tables(),
-        mdct_f: Vec.filled<f32>(CELT_MAX_FRAME, 0.0),
-        mdct_out: Vec.filled<f32>(CELT_MAX_FRAME, 0.0),
+        mdct_f: Vec.filled<f32>(ENC_FRAME, 0.0),
+        mdct_out: Vec.filled<f32>(ENC_FRAME, 0.0),
     }
     e
 }
@@ -65,12 +70,11 @@ pub fn OpusEncoder.new(bytes: u64) -> OpusEncoder requires bytes >= 20 && bytes 
 /// The range after the last packet, which is the decoder's if every symbol was written right.
 pub fn OpusEncoder.last_range(e: OpusEncoder) -> u64 { e.last_range }
 
-/// Appends one packet for 960 samples at 48 kHz.
-pub fn OpusEncoder.encode(mut e: OpusEncoder, samples: [f32], mut out: std.bytes.Bytes) requires samples.len == 960 {
-    // The end of the frame before is still in the overlap, and a frame of silence would cut it off.
-    let had_ended = e.history.all(|x| x == 0.0)
+/// Appends one packet for 320 samples at 16 kHz.
+pub fn OpusEncoder.encode(mut e: OpusEncoder, samples: [f32], mut out: std.bytes.Bytes) requires samples.len == ENC_FRAME {
     encode_preemphasize(mut e, samples)
-    if had_ended && encode_is_silence(samples) {
+    // This is still false when only the end of the last frame has sound. A frame of silence would cut it off.
+    if e.input.all(|x| x == 0.0) {
         encode_silence_frame(mut e, mut out, ENC_SILENCE_PAYLOAD)
     } else {
         encode_live_frame(mut e, e.bytes - 1, mut out)

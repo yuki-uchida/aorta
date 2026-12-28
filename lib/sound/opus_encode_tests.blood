@@ -1,5 +1,10 @@
 namespace sound
 
+/// Samples `from..from + n` of a tone at half of full level, at 16 kHz.
+priv fn encode_tone(hz: f64, from: u64, n: u64) -> Vec<f32> {
+    Vec.from_fn(n) { i => (std.f64.sin(std.f64.TAU * hz * (from + i).to_f64() / 16000.0) * 0.5).to_f32() }
+}
+
 priv fn encode_decode_check(mut enc: OpusEncoder, mut dec: OpusDecoder, samples: [f32], size: u64)
         fails { BadOpus } {
     let packet = std.bytes.Bytes.new()
@@ -18,15 +23,15 @@ test "random input encodes to packets the decoder reads with the same range" (se
         let dec = OpusDecoder.new(1, 48000)
         for f in 0..10 {
             let samples: Vec<f32> = []
-            for i in 0..960 {
+            for i in 0..ENC_FRAME {
                 let r = rng.next()
                 let v = match f % 5 {
                     0 => ((r % 2000).to_f64() / 1000.0 - 1.0) * 0.5,
                     1 => {
                         let hz = 100.0 + (r % 3000).to_f64()
-                        std.f64.sin(std.f64.TAU * hz * i.to_f64() / 48000.0) * 0.7
+                        std.f64.sin(std.f64.TAU * hz * i.to_f64() / 16000.0) * 0.7
                     }
-                    2 => if i < 480 { 0.0 } else { ((r % 1000).to_f64() / 500.0 - 1.0) * 0.8 },
+                    2 => if i < 160 { 0.0 } else { ((r % 1000).to_f64() / 500.0 - 1.0) * 0.8 },
                     3 => if i == 0 { 2.0 } else { 0.0 },
                     _ => ((r % 1000).to_f64() / 500.0 - 1.0) * 0.05,
                 }
@@ -37,42 +42,33 @@ test "random input encodes to packets the decoder reads with the same range" (se
     }
 }
 
-test "a 1 kHz tone comes back at its level and frequency" {
-    let enc = OpusEncoder.new(80)
-    let dec = OpusDecoder.new(1, 48000)
-    let all: Vec<f32> = []
-    for f in 0..10 {
-        let samples: Vec<f32> = []
-        for i in 0..960 {
-            let t = (f * 960 + i).to_f64() / 48000.0
-            samples.push((std.f64.sin(std.f64.TAU * 1000.0 * t) * 0.5).to_f32())
+test "a tone comes back at its level and frequency, low or high" {
+    for hz in [100.0f64, 1000.0, 3000.0, 6000.0] {
+        let enc = OpusEncoder.new(80)
+        let dec = OpusDecoder.new(1, 48000)
+        let all: Vec<f32> = []
+        for f in 0..10 {
+            let packet = std.bytes.Bytes.new()
+            enc.encode(encode_tone(hz, f * ENC_FRAME, ENC_FRAME), mut packet)
+            dec.decode(packet.view_of(), mut all)?
+            assert dec.last_range() == enc.last_range()
         }
-        let packet = std.bytes.Bytes.new()
-        enc.encode(samples, mut packet)
-        let pcm: Vec<f32> = []
-        dec.decode(packet.view_of(), mut pcm)?
-        assert dec.last_range() == enc.last_range()
-        for s in pcm { all.push(s) }
+        let heard = all[2400..9600]
+        let ups: u64 = 0
+        for i in 1..heard.len() {
+            if heard[i - 1] <= 0.0 && heard[i] > 0.0 { ups += 1 }
+        }
+        let rms = conceal_rms(heard)
+        assert rms > 0.32 && rms < 0.39
+        let frequency = ups.to_f64() / 0.15
+        assert frequency > hz * 0.96 - 7.0 && frequency < hz * 1.04 + 7.0
     }
-    let start: u64 = 2400
-    let end: u64 = 9000
-    let energy: f32 = 0.0
-    let ups: u64 = 0
-    for i in start..end {
-        energy += all[i] * all[i]
-        if all[i - 1] <= 0.0 && all[i] > 0.0 { ups += 1 }
-    }
-    let rms = std.f32.sqrt(energy / (end - start).to_f32())
-    let seconds = (end - start).to_f64() / 48000.0
-    let frequency = ups.to_f64() / seconds
-    assert rms > 0.30 && rms < 0.40
-    assert frequency > 960.0 && frequency < 1040.0
 }
 
 test "digital silence stays silent and goes out in three bytes" {
     let enc = OpusEncoder.new(80)
     let dec = OpusDecoder.new(1, 48000)
-    let samples = Vec.filled<f32>(960, 0.0)
+    let samples = Vec.filled<f32>(ENC_FRAME, 0.0)
     for _ in 0..3 {
         let packet = std.bytes.Bytes.new()
         enc.encode(samples, mut packet)
@@ -90,11 +86,11 @@ test "non-finite and overflowing input never traps and later packets stay correc
     let specials: [f32; 6] = [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, 1e30, -2.0, 2.0]
     for k in 0..18 {
         let samples: Vec<f32> = []
-        for i in 0..960 {
+        for i in 0..ENC_FRAME {
             let v = if k % 3 == 0 {
                 specials[(i + k) % 6]
             } else if k % 3 == 1 {
-                specials[k % 6] * (i.to_f32() / 960.0)
+                specials[k % 6] * (i.to_f32() / 320.0)
             } else {
                 ((i + k) % 7).to_f32() - 3.0
             }
@@ -109,36 +105,27 @@ test "non-finite and overflowing input never traps and later packets stay correc
         assert dec.last_range() == enc.last_range()
     }
     for f in 0..2 {
-        let samples: Vec<f32> = []
-        for i in 0..960 {
-            let t = (f * 960 + i).to_f64() / 48000.0
-            samples.push((std.f64.sin(std.f64.TAU * 1000.0 * t) * 0.5).to_f32())
-        }
         let packet = std.bytes.Bytes.new()
-        enc.encode(samples, mut packet)
+        enc.encode(encode_tone(1000.0, f * ENC_FRAME, ENC_FRAME), mut packet)
         let pcm: Vec<f32> = []
         dec.decode(packet.view_of(), mut pcm)?
         assert dec.last_range() == enc.last_range()
-        if f == 1 {
-            let energy: f32 = 0.0
-            for s in pcm { energy += s * s }
-            assert std.f32.sqrt(energy / 960.0) > 0.25
-        }
+        if f == 1 { assert conceal_rms(pcm) > 0.25 }
     }
 }
 
 test "an impulse after a constant level keeps both ranges equal" {
     let enc = OpusEncoder.new(101)
     let dec = OpusDecoder.new(1, 48000)
-    encode_decode_check(mut enc, mut dec, Vec.filled<f32>(960, 1.0), 101)?
-    let samples = Vec.filled<f32>(960, 0.0)
-    samples[700] = 1.0
+    encode_decode_check(mut enc, mut dec, Vec.filled<f32>(ENC_FRAME, 1.0), 101)?
+    let samples = Vec.filled<f32>(ENC_FRAME, 0.0)
+    samples[233] = 1.0
     encode_decode_check(mut enc, mut dec, samples, 101)?
 }
 
 test "two tones in a small packet keep both ranges equal" {
-    let samples = Vec.from_fn(960, |i| {
-        let t = std.f64.TAU * i.to_f64() / 48000.0
+    let samples = Vec.from_fn(ENC_FRAME, |i| {
+        let t = std.f64.TAU * i.to_f64() / 16000.0
         ((std.f64.sin(1100.0 * t) + std.f64.sin(6100.0 * t)) / 2.0).to_f32()
     })
     let enc = OpusEncoder.new(52)
@@ -149,19 +136,16 @@ test "two tones in a small packet keep both ranges equal" {
 test "a tone that stops between two frames ends without a click" {
     let enc = OpusEncoder.new(80)
     let dec = OpusDecoder.new(1, 48000)
-    let said: Vec<f32> = []
-    for i in 0..4800 {
-        said.push((std.f64.sin(std.f64.TAU * 440.0 * i.to_f64() / 48000.0) * 0.5).to_f32())
-    }
-    for _ in 4800..5760 { said.push(0.0) }
+    let said = encode_tone(440.0, 0, 5 * ENC_FRAME)
+    for _ in 0..ENC_FRAME { said.push(0.0) }
     let heard: Vec<f32> = []
     for f in 0..6 {
         let packet = std.bytes.Bytes.new()
-        enc.encode(said[f * 960..f * 960 + 960], mut packet)
+        enc.encode(said[f * ENC_FRAME..(f + 1) * ENC_FRAME], mut packet)
         dec.decode(packet.view_of(), mut heard)?
     }
-    // What is heard comes 2.5 ms late.
+    // What is heard comes 120 samples late, and 54 more that the pre-emphasis filter waits for.
     let worst: f32 = 0.0
-    for i in 4680..4800 { worst = std.num.max<f32>(worst, std.f32.abs(heard[i + 120] - said[i])) }
+    for i in 1560..1600 { worst = std.num.max<f32>(worst, std.f32.abs(heard[3 * i + 174] - said[i])) }
     assert worst < 0.1
 }

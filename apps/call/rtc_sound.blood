@@ -14,7 +14,6 @@ pub struct RtcSound {
     priv g711_in: sound.Resampler,
     priv opus_out: sound.OpusEncoder,
     priv opus_in: sound.OpusDecoder,
-    priv to_opus: sound.Resampler,
     /// The codec of the last packet that came.
     priv heard: Option<rtc.Codec>,
     /// The last frame we heard, which fades out when a packet is lost.
@@ -26,7 +25,6 @@ pub fn RtcSound.new() -> RtcSound {
         g722_out: sound.G722Encoder.new(), g722_in: sound.G722Decoder.new(),
         g711_out: sound.Resampler.new(16000, 8000), g711_in: sound.Resampler.new(8000, 16000),
         opus_out: sound.OpusEncoder.new(OPUS_BYTES), opus_in: sound.OpusDecoder.new(1, 16000),
-        to_opus: sound.Resampler.new(16000, 48000),
         heard: .None, last: Vec.filled(FRAME_SAMPLES, 0.0),
     }
 }
@@ -35,10 +33,7 @@ pub fn RtcSound.new() -> RtcSound {
 pub fn RtcSound.encode(mut s: RtcSound, codec: rtc.Codec, samples: [f32], mut out: std.bytes.Bytes) requires samples.len == FRAME_SAMPLES {
     let other: Vec<f32> = []
     match codec {
-        .Opus => {
-            s.to_opus.push(samples, mut other)
-            s.opus_out.encode(other, mut out)
-        },
+        .Opus => s.opus_out.encode(samples, mut out),
         .G722 => s.g722_out.encode(samples, mut out),
         .Pcmu => {
             s.g711_out.push(samples, mut other)
