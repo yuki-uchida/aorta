@@ -6,6 +6,8 @@ namespace lines
 /// How long a connection may stay open that belongs to no call, or whose call has gone quiet.
 priv const UNCLAIMED_NS: u64 = 10_000_000_000
 priv const QUIET_NS: u64 = 30_000_000_000
+/// After how long a quiet one gives way to a new one. A call uses its connection at least every six seconds.
+priv const IDLE_NS: u64 = 10_000_000_000
 /// Most TCP connections of calls at once. The one to a TURN server comes on top.
 pub const MAX_STREAMS: u64 = 128
 /// Most of them for one call, or a single caller could keep all others out.
@@ -137,11 +139,12 @@ priv fn Lines.open(mut l: Lines, conn: u64, peer: rtc.Addr, now: u64) {
     l.streams.push(Stream { conn, peer, frames, call: .None, ends_at: now.saturating_add(UNCLAIMED_NS) })
 }
 
-/// Whether there is room for one more connection. The oldest that no call uses gives up its place, or
-/// strangers who connect and say nothing could keep every call out.
+/// Whether there is room for one more connection. One that no call uses gives up its place, or strangers who
+/// connect and say nothing could keep every call out, and so could calls that are over.
 priv fn Lines.has_room(mut l: Lines, mut io: evloop.Io) -> bool {
     if l.streams.len() < MAX_STREAMS { return true }
-    let .Some(i) = l.streams.find_index(|s| s.call is .None) else { return false }
+    let idle = io.now.saturating_add(QUIET_NS - IDLE_NS)
+    let .Some(i) = l.streams.find_index(|s| s.call is .None || s.ends_at <= idle) else { return false }
     io.abort(l.streams[i].conn)
     l.streams.try_remove(i) is .Some(_)
 }
