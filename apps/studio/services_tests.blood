@@ -1,0 +1,127 @@
+namespace studio_app
+
+priv fn sample_events_bytes() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("data: {\"choices\":[{\"delta\":{\"content\":\"こん\"}}]}\n\n")
+    out.push_str("data: {\"choices\":[{\"delta\":{\"content\":\"にちは\"}}]}\n\n")
+    out.push_str("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"pick\",\"arguments\":\"{\\\"exit\\\":\\\"e1\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n")
+    out.push_str("data: [DONE]\n\n")
+    out
+}
+
+test "chat request joins the base url and carries the streaming body" {
+    let msgs: Vec<voice.Message> = [voice.Message.User("hi")]
+    let tools: Vec<voice.Tool> = [voice.Tool { name: "pick", description: "pick", parameters: "{\"type\":\"object\"}" }]
+    let req = chat_request("http://ai.local/v1/", "m", msgs, tools)?
+    assert req.service is .Chat
+    assert req.method == "POST"
+    assert req.url == "http://ai.local/v1/chat/completions"
+    assert req.headers.len() == 1
+    assert req.headers[0].0 == "Content-Type"
+    assert req.headers[0].1 == "application/json"
+    let body = std.text.from_utf8_slice(req.body)?
+    assert body.contains("\"stream\":true")
+    let req2 = chat_request("http://ai.local/v1", "m", [], [])?
+    assert req2.url == "http://ai.local/v1/chat/completions"
+}
+
+test "transcription request is a wav upload with the configured language" {
+    let samples: Vec<f32> = [0.0, 0.5, -0.5, 1.0]
+    let req = transcribe_request("http://stt.local/v1", "whisper", .Some("ja"), samples)
+    assert req.service is .Transcribe
+    assert req.method == "POST"
+    assert req.url == "http://stt.local/v1/audio/transcriptions"
+    assert req.headers.len() == 1
+    assert req.headers[0].0 == "Content-Type"
+    assert req.headers[0].1.starts_with("multipart/form-data; boundary=")
+    let body = req.body.view_of()
+    let marker = std.bytes.find(body, 0, body.len(), b"RIFF")
+    assert marker < body.len()
+    assert std.bytes.find(body, 0, body.len(), b"name=\"model\"") < body.len()
+    assert std.bytes.find(body, 0, body.len(), b"\r\nja\r\n") < body.len()
+    assert std.bytes.find(body, 0, body.len(), b"audio.wav") < body.len()
+}
+
+test "speech request asks for pcm" {
+    let req = speech_request("http://tts.local/v1/", voice.SpeechModel { model: "tts-1", voice: "alloy" }, "こんにちは")
+    assert req.service is .Speak
+    assert req.method == "POST"
+    assert req.url == "http://tts.local/v1/audio/speech"
+    let body = std.text.from_utf8_slice(req.body)?
+    assert body.contains("\"response_format\":\"pcm\"")
+    assert body.contains("\"model\":\"tts-1\"")
+    assert body.contains("\"voice\":\"alloy\"")
+}
+
+test "chat stream reads sse events even when every byte is its own piece" {
+    let whole = sample_events_bytes()
+    let bytes = whole.view_of()
+    let reader = ChatStream.new()
+    let events: Vec<voice.ChatEvent> = []
+    for i in 0..bytes.len() {
+        reader.receive(bytes[i..i + 1], mut events)?
+    }
+    let texts: Vec<str> = []
+    let calls: Vec<voice.ToolCall> = []
+    let dones: u64 = 0
+    for ev in events {
+        match ev {
+            .Text(t) => texts.push(t.clone()),
+            .Call(c) => calls.push(c.clone()),
+            .Done => dones += 1,
+        }
+    }
+    assert texts.len() == 2
+    assert texts[0] == "こん"
+    assert texts[1] == "にちは"
+    assert calls.len() == 1
+    assert calls[0].name == "pick"
+    assert calls[0].arguments == "{\"exit\":\"e1\"}"
+    assert dones == 1
+}
+
+test "chat stream fails cleanly on a bad event and stays bounded" {
+    let reader = ChatStream.new()
+    let out: Vec<voice.ChatEvent> = []
+    let bad = try {
+        reader.receive(std.bytes.of_str("data: {\"error\":{\"message\":\"rate limited\"}}\n\n"), mut out)?
+        false
+    } catch { BadChatStream { why } => why == "rate limited" }
+    assert bad
+}
+
+test "transcription reader collects any cuts up to one mebibyte" {
+    let body = "{\"text\":\"予約の受付\"}"
+    let bytes: [u8] = body
+    let reader = TranscriptionReader.new()
+    for i in 0..bytes.len() {
+        reader.receive(bytes[i..i + 1])?
+    }
+    assert reader.finish()? == "予約の受付"
+    let big: Vec<u8> = Vec.filled(1_048_577, ' ')
+    let r2 = TranscriptionReader.new()
+    let failed = try {
+        r2.receive(big)?
+        false
+    } catch { ResponseTooBig { .. } => true }
+    assert failed
+}
+
+test "pcm reader decodes split samples and drops a dangling byte" {
+    let reader = PcmReader.new()
+    let out: Vec<f32> = []
+    let bytes: [u8] = [0x00, 0x00, 0x00, 0x40, 0x00, 0xc0, 0x7f]
+    reader.receive(bytes, mut out)
+    assert out.len() == 3
+    assert out[0] == 0.0
+    assert out[1] == 0.5
+    assert out[2] == -0.5
+    reader.finish()
+    let r2 = PcmReader.new()
+    let out2: Vec<f32> = []
+    r2.receive(b"\x00", mut out2)
+    r2.receive(b"\x00\x00\x00", mut out2)
+    assert out2.len() == 2
+    assert out2[0] == 0.0
+    assert out2[1] == 0.0
+}

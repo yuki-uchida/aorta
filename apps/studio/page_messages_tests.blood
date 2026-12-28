@@ -1,0 +1,91 @@
+namespace studio_app
+
+priv const BOOKING: str = r#"{
+  "version": 1, "name": "予約の受付", "start": "hello",
+  "nodes": [
+    { "id": "hello", "type": "say", "text": "hi" },
+    { "id": "bye", "type": "end", "text": "bye" }
+  ],
+  "edges": [ { "from": "hello", "port": "next", "to": "bye" } ]
+}"#
+
+priv fn parse_why(json: str) -> str {
+    try {
+        let _ = PageMessage.parse(json)?
+        "ok"
+    } catch {
+        BadPageMessage { why } => why,
+    }
+}
+
+test "start parses the nested flow, inputs and real_calls" {
+    let json = "{\"type\":\"start\",\"flow\":$BOOKING,\"inputs\":{\"today\":\"12月28日\"},\"real_calls\":true}"
+    let msg = PageMessage.parse(json)?
+    match msg {
+        .Start { flow, inputs, real_calls } => {
+            assert flow.start == "hello"
+            assert inputs.lookup("today") is .Some("12月28日")
+            assert real_calls
+        },
+        _ => assert false,
+    }
+}
+
+test "text, silence, call_result and stop parse" {
+    match PageMessage.parse("{\"type\":\"text\",\"text\":\"予約したい\"}")? {
+        .Text { text } => assert text == "予約したい",
+        _ => assert false,
+    }
+    assert PageMessage.parse("{\"type\":\"silence\"}")? is .Silence
+    match PageMessage.parse("{\"type\":\"call_result\",\"status\":200,\"body\":\"{\\\"ok\\\":1}\"}")? {
+        .CallResult { status, body } => {
+            assert status == 200
+            assert body == "{\"ok\":1}"
+        },
+        _ => assert false,
+    }
+    assert PageMessage.parse("{\"type\":\"stop\"}")? is .Stop
+}
+
+test "bad page messages fail with a reason and never trap" {
+    assert parse_why("{") != "ok"
+    assert parse_why("{\"type\":\"dance\"}").contains("dance")
+    assert parse_why("{\"type\":\"text\"}").contains("text")
+    assert parse_why("{\"type\":\"start\"}").contains("flow")
+    assert parse_why("{\"type\":\"start\",\"flow\":{\"version\":2}}").contains("flow")
+    assert parse_why("{\"type\":\"text\",\"text\":123}") != "ok"
+    assert parse_why("{\"type\":\"call_result\",\"status\":\"x\",\"body\":\"\"}") != "ok"
+    let long = std.text.repeat("あ", 8001)
+    assert parse_why("{\"type\":\"text\",\"text\":\"$long\"}").contains("8000")
+}
+
+test "start refuses too many inputs and too long input values" {
+    let many: Vec<str> = []
+    for i in 0..201 { many.push("\"v$i\":\"x\"") }
+    let json = "{\"type\":\"start\",\"flow\":$BOOKING,\"inputs\":{${std.text.join(many, ",")}}}"
+    assert parse_why(json).contains("200")
+    let long = std.text.repeat("x", 8001)
+    assert parse_why("{\"type\":\"start\",\"flow\":$BOOKING,\"inputs\":{\"a\":\"$long\"}}").contains("8000")
+}
+
+test "server writers make the page's messages" {
+    assert write_session("s1") == "{\"type\":\"session\",\"id\":\"s1\"}"
+    assert write_node("ask") == "{\"type\":\"node\",\"id\":\"ask\"}"
+    assert write_say("こんにちは \"x\"") == "{\"type\":\"say\",\"text\":\"こんにちは \\\"x\\\"\"}"
+    assert write_user("予約") == "{\"type\":\"user\",\"text\":\"予約\"}"
+    assert write_listen() == "{\"type\":\"listen\"}"
+    assert write_end() == "{\"type\":\"end\"}"
+    assert write_call("POST", "http://localhost/x", "{\"a\":1}") == "{\"type\":\"call\",\"method\":\"POST\",\"url\":\"http://localhost/x\",\"body\":\"{\\\"a\\\":1}\"}"
+    assert write_error("だめ", "ask") == "{\"type\":\"error\",\"text\":\"だめ\",\"node\":\"ask\"}"
+    let v: Map<str, str> = Map.new()
+    v.insert("wish", "予約 \"x\"")
+    assert write_variables(v) == "{\"type\":\"variables\",\"values\":{\"wish\":\"予約 \\\"x\\\"\"}}"
+}
+
+test "writer output parses as JSON with the right fields" {
+    let json = write_variables(Map.new())
+    let c = std.json.Cursor.new(json)
+    let doc = c.next_doc()?
+    assert doc is .Some(_)
+    assert c.at_end()
+}

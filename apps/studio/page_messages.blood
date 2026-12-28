@@ -1,0 +1,217 @@
+/// JSON messages between the try-out page and the studio server.
+namespace studio_app
+
+/// The page's message could not be read.
+@derive(Eq, Show)
+pub struct BadPageMessage {
+    pub why: str,
+}
+
+/// One message from the try-out page.
+@derive(Eq, Show)
+pub enum PageMessage {
+    Start { flow: studio.Flow, inputs: Map<str, str>, real_calls: bool },
+    Text { text: str },
+    Silence,
+    CallResult { status: u16, body: str },
+    Stop,
+}
+
+/// Parses one JSON message from the page. Oversize messages, unknown types and bad fields fail
+/// with a reason and never trap.
+pub fn PageMessage.parse(json: str) -> PageMessage fails { BadPageMessage } {
+    if json.len() > studio.MAX_JSON_BYTES {
+        fail BadPageMessage { why: "メッセージが4 MiBを超えています" }
+    }
+    let bytes: [u8] = json
+    let scanner = std.json.Cursor.new(bytes)
+    let first = scanner.next_doc() catch {
+        std.json.Bad { at, .. } => fail BadPageMessage { why: "JSONの${at}バイト目が正しくありません" },
+    }
+    let .Some(root) = first else { fail BadPageMessage { why: "ページのメッセージが空です" } }
+    if !scanner.at_end() { fail BadPageMessage { why: "JSONの後に余分な文字があります" } }
+    parse_page(root) catch {
+        BadPageMessage { why } => fail BadPageMessage { why },
+        std.json.Bad { at, .. } => fail BadPageMessage { why: "JSONの${at}バイト目が正しくありません" },
+    }
+}
+
+priv fn parse_page(root: std.json.Cursor) -> PageMessage fails { BadPageMessage, std.json.Bad } {
+    if !(root.kind()? is .Object) { fail BadPageMessage { why: "メッセージはオブジェクトではありません" } }
+    let kind = msg_text(root, "type", "type")?
+    match kind {
+        "start" => {
+            let flow_node = root.get_field("flow")? ?? fail BadPageMessage { why: "start に flow がありません" }
+            let raw = flow_node.raw()?
+            let flow_text = std.text.from_utf8_slice(raw) catch {
+                std.Malformed { .. } => fail BadPageMessage { why: "flow がUTF-8ではありません" },
+            }
+            let flow = studio.Flow.parse(flow_text) catch {
+                studio.BadFlow { why } => fail BadPageMessage { why: "flow: $why" },
+            }
+            let inputs = parse_inputs(root)?
+            let real_calls = match root.opt_field("real_calls")? {
+                .None => false,
+                .Some(v) => match v.kind()? {
+                    .Null => false,
+                    .Bool => v.as_bool()?,
+                    _ => fail BadPageMessage { why: "real_calls は true か false です" },
+                },
+            }
+            PageMessage.Start { flow, inputs, real_calls }
+        },
+        "text" => PageMessage.Text { text: msg_limited(root, "text", true, "text")? },
+        "silence" => PageMessage.Silence,
+        "call_result" => {
+            let status_value = root.get_field("status")? ?? fail BadPageMessage { why: "call_result に status がありません" }
+            let status_u = match status_value.kind()? {
+                .Number => status_value.as_u64()?,
+                _ => fail BadPageMessage { why: "status は数です" },
+            }
+            if status_u > 65535 { fail BadPageMessage { why: "status が大きすぎます" } }
+            let body = msg_limited(root, "body", false, "body")?
+            PageMessage.CallResult { status: status_u.to_u16(), body }
+        },
+        "stop" => PageMessage.Stop,
+        _ => fail BadPageMessage { why: "知らないメッセージ「$kind」です" },
+    }
+}
+
+priv fn parse_inputs(root: std.json.Cursor) -> Map<str, str> fails { BadPageMessage, std.json.Bad } {
+    let inputs: Map<str, str> = Map.new()
+    let field = root.get_field("inputs")? ?? return inputs
+    if field.kind()? is .Null { return inputs }
+    if !(field.kind()? is .Object) { fail BadPageMessage { why: "inputs はオブジェクトです" } }
+    let list = field
+    while (list.next_field()?) is .Some(f) {
+        let key = f.key_str()?
+        let vk = f.value.kind()?
+        if !(vk is .Str) { fail BadPageMessage { why: "inputs.$key は文字列です" } }
+        let value = f.value.as_str()?
+        if msg_chars(value) > studio.MAX_TEXT_CHARS {
+            fail BadPageMessage { why: "inputs.$key が8000文字を超えています" }
+        }
+        if !inputs.contains(key) && inputs.len() >= studio.MAX_VARIABLES {
+            fail BadPageMessage { why: "inputs が200個を超えています" }
+        }
+        inputs.insert(key, value)
+    }
+    inputs
+}
+
+priv fn msg_chars(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += 1 }
+    n
+}
+
+priv fn msg_text(c: std.json.Cursor, key: str, where: str) -> str fails { BadPageMessage, std.json.Bad } {
+    let field = c.get_field(key)? ?? fail BadPageMessage { why: "$where がありません" }
+    match field.kind()? {
+        .Str => field.as_str()?,
+        _ => fail BadPageMessage { why: "$where は文字列です" },
+    }
+}
+
+priv fn msg_limited(c: std.json.Cursor, key: str, required: bool, where: str) -> str fails { BadPageMessage, std.json.Bad } {
+    let found = c.get_field(key)?
+    let .Some(field) = found else {
+        if required { fail BadPageMessage { why: "$where がありません" } } else { return "" }
+    }
+    let kind = field.kind()?
+    if kind is .Null {
+        if required { fail BadPageMessage { why: "$where がありません" } } else { return "" }
+    }
+    if !(kind is .Str) { fail BadPageMessage { why: "$where は文字列です" } }
+    let text = field.as_str()?
+    if msg_chars(text) > studio.MAX_TEXT_CHARS {
+        fail BadPageMessage { why: "$where が8000文字を超えています" }
+    }
+    text
+}
+
+/// `{ "type": "session", "id": id }`
+pub fn write_session(id: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"session\",\"id\":")
+    std.json.push_str(mut out, id)
+    out.push_byte('}')
+    out.into_str() ?? ""
+}
+
+/// `{ "type": "node", "id": id }`
+pub fn write_node(id: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"node\",\"id\":")
+    std.json.push_str(mut out, id)
+    out.push_byte('}')
+    out.into_str() ?? ""
+}
+
+/// `{ "type": "say", "text": text }`
+pub fn write_say(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"say\",\"text\":")
+    std.json.push_str(mut out, text)
+    out.push_byte('}')
+    out.into_str() ?? ""
+}
+
+/// `{ "type": "user", "text": text }`
+pub fn write_user(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"user\",\"text\":")
+    std.json.push_str(mut out, text)
+    out.push_byte('}')
+    out.into_str() ?? ""
+}
+
+/// `{ "type": "listen" }`
+pub fn write_listen() -> str {
+    "{\"type\":\"listen\"}"
+}
+
+/// `{ "type": "variables", "values": values }`
+pub fn write_variables(values: Map<str, str>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"variables\",\"values\":{")
+    let keys = values.keys_view()
+    let vals = values.values_view()
+    for i in 0..keys.len() {
+        if i > 0 { out.push_byte(',') }
+        std.json.push_str(mut out, keys[i])
+        out.push_byte(':')
+        std.json.push_str(mut out, vals[i])
+    }
+    out.push_str("}}")
+    out.into_str() ?? ""
+}
+
+/// `{ "type": "call", "method": method, "url": url, "body": body }`
+pub fn write_call(method: str, url: str, body: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"call\",\"method\":")
+    std.json.push_str(mut out, method)
+    out.push_str(",\"url\":")
+    std.json.push_str(mut out, url)
+    out.push_str(",\"body\":")
+    std.json.push_str(mut out, body)
+    out.push_byte('}')
+    out.into_str() ?? ""
+}
+
+/// `{ "type": "end" }`
+pub fn write_end() -> str {
+    "{\"type\":\"end\"}"
+}
+
+/// `{ "type": "error", "text": text, "node": node }`
+pub fn write_error(text: str, node: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"error\",\"text\":")
+    std.json.push_str(mut out, text)
+    out.push_str(",\"node\":")
+    std.json.push_str(mut out, node)
+    out.push_byte('}')
+    out.into_str() ?? ""
+}

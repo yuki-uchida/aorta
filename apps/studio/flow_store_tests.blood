@@ -1,0 +1,157 @@
+namespace studio_app
+
+priv const SAMPLE_FLOW: str = r#"{"version":1,"name":"予約の受付","inputs":[],"start":"s","nodes":[{"id":"s","type":"end","text":"さようなら"}],"edges":[]}"#
+
+priv const OTHER_FLOW: str = r#"{"version":1,"name":"別の流れ","inputs":[],"start":"s","nodes":[{"id":"s","type":"end","text":"はい"}],"edges":[]}"#
+
+test "only safe lowercase ids without Windows device names are accepted" {
+    assert valid_id("booking")
+    assert valid_id("a")
+    assert valid_id("abc-def_09")
+    assert valid_id("a000000000000000000000000000000000000000000000000000000000000001")
+    assert !valid_id("")
+    assert !valid_id("../x")
+    assert !valid_id("a/b")
+    assert !valid_id("a\\b")
+    assert !valid_id("a.b")
+    assert !valid_id("ABC")
+    assert !valid_id("a b")
+    assert !valid_id("あ")
+    assert !valid_id("con") && !valid_id("prn") && !valid_id("aux") && !valid_id("nul")
+    assert !valid_id("com1") && !valid_id("lpt9")
+    assert valid_id("com0") && valid_id("com10") && valid_id("console")
+    assert !valid_id("a0000000000000000000000000000000000000000000000000000000000000001")
+}
+
+test "save writes ID.json and read returns the same text" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("studio-flows")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let store = FlowStore.new(t.path())
+        store.save("booking", SAMPLE_FLOW)?
+        assert store.read("booking")? == Option<str>.Some(SAMPLE_FLOW)
+        assert std.sys.Fs.exists(std.path.join(t.path(), "booking.json"))?
+        let names = std.sys.Fs.list(t.path())?
+        assert names.len() == 1
+        assert names[0].name == "booking.json"
+    }
+}
+
+test "list gives each flow's id and name, skipping unrelated files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("studio-flows")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let store = FlowStore.new(t.path())
+        store.save("booking", SAMPLE_FLOW)?
+        store.save("other", OTHER_FLOW)?
+        std.sys.Fs.write(std.path.join(t.path(), "notes.txt"), std.bytes.of_str("hello"))?
+        std.sys.Fs.write(std.path.join(t.path(), "BAD.json"), std.bytes.of_str(SAMPLE_FLOW))?
+        std.sys.Fs.write(std.path.join(t.path(), "broken.json"), std.bytes.of_str("{not json"))?
+        let binary: Vec<u8> = [0xffu8, 0xfe]
+        std.sys.Fs.write(std.path.join(t.path(), "binary.json"), binary)?
+        let got: Vec<FlowSummary> = store.list()?
+        let ids: Vec<str> = []
+        for item in got {
+            ids.push(item.id.clone())
+            if item.id == "booking" { assert item.name == "予約の受付" }
+            else if item.id == "other" { assert item.name == "別の流れ" }
+            else if item.id == "broken" || item.id == "binary" { assert item.name == "" }
+            else { assert false }
+        }
+        let expected: Vec<str> = ["binary", "booking", "broken", "other"]
+        assert ids == expected
+    }
+}
+
+test "saving over a flow replaces it and leaves no temporary file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("studio-flows")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let store = FlowStore.new(t.path())
+        store.save("booking", SAMPLE_FLOW)?
+        store.save("booking", OTHER_FLOW)?
+        assert store.read("booking")? == Option<str>.Some(OTHER_FLOW)
+        let names = std.sys.Fs.list(t.path())?
+        assert names.len() == 1
+        assert names[0].name == "booking.json"
+    }
+}
+
+test "a missing folder lists empty and is created on save" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("studio-flows")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = std.path.join(t.path(), "new-flows")
+        let store = FlowStore.new(dir)
+        assert store.list()? == []
+        assert store.read("booking")? is .None
+        store.save("booking", SAMPLE_FLOW)?
+        assert store.list()?.len() == 1
+    }
+}
+
+test "bad ids never touch the filesystem" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("studio-flows")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let store = FlowStore.new(std.path.join(t.path(), "flows"))
+        let save_bad = try {
+            store.save("../evil", SAMPLE_FLOW)?
+            "saved"
+        } catch {
+            BadId { .. } => "bad id",
+            std.sys.IoError { .. } => "io",
+        }
+        assert save_bad == "bad id"
+        let save_nul = try {
+            store.save("NUL", SAMPLE_FLOW)?
+            "saved"
+        } catch {
+            BadId { .. } => "bad id",
+            std.sys.IoError { .. } => "io",
+        }
+        assert save_nul == "bad id"
+        let read_bad = try {
+            let _ = store.read("CON")?
+            "read"
+        } catch {
+            BadId { .. } => "bad id",
+            std.sys.IoError { .. } => "io",
+        }
+        assert read_bad == "bad id"
+        let read_dots = try {
+            let _ = store.read("..")?
+            "read"
+        } catch {
+            BadId { .. } => "bad id",
+            std.sys.IoError { .. } => "io",
+        }
+        assert read_dots == "bad id"
+        assert !std.sys.Fs.exists(std.path.join(t.path(), "evil.json"))?
+    }
+}
+
+test "list stops at 1000 flows" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/flows")?
+        let store = FlowStore.new("/flows")
+        for i in 0..1005 {
+            std.sys.Fs.write(std.path.join("/flows", "f$i.json"), std.bytes.of_str(SAMPLE_FLOW))?
+        }
+        let got = store.list()?
+        assert got.len() == 1000
+        assert got[0].id == "f0"
+        assert got[999].id == "f999"
+    }
+}
+
+test "a file too big for a flow is not read" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("studio-flows")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let store = FlowStore.new(t.path())
+        let big: Vec<u8> = Vec.filled(studio.MAX_JSON_BYTES + 1, ' ')
+        std.sys.Fs.write(std.path.join(t.path(), "huge.json"), big)?
+        assert store.read("huge")? is .None
+    }
+}

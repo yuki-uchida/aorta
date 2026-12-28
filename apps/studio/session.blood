@@ -1,0 +1,883 @@
+/// One try-out conversation: joins the flow runner, the voice call and the outside services.
+namespace studio_app
+
+/// What the session asks the server to do next.
+@derive(Eq, Show)
+pub enum Want {
+    Tell { json: str },
+    Fetch {
+        job: u64,
+        method: str,
+        url: str,
+        headers: Vec<(str, str)>,
+        body: Vec<u8>,
+        /// Some for AI services (the caller adds the API key), None for real calls.
+        service: Option<Service>,
+    },
+    Drop { job: u64 },
+    HangUp,
+}
+
+pub const MAX_FETCHES: u64 = 32
+priv const EXIT_TOOL: str = "choose_exit"
+priv const SILENCE_FRAME: u64 = 320
+priv const FETCH_LIMIT_ERR: str = "同時に送れる問い合わせが上限に達しました。"
+
+priv enum Job {
+    Chat { reply: u64, bytes: u64, stream: ChatStream },
+    Transcribe { reply: u64, bytes: u64, reader: TranscriptionReader },
+    Speak { reply: u64, part: u64, bytes: u64, pcm: PcmReader },
+    Call { status: u16, bytes: u64, body: std.bytes.Bytes, deadline: u64 },
+}
+
+/// The utterance or the answer this job is for.
+priv fn Job.reply(j: Job) -> Option<u64> {
+    match j {
+        .Chat { reply, .. } | .Transcribe { reply, .. } | .Speak { reply, .. } => .Some(reply),
+        .Call { .. } => .None,
+    }
+}
+
+priv struct Conversation {
+    settings: Settings,
+    runner: studio.Runner,
+    talk: call.Talk,
+    jobs: Map<u64, Job>,
+    next_job: u64,
+    voice_on: bool,
+    /// How long the current node waits for the caller to speak, while it does.
+    silence_ns: Option<u64>,
+    real_calls: bool,
+    last_node: str,
+    last_vars_msg: str,
+    ended: bool,
+    err_reported: bool,
+}
+
+priv enum Phase {
+    Waiting { voice_on: bool },
+    Running(Conversation),
+    Over,
+}
+
+/// A try-out session with no sockets of its own.
+pub struct Session {
+    priv settings: Settings,
+    priv phase: Phase,
+}
+
+pub fn Session.new(settings: Settings) -> Session {
+    Session { settings: settings.clone(), phase: .Waiting { voice_on: false } }
+}
+
+/// Applies one JSON message from the page.
+pub fn Session.receive(mut s: Session, now: u64, json: str, mut out: Vec<Want>) {
+    if s.phase is .Over { return }
+    let msg = PageMessage.parse(json) catch {
+        BadPageMessage { why } => {
+            let node = match s.phase {
+                .Running(c) => c.last_node.clone(),
+                .Waiting { .. } | .Over => "",
+            }
+            out.push(.Tell { json: write_error(why, node) })
+            return
+        },
+    }
+    match move msg {
+        .Start { flow, inputs, real_calls } => s.start(now, flow, inputs, real_calls, mut out),
+        .Stop => s.stop(mut out),
+        .Text { text } => {
+            let .Some(c) = s.take_conv() else { return }
+            c.on_text(now, text, mut out)
+            s.put_conv(move c)
+        },
+        .Silence => {
+            let .Some(c) = s.take_conv() else { return }
+            c.feed_runner(now, .Silence, mut out)
+            s.put_conv(move c)
+        },
+        .CallResult { status, body } => {
+            let .Some(c) = s.take_conv() else { return }
+            if !c.real_calls {
+                c.feed_runner(now, .CallDone { status, body }, mut out)
+            }
+            s.put_conv(move c)
+        },
+    }
+}
+
+/// Joins or leaves the WebRTC call of this session.
+pub fn Session.voice(mut s: Session, now: u64, on: bool, mut out: Vec<Want>) {
+    match s.take_phase() {
+        .Over => {},
+        .Waiting { voice_on } => {
+            if !on {
+                s.phase = .Waiting { voice_on: false }
+            } else if voice_on {
+                s.phase = .Waiting { voice_on: true }
+            } else {
+                match speech_missing_reason(s.settings) {
+                    .None => s.phase = .Waiting { voice_on: true },
+                    .Some(why) => {
+                        out.push(.Tell { json: write_error(why, "") })
+                        s.phase = .Waiting { voice_on: false }
+                    },
+                }
+            }
+        },
+        .Running(c) => {
+            if !on {
+                if c.voice_on { c.leave_voice(now, mut out) }
+            } else if !c.voice_on {
+                match speech_missing_reason(c.settings) {
+                    .None => {
+                        c.voice_on = true
+                        c.expect_words(now)
+                    },
+                    .Some(why) => c.fail_runner(now, why, mut out),
+                }
+            }
+            s.put_conv(move c)
+        },
+    }
+}
+
+/// Feeds 16 kHz microphone audio from the joined call.
+pub fn Session.hear(mut s: Session, now: u64, samples: [f32], mut out: Vec<Want>) {
+    let .Some(c) = s.take_conv() else { return }
+    if c.voice_on {
+        let actions: Vec<voice.Action> = []
+        c.talk.hear(now, samples, mut actions)
+        c.apply_actions(now, actions, mut out)
+    }
+    s.put_conv(move c)
+}
+
+/// Reports what happened to one fetch.
+pub fn Session.fetched(mut s: Session, now: u64, job_id: u64, event: Fetched, mut out: Vec<Want>) {
+    let .Some(c) = s.take_conv() else { return }
+    c.on_fetched(now, job_id, event, mut out)
+    s.put_conv(move c)
+}
+
+/// When to call `tick` next, if anything is waiting on time.
+pub fn Session.deadline(s: Session) -> Option<u64> {
+    match s.phase {
+        .Running(c) if !c.ended => c.deadline(),
+        .Waiting { .. } | .Running(_) | .Over => .None,
+    }
+}
+
+/// Advances the clock: emits due audio frames and handles timers and call timeouts.
+pub fn Session.tick(mut s: Session, now: u64, mut frames: Vec<Vec<f32>>, mut out: Vec<Want>) {
+    let .Some(c) = s.take_conv() else { return }
+    let due_frames: Vec<Vec<f32>> = []
+    let actions: Vec<voice.Action> = []
+    c.talk.tick(now, mut due_frames, mut actions)
+    if c.voice_on {
+        for frame in move due_frames { frames.push(frame) }
+    }
+    c.apply_actions(now, actions, mut out)
+    if !c.ended { c.expire_calls(now, mut out) }
+    s.put_conv(move c)
+}
+
+priv fn Session.take_phase(mut s: Session) -> Phase {
+    std.mem.replace<Phase>(mut s.phase, .Over)
+}
+
+priv fn Session.take_conv(mut s: Session) -> Option<Conversation> {
+    match s.take_phase() {
+        .Running(c) => .Some(move c),
+        other => {
+            s.phase = move other
+            .None
+        },
+    }
+}
+
+priv fn Session.put_conv(mut s: Session, move c: Conversation) {
+    if c.ended {
+        s.phase = .Over
+    } else {
+        c.err_reported = false
+        s.phase = .Running(move c)
+    }
+}
+
+priv fn Session.start(
+    mut s: Session,
+    now: u64,
+    flow: studio.Flow,
+    inputs: Map<str, str>,
+    real_calls: bool,
+    mut out: Vec<Want>,
+) {
+    let voice_on = match s.take_phase() {
+        .Waiting { voice_on } => voice_on,
+        .Running(c) => {
+            c.report_error("会話はすでに始まっています。", mut out)
+            s.put_conv(move c)
+            return
+        },
+        .Over => {
+            out.push(.Tell { json: write_error("会話はすでに始まっています。", "") })
+            return
+        },
+    }
+    let runner = studio.Runner.new(flow, inputs) catch {
+        studio.NotRunnable { problems } => {
+            let (text, node) = first_problem(problems)
+            out.push(.Tell { json: write_error(text, node) })
+            out.push(.HangUp)
+            return
+        },
+    }
+    let conv = Conversation {
+        settings: s.settings.clone(),
+        runner,
+        talk: call.Talk.new(voice.Config {}),
+        jobs: Map.new(),
+        next_job: 1,
+        voice_on,
+        silence_ns: .None,
+        real_calls,
+        last_node: "",
+        last_vars_msg: write_variables(Map.new()),
+        ended: false,
+        err_reported: false,
+    }
+    let steps: Vec<studio.Step> = []
+    conv.runner.start(mut steps)
+    conv.apply_steps(now, steps, mut out)
+    s.put_conv(move conv)
+}
+
+priv fn Session.stop(mut s: Session, mut out: Vec<Want>) {
+    match s.take_phase() {
+        .Over => {},
+        .Waiting { voice_on } => if voice_on { out.push(.HangUp) },
+        .Running(c) => {
+            c.drop_all_jobs(mut out)
+            out.push(.HangUp)
+        },
+    }
+}
+
+priv fn first_problem(problems: Vec<studio.Problem>) -> (str, str) {
+    if problems.len() > 0 {
+        return (problems[0].text.clone(), problems[0].node.clone() ?? "")
+    }
+    ("流れに問題があるため実行できません。", "")
+}
+
+priv fn Conversation.deadline(c: Conversation) -> Option<u64> {
+    let best = c.talk.deadline()
+    for id in c.jobs.keys_view() {
+        if c.jobs.get_view(id) is .Some(job) {
+            if job is .Call { deadline, .. } { best = min_at(best, deadline) }
+        }
+    }
+    best
+}
+
+priv fn Conversation.report_error(mut c: Conversation, text: str, mut out: Vec<Want>) {
+    if c.err_reported { return }
+    c.err_reported = true
+    out.push(.Tell { json: write_error(text, c.runner.node()) })
+}
+
+priv fn Conversation.finish(mut c: Conversation, mut out: Vec<Want>) {
+    if c.ended { return }
+    c.drop_all_jobs(mut out)
+    out.push(.HangUp)
+    c.ended = true
+    c.voice_on = false
+}
+
+/// Goes on by text: nobody hears speech any more and nobody speaks into the microphone, so what was
+/// being synthesized or played counts as said and what was being transcribed as empty.
+priv fn Conversation.leave_voice(mut c: Conversation, now: u64, mut out: Vec<Want>) {
+    c.voice_on = false
+    let ids: Vec<u64> = []
+    for id in c.jobs.keys_view() { ids.push(id) }
+    for id in ids {
+        let .Some(job) = c.jobs.remove(id) else { continue }
+        match move job {
+            .Speak { reply, part, .. } => {
+                out.push(.Drop { job: id })
+                c.say_silently(now, reply, part, mut out)
+            },
+            .Transcribe { reply, .. } => {
+                out.push(.Drop { job: id })
+                c.hear_nothing(now, reply, mut out)
+            },
+            other => c.jobs.insert(id, move other),
+        }
+    }
+    // What the agent says next counts as heard too. This comes to an end because `Runner` refuses a
+    // flow with a circle in which it never waits, and stops after `studio.MAX_UNHEARD_NODES` answers
+    // of services.
+    while !c.ended {
+        let actions: Vec<voice.Action> = []
+        c.talk.stop_sound(now, mut actions)
+        if actions.is_empty() { return }
+        c.apply_actions(now, actions, mut out)
+    }
+}
+
+priv fn Conversation.say_silently(mut c: Conversation, now: u64, reply: u64, part: u64, mut out: Vec<Want>) {
+    let silence: Vec<f32> = Vec.filled(SILENCE_FRAME, 0.0)
+    let _ = c.talk.speak(now, reply, part, 16000, silence)
+    let actions: Vec<voice.Action> = []
+    c.talk.handle(now, .PartDone { reply, part }, mut actions)
+    c.apply_actions(now, actions, mut out)
+}
+
+priv fn Conversation.hear_nothing(mut c: Conversation, now: u64, reply: u64, mut out: Vec<Want>) {
+    let actions: Vec<voice.Action> = []
+    c.talk.handle(now, .Transcript { reply, text: "" }, mut actions)
+    c.apply_actions(now, actions, mut out)
+}
+
+priv fn Conversation.on_text(mut c: Conversation, now: u64, text: str, mut out: Vec<Want>) {
+    let actions: Vec<voice.Action> = []
+    c.talk.handle(now, .SpeechStarted, mut actions)
+    c.talk.handle(now, .SpeechStopped, mut actions)
+    let sent = false
+    for i in 0..actions.len() {
+        if c.ended { break }
+        let action = actions[i]
+        if action is .Transcribe { reply } && !sent {
+            sent = true
+            let answer: Vec<voice.Action> = []
+            c.talk.handle(now, .Transcript { reply, text: text.clone() }, mut answer)
+            c.apply_actions(now, answer, mut out)
+        } else {
+            c.apply_action(now, action, mut out)
+        }
+    }
+}
+
+priv fn Conversation.feed_runner(mut c: Conversation, now: u64, input: studio.RunInput, mut out: Vec<Want>) {
+    let steps: Vec<studio.Step> = []
+    c.runner.handle(input, mut steps)
+    c.apply_steps(now, steps, mut out)
+}
+
+priv fn Conversation.notify_page(mut c: Conversation, mut out: Vec<Want>) {
+    let node = c.runner.node()
+    if node != c.last_node {
+        c.last_node = node.clone()
+        out.push(.Tell { json: write_node(node) })
+    }
+    let vmsg = write_variables(c.runner.variables())
+    if vmsg != c.last_vars_msg {
+        c.last_vars_msg = vmsg.clone()
+        out.push(.Tell { json: vmsg })
+    }
+}
+
+priv fn Conversation.apply_steps(mut c: Conversation, now: u64, steps: Vec<studio.Step>, mut out: Vec<Want>) {
+    for i in 0..steps.len() {
+        if c.ended { break }
+        c.notify_page(mut out)
+        c.apply_step(now, steps[i], mut out)
+    }
+}
+
+priv fn Conversation.apply_step(mut c: Conversation, now: u64, step: studio.Step, mut out: Vec<Want>) {
+    c.silence_ns = match step {
+        .Listen { silence_ms } | .Converse { silence_ms, .. } => .Some(ms_to_ns(silence_ms)),
+        _ => .None,
+    }
+    match step {
+        .Say { text, barge_in } => {
+            let actions: Vec<voice.Action> = []
+            c.talk.say(now, text, barge_in, mut actions)
+            c.apply_actions(now, actions, mut out)
+        },
+        .Listen { .. } => {
+            out.push(.Tell { json: write_listen() })
+            c.expect_words(now)
+        },
+        .Converse { instructions, exits, .. } => {
+            let tools: Vec<voice.Tool> = []
+            if exits.len() > 0 {
+                tools.push(voice.Tool {
+                    name: EXIT_TOOL,
+                    description: "会話の出口を選び、必要な変数を埋めます。",
+                    parameters: studio.exits_schema(exits),
+                })
+            }
+            let actions: Vec<voice.Action> = []
+            c.talk.ask(now, voice.Prompt { instructions: instructions.clone(), tools }, mut actions)
+            c.expect_words(now)
+            c.apply_actions(now, actions, mut out)
+        },
+        .Call { method, url, headers, body, timeout_ms } => {
+            if !c.real_calls {
+                out.push(.Tell { json: write_call(method, url, body) })
+                return
+            }
+            if url.starts_with("https://") {
+                c.fail_runner(now, "https:// の外部呼び出しにはまだ対応していません（外向きの TLS がありません）。", mut out)
+                return
+            }
+            let wire_headers: Vec<(str, str)> = []
+            for h in headers { wire_headers.push((h.name.clone(), h.value.clone())) }
+            let job = Job.Call {
+                status: 0,
+                bytes: 0,
+                body: std.bytes.Bytes.new(),
+                deadline: now.saturating_add(ms_to_ns(timeout_ms)),
+            }
+            if !c.start_fetch(move job, method, url, wire_headers, std.bytes.of_str(body), .None, mut out) {
+                c.fail_runner(now, FETCH_LIMIT_ERR, mut out)
+            }
+        },
+        .End => {
+            out.push(.Tell { json: write_end() })
+            c.finish(mut out)
+        },
+        .Refuse { .. } => {},
+        .Broken { why } => {
+            c.report_error(why, mut out)
+            c.finish(mut out)
+        },
+    }
+}
+
+/// Starts the silence timer of the current node. By text nobody is hurried.
+priv fn Conversation.expect_words(mut c: Conversation, now: u64) {
+    if c.voice_on && c.silence_ns is .Some(ns) { c.talk.expect(now, ns) }
+}
+
+priv fn Conversation.apply_actions(mut c: Conversation, now: u64, actions: Vec<voice.Action>, mut out: Vec<Want>) {
+    for i in 0..actions.len() {
+        if c.ended { break }
+        c.apply_action(now, actions[i], mut out)
+    }
+}
+
+priv fn Conversation.apply_action(mut c: Conversation, now: u64, action: voice.Action, mut out: Vec<Want>) {
+    match action {
+        .Transcribe { reply } => c.start_transcribe(now, reply, mut out),
+        .UserSaid { text, .. } => {
+            out.push(.Tell { json: write_user(text) })
+            c.silence_ns = .None
+            let steps: Vec<studio.Step> = []
+            c.runner.handle(.UserSaid { text: text.clone() }, mut steps)
+            if steps.len() == 0 {
+                c.talk.pass(now)
+            } else {
+                c.apply_steps(now, steps, mut out)
+            }
+        },
+        .Ask { reply, messages, tools } => c.start_ask(now, reply, messages, tools, mut out),
+        .CallTool { id, name, arguments, .. } => c.call_tool(now, id, name, arguments, mut out),
+        .Speak { reply, part, text } => c.start_speak(now, reply, part, text, mut out),
+        .Cancel { reply } => c.drop_jobs_for_reply(reply, mut out),
+        .Flush { .. } => {},
+        .Finished { complete, .. } => c.feed_runner(now, .Said { complete }, mut out),
+        .GaveUp { why, .. } => {
+            let text = if why == "timeout" { "返答が時間切れになりました。" } else { "返答を作れませんでした。" }
+            c.report_error(text, mut out)
+            c.feed_runner(now, .Failed, mut out)
+        },
+        .Silence => c.feed_runner(now, .Silence, mut out),
+    }
+}
+
+priv fn Conversation.start_transcribe(mut c: Conversation, now: u64, reply: u64, mut out: Vec<Want>) {
+    if !c.voice_on {
+        c.hear_nothing(now, reply, mut out)
+        return
+    }
+    if stt_missing_reason(c.settings) is .Some(why) {
+        c.fail_transcribe(now, reply, why, mut out)
+        return
+    }
+    let language: Option<str> = if c.settings.language.is_empty() { .None } else { .Some(c.settings.language.clone()) }
+    let req = transcribe_request(effective_stt(c.settings), c.settings.stt_model, language, c.talk.recording(reply))
+    let job = Job.Transcribe { reply, bytes: 0, reader: TranscriptionReader.new() }
+    if !c.fetch_service(move job, move req, mut out) {
+        c.fail_transcribe(now, reply, FETCH_LIMIT_ERR, mut out)
+    }
+}
+
+priv fn Conversation.start_ask(mut c: Conversation, now: u64, reply: u64, messages: Vec<voice.Message>, tools: Vec<voice.Tool>, mut out: Vec<Want>) {
+    if chat_missing_reason(c.settings) is .Some(why) {
+        c.fail_reply(now, reply, why, mut out)
+        return
+    }
+    let req = chat_request(c.settings.ai, c.settings.model, messages, tools) catch {
+        voice.BadTool { name } => {
+            c.fail_reply(now, reply, "言語モデルに渡す道具の定義が正しくありません: $name", mut out)
+            return
+        },
+    }
+    let job = Job.Chat { reply, bytes: 0, stream: ChatStream.new() }
+    if !c.fetch_service(move job, move req, mut out) {
+        c.fail_reply(now, reply, FETCH_LIMIT_ERR, mut out)
+    }
+}
+
+priv fn Conversation.start_speak(mut c: Conversation, now: u64, reply: u64, part: u64, text: str, mut out: Vec<Want>) {
+    out.push(.Tell { json: write_say(text) })
+    if !c.voice_on {
+        c.say_silently(now, reply, part, mut out)
+        return
+    }
+    if tts_missing_reason(c.settings) is .Some(why) {
+        c.fail_reply(now, reply, why, mut out)
+        return
+    }
+    let speaker = voice.SpeechModel { model: c.settings.tts_model.clone(), voice: c.settings.voice.clone() }
+    let req = speech_request(effective_tts(c.settings), speaker, text)
+    let job = Job.Speak { reply, part, bytes: 0, pcm: PcmReader.new() }
+    if !c.fetch_service(move job, move req, mut out) {
+        c.fail_reply(now, reply, FETCH_LIMIT_ERR, mut out)
+    }
+}
+
+priv fn Conversation.call_tool(mut c: Conversation, now: u64, id: str, name: str, arguments: str, mut out: Vec<Want>) {
+    if name != EXIT_TOOL {
+        c.send_tool_result(now, id, "知らない道具です。", true, mut out)
+        return
+    }
+    let .Some(input) = studio.exit_from(arguments) else {
+        c.send_tool_result(now, id, "出口の指定を読み取れませんでした。", true, mut out)
+        return
+    }
+    let steps: Vec<studio.Step> = []
+    c.runner.handle(input, mut steps)
+    let refused: Option<str> = .None
+    for i in 0..steps.len() {
+        if steps[i] is .Refuse { why } { refused = .Some(why.clone()) }
+    }
+    match refused {
+        .Some(why) => c.send_tool_result(now, id, why, true, mut out),
+        .None => {
+            c.send_tool_result(now, id, "ok", false, mut out)
+            c.apply_steps(now, steps, mut out)
+        },
+    }
+}
+
+priv fn Conversation.send_tool_result(mut c: Conversation, now: u64, id: str, content: str, go_on: bool, mut out: Vec<Want>) {
+    let actions: Vec<voice.Action> = []
+    c.talk.handle(now, .ToolResult { id: id.clone(), content: content.clone(), go_on }, mut actions)
+    c.apply_actions(now, actions, mut out)
+}
+
+priv fn Conversation.on_fetched(mut c: Conversation, now: u64, job_id: u64, event: Fetched, mut out: Vec<Want>) {
+    let .Some(job) = c.jobs.remove(job_id) else { return }
+    match move job {
+        .Chat { reply, bytes, stream } => {
+            c.fetched_chat(now, job_id, reply, bytes, move stream, event, mut out)
+        },
+        .Transcribe { reply, bytes, reader } => {
+            c.fetched_transcribe(now, job_id, reply, bytes, move reader, event, mut out)
+        },
+        .Speak { reply, part, bytes, pcm } => {
+            c.fetched_speak(now, job_id, reply, part, bytes, mut pcm, event, mut out)
+        },
+        .Call { status, bytes, body, deadline } => {
+            c.fetched_call(now, job_id, status, bytes, move body, deadline, event, mut out)
+        },
+    }
+}
+
+priv fn Conversation.fetched_chat(
+    mut c: Conversation,
+    now: u64,
+    job_id: u64,
+    reply: u64,
+    bytes: u64,
+    move stream: ChatStream,
+    event: Fetched,
+    mut out: Vec<Want>,
+) {
+    match event {
+        .Head { .. } => c.jobs.insert(job_id, .Chat { reply, bytes, stream }),
+        .Body { bytes: piece } => {
+            if piece.len() > MAX_RESPONSE_BYTES - bytes {
+                out.push(.Drop { job: job_id })
+                c.fail_reply(now, reply, "言語モデルの応答が大きすぎます。", mut out)
+                return
+            }
+            let events: Vec<voice.ChatEvent> = []
+            stream.receive(piece, mut events) catch {
+                BadChatStream { why } => {
+                    out.push(.Drop { job: job_id })
+                    c.fail_reply(now, reply, "言語モデルの応答を読めませんでした: $why", mut out)
+                    return
+                },
+            }
+            c.jobs.insert(job_id, .Chat { reply, bytes: bytes + piece.len(), stream })
+            for i in 0..events.len() {
+                if !c.jobs.contains(job_id) { break }
+                if events[i] is .Done {
+                    // The answer is complete, whatever becomes of the connection.
+                    let _ = c.jobs.remove(job_id)
+                    out.push(.Drop { job: job_id })
+                }
+                c.apply_chat_event(now, reply, events[i], mut out)
+            }
+        },
+        .End => c.apply_chat_event(now, reply, .Done, mut out),
+        .Failed { why } => c.fail_reply(now, reply, "言語モデルのサービスに失敗しました: $why", mut out),
+    }
+}
+
+priv fn Conversation.apply_chat_event(mut c: Conversation, now: u64, reply: u64, event: voice.ChatEvent, mut out: Vec<Want>) {
+    let actions: Vec<voice.Action> = []
+    match event {
+        .Text(text) => c.talk.handle(now, .Delta { reply, text: text.clone() }, mut actions),
+        .Call(tc) => c.talk.handle(now, .ToolCall { reply, name: tc.name.clone(), arguments: tc.arguments.clone() }, mut actions),
+        .Done => c.talk.handle(now, .ModelDone { reply }, mut actions),
+    }
+    c.apply_actions(now, actions, mut out)
+}
+
+priv fn Conversation.fetched_transcribe(
+    mut c: Conversation,
+    now: u64,
+    job_id: u64,
+    reply: u64,
+    bytes: u64,
+    move reader: TranscriptionReader,
+    event: Fetched,
+    mut out: Vec<Want>,
+) {
+    match event {
+        .Head { .. } => c.jobs.insert(job_id, .Transcribe { reply, bytes, reader }),
+        .Body { bytes: piece } => {
+            if piece.len() > MAX_RESPONSE_BYTES - bytes {
+                out.push(.Drop { job: job_id })
+                c.fail_transcribe(now, reply, "音声認識の応答が大きすぎます。", mut out)
+                return
+            }
+            reader.receive(piece) catch {
+                ResponseTooBig { .. } => {
+                    out.push(.Drop { job: job_id })
+                    c.fail_transcribe(now, reply, "音声認識の応答が大きすぎます。", mut out)
+                    return
+                },
+            }
+            c.jobs.insert(job_id, .Transcribe { reply, bytes: bytes + piece.len(), reader })
+        },
+        .End => {
+            let text = reader.finish() catch {
+                ResponseTooBig { .. } => {
+                    c.fail_transcribe(now, reply, "音声認識の応答が大きすぎます。", mut out)
+                    return
+                },
+                voice.BadTranscript { message } => {
+                    c.fail_transcribe(now, reply, "音声認識の応答を読めませんでした: $message", mut out)
+                    return
+                },
+            }
+            let actions: Vec<voice.Action> = []
+            c.talk.handle(now, .Transcript { reply, text }, mut actions)
+            c.apply_actions(now, actions, mut out)
+        },
+        .Failed { why } => c.fail_transcribe(now, reply, "音声認識のサービスに失敗しました: $why", mut out),
+    }
+}
+
+priv fn Conversation.fetched_speak(
+    mut c: Conversation,
+    now: u64,
+    job_id: u64,
+    reply: u64,
+    part: u64,
+    bytes: u64,
+    mut pcm: PcmReader,
+    event: Fetched,
+    mut out: Vec<Want>,
+) {
+    match event {
+        .Head { .. } => c.jobs.insert(job_id, .Speak { reply, part, bytes, pcm }),
+        .Body { bytes: piece } => {
+            let limit = c.settings.tts_rate.to_u64() * 2 * MAX_SPEECH_SECONDS
+            if piece.len() > limit - bytes {
+                out.push(.Drop { job: job_id })
+                c.fail_reply(now, reply, "合成された音声が長すぎます。1文は$MAX_SPEECH_SECONDS秒までです。", mut out)
+                return
+            }
+            let samples: Vec<f32> = []
+            pcm.receive(piece, mut samples)
+            if samples.len() > 0 && !c.talk.speak(now, reply, part, c.settings.tts_rate.to_u64(), samples) {
+                out.push(.Drop { job: job_id })
+                return
+            }
+            c.jobs.insert(job_id, .Speak { reply, part, bytes: bytes + piece.len(), pcm })
+        },
+        .End => {
+            pcm.finish()
+            let actions: Vec<voice.Action> = []
+            c.talk.handle(now, .PartDone { reply, part }, mut actions)
+            c.apply_actions(now, actions, mut out)
+        },
+        .Failed { why } => c.fail_reply(now, reply, "音声合成のサービスに失敗しました: $why", mut out),
+    }
+}
+
+priv fn Conversation.fetched_call(
+    mut c: Conversation,
+    now: u64,
+    job_id: u64,
+    status: u16,
+    bytes: u64,
+    move body: std.bytes.Bytes,
+    deadline: u64,
+    event: Fetched,
+    mut out: Vec<Want>,
+) {
+    match event {
+        .Head { status: new_status } => c.jobs.insert(job_id, .Call { status: new_status, bytes, body, deadline }),
+        .Body { bytes: piece } => {
+            if piece.len() > MAX_RESPONSE_BYTES - bytes {
+                out.push(.Drop { job: job_id })
+                c.fail_runner(now, "外部からの応答が大きすぎます。", mut out)
+                return
+            }
+            body.push_bytes(piece)
+            c.jobs.insert(job_id, .Call { status, bytes: bytes + piece.len(), body, deadline })
+        },
+        .End => {
+            let text = std.text.from_utf8_slice(body.view_of()) catch {
+                std.Malformed { .. } => {
+                    c.fail_runner(now, "外部からの応答が UTF-8 ではありません。", mut out)
+                    return
+                },
+            }
+            c.feed_runner(now, .CallDone { status, body: text }, mut out)
+        },
+        .Failed { why } => c.fail_runner(now, "外部への問い合わせに失敗しました: $why", mut out),
+    }
+}
+
+priv fn Conversation.fetch_service(mut c: Conversation, move job: Job, move req: Request, mut out: Vec<Want>) -> bool {
+    c.start_fetch(move job, req.method, req.url, req.headers, req.body, .Some(req.service), mut out)
+}
+
+priv fn Conversation.start_fetch(
+    mut c: Conversation,
+    move job: Job,
+    method: str,
+    url: str,
+    headers: Vec<(str, str)>,
+    body: Vec<u8>,
+    service: Option<Service>,
+    mut out: Vec<Want>,
+) -> bool {
+    if c.jobs.len() >= MAX_FETCHES || c.next_job == std.u64.MAX { return false }
+    let id = c.next_job
+    c.next_job += 1
+    c.jobs.insert(id, job)
+    out.push(.Fetch { job: id, method: method.clone(), url: url.clone(), headers: headers.clone(), body: body.clone(), service })
+    true
+}
+
+priv fn Conversation.fail_reply(mut c: Conversation, now: u64, reply: u64, why: str, mut out: Vec<Want>) {
+    c.report_error(why, mut out)
+    let actions: Vec<voice.Action> = []
+    c.talk.handle(now, .Failed { reply }, mut actions)
+    c.apply_actions(now, actions, mut out)
+}
+
+priv fn Conversation.fail_transcribe(mut c: Conversation, now: u64, reply: u64, why: str, mut out: Vec<Want>) {
+    c.fail_reply(now, reply, why, mut out)
+    if !c.ended { c.feed_runner(now, .Failed, mut out) }
+}
+
+priv fn Conversation.fail_runner(mut c: Conversation, now: u64, why: str, mut out: Vec<Want>) {
+    c.report_error(why, mut out)
+    c.feed_runner(now, .Failed, mut out)
+}
+
+priv fn Conversation.drop_all_jobs(mut c: Conversation, mut out: Vec<Want>) {
+    let ids: Vec<u64> = []
+    for id in c.jobs.keys_view() { ids.push(id) }
+    for id in ids {
+        let _ = c.jobs.remove(id)
+        out.push(.Drop { job: id })
+    }
+}
+
+priv fn Conversation.drop_jobs_for_reply(mut c: Conversation, reply: u64, mut out: Vec<Want>) {
+    let ids: Vec<u64> = []
+    for id in c.jobs.keys_view() {
+        if c.jobs.get_view(id) is .Some(job) && job.reply() == Option.Some(reply) { ids.push(id) }
+    }
+    for id in ids {
+        let .Some(job) = c.jobs.remove(id) else { continue }
+        // Not `report_error`: what the conversation goes on with may fail too, and has its own reason.
+        if job is .Transcribe { .. } {
+            out.push(.Tell { json: write_error("音声認識が時間切れになりました。", c.runner.node()) })
+        }
+        out.push(.Drop { job: id })
+    }
+}
+
+priv fn Conversation.expire_calls(mut c: Conversation, now: u64, mut out: Vec<Want>) {
+    let due: Vec<u64> = []
+    for id in c.jobs.keys_view() {
+        if c.jobs.get_view(id) is .Some(job) {
+            if job is .Call { deadline, .. } && now >= deadline { due.push(id) }
+        }
+    }
+    for id in due {
+        let _ = c.jobs.remove(id)
+        out.push(.Drop { job: id })
+        c.fail_runner(now, "外部への問い合わせが時間切れになりました。", mut out)
+        if c.ended { break }
+    }
+}
+
+priv fn ms_to_ns(ms: u64) -> u64 { ms.saturating_mul(1_000_000) }
+
+priv fn min_at(best: Option<u64>, at: u64) -> Option<u64> {
+    match best {
+        .Some(old) if old <= at => .Some(old),
+        _ => .Some(at),
+    }
+}
+
+priv fn effective_stt(s: Settings) -> str {
+    if s.stt.is_empty() { s.ai.clone() } else { s.stt.clone() }
+}
+
+priv fn effective_tts(s: Settings) -> str {
+    if s.tts.is_empty() { s.ai.clone() } else { s.tts.clone() }
+}
+
+priv fn chat_missing_reason(s: Settings) -> Option<str> {
+    if s.ai.is_empty() { return .Some("言語モデルを使うには --ai でサーバーのURLを指定してください。") }
+    if s.model.is_empty() { return .Some("言語モデルを使うには --model でモデル名を指定してください。") }
+    .None
+}
+
+priv fn stt_missing_reason(s: Settings) -> Option<str> {
+    if s.stt.is_empty() && s.ai.is_empty() { return .Some("音声認識を使うには --stt でサーバーのURLを指定してください。") }
+    if s.stt_model.is_empty() { return .Some("音声認識を使うには --stt-model でモデル名を指定してください。") }
+    .None
+}
+
+priv fn tts_missing_reason(s: Settings) -> Option<str> {
+    if s.tts.is_empty() && s.ai.is_empty() { return .Some("音声合成を使うには --tts でサーバーのURLを指定してください。") }
+    if s.tts_model.is_empty() { return .Some("音声合成を使うには --tts-model でモデル名を指定してください。") }
+    if s.voice.is_empty() { return .Some("音声合成を使うには --voice で声の名前を指定してください。") }
+    if s.tts_rate < 8000 || s.tts_rate > 48000 { return .Some("音声合成の --tts-rate は 8000 から 48000 の間で指定してください。") }
+    .None
+}
+
+priv fn speech_missing_reason(s: Settings) -> Option<str> {
+    match stt_missing_reason(s) {
+        .Some(why) => .Some(why),
+        .None => tts_missing_reason(s),
+    }
+}

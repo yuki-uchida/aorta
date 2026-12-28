@@ -1,0 +1,16 @@
+/// `studio_app`: the local web server and visual builder program for studio flows.
+Package {
+    name: "studio_app"
+    version: "0.1.0"
+    entry: "studio_app.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio]
+    deps: [
+        Dep { name: "evloop", caps: [.Clock, .Net] }
+        Dep { name: "web" }
+        Dep { name: "studio" }
+        Dep { name: "voice" }
+        Dep { name: "sound" }
+        Dep { name: "rtc" }
+        Dep { name: "call" }
+    ]
+}

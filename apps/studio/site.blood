@@ -1,0 +1,236 @@
+/// The pure HTTP routes and security rules of the studio server.
+namespace studio_app
+
+/// A complete HTTP response, including the headers every answer carries.
+@derive(Eq, Show)
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<web.Header>,
+    pub body: Vec<u8>,
+}
+
+/// What the server should do after checking one request.
+@derive(Eq, Show)
+pub enum Action {
+    Answer(Reply),
+    ListFlows,
+    ReadFlow { id: str },
+    SaveFlow { id: str, json: str, reply: Reply },
+    Offer { session: str, offer: str },
+    Talk,
+}
+
+priv fn tag_hash(html: str, open: str, close: str) -> str {
+    let start = html.find(open) catch { std.NotFound { .. } => return "'none'" }
+    let from = start + open.len()
+    let rest: view str = html[from..html.len()]
+    let len = rest.find(close) catch { std.NotFound { .. } => return "'none'" }
+    let body: [u8] = rest[0..len]
+    let digest = std.crypto.sha256(body)
+    "'sha256-${std.enc.base64_str(digest, std.enc.Base64.Standard)}'"
+}
+
+/// Content security policy allowing only the exact inline script and style of `html`.
+pub fn page_csp(html: str) -> str {
+    let script_src = tag_hash(html, "<script>", "</script>")
+    let style_src = tag_hash(html, "<style>", "</style>")
+    "default-src 'none'; script-src $script_src; style-src $style_src; connect-src 'self'; img-src data:; media-src 'self' blob:; frame-ancestors 'none'"
+}
+
+/// Checks a request's Host and Origin, routes its path and method, and either answers or says
+/// what the server has to do with the flow store, WebRTC or WebSocket.
+pub fn handle(req: web.Request, port: u16) -> Action {
+    if !host_allowed(req, port) {
+        return .Answer(error_reply(403, "Host がこのサーバーのものではありません"))
+    }
+    let path: str = req.path()
+    let protected: bool = req.method == "PUT" || req.method == "POST" || path == "/api/talk"
+    if protected && !req.is_same_origin() {
+        return .Answer(error_reply(403, "別のページからは操作できません"))
+    }
+    if path == "/" {
+        if req.method != "GET" { return .Answer(method_not_allowed("GET")) }
+        return .Answer(page_reply())
+    }
+    if path == "/api/flows" {
+        if req.method != "GET" { return .Answer(method_not_allowed("GET")) }
+        return .ListFlows
+    }
+    let flow_prefix: str = "/api/flows/"
+    if path.starts_with(flow_prefix) {
+        let id: str = path[flow_prefix.len()..path.len()].clone()
+        if !valid_id(id) {
+            return .Answer(error_reply(400, "流れの ID は 1〜64 文字の a-z 0-9 - _ で指定してください"))
+        }
+        if req.method == "GET" {
+            return .ReadFlow { id }
+        }
+        if req.method != "PUT" { return .Answer(method_not_allowed("GET, PUT")) }
+        return save_flow(req, id)
+    }
+    if path == "/api/offer" {
+        if req.method != "POST" { return .Answer(method_not_allowed("POST")) }
+        return offer(req)
+    }
+    if path == "/api/talk" {
+        if req.method != "GET" { return .Answer(method_not_allowed("GET")) }
+        return .Talk
+    }
+    .Answer(error_reply(404, "見つかりません"))
+}
+
+priv fn save_flow(req: web.Request, id: str) -> Action {
+    if req.body.len() > studio.MAX_JSON_BYTES {
+        return .Answer(error_reply(413, "流れのファイルが 4 MiB を超えています"))
+    }
+    let text: str = std.bytes.to_str(req.body) catch {
+        std.Malformed { .. } => return .Answer(error_reply(400, "本文が UTF-8 のテキストではありません")),
+    }
+    let flow: studio.Flow = studio.Flow.parse(text) catch {
+        studio.BadFlow { why } => return .Answer(error_reply(400, why)),
+    }
+    let problems: Vec<studio.Problem> = flow.problems()
+    let reply: Reply = save_reply(problems)
+    .SaveFlow { id: id.clone(), json: text, reply }
+}
+
+priv fn offer(req: web.Request) -> Action {
+    let session: str = match req.header("x-session") {
+        .Some(value) if value.len() > 0 => value,
+        _ => return .Answer(error_reply(400, "X-Session ヘッダーが必要です")),
+    }
+    let sdp: str = std.bytes.to_str(req.body) catch {
+        std.Malformed { .. } => return .Answer(error_reply(400, "offer が UTF-8 のテキストではありません")),
+    }
+    if sdp.is_empty() {
+        return .Answer(error_reply(400, "offer が空です"))
+    }
+    .Offer { session, offer: sdp }
+}
+
+priv fn host_allowed(req: web.Request, port: u16) -> bool {
+    let host: str = match req.header("host") {
+        .Some(value) => value,
+        .None => return false,
+    }
+    // A browser leaves the port out when it is 80.
+    let name: view str = if port == 80 && !host.contains(":") { host } else { host.strip_suffix(":$port") ?? "" }
+    std.text.eq_ignore_ascii_case(name, "localhost") || name == "127.0.0.1"
+}
+
+/// The page answer, with the page's content security policy.
+pub fn page_reply() -> Reply {
+    let html = studio.editor_html()
+    let headers: Vec<web.Header> = security_headers()
+    headers.push(web.Header { name: "Content-Type", value: "text/html; charset=utf-8" })
+    headers.push(web.Header { name: "Content-Security-Policy", value: page_csp(html) })
+    Reply { status: 200, headers, body: std.bytes.of_str(html) }
+}
+
+/// An empty answer with `status` and the headers every answer carries.
+pub fn empty_reply(status: u16) -> Reply {
+    Reply { status, headers: security_headers(), body: [] }
+}
+
+/// A JSON `{ "error": message }` answer with `status`.
+pub fn error_reply(status: u16, message: str) -> Reply {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"error\":")
+    std.json.push_str(mut out, message)
+    out.push_byte('}')
+    let text: str = out.to_str() catch {
+        std.Malformed { .. } => "{}",
+    }
+    json_body_reply(status, text)
+}
+
+/// A JSON answer listing flows as `[ { "id": ..., "name": ... } ]`.
+pub fn list_reply(flows: Vec<FlowSummary>) -> Reply {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for i in 0..flows.len() {
+        if i > 0 { out.push_byte(',') }
+        let item: FlowSummary = flows[i]
+        out.push_str("{\"id\":")
+        std.json.push_str(mut out, item.id)
+        out.push_str(",\"name\":")
+        std.json.push_str(mut out, item.name)
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+    let text: str = out.to_str() catch {
+        std.Malformed { .. } => "[]",
+    }
+    json_body_reply(200, text)
+}
+
+/// A 200 answer carrying an SDP answer body.
+pub fn sdp_reply(sdp: str) -> Reply {
+    let headers: Vec<web.Header> = security_headers()
+    headers.push(web.Header { name: "Content-Type", value: "application/sdp" })
+    Reply { status: 200, headers, body: std.bytes.of_str(sdp) }
+}
+
+/// A 200 answer whose body is the flow JSON text as saved.
+pub fn flow_reply(json: str) -> Reply {
+    let headers: Vec<web.Header> = security_headers()
+    headers.push(web.Header { name: "Content-Type", value: "application/json; charset=utf-8" })
+    Reply { status: 200, headers, body: std.bytes.of_str(json) }
+}
+
+/// A 200 answer with `{ "problems": [...] }` for a saved flow.
+pub fn save_reply(problems: Vec<studio.Problem>) -> Reply {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"problems\":[")
+    for i in 0..problems.len() {
+        if i > 0 { out.push_byte(',') }
+        let p: studio.Problem = problems[i]
+        out.push_str("{\"node\":")
+        match p.node {
+            .Some(id) => std.json.push_str(mut out, id),
+            .None => out.push_str("\"\""),
+        }
+        out.push_str(",\"field\":")
+        std.json.push_str(mut out, p.field)
+        out.push_str(",\"port\":")
+        std.json.push_str(mut out, p.port)
+        out.push_str(",\"text\":")
+        std.json.push_str(mut out, p.text)
+        out.push_str(",\"severity\":")
+        match p.severity {
+            .Error => out.push_str("\"error\""),
+            .Warning => out.push_str("\"warning\""),
+        }
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+    let text: str = out.to_str() catch {
+        std.Malformed { .. } => "{\"problems\":[]}",
+    }
+    json_body_reply(200, text)
+}
+
+/// Appends `reply` to `out` as one HTTP/1.1 response.
+pub fn write_reply(reply: Reply, mut out: std.bytes.Bytes) fails { web.BadHeader } {
+    web.respond(mut out, reply.status, reply.headers, reply.body)?
+}
+
+priv fn method_not_allowed(allow: str) -> Reply {
+    let headers: Vec<web.Header> = security_headers()
+    headers.push(web.Header { name: "Allow", value: allow.clone() })
+    Reply { status: 405, headers, body: [] }
+}
+
+priv fn security_headers() -> Vec<web.Header> {
+    [
+        web.Header { name: "Cache-Control", value: "no-store" },
+        web.Header { name: "X-Content-Type-Options", value: "nosniff" },
+        web.Header { name: "Referrer-Policy", value: "no-referrer" },
+    ]
+}
+
+priv fn json_body_reply(status: u16, text: str) -> Reply {
+    let headers: Vec<web.Header> = security_headers()
+    headers.push(web.Header { name: "Content-Type", value: "application/json; charset=utf-8" })
+    Reply { status, headers, body: std.bytes.of_str(text) }
+}

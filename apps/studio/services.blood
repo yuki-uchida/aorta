@@ -1,0 +1,194 @@
+/// Requests to OpenAI-compatible services and readers of their streamed answers.
+namespace studio_app
+
+/// Which AI service a request goes to. The caller adds the API key to these fetches.
+@derive(Copy, Eq, Show)
+pub enum Service {
+    Chat,
+    Transcribe,
+    Speak,
+}
+
+/// One request built from settings and conversation data, ready for the HTTP client.
+@derive(Eq, Show)
+pub struct Request {
+    pub service: Service,
+    pub method: str,
+    pub url: str,
+    pub headers: Vec<(str, str)>,
+    pub body: Vec<u8>,
+}
+
+pub const MAX_RESPONSE_BYTES: u64 = 1_048_576
+/// The longest sentence. The player holds 120 seconds, and up to 20 may still wait in it when the
+/// next sentence comes.
+pub const MAX_SPEECH_SECONDS: u64 = 90
+/// `MAX_SPEECH_SECONDS` of the best sound a service may send, 48 kHz in 16 bits.
+pub const MAX_SPEECH_BYTES: u64 = 8_640_000
+pub const SAMPLE_RATE: u32 = 16_000
+priv const BOUNDARY: str = "studioBoundary7c3f"
+
+/// Builds the streaming chat completions request.
+pub fn chat_request(
+    base_url: str,
+    model: str,
+    messages: [voice.Message],
+    tools: [voice.Tool],
+) -> Request fails { voice.BadTool } {
+    let json = voice.chat_request(model, messages, tools)?
+    let headers: Vec<(str, str)> = []
+    headers.push(("Content-Type", "application/json"))
+    Request {
+        service: .Chat,
+        method: "POST",
+        url: service_url(base_url, "/chat/completions"),
+        headers,
+        body: std.bytes.of_str(json),
+    }
+}
+
+/// Builds the multipart transcription request with the recording as a 16 kHz mono WAV file.
+pub fn transcribe_request(
+    base_url: str,
+    model: str,
+    language: Option<str>,
+    samples: [f32],
+) -> Request {
+    let wav = std.bytes.Bytes.new()
+    sound.write_wav(samples, SAMPLE_RATE, mut wav)
+    let body = std.bytes.Bytes.new()
+    voice.transcription_request(model, language, wav.view_of(), BOUNDARY, mut body)
+    let headers: Vec<(str, str)> = []
+    headers.push(("Content-Type", voice.multipart_type(BOUNDARY)))
+    Request {
+        service: .Transcribe,
+        method: "POST",
+        url: service_url(base_url, "/audio/transcriptions"),
+        headers,
+        body: body.into_vec(),
+    }
+}
+
+/// Builds the speech request with `pcm` 16-bit little-endian output.
+pub fn speech_request(base_url: str, speaker: voice.SpeechModel, text: str) -> Request {
+    let json = voice.speech_request(speaker, text, .Pcm)
+    let headers: Vec<(str, str)> = []
+    headers.push(("Content-Type", "application/json"))
+    Request {
+        service: .Speak,
+        method: "POST",
+        url: service_url(base_url, "/audio/speech"),
+        headers,
+        body: std.bytes.of_str(json),
+    }
+}
+
+priv fn service_url(base_url: str, path: str) -> str {
+    let end = base_url.len()
+    while end > 0 && base_url.byte(end - 1) == '/' { end -= 1 }
+    let out = ""
+    let i: u64 = 0
+    while i < end {
+        let decoded = std.text.decode_char(base_url, i)
+        std.text.push_scalar(mut out, decoded.c)
+        i += decoded.len
+    }
+    out.push(path)
+    out
+}
+
+/// The chat stream could not be read.
+@derive(Eq, Show)
+pub struct BadChatStream {
+    pub why: str,
+}
+
+/// Reads a streaming chat completion body, cut anywhere, into chat events.
+pub struct ChatStream {
+    priv sse: web.SseReader,
+    priv chat: voice.ChatReader,
+}
+
+pub fn ChatStream.new() -> ChatStream {
+    ChatStream {
+        sse: web.SseReader.new(MAX_RESPONSE_BYTES),
+        chat: voice.ChatReader.new(MAX_RESPONSE_BYTES),
+    }
+}
+
+/// Adds received bytes cut anywhere and appends the chat events they complete.
+pub fn ChatStream.receive(mut s: ChatStream, bytes: [u8], mut out: Vec<voice.ChatEvent>) fails { BadChatStream } {
+    let events: Vec<web.SseEvent> = []
+    s.sse.receive(bytes, mut events) catch {
+        web.EventTooBig { .. } => fail BadChatStream { why: "chat stream event is too big" },
+    }
+    for event in events {
+        s.chat.receive(event.data, mut out) catch {
+            voice.BadChat { message } => fail BadChatStream { why: message },
+        }
+    }
+}
+
+/// An answer body grew past one mebibyte.
+@derive(Copy, Eq, Show)
+pub struct ResponseTooBig {}
+
+/// Collects a transcription JSON response up to one mebibyte.
+pub struct TranscriptionReader {
+    priv bytes: Vec<u8>,
+}
+
+pub fn TranscriptionReader.new() -> TranscriptionReader {
+    TranscriptionReader { bytes: [] }
+}
+
+/// Adds a body piece cut anywhere. Fails once the answer passes one mebibyte.
+pub fn TranscriptionReader.receive(mut r: TranscriptionReader, bytes: [u8]) fails { ResponseTooBig } {
+    if bytes.len() > MAX_RESPONSE_BYTES - r.bytes.len() { fail ResponseTooBig {} }
+    r.bytes.push_bytes(bytes)
+}
+
+/// Parses the collected body and returns its `text`.
+pub fn TranscriptionReader.finish(r: TranscriptionReader) -> str fails { ResponseTooBig, voice.BadTranscript } {
+    if r.bytes.len() > MAX_RESPONSE_BYTES { fail ResponseTooBig {} }
+    let text = std.text.from_utf8_slice(r.bytes.view_of()) catch {
+        std.Malformed { .. } => fail voice.BadTranscript { message: "transcription body is not UTF-8" },
+    }
+    voice.transcription_response(text)?
+}
+
+/// Turns 16-bit little-endian PCM pieces, cut anywhere, into samples.
+@derive(Copy)
+pub struct PcmReader {
+    priv pending: bool,
+    priv byte: u8,
+}
+
+pub fn PcmReader.new() -> PcmReader {
+    PcmReader { pending: false, byte: 0 }
+}
+
+/// Adds a speech body piece cut anywhere and appends the samples completed in it.
+pub fn PcmReader.receive(mut r: PcmReader, bytes: [u8], mut out: Vec<f32>) {
+    let i: u64 = 0
+    if r.pending && bytes.len() > 0 {
+        let raw: u16 = r.byte.to_u16() | (bytes[0].to_u16() << 8)
+        out.push(raw.to_i16().to_f32() / 32768.0)
+        r.pending = false
+        i = 1
+    }
+    while i + 1 < bytes.len() {
+        out.push(std.bytes.load_i16_le(bytes, i).to_f32() / 32768.0)
+        i += 2
+    }
+    if i < bytes.len() {
+        r.pending = true
+        r.byte = bytes[i]
+    }
+}
+
+/// Drops a dangling half sample at the end of speech.
+pub fn PcmReader.finish(mut r: PcmReader) {
+    r.pending = false
+    r.byte = 0
+}

@@ -1,0 +1,253 @@
+namespace studio_app
+
+priv const PORT: u16 = 8080
+
+priv const GOOD_FLOW: str = r#"{"version":1,"name":"予約","inputs":[],"start":"s","nodes":[{"id":"s","type":"end","text":"またね"}],"edges":[]}"#
+
+priv const BROKEN_FLOW: str = r#"{"version":1,"name":"","inputs":[],"start":"missing","nodes":[{"id":"s","type":"end","text":"またね"}],"edges":[]}"#
+
+priv fn make(method: str, target: str, host: str, extra: [web.Header], body: [u8]) -> web.Request {
+    let headers: Vec<web.Header> = []
+    if !host.is_empty() {
+        headers.push(web.Header { name: "host", value: host.clone() })
+    }
+    for h in extra {
+        headers.push(web.Header { name: h.name.clone(), value: h.value.clone() })
+    }
+    web.Request { method: method.clone(), target: target.clone(), headers, body: body.to_vec() }
+}
+
+priv fn get(target: str) -> web.Request {
+    make("GET", target, "localhost:8080", [], b"")
+}
+
+priv fn header_of(reply: Reply, name: str) -> Option<str> {
+    for h in reply.headers {
+        if std.text.eq_ignore_ascii_case(h.name, name) { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+priv fn body_text(reply: Reply) -> str {
+    std.text.from_utf8_lossy(reply.body)
+}
+
+priv fn check_security(reply: Reply) {
+    assert header_of(reply, "cache-control") == Option<str>.Some("no-store")
+    assert header_of(reply, "x-content-type-options") == Option<str>.Some("nosniff")
+    assert header_of(reply, "referrer-policy") == Option<str>.Some("no-referrer")
+}
+
+priv fn answer(action: Action) -> Reply {
+    match action {
+        .Answer(reply) => reply.clone(),
+        _ => { assert false; Reply { status: 0, headers: [], body: [] } },
+    }
+}
+
+test "GET / serves the editor page with CSP and security headers" {
+    let reply = answer(handle(get("/"), PORT))
+    assert reply.status == 200
+    check_security(reply)
+    let html = studio.editor_html()
+    let csp = header_of(reply, "content-security-policy") ?? ""
+    assert csp == page_csp(html)
+    assert csp.contains("script-src 'sha256-")
+    assert csp.contains("style-src 'sha256-")
+    assert !csp.contains("unsafe-inline")
+    assert csp.contains("connect-src 'self'")
+    assert header_of(reply, "content-type") == Option<str>.Some("text/html; charset=utf-8")
+    assert reply.body == std.bytes.of_str(html)
+}
+
+test "every kind of answer carries the security headers" {
+    check_security(answer(handle(get("/missing"), PORT)))
+    check_security(answer(handle(make("POST", "/", "localhost:8080", [], b""), PORT)))
+    check_security(empty_reply(408))
+    check_security(error_reply(400, "だめ"))
+    check_security(list_reply([]))
+    check_security(flow_reply(GOOD_FLOW))
+    check_security(save_reply([]))
+    check_security(page_reply())
+}
+
+test "flow list and read routes hand work to the store" {
+    assert handle(get("/api/flows"), PORT) is .ListFlows
+    match handle(get("/api/flows/booking"), PORT) {
+        .ReadFlow { id } => assert id == "booking",
+        _ => assert false,
+    }
+}
+
+test "PUT hands a valid flow and its problems to the store" {
+    let put = make("PUT", "/api/flows/booking", "localhost:8080", [], GOOD_FLOW)
+    match handle(put, PORT) {
+        .SaveFlow { id, json, reply } => {
+            assert id == "booking"
+            assert json == GOOD_FLOW
+            assert reply.status == 200
+            check_security(reply)
+            assert body_text(reply) == "{\"problems\":[]}"
+        },
+        _ => assert false,
+    }
+    let with_problems = make("PUT", "/api/flows/broken", "localhost:8080", [], BROKEN_FLOW)
+    match handle(with_problems, PORT) {
+        .SaveFlow { id, json, reply } => {
+            assert id == "broken"
+            assert json == BROKEN_FLOW
+            assert reply.status == 200
+            let text = body_text(reply)
+            assert text.contains("\"problems\":[{")
+            assert text.contains("\"node\":\"\"")
+            assert text.contains("\"field\":\"start\"")
+            assert text.contains("\"severity\":\"error\"")
+        },
+        _ => assert false,
+    }
+}
+
+test "PUT refuses JSON that is not a flow, with the reason" {
+    let not_json = make("PUT", "/api/flows/x", "localhost:8080", [], b"{oops")
+    let r1 = answer(handle(not_json, PORT))
+    assert r1.status == 400
+    check_security(r1)
+    assert body_text(r1).contains("\"error\":")
+
+    let wrong_version = make("PUT", "/api/flows/x", "localhost:8080", [], b"{\"version\":2,\"name\":\"x\",\"start\":\"s\",\"nodes\":[],\"edges\":[]}")
+    let r2 = answer(handle(wrong_version, PORT))
+    assert r2.status == 400
+    assert body_text(r2).len() > 10
+
+    let not_utf8 = make("PUT", "/api/flows/x", "localhost:8080", [], [0xffu8, 0xfe])
+    let r3 = answer(handle(not_utf8, PORT))
+    assert r3.status == 400
+    assert body_text(r3).contains("UTF-8")
+}
+
+test "PUT refuses bodies over 4 MiB" {
+    let big: Vec<u8> = Vec.filled<u8>(studio.MAX_JSON_BYTES + 1, ' ')
+    let put = make("PUT", "/api/flows/big", "localhost:8080", [], big)
+    let reply = answer(handle(put, PORT))
+    assert reply.status == 413
+    check_security(reply)
+    assert body_text(reply).contains("error")
+}
+
+test "flow ids are checked before reaching the store" {
+    for target in ["/api/flows/..", "/api/flows/CON", "/api/flows/a%20b", "/api/flows/", "/api/flows/a/b"] {
+        let reply = answer(handle(get(target), PORT))
+        assert reply.status == 400
+        check_security(reply)
+    }
+    let bad_put = make("PUT", "/api/flows/..", "localhost:8080", [], GOOD_FLOW)
+    assert answer(handle(bad_put, PORT)).status == 400
+}
+
+test "wrong methods get 405 with Allow" {
+    let cases: Vec<web.Request> = [
+        make("POST", "/", "localhost:8080", [], b""),
+        make("POST", "/api/flows", "localhost:8080", [], b""),
+        make("POST", "/api/flows/booking", "localhost:8080", [], b""),
+        make("GET", "/api/offer", "localhost:8080", [], b""),
+        make("DELETE", "/api/talk", "localhost:8080", [], b""),
+    ]
+    let allows: Vec<str> = ["GET", "GET", "GET, PUT", "POST", "GET"]
+    for i in 0..cases.len() {
+        let reply = answer(handle(cases[i], PORT))
+        assert reply.status == 405
+        check_security(reply)
+        assert header_of(reply, "allow") == Option<str>.Some(allows[i].clone())
+    }
+}
+
+test "Host must be localhost or 127.0.0.1 on this server's port" {
+    let good = [
+        make("GET", "/api/flows", "localhost:8080", [], b""),
+        make("GET", "/api/flows", "127.0.0.1:8080", [], b""),
+        make("GET", "/api/flows", "LOCALHOST:8080", [], b""),
+    ]
+    for request in good {
+        assert handle(request, PORT) is .ListFlows
+    }
+    let bad = [
+        make("GET", "/api/flows", "evil.example:8080", [], b""),
+        make("GET", "/api/flows", "localhost:8081", [], b""),
+        make("GET", "/api/flows", "127.0.0.1:80", [], b""),
+        make("GET", "/api/flows", "[::1]:8080", [], b""),
+        make("GET", "/api/flows", "", [], b""),
+        make("GET", "/api/flows", "localhost:8080", [web.Header { name: "host", value: "localhost:8080" }], b""),
+    ]
+    for request in bad {
+        let reply = answer(handle(request, PORT))
+        assert reply.status == 403
+        check_security(reply)
+    }
+}
+
+test "on port 80 a browser leaves the port out of Host" {
+    assert handle(make("GET", "/api/flows", "127.0.0.1", [], b""), 80) is .ListFlows
+    assert handle(make("GET", "/api/flows", "localhost:80", [], b""), 80) is .ListFlows
+    assert answer(handle(make("GET", "/api/flows", "localhost", [], b""), PORT)).status == 403
+    assert answer(handle(make("GET", "/api/flows", "evil.example", [], b""), 80)).status == 403
+}
+
+test "cross-origin writes and WebSocket are refused" {
+    let evil: Vec<web.Header> = [web.Header { name: "origin", value: "http://evil.example" }]
+    let right: Vec<web.Header> = [web.Header { name: "origin", value: "http://localhost:8080" }]
+    let evil_put = make("PUT", "/api/flows/x", "localhost:8080", evil.clone(), GOOD_FLOW)
+    assert answer(handle(evil_put, PORT)).status == 403
+    let right_put = make("PUT", "/api/flows/x", "localhost:8080", right, GOOD_FLOW)
+    assert handle(right_put, PORT) is .SaveFlow { .. }
+    let evil_offer = make("POST", "/api/offer", "localhost:8080", evil.clone(), b"v=0")
+    assert answer(handle(evil_offer, PORT)).status == 403
+    let right_offer = make("POST", "/api/offer", "127.0.0.1:8080", [
+        web.Header { name: "origin", value: "http://127.0.0.1:8080" },
+        web.Header { name: "x-session", value: "7" },
+    ], b"v=0")
+    assert handle(right_offer, PORT) is .Offer { .. }
+    let evil_talk = make("GET", "/api/talk", "localhost:8080", evil.clone(), b"")
+    assert answer(handle(evil_talk, PORT)).status == 403
+    let evil_get = make("GET", "/api/flows", "localhost:8080", evil, b"")
+    assert handle(evil_get, PORT) is .ListFlows
+    let wrong_origin_put = make("PUT", "/api/flows/x", "localhost:8080", [
+        web.Header { name: "origin", value: "http://localhost:9999" },
+    ], GOOD_FLOW)
+    assert answer(handle(wrong_origin_put, PORT)).status == 403
+}
+
+test "offer requires X-Session and a non-empty UTF-8 body" {
+    let ok = make("POST", "/api/offer", "localhost:8080", [
+        web.Header { name: "x-session", value: "abc" },
+    ], b"v=0\r\n")
+    match handle(ok, PORT) {
+        .Offer { session, offer } => {
+            assert session == "abc"
+            assert offer == "v=0\r\n"
+        },
+        _ => assert false,
+    }
+    let no_session = make("POST", "/api/offer", "localhost:8080", [], b"v=0")
+    assert answer(handle(no_session, PORT)).status == 400
+    let empty_session = make("POST", "/api/offer", "localhost:8080", [
+        web.Header { name: "x-session", value: "" },
+    ], b"v=0")
+    assert answer(handle(empty_session, PORT)).status == 400
+    let empty_offer = make("POST", "/api/offer", "localhost:8080", [
+        web.Header { name: "x-session", value: "abc" },
+    ], b"")
+    assert answer(handle(empty_offer, PORT)).status == 400
+    let bad_utf8 = make("POST", "/api/offer", "localhost:8080", [
+        web.Header { name: "x-session", value: "abc" },
+    ], [0xffu8])
+    assert answer(handle(bad_utf8, PORT)).status == 400
+}
+
+test "the talk and unknown routes answer as the protocol says" {
+    assert handle(get("/api/talk"), PORT) is .Talk
+    let wrong = make("POST", "/api/talk", "localhost:8080", [], b"")
+    assert answer(handle(wrong, PORT)).status == 405
+    let unknown = answer(handle(get("/nope"), PORT))
+    assert unknown.status == 404
+    check_security(unknown)
+}

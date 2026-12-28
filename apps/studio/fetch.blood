@@ -1,0 +1,340 @@
+/// One outgoing HTTP request as a pure state machine around `web.write_request` and
+/// `web.ResponseReader`.
+namespace studio_app
+
+/// Why a URL or the request it makes can't be used.
+@derive(Eq, Show)
+pub struct BadFetch {
+    pub why: str,
+}
+
+/// The piece of 64 KiB that makes a sentence too long still fits, so the session sees it and can say
+/// what the limit is.
+priv const MAX_BODY: u64 = MAX_SPEECH_BYTES + 65_536
+
+/// Bounds and clocks of one fetch.
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    /// Bytes allowed for the response head.
+    pub max_head: u64 = 65_536,
+    /// Bytes allowed for the whole response body.
+    pub max_body: u64 = MAX_BODY,
+    /// Time allowed for the whole exchange.
+    pub total_ns: u64 = 120_000_000_000,
+    /// Time allowed between bytes.
+    pub idle_ns: u64 = 10_000_000_000,
+}
+
+/// Where an `http://` URL connects and what its Host header says.
+@derive(Eq, Show)
+pub struct Target {
+    pub addr: std.sys.SocketAddr,
+    pub host: str,
+    pub path: str,
+}
+
+/// What a fetch reports as the answer arrives.
+@derive(Eq, Show)
+pub enum Fetched {
+    /// The response head arrived with `status`.
+    Head { status: u16 },
+    /// A piece of a successful response body, as soon as it is decoded.
+    Body { bytes: Vec<u8> },
+    /// The response finished successfully.
+    End,
+    /// The request could not finish; `why` explains it, with the body when there was one.
+    Failed { why: str },
+}
+
+/// How many body bytes are kept for a failure message (500 Unicode scalars at most).
+priv const SNIPPET_BYTES: u64 = 2000
+
+/// State of one outgoing request.
+pub struct Fetch {
+    priv addr: std.sys.SocketAddr,
+    priv send: std.bytes.Bytes,
+    priv limits: Limits,
+    priv total_at: u64,
+    priv idle_at: u64,
+    priv reader: web.ResponseReader,
+    priv snippet: std.bytes.Bytes,
+    priv seen: bool,
+    priv status: u16,
+    priv status_ok: bool,
+    priv body_len: u64,
+    priv done: bool,
+}
+
+/// Parses `http://HOST[:PORT]/path`. Only `localhost`, IPv4 and bracketed IPv6 are accepted;
+/// `https` and other host names fail with a clear reason because there is no TLS or name lookup.
+pub fn parse_url(url: str) -> Target fails { BadFetch } {
+    if url.starts_with("https://") {
+        fail BadFetch { why: "https にはまだ対応していません（外向き TLS がありません）" }
+    }
+    if !url.starts_with("http://") {
+        fail BadFetch { why: "http:// で始まる URL だけに対応しています" }
+    }
+    for i in 0..url.len() {
+        if url.byte(i) <= ' ' || url.byte(i) > '~' {
+            fail BadFetch { why: "URL に空白、改行、英数字と記号以外の文字は使えません" }
+        }
+    }
+    let rest: view str = url[7..url.len()]
+    let slash: u64 = rest.find("/") ?? rest.len()
+    let authority: view str = rest[0..slash]
+    if authority.len() == 0 {
+        fail BadFetch { why: "URL にホストがありません" }
+    }
+    let path: str = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" }
+    if path.contains("#") {
+        fail BadFetch { why: "URL に # は使えません" }
+    }
+    if authority.byte(0) == '[' {
+        let close: u64 = authority.find("]") ?? authority.len()
+        if close == authority.len() {
+            fail BadFetch { why: "IPv6 アドレスは [ ] で囲んでください" }
+        }
+        let inside: view str = authority[1..close]
+        let ip: std.sys.Ipv6Addr = std.sys.Ipv6Addr.parse(inside) catch {
+            std.Malformed { .. } => fail BadFetch { why: "IPv6 アドレスが正しくありません: $inside" },
+        };
+        let after: view str = authority[close + 1..authority.len()]
+        let port: u16 = if after.len() == 0 {
+            80
+        } else if after.byte(0) == ':' {
+            parse_port(after[1..after.len()], authority)?
+        } else {
+            fail BadFetch { why: "ホストの後ろは :ポート だけにしてください: $authority" }
+        };
+        let host: str = if port == 80 { "[$ip]" } else { "[$ip]:$port" }
+        return Target { addr: std.sys.SocketAddr.v6(ip, port), host, path }
+    }
+    let colon: u64 = authority.find(":") ?? authority.len()
+    let host_part: view str = authority[0..colon]
+    let port: u16 = if colon < authority.len() {
+        parse_port(authority[colon + 1..authority.len()], authority)?
+    } else {
+        80
+    };
+    if host_part.len() == 0 {
+        fail BadFetch { why: "URL にホストがありません" }
+    }
+    if std.text.eq_ignore_ascii_case(host_part, "localhost") {
+        let host: str = if port == 80 { "localhost" } else { "localhost:$port" }
+        return Target { addr: std.sys.SocketAddr.localhost(port), host, path }
+    }
+    let ip: std.sys.Ipv4Addr = std.sys.Ipv4Addr.parse(host_part) catch {
+        std.Malformed { .. } => fail BadFetch { why: "ホスト名「$host_part」は使えません。localhost か IP アドレスを指定してください（名前解決はまだありません）" },
+    };
+    let host: str = if port == 80 { host_part.to_owned() } else { "$host_part:$port" }
+    Target { addr: std.sys.SocketAddr.v4(ip, port), host, path }
+}
+
+priv fn parse_port(digits: view str, authority: view str) -> u16 fails { BadFetch } {
+    if digits.len() == 0 {
+        fail BadFetch { why: "ポート番号がありません: $authority" }
+    }
+    let port: u64 = 0
+    for i in 0..digits.len() {
+        let b: u8 = digits.byte(i)
+        if b < '0' || b > '9' {
+            fail BadFetch { why: "ポート番号は数字で指定してください: $authority" }
+        }
+        port = port * 10 + (b - '0').to_u64()
+        if port > 65535 {
+            fail BadFetch { why: "ポート番号は 1〜65535 です: $authority" }
+        }
+    }
+    if port == 0 {
+        fail BadFetch { why: "ポート番号は 1〜65535 です: $authority" }
+    }
+    port.to_u16()
+}
+
+/// Starts one request at `now`. `now` starts both the whole-request and silence clocks.
+priv fn new_fetch(
+    method: str,
+    url: str,
+    headers: [web.Header],
+    body: [u8],
+    limits: Limits,
+    now: u64,
+) -> Fetch fails { BadFetch } {
+    let target: Target = parse_url(url)?
+    let out = std.bytes.Bytes.with_capacity(256)
+    web.write_request(mut out, method, target.host, target.path, headers, body) catch {
+        web.BadHeader { name } => fail BadFetch { why: "リクエストの $name が正しくありません" },
+    }
+    Fetch {
+        addr: target.addr,
+        send: out,
+        limits,
+        total_at: now.saturating_add(limits.total_ns),
+        idle_at: now.saturating_add(limits.idle_ns),
+        reader: web.ResponseReader.new(limits.max_head),
+        snippet: std.bytes.Bytes.new(),
+        seen: false,
+        status: 0,
+        status_ok: false,
+        body_len: 0,
+        done: false,
+    }
+}
+
+priv fn fetch_addr(f: Fetch) -> std.sys.SocketAddr {
+    f.addr
+}
+
+/// Moves the request bytes out, leaving the fetch without anything left to send.
+pub fn Fetch.take_request(mut f: Fetch) -> std.bytes.Bytes {
+    std.mem.replace<std.bytes.Bytes>(mut f.send, std.bytes.Bytes.new())
+}
+
+/// Whether the connection is established; this restarts the silence clock.
+pub fn Fetch.connected(mut f: Fetch, now: u64) {
+    if f.done { return }
+    f.idle_at = now.saturating_add(f.limits.idle_ns)
+}
+
+/// The earliest time `tick` must look at this fetch: the whole-request deadline or the silence
+/// deadline, whichever comes first.
+pub fn Fetch.deadline(f: Fetch) -> Option<u64> {
+    if f.done { return .None }
+    if f.total_at < f.idle_at { .Some(f.total_at) } else { .Some(f.idle_at) }
+}
+
+/// Feeds received response bytes, reporting each complete head and body piece as soon as it is
+/// decoded.
+pub fn Fetch.receive(mut f: Fetch, now: u64, bytes: [u8], mut out: Vec<Fetched>) {
+    if f.done || bytes.len() == 0 { return }
+    if now >= f.total_at {
+        let why = with_snippet(f, "時間切れです")
+        fail_fetch(mut f, why, mut out)
+        return
+    }
+    if now >= f.idle_at {
+        let why = with_snippet(f, "応答が止まりました")
+        fail_fetch(mut f, why, mut out)
+        return
+    }
+    f.idle_at = now.saturating_add(f.limits.idle_ns)
+    f.seen = true
+    let events: Vec<web.ResponseEvent> = []
+    f.reader.receive(bytes, mut events) catch {
+        web.BadResponse { .. } => {
+            fail_fetch(mut f, "応答が HTTP として正しくありません", mut out)
+            return
+        },
+    }
+    process_response_events(mut f, move events, mut out)
+}
+
+/// Reports the end of the connection. An unfinished response, including one that never sent a
+/// byte, fails here.
+pub fn Fetch.closed(mut f: Fetch, now: u64, mut out: Vec<Fetched>) {
+    if f.done { return }
+    if !f.seen {
+        fail_fetch(mut f, "接続できませんでした", mut out)
+        return
+    }
+    let events: Vec<web.ResponseEvent> = []
+    let closed: Result<(), web.BadResponse> = try f.reader.finish(mut events)
+    match closed {
+        .Err(_) => {
+            let why = with_snippet(f, "応答が途中で終わりました")
+            fail_fetch(mut f, why, mut out)
+        },
+        .Ok(_) => {
+            process_response_events(mut f, move events, mut out)
+            if !f.done {
+                let why = with_snippet(f, "応答が途中で終わりました")
+                fail_fetch(mut f, why, mut out)
+            }
+        },
+    }
+}
+
+/// Reports a whole-request or silence timeout once `now` reaches its deadline.
+pub fn Fetch.tick(mut f: Fetch, now: u64, mut out: Vec<Fetched>) {
+    if f.done { return }
+    if now >= f.total_at {
+        let why = with_snippet(f, "時間切れです")
+        fail_fetch(mut f, why, mut out)
+    } else if now >= f.idle_at {
+        let why = with_snippet(f, "応答が止まりました")
+        fail_fetch(mut f, why, mut out)
+    }
+}
+
+priv fn process_response_events(mut f: Fetch, move events: Vec<web.ResponseEvent>, mut out: Vec<Fetched>) {
+    for ev in move events {
+        if f.done { continue }
+        match move ev {
+            .Head { status, .. } => {
+                f.status = status
+                f.status_ok = status >= 200 && status < 300
+                out.push(.Head { status })
+            },
+            .Body(piece) => {
+                note_snippet(mut f.snippet, piece)
+                let n: u64 = piece.len()
+                if f.body_len > f.limits.max_body || n > f.limits.max_body - f.body_len {
+                    let why = with_snippet(f, "応答が大きすぎます")
+                    fail_fetch(mut f, why, mut out)
+                    continue
+                }
+                f.body_len += n
+                if !f.status_ok { continue }
+                out.push(.Body { bytes: piece })
+            },
+            .End => {
+                if f.status_ok {
+                    f.done = true
+                    out.push(.End)
+                } else {
+                    let why = http_failure(f)
+                    fail_fetch(mut f, why, mut out)
+                }
+            },
+        }
+    }
+}
+
+priv fn http_failure(f: Fetch) -> str {
+    let base: str = if f.status is 301 | 302 | 303 | 307 | 308 {
+        "HTTP ${f.status} の転送には対応していません"
+    } else {
+        "HTTP ${f.status}"
+    }
+    with_snippet(f, base)
+}
+
+priv fn fail_fetch(mut f: Fetch, why: str, mut out: Vec<Fetched>) {
+    if f.done { return }
+    f.done = true
+    out.push(.Failed { why: why.clone() })
+}
+
+priv fn note_snippet(mut b: std.bytes.Bytes, bytes: [u8]) {
+    if b.len() >= SNIPPET_BYTES { return }
+    let room: u64 = SNIPPET_BYTES - b.len()
+    let take: u64 = if bytes.len() < room { bytes.len() } else { room }
+    b.push_bytes(bytes[0..take])
+}
+
+priv fn first_500(bytes: [u8]) -> str {
+    let text: str = std.text.from_utf8_lossy(bytes)
+    let seen: u64 = 0
+    for (at, _c) in text.char_indices() {
+        if seen == 500 { return text[0..at].clone() }
+        seen += 1
+    }
+    text
+}
+
+priv fn with_snippet(f: Fetch, base: str) -> str {
+    if f.snippet.len() == 0 {
+        return base.clone()
+    }
+    "$base: ${first_500(f.snippet.view_of())}"
+}

@@ -1,0 +1,317 @@
+namespace studio_app
+
+priv fn parse_error(url: str) -> str {
+    match (try parse_url(url)) {
+        .Ok(_) => "",
+        .Err(BadFetch { why }) => why,
+    }
+}
+
+priv fn start(url: str, limits: Limits, now: u64) -> Fetch fails { BadFetch } {
+    new_fetch("GET", url, [], b"", limits, now)?
+}
+
+priv fn run(response: [u8], limits: Limits) -> Vec<Fetched> fails { BadFetch } {
+    let f = new_fetch("GET", "http://127.0.0.1:9000/x", [], b"", limits, 0)?
+    let out: Vec<Fetched> = []
+    f.receive(0, response, mut out)
+    f.closed(0, mut out)
+    out
+}
+
+priv fn feed_cut(response: [u8], at: u64) -> Vec<Fetched> fails { BadFetch } {
+    let f = new_fetch("GET", "http://127.0.0.1:8080/x", [], b"", Limits {}, 0)?
+    let out: Vec<Fetched> = []
+    f.receive(0, response[0..at], mut out)
+    f.receive(0, response[at..response.len()], mut out)
+    f.closed(0, mut out)
+    out
+}
+
+priv fn body_of(events: Vec<Fetched>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for e in events {
+        match e {
+            .Body { bytes } => out.push_bytes(bytes),
+            _ => {},
+        }
+    }
+    out
+}
+
+priv fn bodies(events: Vec<Fetched>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for e in events {
+        match e {
+            .Body { bytes } => out.push(bytes.clone()),
+            _ => {},
+        }
+    }
+    out
+}
+
+priv fn status_of(events: Vec<Fetched>) -> Option<u16> {
+    for e in events {
+        if e is .Head { status } { return .Some(status) }
+    }
+    .None
+}
+
+priv fn failed_reason(events: Vec<Fetched>) -> str {
+    for e in events {
+        if e is .Failed { why } { return why.clone() }
+    }
+    ""
+}
+
+priv fn ends(events: Vec<Fetched>) -> u64 {
+    let n: u64 = 0
+    for e in events { if e is .End { n += 1 } }
+    n
+}
+
+priv fn fails(events: Vec<Fetched>) -> u64 {
+    let n: u64 = 0
+    for e in events { if e is .Failed { .. } { n += 1 } }
+    n
+}
+
+priv fn response_with_body(body: str) -> str {
+    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+}
+
+test "parse_url accepts localhost, IPv4 and bracketed IPv6 with ports" {
+    let a = parse_url("http://localhost:9000/v1/chat?x=1")?
+    assert a.addr == std.sys.SocketAddr.localhost(9000)
+    assert a.host == "localhost:9000"
+    assert a.path == "/v1/chat?x=1"
+    let b = parse_url("http://127.0.0.1/v1")?
+    assert b.addr == std.sys.SocketAddr.localhost(80)
+    assert b.host == "127.0.0.1"
+    assert b.path == "/v1"
+    let c = parse_url("http://127.0.0.1:8080")?
+    assert c.addr == std.sys.SocketAddr.localhost(8080)
+    assert c.path == "/"
+    let d = parse_url("http://[::1]:9000/a?b=2")?
+    assert d.addr == std.sys.SocketAddr.localhost_v6(9000)
+    assert d.host == "[::1]:9000"
+    assert d.path == "/a?b=2"
+    let e = parse_url("http://[::1]/a")?
+    assert e.host == "[::1]"
+    assert e.addr.port() == 80
+}
+
+test "parse_url refuses https, other schemes, host names and bad authorities clearly" {
+    assert parse_error("https://127.0.0.1/v1").contains("https")
+    assert parse_error("ftp://127.0.0.1/v1").contains("http://")
+    assert parse_error("http://example.com/v1").contains("example.com")
+    assert parse_error("http://example.com/v1").contains("名前解決")
+    assert parse_error("http:///v1").contains("ホスト")
+    assert parse_error("http://127.0.0.1:0/x").contains("1〜65535")
+    assert parse_error("http://127.0.0.1:70000/x").contains("1〜65535")
+    assert parse_error("http://127.0.0.1:80x/x").contains("数字")
+    assert parse_error("http://127.0.0.1:/x").contains("ポート")
+    assert parse_error("http://[::1/x").contains("[ ]")
+    assert parse_error("http://[not-ip]:80/x").contains("IPv6")
+    assert parse_error("http://127.0.0.1:80/x#frag").contains("#")
+    assert parse_error("http://127.0.0.1:80/v1\r\nX-Other: 1").contains("改行")
+    assert parse_error("http://127.0.0.1:80/v1 beta").contains("空白")
+}
+
+test "Fetch.new writes the request bytes and reports where to connect" {
+    let headers: Vec<web.Header> = [web.Header { name: "Accept", value: "text/plain" }]
+    let f = new_fetch("POST", "http://127.0.0.1:9000/v1/chat", headers, b"{\"a\":1}", Limits {}, 10)?
+    assert fetch_addr(f) == std.sys.SocketAddr.localhost(9000)
+    let taken = f.take_request()
+    let sent = std.text.from_utf8_lossy(taken.view_of())
+    assert sent == "POST /v1/chat HTTP/1.1\r\nHost: 127.0.0.1:9000\r\nAccept: text/plain\r\nContent-Length: 7\r\n\r\n{\"a\":1}"
+    assert f.take_request().len() == 0
+}
+
+test "Fetch.new refuses a header that write_request refuses" {
+    let bad: Result<Fetch, BadFetch> = try new_fetch("GET", "http://127.0.0.1/x", [web.Header { name: "Host", value: "evil" }], b"", Limits {}, 0)
+    match bad {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.why.contains("Host"),
+    }
+}
+
+test "a Content-Length response is reported when cut at every byte" {
+    let body = "hello, studio"
+    let response = response_with_body(body)
+    let bytes = std.bytes.of_str(response)
+    for at in 0..bytes.len() {
+        let events = feed_cut(bytes, at)?
+        assert status_of(events) == Option<u16>.Some(200)
+        assert body_of(events) == std.bytes.of_str(body)
+        assert ends(events) == 1
+        assert fails(events) == 0
+    }
+}
+
+test "a chunked response is reassembled across arbitrary cuts" {
+    let response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1\r\n \r\n6\r\nworld!\r\n0\r\n\r\n"
+    let bytes = std.bytes.of_str(response)
+    for at in 0..bytes.len() {
+        let events = feed_cut(bytes, at)?
+        assert status_of(events) == Option<u16>.Some(200)
+        assert body_of(events) == std.bytes.of_str("hello world!")
+        assert ends(events) == 1
+        assert fails(events) == 0
+    }
+}
+
+test "body pieces arrive as they come, with no special SSE parsing" {
+    let response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: one\n\ndata: two\n\n"
+    let bytes = std.bytes.of_str(response)
+    for at in 0..bytes.len() {
+        let events = feed_cut(bytes, at)?
+        assert status_of(events) == Option<u16>.Some(200)
+        assert body_of(events) == std.bytes.of_str("data: one\n\ndata: two\n\n")
+        assert ends(events) == 1
+        assert fails(events) == 0
+    }
+    // A response fed one byte at a time keeps the same pieces in order.
+    let f = new_fetch("GET", "http://127.0.0.1:8080/x", [], b"", Limits {}, 0)?
+    let events: Vec<Fetched> = []
+    for i in 0..bytes.len() {
+        f.receive(0, bytes[i..i + 1], mut events)
+    }
+    f.closed(0, mut events)
+    assert body_of(events) == std.bytes.of_str("data: one\n\ndata: two\n\n")
+    assert bodies(events).len() >= 2
+}
+
+test "a non-2xx response reports its status and first 500 characters, with no body or end" {
+    let text: str = ""
+    let char: str = "あ"
+    for _ in 0..600 { text.push(char) }
+    let response = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: ${text.len()}\r\n\r\n$text"
+    let events = run(std.bytes.of_str(response), Limits {})?
+    assert status_of(events) == Option<u16>.Some(404)
+    assert failed_reason(events).contains("HTTP 404")
+    let first500: str = ""
+    for _ in 0..500 { first500.push(char) }
+    let first501: str = ""
+    for _ in 0..501 { first501.push(char) }
+    assert failed_reason(events).contains(first500)
+    assert !failed_reason(events).contains(first501)
+    assert bodies(events).len() == 0
+    assert ends(events) == 0
+    assert fails(events) == 1
+}
+
+test "redirects are not followed" {
+    let response = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9000/elsewhere\r\nContent-Length: 0\r\n\r\n"
+    let events = run(std.bytes.of_str(response), Limits {})?
+    assert status_of(events) == Option<u16>.Some(302)
+    assert failed_reason(events).contains("転送")
+    assert fails(events) == 1
+}
+
+test "304 is a failure and not a redirect" {
+    let events = run(b"HTTP/1.1 304 Not Modified\r\n\r\n", Limits {})?
+    assert failed_reason(events).contains("304")
+    assert !failed_reason(events).contains("転送")
+}
+
+test "broken HTTP fails without quoting the response" {
+    let events = run(b"NOT HTTP AT ALL\r\n\r\n", Limits {})?
+    let reason = failed_reason(events)
+    assert reason.contains("正しくありません")
+    assert !reason.contains("NOT HTTP")
+
+    let ambiguous = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\nabc"
+    let events2 = run(std.bytes.of_str(ambiguous), Limits {})?
+    assert failed_reason(events2).contains("正しくありません")
+
+    let bad_chunk = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"
+    let events3 = run(std.bytes.of_str(bad_chunk), Limits {})?
+    assert fails(events3) == 1
+}
+
+test "head and body limits fail with a reason" {
+    let head_limits = Limits { max_head: 16 }
+    let response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+    let events = run(std.bytes.of_str(response), head_limits)?
+    assert failed_reason(events).contains("正しくありません")
+
+    let body_limits = Limits { max_body: 4 }
+    let response2 = response_with_body("0123456789")
+    let events2 = run(std.bytes.of_str(response2), body_limits)?
+    assert status_of(events2) == Option<u16>.Some(200)
+    assert failed_reason(events2).contains("大きすぎます")
+    assert failed_reason(events2).contains("0123")
+}
+
+test "a close-delimited body ends only when the connection closes" {
+    let response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nstreamed"
+    let f = start("http://127.0.0.1:9000/x", Limits {}, 0)?
+    let events: Vec<Fetched> = []
+    f.receive(0, std.bytes.of_str(response), mut events)
+    assert body_of(events) == std.bytes.of_str("streamed")
+    assert ends(events) == 0
+    f.closed(0, mut events)
+    assert ends(events) == 1
+    assert failed_reason(events) == ""
+    f.closed(0, mut events)
+    assert ends(events) == 1
+}
+
+test "ending before a response is complete fails with what arrived" {
+    let f = start("http://127.0.0.1:9000/x", Limits {}, 0)?
+    let empty: Vec<Fetched> = []
+    f.closed(0, mut empty)
+    assert failed_reason(empty).contains("接続できませんでした")
+
+    let f2 = start("http://127.0.0.1:9000/x", Limits {}, 0)?
+    let partial: Vec<Fetched> = []
+    f2.receive(0, b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc", mut partial)
+    assert body_of(partial) == std.bytes.of_str("abc")
+    f2.closed(0, mut partial)
+    let reason = failed_reason(partial)
+    assert reason.contains("途中で終わりました")
+    assert reason.contains("abc")
+}
+
+test "a 204 response ends with no body" {
+    let response = "HTTP/1.1 204 No Content\r\n\r\n"
+    let events = run(std.bytes.of_str(response), Limits {})?
+    assert status_of(events) == Option<u16>.Some(204)
+    assert ends(events) == 1
+    assert fails(events) == 0
+}
+
+test "whole-request and silence deadlines are separate" {
+    let limits = Limits { total_ns: 100, idle_ns: 50 }
+    let f = start("http://127.0.0.1:9000/x", limits, 10)?
+    assert f.deadline() == Option<u64>.Some(60)
+    f.connected(20)
+    assert f.deadline() == Option<u64>.Some(70)
+    let out: Vec<Fetched> = []
+    f.receive(30, b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n", mut out)
+    assert f.deadline() == Option<u64>.Some(80)
+    f.tick(79, mut out)
+    assert failed_reason(out) == ""
+    f.tick(80, mut out)
+    assert failed_reason(out).contains("止まりました")
+    assert f.deadline() is .None
+    let count = out.len()
+    f.tick(200, mut out)
+    assert out.len() == count
+
+    let f2 = start("http://127.0.0.1:9000/x", Limits { total_ns: 100, idle_ns: 500 }, 0)?
+    let out2: Vec<Fetched> = []
+    f2.tick(100, mut out2)
+    assert failed_reason(out2).contains("時間切れ")
+    assert f2.deadline() is .None
+}
+
+test "late bytes at a deadline fail instead of being parsed" {
+    let limits = Limits { total_ns: 100, idle_ns: 50 }
+    let f = start("http://127.0.0.1:9000/x", limits, 0)?
+    let out: Vec<Fetched> = []
+    f.receive(60, std.bytes.of_str(response_with_body("hi")), mut out)
+    assert failed_reason(out).contains("止まりました")
+    assert status_of(out) is .None
+}

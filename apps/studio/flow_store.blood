@@ -1,0 +1,118 @@
+/// Flows on disk as `DIR/ID.json`, with checked IDs and atomic saves.
+namespace studio_app
+
+/// No more than this many flow files are listed.
+pub const MAX_LIST: u64 = 1000
+
+/// The id is not a safe flow file name.
+@derive(Copy, Eq, Show)
+pub struct BadId {}
+
+/// One flow in the list answer: its file id and display name.
+@derive(Eq, Show)
+pub struct FlowSummary {
+    pub id: str,
+    pub name: str,
+}
+
+/// The folder where flow files live.
+pub struct FlowStore {
+    priv dir: str,
+}
+
+/// Whether `id` is 1 to 64 characters of `a-z 0-9 - _` and not a Windows device name.
+pub fn valid_id(id: str) -> bool {
+    let n: u64 = id.len()
+    if n == 0 || n > 64 { return false }
+    for i in 0..n {
+        let b: u8 = id.byte(i)
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    if id == "con" || id == "prn" || id == "aux" || id == "nul" { return false }
+    if n == 4 && (id.starts_with("com") || id.starts_with("lpt")) {
+        let last: u8 = id.byte(3)
+        if last >= '1' && last <= '9' { return false }
+    }
+    true
+}
+
+/// A store over `dir`, which need not exist until the first save.
+pub fn FlowStore.new(dir: str) -> FlowStore {
+    FlowStore { dir: dir.clone() }
+}
+
+/// Lists up to 1000 flows by file id. Broken files are listed with an empty name; a missing
+/// folder is an empty list.
+pub fn FlowStore.list(s: FlowStore) -> Vec<FlowSummary> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(s.dir)
+    let entries: Vec<std.sys.DirEntry> = match listed {
+        .Ok(value) => value,
+        .Err(e) => {
+            if e.kind is .NotFound { return [] }
+            fail e
+        },
+    };
+    let out: Vec<FlowSummary> = []
+    for entry in entries {
+        if out.len() >= MAX_LIST { break }
+        if !(entry.kind is .File) { continue }
+        let name: str = entry.name
+        if name.len() <= 5 || !name.ends_with(".json") { continue }
+        let id: str = name[0..name.len() - 5].clone()
+        if !valid_id(id) { continue }
+        let path: str = path_of(s.dir, id)
+        out.push(FlowSummary { id, name: safe_name(path) })
+    }
+    out
+}
+
+/// The delivered name of flow file `path`, or empty when it can't be read as a flow.
+priv fn safe_name(path: str) -> str needs { std.sys.Fs } {
+    let st: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(path)
+    match st {
+        .Ok(meta) => if meta.len > studio.MAX_JSON_BYTES { return "" },
+        .Err(_) => return "",
+    }
+    let text: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return "",
+        std.Malformed { .. } => return "",
+    }
+    let parsed: studio.Flow = studio.Flow.parse(text) catch {
+        studio.BadFlow { .. } => return "",
+    }
+    parsed.name.clone()
+}
+
+/// Reads `DIR/ID.json`, or `.None` when it does not exist, is too big for a flow or is not UTF-8 text.
+pub fn FlowStore.read(s: FlowStore, id: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, BadId } {
+    if !valid_id(id) { fail BadId {} }
+    let path: str = path_of(s.dir, id)
+    let bytes: Vec<u8> = try {
+        if std.sys.Fs.stat(path)?.len > studio.MAX_JSON_BYTES { return .None }
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .NotFound { return .None }
+            fail std.sys.IoError { kind, path }
+        },
+    };
+    let text: Result<str, std.Malformed> = try std.bytes.to_str(bytes)
+    match text {
+        .Ok(value) => .Some(value),
+        .Err(_) => .None,
+    }
+}
+
+/// Saves `json` to `DIR/ID.json`: a sibling temporary file is written and renamed over the
+/// target, so a crash leaves either the old file or the new one.
+pub fn FlowStore.save(s: FlowStore, id: str, json: str) needs { std.sys.Fs } fails { std.sys.IoError, BadId } {
+    if !valid_id(id) { fail BadId {} }
+    let path: str = path_of(s.dir, id)
+    std.sys.Fs.make_dir_all(s.dir)?
+    std.sys.Fs.write_atomic(path, json)?
+}
+
+priv fn path_of(dir: str, id: str) -> str {
+    std.path.join(dir, "$id.json")
+}

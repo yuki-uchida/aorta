@@ -1,0 +1,209 @@
+/// Command line settings of the studio server. The API key comes from the environment, not here.
+namespace studio_app
+
+/// Every option the studio server accepts, with its default.
+@derive(Eq, Show)
+pub struct Settings {
+    /// TCP port on 127.0.0.1. Zero lets the OS choose a free port.
+    pub port: u16 = 8080,
+    /// Directory that holds `ID.json` flow files.
+    pub flows: str = "flows",
+    /// OpenAI-compatible base URL, or empty when no model service is configured.
+    pub ai: str = "",
+    /// Speech recognition base URL, defaulting to `ai`.
+    pub stt: str = "",
+    /// Speech synthesis base URL, defaulting to `ai`.
+    pub tts: str = "",
+    pub model: str = "",
+    pub stt_model: str = "",
+    pub tts_model: str = "",
+    pub voice: str = "",
+    /// Samples per second for speech synthesis output, 8000 to 48000.
+    pub tts_rate: u32 = 24000,
+    pub language: str = "ja",
+    /// IP address the WebRTC answer will advertise and UDP will bind. Empty picks a LAN address.
+    pub address: str = "",
+}
+
+/// One clear line for the person who typed the command line.
+@derive(Eq, Show)
+pub struct BadSettings {
+    pub message: str,
+}
+
+/// What `Settings.parse` decided to do.
+@derive(Eq, Show)
+pub enum Parsed {
+    Run(Settings),
+    Help,
+}
+
+/// The `--help` text, in Japanese.
+pub fn help() -> str {
+    let s: str = "使い方: studio_app [オプション]\n\n"
+    s.push("  --port PORT      待ち受けるポート（既定: 8080、0 で空いているポート）\n")
+    s.push("  --flows DIR      流れのファイルを置くフォルダ（既定: flows）\n")
+    s.push("  --ai URL         OpenAI 互換の接続先（例: http://127.0.0.1:11434/v1）\n")
+    s.push("  --stt URL        音声認識の接続先（省略時は --ai と同じ）\n")
+    s.push("  --tts URL        音声合成の接続先（省略時は --ai と同じ）\n")
+    s.push("  --model NAME     言語モデル名\n")
+    s.push("  --stt-model NAME 音声認識のモデル名\n")
+    s.push("  --tts-model NAME 音声合成のモデル名\n")
+    s.push("  --voice NAME     音声合成の声\n")
+    s.push("  --tts-rate HZ    音声合成の標本化周波数（8000〜48000、既定: 24000）\n")
+    s.push("  --language CODE  会話の言語（既定: ja）\n")
+    s.push("  --address IP     WebRTC の待受と返事に使う IP（省略時は LAN 側を自動選択、なければ 127.0.0.1）\n")
+    s.push("  -h, --help       この使い方を表示する\n")
+    s.push("\nAPI キーは環境変数 STUDIO_AI_KEY で渡してください。コマンドラインからは受け取りません。\n")
+    s
+}
+
+/// Parses command line arguments; `--help` returns `.Help`.
+pub fn Settings.parse(args: [str]) -> Parsed fails { BadSettings } {
+    for arg in args {
+        if arg == "--help" || arg == "-h" { return .Help }
+    }
+    let port: u64 = 8080
+    let flows: str = "flows"
+    let ai: str = ""
+    let stt: str = ""
+    let tts: str = ""
+    let model: str = ""
+    let stt_model: str = ""
+    let tts_model: str = ""
+    let voice: str = ""
+    let tts_rate: u64 = 24000
+    let language: str = "ja"
+    let address: str = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let arg: str = args[i]
+        if !arg.starts_with("--") {
+            fail BadSettings { message: "余分な引数があります: $arg" }
+        }
+        let eq: u64 = arg.find("=") ?? arg.len()
+        let name: str = if eq < arg.len() { arg[0..eq].clone() } else { arg.clone() }
+        let inline: Option<str> = if eq < arg.len() { .Some(arg[eq + 1..arg.len()].clone()) } else { .None }
+        if name == "--api-key" || name == "--apikey" {
+            fail BadSettings { message: "API キーは環境変数 STUDIO_AI_KEY で渡してください" }
+        }
+        match name {
+            "--port" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                let n: u64 = parse_int(value, "--port")?
+                if n > 65535 {
+                    fail BadSettings { message: "--port は 0〜65535 の整数で指定してください: $value" }
+                }
+                port = n
+            },
+            "--flows" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                if value.is_empty() {
+                    fail BadSettings { message: "--flows に空のフォルダは指定できません" }
+                }
+                flows = value
+            },
+            "--ai" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                check_url("--ai", value)?
+                ai = value
+            },
+            "--stt" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                check_url("--stt", value)?
+                stt = value
+            },
+            "--tts" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                check_url("--tts", value)?
+                tts = value
+            },
+            "--model" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                model = non_empty("--model", value)?
+            },
+            "--stt-model" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                stt_model = non_empty("--stt-model", value)?
+            },
+            "--tts-model" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                tts_model = non_empty("--tts-model", value)?
+            },
+            "--voice" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                voice = non_empty("--voice", value)?
+            },
+            "--tts-rate" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                let n: u64 = parse_int(value, "--tts-rate")?
+                if n < 8000 || n > 48000 {
+                    fail BadSettings { message: "--tts-rate は 8000〜48000 の整数で指定してください: $value" }
+                }
+                tts_rate = n
+            },
+            "--language" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                language = non_empty("--language", value)?
+            },
+            "--address" => {
+                let value: str = value_of(args, mut i, inline, name)?
+                let _ = std.sys.IpAddr.parse(value) catch {
+                    std.Malformed { .. } => fail BadSettings { message: "--address は IP アドレスで指定してください: $value" },
+                }
+                address = value
+            },
+            _ => fail BadSettings { message: "分からないオプションです: $name" },
+        }
+        i += 1
+    }
+    let final_stt: str = if stt.is_empty() { ai.clone() } else { stt }
+    let final_tts: str = if tts.is_empty() { ai.clone() } else { tts }
+    .Run(Settings {
+        port: port.to_u16(),
+        flows,
+        ai,
+        stt: final_stt,
+        tts: final_tts,
+        model,
+        stt_model,
+        tts_model,
+        voice,
+        tts_rate: tts_rate.to_u32(),
+        language,
+        address,
+    })
+}
+
+priv fn value_of(args: [str], mut i: u64, inline: Option<str>, name: str) -> str fails { BadSettings } {
+    match inline {
+        .Some(v) => v.clone(),
+        .None => {
+            if i + 1 >= args.len() {
+                fail BadSettings { message: "$name に値がありません" }
+            }
+            i += 1
+            args[i].clone()
+        },
+    }
+}
+
+priv fn parse_int(value: str, flag: str) -> u64 fails { BadSettings } {
+    let n: u64 = std.num.parse_u64(value) catch {
+        _ => fail BadSettings { message: "$flag は整数で指定してください: $value" },
+    }
+    n
+}
+
+priv fn non_empty(flag: str, value: str) -> str fails { BadSettings } {
+    if value.is_empty() {
+        fail BadSettings { message: "$flag に空の値は指定できません" }
+    }
+    value.clone()
+}
+
+priv fn check_url(flag: str, value: str) fails { BadSettings } {
+    let _ = parse_url(value) catch {
+        BadFetch { why } => fail BadSettings { message: "$flag: $why" },
+    }
+}

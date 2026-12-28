@@ -1,0 +1,108 @@
+namespace studio_app
+
+priv fn settings_of(args: [str]) -> Settings fails { BadSettings } {
+    let parsed: Parsed = Settings.parse(args)?
+    match parsed {
+        .Run(value) => value,
+        .Help => fail BadSettings { message: "unexpected help" },
+    }
+}
+
+priv fn error_of(args: [str]) -> str {
+    try {
+        let _ = settings_of(args)?
+        ""
+    } catch {
+        BadSettings { message } => message,
+    }
+}
+
+test "settings use the documented defaults" {
+    let s = settings_of([])?
+    assert s.port == 8080
+    assert s.flows == "flows"
+    assert s.ai == ""
+    assert s.stt == "" && s.tts == ""
+    assert s.model == "" && s.stt_model == "" && s.tts_model == ""
+    assert s.voice == ""
+    assert s.tts_rate == 24000
+    assert s.language == "ja"
+    assert s.address == ""
+}
+
+test "settings parse every option in both spellings" {
+    let s = settings_of([
+        "--port", "9001",
+        "--flows", "my flows",
+        "--ai", "http://127.0.0.1:11434/v1",
+        "--model=qwen2.5",
+        "--stt-model", "whisper",
+        "--tts-model=kokoro",
+        "--voice", "ja-1",
+        "--tts-rate", "16000",
+        "--language=en",
+        "--address", "127.0.0.1",
+    ])?
+    assert s.port == 9001
+    assert s.flows == "my flows"
+    assert s.ai == "http://127.0.0.1:11434/v1"
+    assert s.stt == s.ai && s.tts == s.ai
+    assert s.model == "qwen2.5"
+    assert s.stt_model == "whisper"
+    assert s.tts_model == "kokoro"
+    assert s.voice == "ja-1"
+    assert s.tts_rate == 16000
+    assert s.language == "en"
+    assert s.address == "127.0.0.1"
+}
+
+test "stt and tts follow --ai unless they are given explicitly" {
+    let first = settings_of(["--stt", "http://127.0.0.2:9001", "--ai", "http://127.0.0.1:9000/v1"])?
+    assert first.ai == "http://127.0.0.1:9000/v1"
+    assert first.stt == "http://127.0.0.2:9001"
+    assert first.tts == "http://127.0.0.1:9000/v1"
+    let second = settings_of(["--ai", "http://127.0.0.1:9000/v1", "--tts=http://127.0.0.1:9002"])?
+    assert second.stt == second.ai
+    assert second.tts == "http://127.0.0.1:9002"
+}
+
+test "--help prints Japanese usage without asking for anything else" {
+    let parsed = Settings.parse(["--port", "oops", "--help"]) catch {
+        BadSettings { .. } => fail BadSettings { message: "help should win" },
+    }
+    assert parsed is .Help
+    let text = help()
+    assert text.contains("--port")
+    assert text.contains("STUDIO_AI_KEY")
+    assert text.contains("使い方")
+}
+
+test "settings mistakes are one Japanese line each" {
+    assert error_of(["--port"]).contains("値がありません")
+    assert error_of(["--port", "70000"]).contains("0〜65535")
+    assert settings_of(["--port", "0"])?.port == 0
+    assert error_of(["--port", "abc"]).contains("整数")
+    assert error_of(["--tts-rate", "0"]).contains("8000〜48000")
+    assert error_of(["--tts-rate", "7999"]).contains("8000〜48000")
+    assert error_of(["--tts-rate", "48001"]).contains("8000〜48000")
+    assert settings_of(["--tts-rate", "8000"])?.tts_rate == 8000
+    assert settings_of(["--tts-rate", "48000"])?.tts_rate == 48000
+    assert error_of(["--flows", ""]).contains("空")
+    assert error_of(["--ai", "https://example.com/v1"]).contains("--ai")
+    assert error_of(["--ai", "https://example.com/v1"]).contains("https")
+    assert error_of(["--ai", "ftp://example.com"]).contains("http://")
+    assert error_of(["--tts", "http://example.com/x"]).contains("--tts")
+    assert error_of(["--language", ""]).contains("空")
+    assert error_of(["--address", "not-an-ip"]).contains("IP アドレス")
+    assert error_of(["--unknown", "1"]).contains("分からない")
+    assert error_of(["extra"]).contains("余分")
+}
+
+test "the API key can not come from the command line" {
+    let a = error_of(["--api-key", "SECRET123"])
+    let b = error_of(["--api-key=SECRET456"])
+    assert a.contains("STUDIO_AI_KEY")
+    assert !a.contains("SECRET")
+    assert b.contains("STUDIO_AI_KEY")
+    assert !b.contains("SECRET")
+}
