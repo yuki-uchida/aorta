@@ -501,10 +501,11 @@ test "a channel opens once there is room for its first message, or is refused wh
     c.run(PP_SEC)
     let channel = match c.happened(0)[1] { .ChannelOpen { channel, .. } => channel, _ => 9999 }
     let _ = c.happened(1)
-    for size in [60_000u64, 100] {
-        let message = ChannelMessage.Binary(Vec.filled(size, 1u8))
-        while (try c.sides[0].send_message(c.now, channel, message, mut [])) is .Ok(_) {}
-    }
+    c.sides[0].send_message(c.now, channel, .Binary(Vec.filled(60_000, 1u8)), mut [])?
+    // As if so much waited that the message has just found room. A whole megabyte would take long.
+    let .Some(full) = std.mem.replace<Option<Channels>>(mut c.sides[0].channels, .None) else { return }
+    full.sctp.outbox.bytes = MAX_OUTBOX
+    c.sides[0].channels = .Some(full)
     for label in ["second", "third"] { c.sides[0].open_channel(label)? }
     c.sides[0].tick(c.now, mut [], mut c.events[0])
     assert c.sides[0].wanted.len() == 2 && (c.sides[0].deadline() ?? 0) > c.now
@@ -530,9 +531,17 @@ test "what one side never asked for is refused and does no harm" {
     assert (try c.sides[0].open_channel("x")) is .Err(_)
 }
 
-test "a call connects on a network that loses a fifth and stays open for two minutes on one that loses a tenth" (seed: u64) {
+test "a call connects on a network that loses a fifth and stays open for two minutes on one that loses a tenth" {
+    for seed in 0..4 { pp_lossy_call(seed, true)? }
+}
+
+test "a call that carries only data gets through the same losses" {
+    for seed in 4..8 { pp_lossy_call(seed, false)? }
+}
+
+priv fn pp_lossy_call(seed: u64, has_audio: bool) fails { BadSdp, TooMany, ChannelError } {
     let c = pp_pair(seed)
-    let _ = c.sides[0].add_audio(.SendRecv)?
+    if has_audio { let _ = c.sides[0].add_audio(.SendRecv)? }
     c.sides[0].open_channel("chat")?
     c.negotiate(0)?
     c.loss = 20
@@ -540,7 +549,7 @@ test "a call connects on a network that loses a fifth and stays open for two min
     assert pt_summary(c.events[0]).connected == 1 && pt_summary(c.events[1]).connected == 1
     c.loss = 10
     c.run(120 * PP_SEC)
-    let channel = c.events[1].find_index(|e| e is .ChannelOpen { .. }).get()?
+    let .Some(channel) = c.events[1].find_index(|e| e is .ChannelOpen { .. }) else { assert false; return }
     let .ChannelOpen { channel, .. } = c.events[1][channel] else { return }
     for i in 0..20 { c.message(1, channel, .Text("$i"))? }
     c.run(150 * PP_SEC)
