@@ -32,7 +32,10 @@ pub enum PeerEvent {
     Lost { track: u64 },
     /// A data channel can be used, whichever side opened it.
     ChannelOpen { channel: u16, label: str },
+    /// The call can't have the data channel that `open_channel` asked for.
+    ChannelRefused { label: str },
     Message { channel: u16, message: ChannelMessage },
+    /// The other side closed an open data channel, or the connection that carried it is gone.
     ChannelClosed { channel: u16 },
     Closed { why: CloseReason },
 }
@@ -54,6 +57,8 @@ pub struct Peer {
     /// Labels of the channels to open once we can.
     priv wanted: Vec<str>,
     priv connect_by: u64,
+    /// When something genuine last came under the keys in use.
+    priv heard_at: u64,
     /// Nothing until the call has been connected.
     priv next_rtcp_ns: Option<u64>,
     priv rng: std.rand.Rng,
@@ -63,6 +68,10 @@ pub struct Peer {
 /// One DTLS association, and the media keys that it gives once it is up.
 priv struct Association {
     dtls: Dtls,
+    since: u64,
+    /// Where the other side last moved it on from. As a client it has returned our cookie from there, so that is
+    /// where our side of the handshake goes, whatever address ICE has.
+    home: Option<Addr>,
     media: Option<Media>,
 }
 
@@ -94,6 +103,7 @@ pub fn Peer.new(identity: Identity, reach: Reach, entropy: [u8; 64]) -> Peer {
         channel_entropy: std.crypto.hmac_sha256(entropy, b"rtc/channels"),
         wanted: [],
         connect_by: u64.MAX,
+        heard_at: 0,
         next_rtcp_ns: .None,
         rng: std.rand.seeded(std.bytes.load_u64_le(std.crypto.hmac_sha256(entropy, b"rtc/numbers"), 0)),
         closed: false,
@@ -113,8 +123,8 @@ pub fn Peer.answer(mut p: Peer, now: u64, offer: str) -> str fails { BadSdp } {
 /// next offer.
 pub fn Peer.add_audio(mut p: Peer, direction: Direction) -> u64 fails { TooMany } { p.session.add_audio(direction)? }
 
-/// Opens a reliable data channel as soon as the call can. `ChannelOpen` tells its number, or `ChannelClosed`
-/// if the other side doesn't take it. The first one needs an offer.
+/// Opens a reliable data channel as soon as the call can. `ChannelOpen` tells its number, or `ChannelRefused`
+/// that there won't be one. The first one needs an offer.
 pub fn Peer.open_channel(mut p: Peer, label: str) fails { TooMany } requires label.len() <= MAX_LABEL {
     if p.wanted.len() >= MAX_WANTED_CHANNELS { fail TooMany {} }
     p.session.add_data()
@@ -176,7 +186,7 @@ priv fn Peer.associate(mut p: Peer, now: u64, is_client: bool, fingerprint: [u8;
         .Server(DtlsServer.new(fingerprint, entropy, now))
     }
     std.mem.volatile_zero(mut entropy)
-    p.associations.push(Association { dtls, media: .None })
+    p.associations.push(Association { dtls, since: now, home: .None, media: .None })
     p.connect_by = now.saturating_add(HANDSHAKE_TIMEOUT_NS)
 }
 
@@ -197,6 +207,7 @@ priv fn Peer.start_channels(mut p: Peer, now: u64) {
     let .Some(data) = p.data else { return }
     if !p.talking() || p.channels is .Some(_) { return }
     p.channels = .Some(Channels.new(p.associations[0].dtls is .Client(_), data.port, data.max_message, p.channel_entropy, now))
+    p.channel_entropy = std.crypto.hmac_sha256(p.channel_entropy, b"next")
 }
 
 /// True until the first offer has been answered.
@@ -241,13 +252,21 @@ pub fn Peer.receive(
         return
     }
     if !p.paths.has(from) { return }
-    p.paths.heard_from(now, from)
     if first >= 20 && first <= 63 {
         p.receive_dtls(now, identity, from, datagram, mut out, mut events)
     } else if first >= 128 && first <= 191 {
-        if p.open_media(datagram) is .Some(plain) { p.receive_media(now, is_rtcp(datagram), plain) }
+        if p.open_media(datagram) is .Some(plain) {
+            p.heard(now, from)
+            p.receive_media(now, is_rtcp(datagram), plain)
+        }
         p.drain_audio(now, mut events)
     }
+}
+
+/// Something genuine has come from `from` under the keys in use.
+priv fn Peer.heard(mut p: Peer, now: u64, from: Addr) {
+    p.heard_at = now
+    p.paths.heard_from(now, from)
 }
 
 priv fn Peer.receive_dtls(
@@ -260,7 +279,12 @@ priv fn Peer.receive_dtls(
         let (after, progress) =
             std.mem.replace<Dtls>(mut p.associations[i].dtls, .Waiting).receive(now, identity, from, datagram, mut replies, mut data)
         p.associations[i].dtls = after
+        if !replies.is_empty() || progress != .Nothing {
+            p.associations[i].home = .Some(from)
+            p.paths.heard_from(now, from)
+        }
         for bytes in move replies { out.push(Transmit { to: from, bytes }) }
+        if i == 0 && !data.is_empty() { p.heard(now, from) }
         for packet in data { p.receive_data(now, packet, mut out, mut events) }
         if p.follow_dtls(now, i, progress, mut events) { return }
     }
@@ -272,14 +296,19 @@ priv fn Peer.follow_dtls(mut p: Peer, now: u64, i: u64, progress: DtlsProgress, 
         .Nothing => return false,
         .Connected => if p.associations[i].dtls.srtp() is .Some((send, recv)) {
             p.associations[i].media = .Some(Media { send, recv })
-            if i > 0 { let _ = p.associations.try_remove(0) }
+            if i > 0 {
+                let _ = p.associations.try_remove(0)
+                for k in 0..p.tracks.len() { p.tracks[k].start_keys() }
+            }
             p.connected(now, mut events)
         } else {
             p.finish(.DtlsFailed, mut events)
         },
         .Closed { failed } => {
+            // A side that starts a new association may have closed the old one, unless it still uses that.
+            let is_used = i == 0 || p.heard_at >= p.associations[i].since.saturating_add(FORMER_NS)
             let _ = p.associations.try_remove(i)
-            if p.waiting() { p.finish(if failed { .DtlsFailed } else { .DtlsClosed }, mut events) }
+            if p.waiting() || !is_used { p.finish(if failed { .DtlsFailed } else { .DtlsClosed }, mut events) }
         },
     }
     true
@@ -291,12 +320,15 @@ priv fn Peer.connected(mut p: Peer, now: u64, mut events: Vec<PeerEvent>) {
         p.next_rtcp_ns = .Some(now.saturating_add(p.rtcp_interval()))
         events.push(.Connected)
     }
-    if std.mem.replace<Option<Channels>>(mut p.channels, .None) is .Some(channels) {
-        let happened: Vec<ChannelEvent> = []
-        channels.end(mut happened)
-        tell_channels(happened, mut events)
-    }
+    p.end_channels(mut events)
     p.start_channels(now)
+}
+
+priv fn Peer.end_channels(mut p: Peer, mut events: Vec<PeerEvent>) {
+    let .Some(channels) = std.mem.replace<Option<Channels>>(mut p.channels, .None) else { return }
+    let happened: Vec<ChannelEvent> = []
+    channels.end(mut happened)
+    tell_channels(happened, mut events)
 }
 
 /// Removes SRTP or SRTCP. A packet that is not genuine or comes again gives nothing.
@@ -407,11 +439,23 @@ priv fn Peer.receive_data(mut p: Peer, now: u64, packet: [u8], mut out: Vec<Tran
     tell_channels(happened, mut events)
 }
 
-priv fn Peer.tick_channels(mut p: Peer, now: u64, mut out: Vec<Transmit>) {
+/// Whether channels wait to be opened or to be told that there are none.
+priv fn Peer.channels_due(p: Peer) -> bool {
+    match p.channels {
+        .Some(channels) => p.data is .None || (!p.wanted.is_empty() && !channels.is_busy()),
+        .None => !p.wanted.is_empty() && !p.session.wants_data,
+    }
+}
+
+priv fn Peer.tick_channels(mut p: Peer, now: u64, mut out: Vec<Transmit>, mut events: Vec<PeerEvent>) {
+    if p.data is .None { p.end_channels(mut events) }
+    if p.channels is .None && !p.session.wants_data {
+        for label in move std.mem.replace<Vec<str>>(mut p.wanted, []) { events.push(.ChannelRefused { label }) }
+    }
     let .Some(channels) = std.mem.replace<Option<Channels>>(mut p.channels, .None) else { return }
     let packets: Vec<Vec<u8>> = []
-    for label in move std.mem.replace<Vec<str>>(mut p.wanted, []) {
-        if channels.open(now, label, Promise {}, mut packets) is .None { break }
+    while !channels.is_busy() && p.wanted.try_remove(0) is .Some(label) {
+        if channels.open(now, label, Promise {}, mut packets) is .None { events.push(.ChannelRefused { label }) }
     }
     channels.tick(now, mut packets)
     p.channels = .Some(channels)
@@ -434,6 +478,7 @@ priv fn tell_channels(move happened: Vec<ChannelEvent>, mut events: Vec<PeerEven
         match move event {
             .Opened { channel, label } => events.push(.ChannelOpen { channel, label }),
             .Received { channel, message } => events.push(.Message { channel, message }),
+            .Refused { label } => events.push(.ChannelRefused { label }),
             .Closed { channel } => events.push(.ChannelClosed { channel }),
         }
     }
@@ -454,9 +499,9 @@ pub fn Peer.tick(mut p: Peer, now: u64, mut out: Vec<Transmit>, mut events: Vec<
         p.finish(.StunTimeout, mut events)
         return
     }
-    if p.paths.target(now) is .Some(to) { p.tick_dtls(now, to, mut out, mut events) }
+    p.tick_dtls(now, mut out, mut events)
     p.drain_audio(now, mut events)
-    p.tick_channels(now, mut out)
+    p.tick_channels(now, mut out, mut events)
     if p.talking() && p.next_rtcp_ns is .Some(due) && now >= due {
         p.next_rtcp_ns = .Some(now.saturating_add(p.rtcp_interval()))
         for i in 0..p.tracks.len() {
@@ -467,12 +512,19 @@ pub fn Peer.tick(mut p: Peer, now: u64, mut out: Vec<Transmit>, mut events: Vec<
     }
 }
 
-priv fn Peer.tick_dtls(mut p: Peer, now: u64, to: Addr, mut out: Vec<Transmit>, mut events: Vec<PeerEvent>) {
+/// Where to send what association `i` sends on its own. A client goes first, so it needs an address from ICE.
+priv fn Peer.dtls_target(p: Peer, now: u64, i: u64) -> Option<Addr> {
+    if p.associations[i].dtls is .Client(_) { p.paths.target(now) } else { p.associations[i].home }
+}
+
+priv fn Peer.tick_dtls(mut p: Peer, now: u64, mut out: Vec<Transmit>, mut events: Vec<PeerEvent>) {
     for i in 0..p.associations.len() {
+        let target = p.dtls_target(now, i)
+        if target is .None && p.associations[i].dtls is .Client(_) { continue }
         let sent: Vec<Vec<u8>> = []
         let (after, progress) = std.mem.replace<Dtls>(mut p.associations[i].dtls, .Waiting).tick(now, mut sent)
         p.associations[i].dtls = after
-        for bytes in move sent { out.push(Transmit { to, bytes }) }
+        if target is .Some(to) { for bytes in move sent { out.push(Transmit { to, bytes }) } }
         if p.follow_dtls(now, i, progress, mut events) { return }
     }
 }
@@ -481,11 +533,14 @@ priv fn Peer.tick_dtls(mut p: Peer, now: u64, to: Addr, mut out: Vec<Transmit>, 
 pub fn Peer.deadline(p: Peer) -> Option<u64> {
     if p.waiting() { return .None }
     let best = sooner(p.paths.deadline(), if p.talking() { p.next_rtcp_ns } else { .Some(p.connect_by) })
-    // Time 0 ignores that an address expires, which `paths` has its own deadline for.
-    if p.paths.target(0) is .Some(_) { for one in p.associations { best = sooner(best, one.dtls.deadline()) } }
+    for i in 0..p.associations.len() {
+        // Time 0 ignores that an address expires, which `paths` has its own deadline for.
+        if p.associations[i].dtls is .Client(_) && p.paths.target(0) is .None { continue }
+        best = sooner(best, p.associations[i].dtls.deadline())
+    }
     for track in p.tracks { best = sooner(best, track.deadline()) }
-    if p.channels is .Some(channels) { best = sooner(best, if p.wanted.is_empty() { channels.deadline() } else { .Some(0) }) }
-    best
+    if p.channels is .Some(channels) { best = sooner(best, channels.deadline()) }
+    if p.channels_due() { .Some(0) } else { best }
 }
 
 /// Says goodbye and stops the call. No `Closed` event follows; later calls do nothing.

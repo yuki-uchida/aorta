@@ -268,7 +268,7 @@ test "a call has 256 channels at most, and one too many is closed again" {
     // Where the other side takes no stream 3, there is no way to answer on it.
     assert few.open(1, "", Promise {}) == .Some(1) && few.open(1, "", Promise {}) == .Some(3)
     assert few.run(10_000 * WIRE_MS)
-    assert few.ends[0].channels.map(|x| x.id) == [0, 2, 1] && few.happened(1).contains(.Closed { channel: 3 })
+    assert few.ends[0].channels.map(|x| x.id) == [0, 2, 1] && few.happened(1).contains(.Refused { label: "" })
 }
 
 test "messages may follow the opening at once, even on a channel without an order" (seed: u64) {
@@ -307,19 +307,19 @@ test "a message is as large as the other side takes, and never larger than ours 
     assert (try w.say(0, 77, .Text(""))) == .Err(.NotOpen)
 }
 
-test "the end of the association closes the channels" {
+test "the end of the association closes the channels and refuses those that were not open yet" {
     let w = wire_of(9, 0, 0)
     let id = w.open(0, "", Promise {}).get()?
     let closed_before = w.open(0, "", Promise {}).get()?
     assert w.run(1000 * WIRE_MS)
     let _ = w.happened(1)
     w.close(1, closed_before)
-    let out: Vec<Vec<u8>> = []
-    w.ends[0].sctp.abort(mut out)
-    w.post(0, out)
-    assert w.run(2000 * WIRE_MS)
-    assert w.happened(1) == [.Closed { channel: id }]
-    assert (try w.say(1, id, .Text(""))) == .Err(.NotOpen)
+    let _ = w.open(1, "asked", Promise {}).get()?
+    w.ends[0].sctp.state = .Ended
+    w.post(0, packets_of(w.ends[1].sctp.us.tag, [.Abort]))
+    let _ = w.run(2000 * WIRE_MS)
+    assert w.happened(1) == [.Closed { channel: id }, .Refused { label: "asked" }]
+    assert (try w.say(1, id, .Text(""))) == .Err(.NotOpen) && w.open(1, "late", Promise {}) is .None && !w.ends[1].is_busy()
 }
 
 /// Lets a bare association talk to `end` for a while and returns what `end` tells.

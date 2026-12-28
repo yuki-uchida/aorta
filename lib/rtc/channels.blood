@@ -15,6 +15,8 @@ priv const KIND_EMPTY_BINARY: u32 = 57
 /// Message types of the control protocol (RFC 8832, section 8.2.1).
 priv const CONTROL_ACK: u8 = 2
 priv const CONTROL_OPEN: u8 = 3
+/// What a DATA_CHANNEL_OPEN has before its label.
+priv const OPEN_HEADER: u64 = 12
 
 @derive(Eq, Show)
 pub enum ChannelMessage {
@@ -34,7 +36,9 @@ pub enum ChannelEvent {
     /// The channel can be used, whichever side opened it.
     Opened { channel: u16, label: str },
     Received { channel: u16, message: ChannelMessage },
-    /// The other side closed the channel, did not take it or broke its rules.
+    /// A channel of ours will not be `Opened`.
+    Refused { label: str },
+    /// The other side closed an open channel or broke its rules.
     Closed { channel: u16 },
 }
 
@@ -78,8 +82,11 @@ pub fn Channels.new(even: bool, peer_port: u16, max_message: u64, entropy: [u8; 
     Channels { even, max_message: std.num.min<u64>(max_message, MAX_MESSAGE), sctp: Sctp.new(peer_port, entropy, now), channels: [] }
 }
 
-/// Opens a channel and returns its number, or nothing if there is no room for one. `Opened` comes when the
-/// other side has taken it, but messages may go before that.
+/// Whether too much is waiting to be sent for another channel to be opened now.
+pub fn Channels.is_busy(c: Channels) -> bool { c.sctp.is_busy(OPEN_HEADER + MAX_LABEL) }
+
+/// Opens a channel and returns its number, or nothing if there is no room for one or the association has ended.
+/// `Opened` or `Refused` comes when the other side has answered, but messages may go before that.
 pub fn Channels.open(mut c: Channels, now: u64, label: str, promise: Promise, mut out: Vec<Vec<u8>>) -> Option<u16>
     requires label.len() <= MAX_LABEL {
     if c.channels.len() >= MAX_CHANNELS { return .None }
@@ -137,8 +144,12 @@ pub fn Channels.receive(mut c: Channels, now: u64, packet: [u8], mut out: Vec<Ve
 /// The association is gone, and every channel with it.
 pub fn Channels.end(mut c: Channels, mut events: Vec<ChannelEvent>) {
     for channel in move std.mem.replace<Vec<DataChannel>>(mut c.channels, []) {
-        if !(channel.stage is .Closing { .. }) { events.push(.Closed { channel: channel.id }) }
+        if !(channel.stage is .Closing { .. }) { events.push(channel.over()) }
     }
+}
+
+priv fn DataChannel.over(c: DataChannel) -> ChannelEvent {
+    if c.stage == .Asked { .Refused { label: c.label.clone() } } else { .Closed { channel: c.id } }
 }
 
 /// When to call `tick`.
@@ -189,9 +200,9 @@ priv fn Channels.hear_open(mut c: Channels, now: u64, message: SctpMessage, mut 
 
 /// Closes a channel whose rules the other side broke, or tells it that there is none.
 priv fn Channels.refuse(mut c: Channels, id: u16, mut events: Vec<ChannelEvent>) {
-    let .Some(i) = c.find(id) else { c.sctp.reset(id); return }
+    let .Some(i) = c.find(id) else { c.sctp.refuse(id); return }
     if c.channels[i].stage is .Closing { .. } { return }
-    events.push(.Closed { channel: id })
+    events.push(c.channels[i].over())
     c.channels[i].stage = .Closing { ours: false, theirs: false }
     c.sctp.reset(id)
 }
@@ -232,10 +243,10 @@ priv fn open_message(label: str, promise: Promise) -> Vec<u8> {
 
 /// The label and the promise of a DATA_CHANNEL_OPEN. Its subprotocol is of no use here.
 priv fn read_open(bytes: [u8]) -> Option<(str, Promise)> {
-    if bytes.len < 12 { return .None }
+    if bytes.len < OPEN_HEADER { return .None }
     let label_len = std.bytes.load_u16_be(bytes, 8).to_u64()
-    if label_len > MAX_LABEL || bytes.len != 12 + label_len + std.bytes.load_u16_be(bytes, 10).to_u64() { return .None }
-    let label = std.bytes.to_str(bytes[12..12 + label_len]) catch { std.Malformed { .. } => return .None }
+    if label_len > MAX_LABEL || bytes.len != OPEN_HEADER + label_len + std.bytes.load_u16_be(bytes, 10).to_u64() { return .None }
+    let label = std.bytes.to_str(bytes[OPEN_HEADER..OPEN_HEADER + label_len]) catch { std.Malformed { .. } => return .None }
     let parameter = std.bytes.load_u32_be(bytes, 4)
     let limit: Limit = match bytes[1] & 0x7f {
         0 => .None,

@@ -108,7 +108,7 @@ priv fn RtcDesk.tell(mut d: RtcDesk, i: u64, move happened: Vec<rtc.PeerEvent>, 
                 events.push(.Closed { call, why })
                 return true
             },
-            .ChannelOpen { .. } | .Message { .. } | .ChannelClosed { .. } => {},
+            .ChannelOpen { .. } | .ChannelRefused { .. } | .Message { .. } | .ChannelClosed { .. } => {},
         }
     }
     false

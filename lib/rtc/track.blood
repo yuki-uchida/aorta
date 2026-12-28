@@ -4,6 +4,9 @@ namespace rtc
 priv const REORDER_WAIT_NS: u64 = 60_000_000
 /// How long packets of an earlier source are only late and don't bring it back.
 priv const LATE_NS: u64 = 1_000_000_000
+/// The most to be made up for packets that are lost in a row, and what one of them counts at least.
+priv const MOST_LOST_NS: u64 = 200_000_000
+priv const LEAST_LOST_NS: u64 = 20_000_000
 /// More time than this between two packets is a pause.
 priv const PAUSE_NS: u64 = 40_000_000
 priv const NTP_OFFSET_SECONDS: u64 = 2_208_988_800
@@ -13,7 +16,7 @@ priv const COMFORT_NOISE: u8 = 13
 @derive(Eq, Show)
 pub enum Heard {
     Audio { codec: Codec, payload: Vec<u8> },
-    /// One packet that did not come.
+    /// One packet that did not come. Of many in a row only the first are told.
     Lost,
 }
 
@@ -26,6 +29,9 @@ pub struct Track {
     priv left: Vec<LeftSource>,
     priv stats: RtpStats,
     priv reorder: Reorder,
+    /// How long the last packet with audio lasts, and what all told lost after it have.
+    priv heard_ns: u64,
+    priv lost_ns: u64,
     priv last_sr: Option<LastSr>,
 }
 
@@ -35,8 +41,8 @@ priv struct Sending {
     timestamp: u32,
     /// When the last packet went out.
     at: Option<u64>,
-    /// How long it lasts, in RTP ticks.
-    ticks: u32,
+    /// How long it lasts.
+    lasts: u64,
     packets: u32,
     octets: u32,
 }
@@ -60,10 +66,11 @@ pub fn Track.new(move agreed: AgreedTrack, mid_extension: Option<u8>, random: u6
     Track {
         agreed, extension,
         sending: Sending {
-            sequence: (random & 0x7fff).to_u16(), timestamp: ((random >> 16) & 0x7fff_ffff).to_u32(), at: .None, ticks: 0,
+            sequence: (random & 0x7fff).to_u16(), timestamp: ((random >> 16) & 0x7fff_ffff).to_u32(), at: .None, lasts: 0,
             packets: 0, octets: 0,
         },
-        source: .None, left: [], stats: RtpStats.new(8000), reorder: Reorder.new(REORDER_WAIT_NS), last_sr: .None,
+        source: .None, left: [], stats: RtpStats.new(8000), reorder: Reorder.new(REORDER_WAIT_NS), heard_ns: 0, lost_ns: 0,
+        last_sr: .None,
     }
 }
 
@@ -85,9 +92,10 @@ priv fn clock_of(codec: Codec) -> u32 {
     match codec { .Opus => 48_000, .G722 | .Pcmu | .Pcma => 8000 }
 }
 
-/// How long a payload lasts, in RTP ticks.
-priv fn ticks_of(codec: Codec, payload: [u8]) -> u32 {
-    match codec { .Opus => opus_ticks(payload), .G722 | .Pcmu | .Pcma => payload.len.to_u32() }
+/// How long a payload lasts, in nanoseconds.
+priv fn length_of(codec: Codec, payload: [u8]) -> u64 {
+    let ticks = match codec { .Opus => opus_ticks(payload).to_u64(), .G722 | .Pcmu | .Pcma => payload.len }
+    ticks * 1_000_000_000 / clock_of(codec).to_u64()
 }
 
 /// The length of an Opus packet from its first bytes (RFC 6716, section 3.1).
@@ -113,12 +121,10 @@ priv fn opus_ticks(packet: [u8]) -> u32 {
 /// moved on by the time that passed. Appends nothing while the track doesn't send.
 pub fn Track.write(mut t: Track, now: u64, payload: [u8], mut out: Vec<u8>) {
     let .Some(format) = t.agreed.send else { return }
-    let hz = clock_of(format.codec).to_u64()
     let elapsed: Option<u64> = match t.sending.at { .Some(at) => .Some(now.saturating_sub(at)), .None => .None }
-    let lasted = t.sending.ticks.to_u64() * 1_000_000_000 / hz
-    let marker = match elapsed { .Some(ns) => ns > lasted + PAUSE_NS, .None => true }
-    let step = match elapsed { .Some(ns) => if marker { rtp_ticks(ns, hz) } else { t.sending.ticks }, .None => 0 }
-    t.sending.timestamp = timestamp_add(t.sending.timestamp, step)
+    let marker = match elapsed { .Some(ns) => ns > t.sending.lasts + PAUSE_NS, .None => true }
+    let step = match elapsed { .Some(ns) => if marker { ns } else { t.sending.lasts }, .None => 0 }
+    t.sending.timestamp = timestamp_add(t.sending.timestamp, rtp_ticks(step, clock_of(format.codec).to_u64()))
     let packet = RtpPacket {
         payload_type: format.number, marker, sequence: t.sending.sequence, timestamp: t.sending.timestamp,
         ssrc: t.agreed.ssrc, payload: std.slice.to_vec(payload),
@@ -126,10 +132,14 @@ pub fn Track.write(mut t: Track, now: u64, payload: [u8], mut out: Vec<u8>) {
     write_rtp(packet, t.extension, mut out)
     t.sending.sequence = t.sending.sequence.wrapping_add(1)
     t.sending.at = .Some(now)
-    t.sending.ticks = ticks_of(format.codec, payload)
+    t.sending.lasts = length_of(format.codec, payload)
     t.sending.packets = t.sending.packets.wrapping_add(1)
     t.sending.octets = t.sending.octets.wrapping_add(payload.len.to_u32())
 }
+
+/// The next packet is the first under new keys. A receiver counts from there how often the sequence number has
+/// wrapped (RFC 3711, section 3.3.1), so that must not happen before it has heard one.
+pub fn Track.start_keys(mut t: Track) { if t.sending.sequence > 0xff00 { t.sending.sequence = 0 } }
 
 /// Whether the track may get packets with this payload type.
 pub fn Track.takes(t: Track, payload_type: u8) -> bool {
@@ -186,10 +196,16 @@ pub fn Track.pop(mut t: Track, now: u64) -> Option<Heard> {
         match move slot {
             .Packet(packet) => {
                 if t.codec_of(packet.payload_type) is .Some(codec) {
+                    t.heard_ns = length_of(codec, packet.payload)
+                    t.lost_ns = 0
                     return .Some(.Audio { codec, payload: packet.payload })
                 }
             },
-            .Lost { .. } => return .Some(.Lost),
+            .Lost { .. } => {
+                if t.lost_ns >= MOST_LOST_NS { continue }
+                t.lost_ns += std.num.max<u64>(t.heard_ns, LEAST_LOST_NS)
+                return .Some(.Lost)
+            },
         }
     }
     .None

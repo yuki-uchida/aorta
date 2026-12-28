@@ -54,6 +54,14 @@ test "G.722 counts one tick for each byte" {
     assert first.marker && !second.marker && second.timestamp - first.timestamp == 160
 }
 
+test "after a change of the codec the time moves by the packet before it" {
+    let t = Track.new(tt_agreed(.G722, 9), .None, 5)
+    let first = tt_sent(mut t, 0, Vec.filled(160, 0u8))?
+    t.update(tt_agreed(.Opus, 111), .None)
+    let second = tt_sent(mut t, 20 * TT_MS, [31 << 3])?
+    assert !second.marker && second.timestamp - first.timestamp == 960
+}
+
 test "a pause moves the time on and sets the marker" {
     let t = Track.new(tt_agreed(.Opus, 111), .None, 5)
     let first = tt_sent(mut t, 0, [31 << 3])?

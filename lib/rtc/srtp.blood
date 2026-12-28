@@ -1,8 +1,7 @@
 /// The `SRTP_AES128_CM_HMAC_SHA1_80` profile (RFC 3711).
 ///
 /// One `Srtp` holds the keys for both RTP and RTCP in one direction. Receiving keeps a 128-packet
-/// replay window for at most four RTP and four RTCP sources; state moves only after the 80-bit tag
-/// verifies in constant time.
+/// replay window for each source; state moves only after the 80-bit tag verifies in constant time.
 namespace rtc
 
 priv const SRTP_TAG_LEN: u64 = 10

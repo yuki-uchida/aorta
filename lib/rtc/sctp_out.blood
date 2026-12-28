@@ -96,11 +96,16 @@ pub fn Outbox.meet(mut o: Outbox, hello: Hello) {
     o.gives_up = hello.forward_tsn
 }
 
+/// Whether a message of `len` bytes can wait here, too.
+pub fn Outbox.has_room(o: Outbox, len: u64) -> bool {
+    o.bytes + len + (len + FRAGMENT - 1) / FRAGMENT * CHUNK_OVERHEAD <= MAX_OUTBOX
+}
+
 /// Takes a message to send. Returns false if too much is waiting.
 pub fn Outbox.push(mut o: Outbox, now: u64, stream: u16, kind: u32, ordered: bool, limit: Limit, message: [u8]) -> bool
     requires message.len > 0 && message.len <= MAX_MESSAGE {
+    if !o.has_room(message.len) { return false }
     let count = (message.len + FRAGMENT - 1) / FRAGMENT
-    if o.bytes + message.len + count * CHUNK_OVERHEAD > MAX_OUTBOX { return false }
     let number = if ordered { o.next_number(stream) } else { 0 }
     for i in 0..count {
         let bytes = std.slice.to_vec(message[i * FRAGMENT..std.num.min<u64>((i + 1) * FRAGMENT, message.len)])

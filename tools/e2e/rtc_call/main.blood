@@ -197,6 +197,7 @@ priv fn Caller.follow(mut c: Caller, move events: Vec<rtc.PeerEvent>, mut io: ev
                 c.next_message = io.now
             },
             .Message { .. } => c.messages += 1,
+            .ChannelRefused { label } => c.said.push("channel $label refused"),
             .ChannelClosed { channel } => c.said.push("channel $channel closed"),
             .Closed { why } => c.end("$why", mut io),
         }

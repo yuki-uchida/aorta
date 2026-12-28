@@ -314,6 +314,44 @@ test "a peer that keeps its transport when the first section goes is still heard
     assert c.sides[1].associations.len() == 1
 }
 
+test "when a new transport fails, the call ends unless the other side still uses the old one" {
+    for is_used in [false, true] {
+        let c = pp_pair(5)
+        for _ in 0..2 { let _ = c.sides[0].add_audio(.SendRecv)? }
+        c.negotiate(0)?
+        c.run(PP_SEC)
+        let offer = pp_without_first(c.sides[1].offer())
+        let _ = c.sides[0].answer(c.now, offer)?
+        assert c.sides[0].associations.len() == 2
+        // What comes at once was only on its way.
+        let seconds: u64 = if is_used { 4 } else { 1 }
+        for _ in 0..seconds { c.say(1, 1, b"still here"); c.run(c.now + PP_SEC) }
+        let _ = c.happened(0)
+        let refusal = plain_record(CONTENT_ALERT, 0, 0, alert(ALERT_LEVEL_FATAL, Alert { code: ALERT_HANDSHAKE_FAILURE }))
+        c.sides[0].receive(c.now, pp_identity(0), c.addrs[1], refusal, mut [], mut c.events[0])
+        assert c.sides[0].associations.len() == (if is_used { 1 } else { 0 })
+        c.say(1, 1, b"on")
+        assert c.happened(0) == (if is_used { [.Audio { track: 1, codec: .Opus, payload: b"on".to_vec() }] } else { [.Closed { why: .DtlsFailed }] })
+    }
+}
+
+test "audio is understood under new keys when the sequence number was about to wrap and the first packet is lost" {
+    let c = pp_pair(5)
+    for _ in 0..2 { let _ = c.sides[0].add_audio(.SendRecv)? }
+    c.negotiate(0)?
+    c.run(PP_SEC)
+    c.sides[0].tracks[1].sending.sequence = 0xffff
+    let offer = pp_without_first(c.sides[0].offer())
+    let answer = c.sides[1].answer(c.now, offer)?
+    c.sides[0].accept(c.now, answer)?
+    c.run(c.now + PP_SEC)
+    c.loss = 100
+    c.say(0, 1, b"lost")
+    c.loss = 0
+    c.say(0, 1, b"heard")
+    assert c.heard(1) == [(1u64, b"heard".to_vec())]
+}
+
 test "a call goes on from another address after an ICE restart" {
     for mover in 0..2 {
         let c = pp_call(.SendRecv)?
@@ -398,6 +436,57 @@ test "a channel can start in a call that only had audio" {
     assert c.happened(0).len() == 1 && c.happened(1).len() == 1
 }
 
+test "a channel that the other side doesn't take is refused, and one that it stops taking is closed" {
+    let c = pp_pair(5)
+    let _ = c.sides[0].add_audio(.SendRecv)?
+    c.sides[0].open_channel("first")?
+    let offer = c.sides[0].offer().replace("m=application 9", "m=application 0")
+    let answer = c.sides[1].answer(0, offer)?
+    c.sides[0].accept(0, answer)?
+    c.run(PP_SEC)
+    assert c.happened(0) == [.ChannelRefused { label: "first" }, .Connected] && !c.sides[0].needs_offer()
+    c.sides[0].open_channel("second")?
+    c.negotiate(0)?
+    c.run(c.now + PP_SEC)
+    let channel = match c.happened(0)[0] { .ChannelOpen { channel, label: "second" } => channel, _ => 9999 }
+    let offer = c.sides[1].offer().replace("m=application 9", "m=application 0")
+    let answer = c.sides[0].answer(c.now, offer)?
+    c.sides[1].accept(c.now, answer)?
+    for side in 0..2 { c.sides[side].open_channel("third")? }
+    c.run(c.now + PP_SEC)
+    for side in 0..2 {
+        assert c.happened(side).contains(.ChannelClosed { channel }) && c.sides[side].channels is .None && c.sides[side].needs_offer()
+    }
+    c.negotiate(0)?
+    c.run(c.now + PP_SEC)
+    for side in 0..2 { assert c.happened(side).filter(|event| event is .ChannelOpen { label: "third", .. }).len() == 2 }
+}
+
+test "a channel opens once there is room for its first message, or is refused when the association has ended" {
+    let c = pp_pair(5)
+    c.sides[0].open_channel("first")?
+    c.negotiate(0)?
+    c.run(PP_SEC)
+    let channel = match c.happened(0)[1] { .ChannelOpen { channel, .. } => channel, _ => 9999 }
+    let _ = c.happened(1)
+    for size in [60_000u64, 100] {
+        let message = ChannelMessage.Binary(Vec.filled(size, 1u8))
+        while (try c.sides[0].send_message(c.now, channel, message, mut [])) is .Ok(_) {}
+    }
+    for label in ["second", "third"] { c.sides[0].open_channel(label)? }
+    c.sides[0].tick(c.now, mut [], mut c.events[0])
+    assert c.sides[0].wanted.len() == 2 && (c.sides[0].deadline() ?? 0) > c.now
+    c.run(c.now + 60 * PP_SEC)
+    assert c.happened(0).map(|event| match event { .ChannelOpen { label, .. } => label.clone(), _ => "" }) == ["second", "third"]
+
+    let .Some(channels) = std.mem.replace<Option<Channels>>(mut c.sides[0].channels, .None) else { return }
+    channels.sctp.state = .Ended
+    c.sides[0].channels = .Some(channels)
+    c.sides[0].open_channel("late")?
+    c.run(c.now + PP_SEC)
+    assert c.happened(0) == [.ChannelRefused { label: "late" }]
+}
+
 test "what one side never asked for is refused and does no harm" {
     let c = pp_call(.SendRecv)?
     let out: Vec<Transmit> = []
@@ -426,6 +515,86 @@ test "a call connects on a network that loses a fifth and stays open for two min
     let heard = c.happened(0).filter(|e| e is .Message { .. })
     assert heard == Vec.from_fn(20, |i| PeerEvent.Message { channel, message: .Text("$i") })
     assert pt_summary(c.events[1]).closed.is_empty()
+}
+
+priv fn pp_answers_dtls(p: Peer) -> bool { p.associations.any(|a| match a.dtls { .Server(s) => !dtls_state_hello(s.state), _ => false }) }
+
+/// A signed request of `theirs` to use the address it comes from.
+priv fn pp_nomination(p: Peer) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    if p.session.agreed is .Some(agreed) {
+        let check = Check { transaction: [9; 12], priority: 1, tie_breaker: 1, controlling: true, use_candidate: true }
+        write_binding_request(mut bytes, check, "${agreed.local.ufrag}:${agreed.remote.login.ufrag}", agreed.local.password)
+    }
+    bytes.into_vec()
+}
+
+/// What `p` sends to an address in 40 seconds in which nothing comes, apart from ICE checks.
+priv fn pp_sends_to(mut p: Peer, start: u64, to: Addr) -> u64 {
+    let total: u64 = 0
+    let now = start
+    while now < start + 40 * PP_SEC {
+        let out: Vec<Transmit> = []
+        p.tick(now, mut out, mut [])
+        for t in out { if t.to == to && !is_stun(t.bytes) { total += t.bytes.len() } }
+        now = std.num.max<u64>(now + 1, p.deadline() ?? break)
+    }
+    total
+}
+
+test "a DTLS server sends its handshake only where its cookie came back from" {
+    let c = pp_pair(5)
+    let _ = c.sides[0].add_audio(.SendRecv)?
+    c.negotiate(0)?
+    while !pp_answers_dtls(c.sides[1]) {
+        c.now = std.num.max<u64>(c.now + 1, sooner(c.sides[0].deadline(), c.sides[1].deadline()) ?? 0)
+        let out: Vec<Transmit> = []
+        c.sides[0].tick(c.now, mut out, mut c.events[0])
+        while !out.is_empty() && !pp_answers_dtls(c.sides[1]) {
+            let back: Vec<Transmit> = []
+            for t in out { c.sides[1].receive(c.now, pp_identity(1), c.addrs[0], t.bytes, mut back, mut c.events[1]) }
+            out.clear()
+            for t in back { c.sides[0].receive(c.now, pp_identity(0), c.addrs[1], t.bytes, mut out, mut c.events[0]) }
+        }
+    }
+    c.sides[1].receive(c.now, pp_identity(1), pt_attacker_addr(), pp_nomination(c.sides[1]), mut [], mut [])
+    assert c.sides[1].paths.target(c.now) == .Some(pt_attacker_addr())
+    let honest = c.sides[1].clone()
+    assert pp_sends_to(mut c.sides[1], c.now, pt_attacker_addr()) == 0 && pp_sends_to(mut honest, c.now, c.addrs[0]) > 5000
+}
+
+test "a DTLS client sends nothing but ICE checks to an address that has not answered one" {
+    for reach in [Reach { udp: pp_addr(1) }, Reach { udp: pp_addr(1), mapped: .Some(pt_browser_addr(6001)) }] {
+        let caller = pp_peer(0)
+        let _ = caller.add_audio(.SendRecv)?
+        let p = Peer.new(pp_identity(1), reach.clone(), pt_entropy(9))
+        let _ = p.answer(0, caller.offer().replace("a=setup:actpass", "a=setup:passive"))?
+        p.receive(0, pp_identity(1), pt_attacker_addr(), pp_nomination(p), mut [], mut [])
+        assert pp_sends_to(mut p, 0, pt_attacker_addr()) == 0
+    }
+}
+
+test "only what is genuine shows that the peer uses an address" {
+    let c = pp_call(.SendRecv)?
+    c.sides[0].paths.agents[0].settled = false
+    let hello = plain_record(CONTENT_ALERT, 0, 0, alert(ALERT_LEVEL_WARNING, Alert { code: ALERT_CLOSE_NOTIFY }))
+    for bytes in [[0x50u8, 1, 2].to_vec(), hello, Vec.filled(60, 0x80u8)] { c.sides[0].receive(c.now, pp_identity(0), c.addrs[1], bytes, mut [], mut []) }
+    assert !c.sides[0].paths.agents[0].settled
+    c.say(1, 0, b"x")
+    assert c.sides[0].paths.agents[0].settled
+}
+
+test "one packet far ahead makes no more than 200 ms of losses" {
+    let c = pp_call(.SendRecv)?
+    // Opus packets of 20 ms and of 60 ms.
+    for (packet, losses) in [([31u8 << 3, 1], 10u64), ([3 << 3, 1], 4)] {
+        c.say(1, 0, packet)
+        c.sides[1].tracks[0].sending.sequence += 999
+        let _ = c.happened(0)
+        c.say(1, 0, packet)
+        c.run(c.now + 100 * PT_MS)
+        assert pt_summary(c.events[0]).lost == losses && c.heard(0).len() == 1
+    }
 }
 
 test "nothing is sent and nothing helps 30 seconds after the last sign of the peer, even before the next tick" {

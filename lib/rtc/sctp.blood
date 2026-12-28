@@ -82,13 +82,23 @@ pub fn Sctp.new(peer_port: u16, entropy: [u8; 32], now: u64) -> Sctp {
 /// How many streams of ours the other side takes.
 pub fn Sctp.streams(s: Sctp) -> u16 { match s.them { .Some(them) => them.in_streams, .None => SCTP_STREAMS } }
 
-/// Takes a message to send, also before the association is up. Returns false if too much is waiting.
+/// Whether a message of `len` bytes would have to wait until others have arrived.
+pub fn Sctp.is_busy(s: Sctp, len: u64) -> bool { !(s.state is .Ended) && !s.outbox.has_room(len) }
+
+/// Takes a message to send, also before the association is up. Returns false if too much is waiting or the
+/// association has ended.
 pub fn Sctp.push(mut s: Sctp, now: u64, stream: u16, kind: u32, ordered: bool, limit: Limit, message: [u8]) -> bool {
-    s.outbox.push(now, stream, kind, ordered, limit, message)
+    !(s.state is .Ended) && s.outbox.push(now, stream, kind, ordered, limit, message)
 }
 
 /// Asks the other side to start our `stream` over once everything on it has arrived.
-pub fn Sctp.reset(mut s: Sctp, stream: u16) { if !s.to_reset.contains(stream) { s.to_reset.push(stream) } }
+pub fn Sctp.reset(mut s: Sctp, stream: u16) {
+    if s.to_reset.contains(stream) || (s.request is .Some(request) && request.streams.contains(stream)) { return }
+    s.to_reset.push(stream)
+}
+
+/// Resets a stream that we don't use. Does nothing while many wait for that: whoever sends there anyway asks again.
+pub fn Sctp.refuse(mut s: Sctp, stream: u16) { if s.to_reset.len() < MAX_RESETS { s.reset(stream) } }
 
 /// The other side uses `stream` again, so it has reset it even if its answer is not here yet.
 pub fn Sctp.was_reset(mut s: Sctp, stream: u16) {
@@ -106,7 +116,7 @@ pub fn Sctp.transmit(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) {
             send_chunk(s.peer_port, 0, .Init(s.us), mut out)
         },
         .Returning { cookie, retry } => if now >= retry.at {
-            s.tell(.CookieEcho(cookie.clone()), mut out)
+            send_chunk(s.peer_port, s.their_tag(), .CookieEcho(cookie.clone()), mut out)
             s.state = .Returning { cookie: cookie.clone(), retry: retry.next(now) }
         },
         .Open => s.transmit_open(now, mut out),
@@ -116,7 +126,7 @@ pub fn Sctp.transmit(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) {
 
 priv fn Sctp.transmit_open(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) {
     let packer = Packer.new(s.peer_port, s.their_tag())
-    if s.inbox.sack(now, false) is .Some(sack) { packer.add(sack) }
+    if s.inbox.sack(now) is .Some(sack) { packer.add(sack) }
     s.ask_for_resets(now, mut packer)
     s.outbox.transmit(now, mut packer)
     Packer.finish(move packer, mut out)
@@ -125,8 +135,6 @@ priv fn Sctp.transmit_open(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) {
 priv fn Retry.next(r: Retry, now: u64) -> Retry { Retry { at: now.saturating_add(r.wait), wait: clamp_ns(2 * r.wait) } }
 
 priv fn Sctp.their_tag(s: Sctp) -> u32 { match s.them { .Some(them) => them.tag, .None => 0 } }
-
-priv fn Sctp.tell(s: Sctp, chunk: Chunk, mut out: Vec<Vec<u8>>) { send_chunk(s.peer_port, s.their_tag(), chunk, mut out) }
 
 priv fn send_chunk(peer_port: u16, tag: u32, chunk: Chunk, mut out: Vec<Vec<u8>>) {
     let packer = Packer.new(peer_port, tag)
@@ -155,27 +163,33 @@ priv fn Sctp.ask_for_resets(mut s: Sctp, now: u64, mut packer: Packer) {
 /// Reads one packet and answers it.
 pub fn Sctp.receive(mut s: Sctp, now: u64, packet: [u8], mut out: Vec<Vec<u8>>, mut events: Vec<SctpEvent>) {
     let .Some((tag, chunks)) = read_sctp(packet, s.peer_port) else { return }
+    let replies: Vec<Chunk> = []
     for chunk in move chunks {
-        if s.state is .Ended { return }
         // INIT comes before the other side knows our tag (RFC 9260, section 8.5.1).
-        if tag != (if chunk is .Init(_) { 0 } else { s.us.tag }) { return }
-        if s.state is .Open { s.follow(now, chunk, mut out, mut events) } else { s.shake_hands(chunk, mut out, mut events) }
+        if s.state is .Ended || tag != (if chunk is .Init(_) { 0 } else { s.us.tag }) { break }
+        if s.state is .Open { s.follow(now, chunk, mut replies, mut events) } else { s.shake_hands(chunk, mut replies, mut events) }
     }
+    let packer = Packer.new(s.peer_port, s.their_tag())
+    for reply in replies { packer.add(reply) }
+    Packer.finish(move packer, mut out)
     s.inbox.packet_ends()
     s.transmit(now, mut out)
 }
 
 /// Both sides send INIT and answer the other's with the same tag and number, so whichever handshake ends
 /// first makes the same association (RFC 9260, sections 5.2.1 and 5.2.4).
-priv fn Sctp.shake_hands(mut s: Sctp, move chunk: Chunk, mut out: Vec<Vec<u8>>, mut events: Vec<SctpEvent>) {
+priv fn Sctp.shake_hands(mut s: Sctp, move chunk: Chunk, mut replies: Vec<Chunk>, mut events: Vec<SctpEvent>) {
     match move chunk {
-        .Init(them) => s.answer_init(them, mut out),
+        .Init(them) => {
+            s.meet(them)
+            replies.push(s.init_ack())
+        },
         .InitAck { hello, cookie } => if s.state is .Greeting(_) {
             s.meet(hello)
             s.state = .Returning { cookie, retry: Retry { at: 0, wait: RTO_FIRST_NS } }
         },
         .CookieEcho(cookie) => if s.them is .Some(_) && cookie == s.cookie {
-            s.tell(.CookieAck, mut out)
+            replies.push(.CookieAck)
             s.state = .Open
         },
         .CookieAck => if s.state is .Returning { .. } { s.state = .Open },
@@ -184,10 +198,7 @@ priv fn Sctp.shake_hands(mut s: Sctp, move chunk: Chunk, mut out: Vec<Vec<u8>>, 
     }
 }
 
-priv fn Sctp.answer_init(mut s: Sctp, them: Hello, mut out: Vec<Vec<u8>>) {
-    s.meet(them)
-    s.tell(.InitAck { hello: s.us, cookie: s.cookie.clone() }, mut out)
-}
+priv fn Sctp.init_ack(s: Sctp) -> Chunk { .InitAck { hello: s.us, cookie: s.cookie.clone() } }
 
 priv fn Sctp.meet(mut s: Sctp, them: Hello) {
     s.them = .Some(them)
@@ -201,24 +212,24 @@ priv fn Sctp.finish(mut s: Sctp, mut events: Vec<SctpEvent>) {
     events.push(.Ended)
 }
 
-priv fn Sctp.follow(mut s: Sctp, now: u64, move chunk: Chunk, mut out: Vec<Vec<u8>>, mut events: Vec<SctpEvent>) {
+priv fn Sctp.follow(mut s: Sctp, now: u64, move chunk: Chunk, mut replies: Vec<Chunk>, mut events: Vec<SctpEvent>) {
     let messages: Vec<SctpMessage> = []
     match move chunk {
         .Data(data) => if !s.inbox.take(now, data, mut messages) {
-            s.abort(mut out)
-            events.push(.Ended)
+            replies.push(.Abort)
+            s.finish(mut events)
         },
         .Sack { cumulative, window, gaps } => s.outbox.acknowledge(now, cumulative, window, gaps),
         .ForwardTsn { cumulative, skipped } => s.inbox.skip(now, cumulative, skipped, mut messages),
-        .Heartbeat(bytes) => s.tell(.HeartbeatAck(bytes), mut out),
-        .ResetRequest { number, after, streams } => s.answer_reset(number, after, streams, mut out, mut events),
+        .Heartbeat(bytes) => replies.push(.HeartbeatAck(bytes)),
+        .ResetRequest { number, after, streams } => s.answer_reset(number, after, streams, mut replies, mut events),
         .ResetAnswer { number, result } => s.hear_reset_answer(now, number, result, mut events),
         // Our COOKIE ACK or our INIT ACK was late or got lost. Another tag would be another association.
-        .CookieEcho(_) => s.tell(.CookieAck, mut out),
-        .Init(them) => if them.tag == s.their_tag() { s.tell(.InitAck { hello: s.us, cookie: s.cookie.clone() }, mut out) },
+        .CookieEcho(_) => replies.push(.CookieAck),
+        .Init(them) => if them.tag == s.their_tag() { replies.push(s.init_ack()) },
         // The call ends with it, so there is nothing left that would be worth sending first.
         .Shutdown => {
-            s.tell(.ShutdownAck, mut out)
+            replies.push(.ShutdownAck)
             s.finish(mut events)
         },
         .Abort => s.finish(mut events),
@@ -229,11 +240,11 @@ priv fn Sctp.follow(mut s: Sctp, now: u64, move chunk: Chunk, mut out: Vec<Vec<u
 
 /// Answers a request once, and the same way when it comes again (RFC 6525, section 5.2.1).
 priv fn Sctp.answer_reset(
-    mut s: Sctp, number: u32, after: u32, move streams: Vec<u16>, mut out: Vec<Vec<u8>>, mut events: Vec<SctpEvent>,
+    mut s: Sctp, number: u32, after: u32, move streams: Vec<u16>, mut replies: Vec<Chunk>, mut events: Vec<SctpEvent>,
 ) {
     let again = number == s.answered
     if !again && number != s.answered.wrapping_add(1) {
-        s.tell(.ResetAnswer { number, result: RESET_WRONG_NUMBER }, mut out)
+        replies.push(.ResetAnswer { number, result: RESET_WRONG_NUMBER })
         return
     }
     if !again || s.answer == RESET_LATER {
@@ -244,7 +255,7 @@ priv fn Sctp.answer_reset(
             events.push(.TheyReset { streams })
         }
     }
-    s.tell(.ResetAnswer { number, result: s.answer }, mut out)
+    replies.push(.ResetAnswer { number, result: s.answer })
 }
 
 priv fn Sctp.hear_reset_answer(mut s: Sctp, now: u64, number: u32, result: u32, mut events: Vec<SctpEvent>) {
@@ -274,11 +285,4 @@ pub fn Sctp.deadline(s: Sctp) -> Option<u64> {
         },
         .Ended => .None,
     }
-}
-
-/// Ends the association at once.
-pub fn Sctp.abort(mut s: Sctp, mut out: Vec<Vec<u8>>) {
-    if s.state is .Ended { return }
-    if s.them is .Some(_) { s.tell(.Abort, mut out) }
-    s.state = .Ended
 }

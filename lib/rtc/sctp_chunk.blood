@@ -98,8 +98,6 @@ pub enum Chunk {
 /// Whether `a` comes after `b` in numbers that wrap around (RFC 9260, section 3.3.4).
 priv fn later(a: u32, b: u32) -> bool { a != b && a.wrapping_sub(b) < 0x8000_0000 }
 
-priv fn later_number(a: u16, b: u16) -> bool { a != b && a.wrapping_sub(b) < 0x8000 }
-
 /// Reads the tag and the chunks of a packet. Nothing comes back if it is damaged or for another port.
 /// Chunks we don't know end the packet or not, as their type says (RFC 9260, section 3.2).
 priv fn read_sctp(packet: [u8], peer_port: u16) -> Option<(u32, Vec<Chunk>)> {

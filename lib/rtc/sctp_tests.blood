@@ -158,12 +158,19 @@ test "a heartbeat is answered, and a shutdown and an abort end the association" 
     assert tell_sctp(mut b, 0, [.Abort]) == ([], [.Ended])
 }
 
+test "the answers to one packet share packets" {
+    let (a, _) = sctp_pair()
+    let out: Vec<Vec<u8>> = []
+    for packet in packets_of(a.us.tag, Vec.filled(290, Chunk.Heartbeat([]))) { a.receive(0, packet, mut out, mut []) }
+    assert out.map(|p| p.len()) == [SCTP_HEADER + 290 * 4]
+}
+
 /// The chunk `i` after `first`, each a message of stream 0.
 priv fn small(first: u32, i: u32) -> Chunk { .Data(data_of(first.wrapping_add(i), 0, i.to_u16(), "be", b"x")) }
 
 test "a SACK waits for a second packet, but not when something is missing or comes twice" {
     let (_, b) = sctp_pair()
-    let first = b.inbox.have.wrapping_add(1)
+    let first = b.inbox.have().wrapping_add(1)
     assert tell_sctp(mut b, 0, [small(first, 0)]).0.is_empty() && b.deadline() == .Some(SACK_DELAY_NS)
     let empty = MAX_INBOX.to_u32()
     assert tell_sctp(mut b, 5, [small(first, 1)]).0 == [.Sack { cumulative: first.wrapping_add(1), window: empty, gaps: [] }]
@@ -194,9 +201,9 @@ test "a message is whole only with all its pieces, and ordered ones wait for the
     assert got == [SctpMessage { stream: 5, kind: KIND_BINARY, bytes: b"any".to_vec() }]
     assert i.take(0, data_of(2, 5, 0, "", b"b"), mut got) && i.take(0, data_of(4, 5, 1, "be", b"second"), mut got)
     assert got.map(|m| std.bytes.to_str(m.bytes) ?? "") == ["any", "abc", "second", "third"]
-    assert i.bytes == 0 && i.have == 6 && i.islands.is_empty()
+    assert i.bytes == 0 && i.have() == 6 && i.islands.is_empty() && i.parts.is_empty() && i.runs.is_empty()
     // The numbers of messages wrap around too.
-    i.turns = [StreamNumber { stream: 5, number: 65_535 }]
+    i.turns.insert(5, 65_535)
     assert i.take(0, data_of(7, 5, 0, "be", b"after"), mut got) && i.take(0, data_of(8, 5, 65_535, "be", b"before"), mut got)
     assert got.map(|m| std.bytes.to_str(m.bytes) ?? "")[4..] == ["before", "after"]
 }
@@ -233,15 +240,79 @@ test "what the other side gives up holds up nothing, and what came in time still
     assert got.len() == 1
     i.skip(5, 4, [StreamNumber { stream: 7, number: 2 }], mut got)
     assert got.map(|m| std.bytes.to_str(m.bytes) ?? "") == ["8", "1", "3"]
-    assert i.have == 6 && i.sack_at == .Some(5) && i.parts.len() == 1
+    assert i.have() == 6 && i.sack_at == .Some(5) && i.parts.len() == 1
     // An old one says nothing new.
     i.skip(5, 2, [StreamNumber { stream: 7, number: 9 }], mut got)
-    assert i.have == 6 && got.len() == 3 && i.turns.contains(StreamNumber { stream: 7, number: 4 })
+    assert i.have() == 6 && got.len() == 3 && i.turns.lookup(7) == .Some(4)
     // Neither does a number that has had its turn.
     i.skip(5, 7, [StreamNumber { stream: 7, number: 1 }], mut got)
-    assert i.have == 7 && i.turns.contains(StreamNumber { stream: 7, number: 4 })
+    assert i.have() == 7 && i.turns.lookup(7) == .Some(4)
     let before = i.bytes
     assert i.take(5, data_of(8, 7, 2, "be", b"late"), mut got) && got.len() == 3 && i.bytes == before
+}
+
+test "a message whose beginning is given up leaves nothing behind" {
+    let i = inbox_of()
+    for part in [data_of(2, 0, 0, "b", b"a"), data_of(3, 0, 0, "", b"b"), data_of(4, 0, 0, "", b"c"), data_of(5, 0, 0, "bu", b"d")] {
+        assert i.take(0, part.clone(), mut [])
+    }
+    i.skip(0, 3, [], mut [])
+    assert i.parts.len() == 1 && i.runs.len() == 1 && i.bytes == 1 + CHUNK_OVERHEAD
+    let got: Vec<SctpMessage> = []
+    assert i.take(0, data_of(6, 0, 0, "eu", b"e"), mut got) && got.len() == 1 && i.bytes == 0
+}
+
+test "a stream that starts over forgets what waited on it" {
+    for all in [false, true] {
+        let i = inbox_of()
+        let got: Vec<SctpMessage> = []
+        assert i.take(0, data_of(1, 3, 1, "be", b"old"), mut got) && i.take(0, data_of(2, 4, 0, "be", b"other"), mut got)
+        i.start_over(if all { [] } else { [3] })
+        assert i.bytes == 0 && i.turns.lookup(4) == (if all { .None } else { .Some(1) })
+        assert i.take(0, data_of(3, 3, 0, "be", b"new"), mut got) && got.len() == 2
+    }
+}
+
+test "pieces in any order make the same messages" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let sent: Vec<DataChunk> = []
+    let whole: Vec<SctpMessage> = []
+    let numbers = [0u16; 3]
+    while sent.len() < 400 {
+        let stream = rng.next() % 3
+        let count = 1 + rng.next() % 9
+        let ordered = stream > 0
+        let message = SctpMessage { stream: stream.to_u16(), kind: KIND_BINARY, bytes: [] }
+        for n in 0..count {
+            let bytes = Vec.filled(1 + rng.next() % 5, (rng.next() & 0xff).to_u8())
+            message.bytes.push_bytes(bytes)
+            sent.push(DataChunk {
+                tsn: 0xffff_ff00u32.wrapping_add(sent.len().to_u32()), stream: message.stream, number: numbers[stream], kind: KIND_BINARY,
+                ordered, first: n == 0, last: n + 1 == count, bytes,
+            })
+        }
+        numbers[stream] += 1
+        whole.push(message)
+    }
+    let i = Inbox.new(0xffff_ff00)
+    let got: Vec<SctpMessage> = []
+    // Each piece is up to 60 places late, and some come twice.
+    while !sent.is_empty() {
+        let at = rng.next() % std.num.min<u64>(60, sent.len())
+        if rng.next() % 10 > 0 { assert i.take(0, sent.try_remove(at).get()?, mut got) } else { assert i.take(0, sent[at].clone(), mut got) }
+    }
+    assert i.bytes == 0 && i.parts.is_empty() && i.runs.is_empty() && i.early.is_empty() && i.islands.is_empty()
+    for stream in 1..3u16 { assert got.filter(|m| m.stream == stream) == whole.filter(|m| m.stream == stream) }
+    assert got.len() == whole.len() && whole.all(|m| got.contains(m))
+}
+
+test "naming every stream again and again takes no time that grows with their number" {
+    let i = inbox_of()
+    for round in 0u32..320 {
+        let skipped = Vec.from_fn(4000, |n| StreamNumber { stream: ((round.to_u64() * 4000 + n) & 0xffff).to_u16(), number: 0 })
+        i.skip(0, round + 1, skipped, mut [])
+    }
+    assert i.turns.len() == 65_536
 }
 
 /// An outbox that knows the other side, with `count` full chunks in it.
@@ -382,13 +453,25 @@ test "a SACK for chunks that never went out, or an older one, changes nothing" {
     assert o.acked == 3 && o.room == 1_000_000 && o.chunks.len() == 6
 }
 
+test "a stream is not reset twice, and a flood of strange ones is not remembered" {
+    let (a, _) = sctp_pair()
+    a.reset(5)
+    a.transmit(0, mut [])
+    a.reset(5)
+    let number = a.us.first_tsn
+    let (_, events) = tell_sctp(mut a, 0, [.ResetAnswer { number, result: RESET_DONE }])
+    assert events == [.WeReset { stream: 5 }] && a.request is .None && a.to_reset.is_empty()
+    for stream in 0..5000u16 { a.refuse(stream) }
+    assert a.to_reset.len() == MAX_RESETS
+}
+
 test "a reset waits for its last message, one request at a time, and is answered the same way again" {
     let (a, b) = sctp_pair()
     assert a.push(0, 4, KIND_TEXT, true, .None, b"last")
     for stream in [4u16, 6] { a.reset(stream) }
     let out: Vec<Vec<u8>> = []
     a.transmit(0, mut out)
-    let first = b.inbox.have
+    let first = b.inbox.have()
     let .Some((_, chunks)) = read_sctp(out[0], SCTP_PORT) else { assert false; return }
     // Stream 6 is free at once, and 4 has to wait for its message and for the answer about 6.
     assert chunks.len() == 2 && chunks[0] == .ResetRequest { number: a.us.first_tsn, after: first, streams: [6] }

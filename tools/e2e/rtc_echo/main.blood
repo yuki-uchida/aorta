@@ -149,6 +149,7 @@ priv fn Echo.finish_turn(
                 let sent = try e.calls[i].peer.send_message(io.now, channel, message, mut out)
                 if sent is .Err(why) { e.said.push("message not sent ${id} ${why}") }
             },
+            .ChannelRefused { label } => e.said.push("channel refused ${id} ${label}"),
             .ChannelClosed { channel } => e.said.push("channel closed ${id} ${channel}"),
             .Closed { why } => {
                 let gone = e.calls[i]
