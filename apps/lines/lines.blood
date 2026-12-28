@@ -7,7 +7,9 @@ namespace lines
 priv const UNCLAIMED_NS: u64 = 10_000_000_000
 priv const QUIET_NS: u64 = 30_000_000_000
 /// Most TCP connections of calls at once. The one to a TURN server comes on top.
-pub const MAX_STREAMS: u64 = 64
+pub const MAX_STREAMS: u64 = 128
+/// Most of them for one call, or a single caller could keep all others out.
+priv const MAX_STREAMS_OF_CALL: u64 = 8
 
 /// A datagram that came in.
 @derive(Eq, Show)
@@ -22,8 +24,8 @@ priv struct Stream {
     /// What the calls know the other end by.
     peer: rtc.Addr,
     frames: rtc.Deframer,
-    /// A call has taken a datagram from it.
-    in_call: bool,
+    /// The call that has taken a datagram from it.
+    call: Option<u64>,
     ends_at: u64,
 }
 
@@ -87,11 +89,18 @@ pub fn Lines.datagram(mut l: Lines, from: std.sys.SocketAddr, bytes: [u8], mut i
     arrived.push(Arrival { from: rtc_address(from, .Udp), bytes: std.slice.to_vec(bytes) })
 }
 
-/// A call took a datagram from `from`, so its connection may stay open for another while.
-pub fn Lines.claimed(mut l: Lines, from: rtc.Addr, now: u64) {
+/// `call` took a datagram from `from`, so its connection may stay open for another while. If that is more than
+/// a call may have, the one that was quiet the longest ends with the next `tick`.
+pub fn Lines.claimed(mut l: Lines, from: rtc.Addr, call: u64, now: u64) {
     let .Some(i) = l.streams.find_index(|s| s.peer == from) else { return }
-    l.streams[i].in_call = true
+    l.streams[i].call = .Some(call)
     l.streams[i].ends_at = now.saturating_add(QUIET_NS)
+    if l.streams.count(|s| s.call == .Some(call)) <= MAX_STREAMS_OF_CALL { return }
+    let quietest = i
+    for k in 0..l.streams.len() {
+        if l.streams[k].call == .Some(call) && l.streams[k].ends_at < l.streams[quietest].ends_at { quietest = k }
+    }
+    l.streams[quietest].ends_at = now
 }
 
 /// Sends what the calls want to send, each datagram the way its address says. An address over TCP that
@@ -125,14 +134,14 @@ pub fn Lines.tick(mut l: Lines, mut io: evloop.Io) {
 
 priv fn Lines.open(mut l: Lines, conn: u64, peer: rtc.Addr, now: u64) {
     let frames = rtc.Deframer.new(.LengthPrefix)
-    l.streams.push(Stream { conn, peer, frames, in_call: false, ends_at: now.saturating_add(UNCLAIMED_NS) })
+    l.streams.push(Stream { conn, peer, frames, call: .None, ends_at: now.saturating_add(UNCLAIMED_NS) })
 }
 
 /// Whether there is room for one more connection. The oldest that no call uses gives up its place, or
 /// strangers who connect and say nothing could keep every call out.
 priv fn Lines.has_room(mut l: Lines, mut io: evloop.Io) -> bool {
     if l.streams.len() < MAX_STREAMS { return true }
-    let .Some(i) = l.streams.find_index(|s| !s.in_call) else { return false }
+    let .Some(i) = l.streams.find_index(|s| s.call is .None) else { return false }
     io.abort(l.streams[i].conn)
     l.streams.try_remove(i) is .Some(_)
 }

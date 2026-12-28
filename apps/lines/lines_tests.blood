@@ -15,6 +15,13 @@ priv fn relay_lines(over_tcp: bool) -> Lines {
     Lines.new(socket(1, 4000), .None, .Some(RelayServer { at: socket(9, 3478), over_tcp, login }), [7; 32])
 }
 
+/// A packet of twelve times `byte`, as it comes over TCP.
+priv fn framed(byte: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    rtc.frame(Vec.filled<u8>(12, byte), mut out)
+    out
+}
+
 test "a datagram goes out by UDP and one that comes in names its sender" {
     let l = plain_lines()
     let io = evloop.Io.for_test(0)
@@ -30,12 +37,12 @@ test "a datagram over TCP is put together from pieces and answered on the same c
     let io = evloop.Io.for_test(0)
     let arrived: Vec<Arrival> = []
     l.accepted(77, mut io)
-    assert l.received(77, [0, 3, 1, 2], mut io, mut arrived)
+    let wire = framed(3)
+    wire.push_bytes(framed(9))
+    assert l.received(77, wire[0..10], mut io, mut arrived)
     assert arrived.is_empty()
-    assert l.received(77, [3, 0, 1, 9], mut io, mut arrived)
-    assert arrived.len() == 2
-    assert arrived[0].bytes == [1, 2, 3]
-    assert arrived[1].bytes == [9]
+    assert l.received(77, wire[10..], mut io, mut arrived)
+    assert arrived.map(|a| a.bytes.clone()) == [Vec.filled<u8>(12, 3), Vec.filled<u8>(12, 9)]
     assert arrived[0].from.via == .Tcp
     l.send([rtc.Transmit { to: arrived[0].from, bytes: [5, 6] }], mut io)
     assert io.take_requests() == [evloop.Request.Send { conn: 77, bytes: [0, 2, 5, 6] }]
@@ -47,13 +54,13 @@ test "two connections are two addresses, and one that closed is not dialed" {
     let arrived: Vec<Arrival> = []
     l.accepted(77, mut io)
     l.accepted(78, mut io)
-    assert l.received(77, [0, 1, 1], mut io, mut arrived)
-    assert l.received(78, [0, 1, 1], mut io, mut arrived)
+    assert l.received(77, framed(1), mut io, mut arrived)
+    assert l.received(78, framed(1), mut io, mut arrived)
     assert arrived[0].from != arrived[1].from
     assert l.closed(77, 0) == .Some(arrived[0].from)
     l.send([rtc.Transmit { to: arrived[0].from, bytes: [5] }], mut io)
     assert io.take_requests().is_empty()
-    assert !l.received(77, [0, 1, 1], mut io, mut arrived)
+    assert !l.received(77, framed(1), mut io, mut arrived)
     assert l.closed(77, 0) is .None
 }
 
@@ -69,18 +76,16 @@ test "an address over TCP without a connection gets one" {
     assert asked[1] == .Send { conn, bytes: [0, 1, 5] }
     assert asked[2] == .Send { conn, bytes: [0, 1, 6] }
     let arrived: Vec<Arrival> = []
-    assert l.received(conn, [0, 1, 7], mut io, mut arrived)
-    assert arrived == [Arrival { from: to, bytes: [7] }]
+    assert l.received(conn, framed(7), mut io, mut arrived)
+    assert arrived == [Arrival { from: to, bytes: Vec.filled<u8>(12, 7) }]
 }
 
 test "a connection no call takes ends after ten seconds, and one a call uses stays" {
     let l = plain_lines()
     let io = evloop.Io.for_test(0)
-    let arrived: Vec<Arrival> = []
     l.accepted(77, mut io)
     l.accepted(78, mut io)
-    assert l.received(78, [0, 1, 1], mut io, mut arrived)
-    l.claimed(arrived[0].from, 5 * SECOND)
+    l.claimed(stand_in(78), 1, 5 * SECOND)
     assert l.deadline() == .Some(10 * SECOND)
     io.now = 10 * SECOND
     l.tick(mut io)
@@ -95,10 +100,10 @@ test "a connection no call takes ends after ten seconds, and one a call uses sta
 test "there is a limit to the connections of calls" {
     let l = plain_lines()
     let io = evloop.Io.for_test(0)
-    for conn in 1..=64 { l.accepted(conn, mut io); l.claimed(stand_in(conn), 0) }
+    for conn in 1..=128 { l.accepted(conn, mut io); l.claimed(stand_in(conn), conn / 8, 0) }
     assert io.take_requests().is_empty()
-    l.accepted(65, mut io)
-    assert io.take_requests() == [evloop.Request.Abort { conn: 65 }]
+    l.accepted(129, mut io)
+    assert io.take_requests() == [evloop.Request.Abort { conn: 129 }]
     l.send([rtc.Transmit { to: rtc_address(socket(5, 443), .Tcp), bytes: [5] }], mut io)
     assert io.take_requests().is_empty()
 }
@@ -107,16 +112,33 @@ test "the oldest connection that no call uses makes room for a new one" {
     let l = plain_lines()
     let io = evloop.Io.for_test(0)
     let arrived: Vec<Arrival> = []
-    for conn in 1..=64 { l.accepted(conn, mut io) }
-    l.claimed(stand_in(1), 0)
-    l.accepted(65, mut io)
+    for conn in 1..=128 { l.accepted(conn, mut io) }
+    l.claimed(stand_in(1), 1, 0)
+    l.accepted(129, mut io)
     assert io.take_requests() == [evloop.Request.Abort { conn: 2 }]
-    assert !l.received(2, [0, 1, 1], mut io, mut arrived)
+    assert !l.received(2, framed(1), mut io, mut arrived)
     assert l.closed(2, 0) is .None
-    assert l.received(1, [0, 1, 1], mut io, mut arrived)
-    assert l.received(65, [0, 1, 1], mut io, mut arrived)
+    assert l.received(1, framed(1), mut io, mut arrived)
+    assert l.received(129, framed(1), mut io, mut arrived)
     l.send([rtc.Transmit { to: rtc_address(socket(5, 443), .Tcp), bytes: [5] }], mut io)
     assert io.take_requests()[0] == .Abort { conn: 3 }
+}
+
+test "a call has at most eight connections, and the one that was quiet the longest goes" {
+    let l = plain_lines()
+    let io = evloop.Io.for_test(0)
+    l.accepted(99, mut io)
+    l.claimed(stand_in(99), 2, 0)
+    for conn in 1..=8 { l.accepted(conn, mut io); l.claimed(stand_in(conn), 1, conn * SECOND) }
+    l.claimed(stand_in(1), 1, 9 * SECOND)
+    assert l.deadline() == .Some(30 * SECOND)
+    l.accepted(9, mut io)
+    l.claimed(stand_in(9), 1, 9 * SECOND)
+    assert l.deadline() == .Some(9 * SECOND)
+    io.now = 9 * SECOND
+    l.tick(mut io)
+    assert io.take_requests() == [evloop.Request.Abort { conn: 2 }]
+    assert l.closed(2, io.now) == .Some(stand_in(2))
 }
 
 test "what the TURN server says is not for the calls" {

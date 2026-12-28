@@ -512,6 +512,67 @@ test "POST /offer answers a valid SDP and refuses a bad one with its reason" {
     assert srvw_body(bad).len() > 0
 }
 
+/// What a server did with the TCP connections of one caller, and when.
+priv struct Dialing {
+    priv server: Server,
+    priv io: evloop.Io,
+    /// The password of the caller, if it answers checks.
+    priv password: Option<str>,
+    priv dialed: Vec<(u64, u64)>,
+    priv aborted: Vec<(u64, u64)>,
+}
+
+/// A server with the offer of an ICE-lite caller that can only be reached at a TCP address.
+priv fn srvw_dialing(answers: bool) -> Dialing {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(0)
+    let candidate = "a=candidate:1 1 tcp 1 198.51.100.7 7000 typ host tcptype passive\r\n"
+    let offer = srvw_fb(20, 45001, 1).offer().replace("t=0 0\r\n", "t=0 0\r\na=ice-lite\r\n").replace("a=rtcp-mux\r\n", "a=rtcp-mux\r\n$candidate")
+    let (good, _) = srvw_offer(mut server, 1, mut io, 0, offer)
+    assert good.starts_with("HTTP/1.1 200 OK\r\n")
+    let password: Option<str> = if answers { .Some(offer.split("a=ice-pwd:")[1].split("\r\n")[0].clone()) } else { .None }
+    Dialing { server, io, password, dialed: [], aborted: [] }
+}
+
+priv fn Dialing.run(mut d: Dialing, end: u64) {
+    while d.server.deadline() is .Some(due) && due < end {
+        d.io.now = std.num.max<u64>(d.io.now + 1, due)
+        d.server.tick(mut d.io)
+        for request in d.io.take_requests() {
+            match request {
+                .Connect { conn, .. } => d.dialed.push((d.io.now, conn)),
+                .Send { conn, bytes } => d.answer(conn, bytes[2..].to_vec()),
+                .Abort { conn } => { d.aborted.push((d.io.now, conn)); d.server.closed(conn, mut d.io) },
+                _ => {},
+            }
+        }
+    }
+}
+
+priv fn Dialing.answer(mut d: Dialing, conn: u64, check: [u8]) {
+    let .Some(password) = d.password else { return }
+    let reply = std.bytes.Bytes.new()
+    rtc.write_binding_success(mut reply, rtc.transaction_of(check), srvw_fb(9, 9, 9).addr(), password)
+    let wire: Vec<u8> = []
+    rtc.frame(reply, mut wire)
+    d.server.received(conn, wire, mut d.io)
+}
+
+test "a TCP connection to a caller that never answers there ends after ten seconds" {
+    let d = srvw_dialing(false)
+    d.run(15_000 * SRVW_MS)
+    assert d.aborted == [(d.dialed[0].0 + 10_000 * SRVW_MS, d.dialed[0].1)]
+}
+
+test "a TCP connection to a caller that answers there stays, and is not opened again once it is gone" {
+    let d = srvw_dialing(true)
+    d.run(20_000 * SRVW_MS)
+    assert d.dialed.len() == 1 && d.aborted.is_empty()
+    d.server.closed(d.dialed[0].1, mut d.io)
+    d.run(28_000 * SRVW_MS)
+    assert d.dialed.len() == 1
+}
+
 test "WebSocket and WebRTC conversations share the limit of 16" {
     let server = srvw_server(8080)
     let io = evloop.Io.for_test(0)

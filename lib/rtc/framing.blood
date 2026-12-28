@@ -29,13 +29,16 @@ priv struct Frame {
     next: u64,
 }
 
+/// A STUN message has at least 20 bytes, a DTLS record 13 and an RTP packet 12.
+priv const SHORTEST_PACKET: u64 = 12
+
 /// A deframer for a connection that has just opened.
 pub fn Deframer.new(kind: StreamKind) -> Deframer {
     Deframer { kind, pending: std.bytes.Bytes.new() }
 }
 
 /// Appends the packets completed by `bytes` to `packets` and keeps the beginning of the next one. Leaves
-/// out empty ones, or a peer could make us handle one for every two bytes that it sends.
+/// out those of a call that are too short to be one, or a peer could make us handle one for every two bytes.
 pub fn Deframer.push(mut d: Deframer, bytes: [u8], mut packets: Vec<Vec<u8>>) fails { BadFraming } {
     d.pending.push_bytes(bytes)
     let at: u64 = 0
@@ -47,7 +50,7 @@ pub fn Deframer.push(mut d: Deframer, bytes: [u8], mut packets: Vec<Vec<u8>>) fa
         }
         let .Some(f) = found else { break }
         if rest.len < f.next { break }
-        if f.end > f.start { packets.push(std.slice.to_vec(rest[f.start..f.end])) }
+        if d.kind == .Turn || f.end - f.start >= SHORTEST_PACKET { packets.push(std.slice.to_vec(rest[f.start..f.end])) }
         at += f.next
     }
     d.pending.consume(at)

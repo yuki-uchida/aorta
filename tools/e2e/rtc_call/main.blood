@@ -172,7 +172,7 @@ priv fn Caller.hear(mut c: Caller, arrived: [lines.Arrival], mut io: evloop.Io) 
     for one in arrived {
         if !c.plan.ways.lets(one.from) || !c.peer.claims(one.from, one.bytes) { continue }
         c.via = .Some(one.from.via)
-        c.lines.claimed(one.from, io.now)
+        c.lines.claimed(one.from, 0, io.now)
         c.peer.receive(io.now, c.identity, one.from, one.bytes, mut out, mut events)
     }
     c.follow(events, mut io)

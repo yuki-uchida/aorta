@@ -441,7 +441,7 @@ priv fn hear_calls(mut s: Studio, arrived: [lines.Arrival], mut io: evloop.Io) {
     let dgrams: Vec<rtc.Transmit> = []
     let events: Vec<call.DeskEvent> = []
     for one in arrived {
-        if s.desk.receive(io.now, one.from, one.bytes, mut dgrams, mut events) { s.lines.claimed(one.from, io.now) }
+        if s.desk.receive(io.now, one.from, one.bytes, mut dgrams, mut events) is .Some(id) { s.lines.claimed(one.from, id, io.now) }
     }
     s.lines.send(dgrams, mut io)
     handle_desk_events(mut s, move events, mut io)

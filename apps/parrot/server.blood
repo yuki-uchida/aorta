@@ -120,6 +120,8 @@ pub fn Server.accepted(mut s: Server, conn: u64, mut io: evloop.Io) {
 
 /// Feeds bytes from a socket into its HTTP request or WebSocket line.
 pub fn Server.received(mut s: Server, conn: u64, bytes: [u8], mut io: evloop.Io) {
+    let arrived: Vec<lines.Arrival> = []
+    if s.lines.received(conn, bytes, mut io, mut arrived) { s.hear_calls(arrived, mut io); return }
     let .Some(i) = s.slot_of(conn) else { return }
     let slot = s.slots.swap_remove(i) ?? return
     let Slot { state, .. } = slot
@@ -165,8 +167,9 @@ pub fn Server.received(mut s: Server, conn: u64, bytes: [u8], mut io: evloop.Io)
     }
 }
 
-/// Frees the HTTP or WebSocket conversation of a socket that closed.
+/// Frees the HTTP or WebSocket conversation of a socket that closed, or tells the calls about it.
 pub fn Server.closed(mut s: Server, conn: u64, mut io: evloop.Io) {
+    if s.lines.closed(conn, io.now) is .Some(gone) { s.desk.forget(io.now, gone) }
     let .Some(i) = s.slot_of(conn) else { return }
     let _ = s.slots.swap_remove(i) catch { std.NotFound { .. } => return }
 }
@@ -175,16 +178,23 @@ pub fn Server.closed(mut s: Server, conn: u64, mut io: evloop.Io) {
 pub fn Server.datagram(mut s: Server, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
     let arrived: Vec<lines.Arrival> = []
     s.lines.datagram(from, bytes, mut io, mut arrived)
+    s.hear_calls(arrived, mut io)
+}
+
+/// Hands datagrams to their calls and sends what those answer.
+priv fn Server.hear_calls(mut s: Server, arrived: [lines.Arrival], mut io: evloop.Io) {
     let transmits: Vec<rtc.Transmit> = []
     let events: Vec<call.DeskEvent> = []
-    for one in arrived { let _ = s.desk.receive(io.now, one.from, one.bytes, mut transmits, mut events) }
+    for one in arrived {
+        if s.desk.receive(io.now, one.from, one.bytes, mut transmits, mut events) is .Some(id) { s.lines.claimed(one.from, id, io.now) }
+    }
     s.dispatch_desk(io.now, move events, mut transmits)
     s.lines.send(transmits, mut io)
 }
 
-/// The earliest HTTP, conversation, Parrot or desk deadline.
+/// The earliest HTTP, conversation, Parrot, desk or lines deadline.
 pub fn Server.deadline(s: Server) -> Option<u64> {
-    let earliest: Option<u64> = .None
+    let earliest: Option<u64> = s.lines.deadline()
     for slot in s.slots {
         match slot.state {
             .Http { expires, .. } => earliest = min_at(earliest, expires),
@@ -211,6 +221,7 @@ pub fn Server.deadline(s: Server) -> Option<u64> {
 
 /// Closes due HTTP or idle conversations and advances only the conversations and desk that are due.
 pub fn Server.tick(mut s: Server, mut io: evloop.Io) {
+    s.lines.tick(mut io)
     let transmits: Vec<rtc.Transmit> = []
     let desk_events: Vec<call.DeskEvent> = []
     s.desk.tick(io.now, mut transmits, mut desk_events)

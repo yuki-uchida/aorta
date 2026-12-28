@@ -121,7 +121,7 @@ priv fn Echo.hear(mut e: Echo, arrived: [lines.Arrival], mut io: evloop.Io) {
     for one in arrived {
         if !e.ways.lets(one.from) { continue }
         let .Some(i) = e.calls.find_index(|c| c.peer.claims(one.from, one.bytes)) else { continue }
-        e.lines.claimed(one.from, io.now)
+        e.lines.claimed(one.from, e.calls[i].id, io.now)
         let out: Vec<rtc.Transmit> = []
         let events: Vec<rtc.PeerEvent> = []
         e.calls[i].peer.receive(io.now, e.identity, one.from, one.bytes, mut out, mut events)

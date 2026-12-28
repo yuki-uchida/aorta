@@ -71,20 +71,21 @@ priv fn RtcDesk.open_call(mut d: RtcDesk, now: u64, offer: str, reach: rtc.Reach
 
 priv fn RtcDesk.slot_of(d: RtcDesk, call: u64) -> Option<u64> { d.calls.find_index(|slot| slot.id == call) }
 
-/// Gives a datagram to its call. Returns false if it belongs to none.
+/// Gives a datagram to its call and returns which one that is, if any.
 pub fn RtcDesk.receive(
     mut d: RtcDesk, now: u64, from: rtc.Addr, datagram: [u8], mut out: Vec<rtc.Transmit>, mut events: Vec<DeskEvent>,
-) -> bool {
+) -> Option<u64> {
     // A page that was loaded again may call from the address of its old call, so the newest one goes first.
     for back in 1..d.calls.len() + 1 {
         let i = d.calls.len() - back
         if !d.calls[i].peer.claims(from, datagram) { continue }
+        let call = d.calls[i].id
         let happened: Vec<rtc.PeerEvent> = []
         d.calls[i].peer.receive(now, d.identity, from, datagram, mut out, mut happened)
         d.tell(i, happened, mut events)
-        return true
+        return .Some(call)
     }
-    false
+    .None
 }
 
 /// Passes on what happened to the call at `i` and lets go of it if it ended. Returns whether it did.

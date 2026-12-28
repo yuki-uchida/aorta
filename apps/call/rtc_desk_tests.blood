@@ -234,7 +234,7 @@ test "an offer from an ICE-lite server is checked, and the answers to the checks
     rtc.write_binding_success(mut reply, rtc.transaction_of(sent[0].bytes), dt_our_addr(), password)
     assert !desk.calls[0].peer.claims(server, reply)
     assert desk.calls[1].peer.claims(server, reply)
-    assert desk.receive(0, server, reply, mut sent, mut events)
+    assert desk.receive(0, server, reply, mut sent, mut events) == .Some(desk.calls[1].id)
 }
 
 test "a browser that moves to another port during the call keeps talking" {
