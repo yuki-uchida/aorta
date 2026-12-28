@@ -1,0 +1,310 @@
+/// Reconstructing a SILK frame from its side information and excitation pulses
+/// (RFC 6716, section 4.2.7.5 to 4.2.7.9).
+namespace sound
+
+/// Decodes the pitch contour of a voiced frame (RFC 6716, section 4.2.7.6.1).
+priv fn silk_fill_pitch_lags(
+    mut pitch_l: [i32; 4],
+    lag: i32,
+    contour_index: i32,
+    table: [i32],
+    cbk_size: i32,
+    min_lag: i32,
+    max_lag: i32,
+    nb_subfr: i32,
+) {
+    for k in 0..nb_subfr {
+        let at = (k * cbk_size + contour_index).to_u64()
+        let value = lag + table[at]
+        pitch_l[k.to_u64()] = std.num.clamp(value, min_lag, max_lag)
+    }
+}
+
+priv fn silk_decode_pitch(lag_index: i32, contour_index: i32, mut pitch_l: [i32; 4], fs_khz: i32, nb_subfr: i32) {
+    let min_lag = 2 * fs_khz
+    let max_lag = 18 * fs_khz
+    let lag = min_lag + lag_index
+    if fs_khz == 8 {
+        if nb_subfr == 4 {
+            silk_fill_pitch_lags(mut pitch_l, lag, contour_index, silk_lag_cb_stage2, 11, min_lag, max_lag, nb_subfr)
+        } else {
+            silk_fill_pitch_lags(mut pitch_l, lag, contour_index, silk_lag_cb_stage2_10ms, 3, min_lag, max_lag, nb_subfr)
+        }
+    } else if nb_subfr == 4 {
+        silk_fill_pitch_lags(mut pitch_l, lag, contour_index, silk_lag_cb_stage3, 34, min_lag, max_lag, nb_subfr)
+    } else {
+        silk_fill_pitch_lags(mut pitch_l, lag, contour_index, silk_lag_cb_stage3_10ms, 12, min_lag, max_lag, nb_subfr)
+    }
+}
+
+priv fn silk_ltp_coef_from_vq(per_index: i32, index: i32, coeff: i32) -> i32 {
+    let at = (index * 5 + coeff).to_u64()
+    if per_index == 0 {
+        silk_ltp_vq_q7_0[at]
+    } else if per_index == 1 {
+        silk_ltp_vq_q7_1[at]
+    } else {
+        silk_ltp_vq_q7_2[at]
+    }
+}
+
+/// Turns the indices of one frame into gains, LPC coefficients and LTP parameters
+/// (RFC 6716, section 4.2.7.4 to 4.2.7.6).
+@overflow(wrap)
+priv fn silk_decode_parameters(mut ch: SilkChannel, mut ctrl: SilkDecControl, cond: i32) {
+    let conditional = cond == silk_code_conditionally
+    ch.last_gain_index = silk_gains_dequant(
+        mut ctrl.gains_q16,
+        ch.indices.gain_indices,
+        ch.last_gain_index,
+        conditional,
+        ch.nb_subfr,
+    )
+    let p_nlsf: [i32; 16] = [0; 16]
+    let wide = ch.fs_khz == 16
+    silk_nlsf_decode(mut p_nlsf, ch.indices.nlsf_indices, wide)
+    silk_nlsf2a(mut ctrl.pred_coef1, p_nlsf, ch.lpc_order)
+    if ch.first_frame_after_reset {
+        ch.indices.nlsf_interp_coef_q2 = 4
+    }
+    if ch.indices.nlsf_interp_coef_q2 < 4 {
+        let p0: [i32; 16] = [0; 16]
+        let interp = ch.indices.nlsf_interp_coef_q2
+        for i in 0..ch.lpc_order {
+            let at = i.to_u64()
+            let diff = p_nlsf[at] - ch.prev_nlsf_q15[at]
+            p0[at] = ch.prev_nlsf_q15[at] + silk_rshift(interp * diff, 2)
+        }
+        silk_nlsf2a(mut ctrl.pred_coef0, p0, ch.lpc_order)
+    } else {
+        for i in 0..ch.lpc_order {
+            let at = i.to_u64()
+            ctrl.pred_coef0[at] = ctrl.pred_coef1[at]
+        }
+    }
+    for i in 0..ch.lpc_order {
+        let at = i.to_u64()
+        ch.prev_nlsf_q15[at] = p_nlsf[at]
+    }
+    if ch.loss_cnt != 0 {
+        silk_bwexpander(mut ctrl.pred_coef0, ch.lpc_order, silk_bwe_after_loss_q16)
+        silk_bwexpander(mut ctrl.pred_coef1, ch.lpc_order, silk_bwe_after_loss_q16)
+    }
+    if ch.indices.signal_type == silk_type_voiced {
+        silk_decode_pitch(ch.indices.lag_index, ch.indices.contour_index, mut ctrl.pitch_l, ch.fs_khz, ch.nb_subfr)
+        for k in 0..ch.nb_subfr {
+            let uk = k.to_u64()
+            let gain_index = ch.indices.ltp_index[uk]
+            for i in 0..5 {
+                let value = silk_ltp_coef_from_vq(ch.indices.per_index, gain_index, i.to_i32())
+                ctrl.ltp_coef_q14[(k * 5 + i.to_i32()).to_u64()] = silk_lshift(value, 7)
+            }
+        }
+        let scale_index = std.num.clamp(ch.indices.ltp_scale_index, 0, 2)
+        ctrl.ltp_scale_q14 = silk_ltp_scales_q14[scale_index.to_u64()]
+    } else {
+        for i in 0..4 {
+            ctrl.pitch_l[i] = 0
+        }
+        for i in 0..20 {
+            ctrl.ltp_coef_q14[i] = 0
+        }
+        ch.indices.per_index = 0
+        ctrl.ltp_scale_q14 = 0
+    }
+}
+
+/// The inverse NSQ operation: LTP and LPC synthesis on the excitation pulses
+/// (RFC 6716, section 4.2.7.9).
+@overflow(wrap)
+priv fn silk_decode_core(mut ch: SilkChannel, mut ctrl: SilkDecControl, pulses: [i32; 320], mut xq: [i32; 320]) {
+    let offset_q10 = silk_quant_offsets_q10[(((ch.indices.signal_type >> 1) * 2) + ch.indices.quant_offset_type).to_u64()]
+    let nlsf_interpolation = ch.indices.nlsf_interp_coef_q2 < 4
+
+    let rand_init = ch.indices.seed
+    let seed = rand_init
+    for i in 0..ch.frame_length {
+        let at = i.to_u64()
+        seed = silk_rand(seed)
+        let mut_level = silk_lshift(pulses[at], 14)
+        if mut_level > 0 {
+            mut_level -= 1280
+        } else if mut_level < 0 {
+            mut_level += 1280
+        }
+        mut_level += silk_lshift(offset_q10, 4)
+        if seed < 0 {
+            mut_level = -mut_level
+        }
+        ch.exc_q14[at] = mut_level
+        seed = seed + pulses[at]
+    }
+
+    let s_lpc_q14: [i32; 96] = [0; 96]
+    for i in 0..16 {
+        s_lpc_q14[i] = ch.s_lpc_q14_buf[i]
+    }
+    let s_ltp_q15: [i32; 640] = [0; 640]
+    let s_ltp: [i32; 320] = [0; 320]
+    let res_q14: [i32; 80] = [0; 80]
+    let mut_s_ltp_buf = ch.ltp_mem_length
+
+    for k in 0..ch.nb_subfr {
+        let uk = k.to_u64()
+        let subfr = ch.subfr_length
+        let a_q12_tmp: [i32; 16] = [0; 16]
+        let a_src: i32 = if k < 2 { 0 } else { 1 }
+        for i in 0..ch.lpc_order {
+            let at = i.to_u64()
+            a_q12_tmp[at] = if a_src == 0 { ctrl.pred_coef0[at] } else { ctrl.pred_coef1[at] }
+        }
+        let mut_signal_type = ch.indices.signal_type
+        let gain_q10 = silk_rshift(ctrl.gains_q16[uk], 6)
+        let mut_inv_gain = silk_inverse32_varq(ctrl.gains_q16[uk], 47)
+        let mut_gain_adj = 1 << 16
+        if ctrl.gains_q16[uk] != ch.prev_gain_q16 {
+            mut_gain_adj = silk_div32_varq(ch.prev_gain_q16, ctrl.gains_q16[uk], 16)
+            for i in 0..16 {
+                s_lpc_q14[i] = silk_smulww(mut_gain_adj, s_lpc_q14[i])
+            }
+        }
+        ch.prev_gain_q16 = ctrl.gains_q16[uk]
+
+        if ch.loss_cnt != 0 && ch.prev_signal_type == silk_type_voiced && ch.indices.signal_type != silk_type_voiced && k < 2 {
+            for i in 0..5 {
+                ctrl.ltp_coef_q14[(k * 5 + i.to_i32()).to_u64()] = 0
+            }
+            ctrl.ltp_coef_q14[(k * 5 + 2).to_u64()] = 4096
+            mut_signal_type = silk_type_voiced
+            ctrl.pitch_l[uk] = ch.lag_prev
+        }
+        let mut_lag: i32 = 0
+        if mut_signal_type == silk_type_voiced {
+            mut_lag = ctrl.pitch_l[uk]
+            if k == 0 || (k == 2 && nlsf_interpolation) {
+                let start_raw = ch.ltp_mem_length - mut_lag - ch.lpc_order - 2
+                let start_idx = if start_raw < 0 { 0 } else { start_raw }
+                if k == 2 {
+                    let count = 2 * subfr
+                    for i in 0..count {
+                        let at = i.to_u64()
+                        ch.out_buf[(ch.ltp_mem_length + i).to_u64()] = xq[at]
+                    }
+                }
+                silk_lpc_analysis_filter(
+                    mut s_ltp,
+                    start_idx.to_u64(),
+                    ch.out_buf,
+                    (start_idx + k * subfr).to_u64(),
+                    a_q12_tmp,
+                    ch.ltp_mem_length - start_idx,
+                    ch.lpc_order,
+                )
+                if k == 0 {
+                    mut_inv_gain = silk_lshift(silk_smulwb(mut_inv_gain, ctrl.ltp_scale_q14), 2)
+                }
+                for i in 0..(mut_lag + 2) {
+                    let dst = (mut_s_ltp_buf - i - 1).to_u64()
+                    let src = (ch.ltp_mem_length - i - 1).to_u64()
+                    s_ltp_q15[dst] = silk_smulwb(mut_inv_gain, s_ltp[src])
+                }
+            } else if mut_gain_adj != 1 << 16 {
+                for i in 0..(mut_lag + 2) {
+                    let dst = (mut_s_ltp_buf - i - 1).to_u64()
+                    s_ltp_q15[dst] = silk_smulww(mut_gain_adj, s_ltp_q15[dst])
+                }
+            }
+        }
+
+        let mut_pred_lag_idx = if mut_signal_type == silk_type_voiced {
+            mut_s_ltp_buf - mut_lag + 2
+        } else {
+            0
+        }
+        if mut_signal_type == silk_type_voiced {
+            let b_base = k * 5
+            for i in 0..subfr {
+                let pred0 = s_ltp_q15[mut_pred_lag_idx.to_u64()]
+                let pred1 = s_ltp_q15[(mut_pred_lag_idx - 1).to_u64()]
+                let pred2 = s_ltp_q15[(mut_pred_lag_idx - 2).to_u64()]
+                let pred3 = s_ltp_q15[(mut_pred_lag_idx - 3).to_u64()]
+                let pred4 = s_ltp_q15[(mut_pred_lag_idx - 4).to_u64()]
+                let ltp_pred0: i32 = 2
+                let ltp_pred1 = silk_smlawb(ltp_pred0, pred0, ctrl.ltp_coef_q14[(b_base).to_u64()])
+                let ltp_pred2 = silk_smlawb(ltp_pred1, pred1, ctrl.ltp_coef_q14[(b_base + 1).to_u64()])
+                let ltp_pred3 = silk_smlawb(ltp_pred2, pred2, ctrl.ltp_coef_q14[(b_base + 2).to_u64()])
+                let ltp_pred4 = silk_smlawb(ltp_pred3, pred3, ctrl.ltp_coef_q14[(b_base + 3).to_u64()])
+                let ltp_pred = silk_smlawb(ltp_pred4, pred4, ctrl.ltp_coef_q14[(b_base + 4).to_u64()])
+                mut_pred_lag_idx += 1
+                let exc_at = (k * subfr + i).to_u64()
+                let pres = ch.exc_q14[exc_at] + silk_lshift(ltp_pred, 1)
+                res_q14[i.to_u64()] = pres
+                s_ltp_q15[mut_s_ltp_buf.to_u64()] = silk_lshift(pres, 1)
+                mut_s_ltp_buf += 1
+            }
+        }
+
+        for i in 0..subfr {
+            let ui = i.to_u64()
+            let mut_lpc_pred = silk_rshift(ch.lpc_order, 1)
+            for j in 0..ch.lpc_order {
+                let uj = j.to_u64()
+                let historic = s_lpc_q14[(16 + i - j - 1).to_u64()]
+                mut_lpc_pred = silk_smlawb(mut_lpc_pred, historic, a_q12_tmp[uj])
+            }
+            let pres = if mut_signal_type == silk_type_voiced {
+                res_q14[ui]
+            } else {
+                ch.exc_q14[(k * subfr + i).to_u64()]
+            }
+            let state = pres + silk_lshift(mut_lpc_pred, 4)
+            s_lpc_q14[(16 + i).to_u64()] = state
+            let scaled = silk_smulww(state, gain_q10)
+            xq[(k * subfr + i).to_u64()] = silk_sat16(silk_rshift_round(scaled, 8))
+        }
+        for i in 0..16 {
+            s_lpc_q14[i] = s_lpc_q14[(subfr + i.to_i32()).to_u64()]
+        }
+    }
+    for i in 0..16 {
+        ch.s_lpc_q14_buf[i] = s_lpc_q14[i]
+    }
+}
+
+/// Shifts the channel's output history, joins it to a concealed frame and adds comfort noise.
+priv fn silk_frame_finish(mut ch: SilkChannel, ctrl: SilkDecControl, mut frame: [i32; 320]) {
+    let length = ch.frame_length
+    let mv_len = ch.ltp_mem_length - length
+    for i in 0..mv_len {
+        let ui = i.to_u64()
+        ch.out_buf[ui] = ch.out_buf[(length + i).to_u64()]
+    }
+    for i in 0..length {
+        ch.out_buf[(mv_len + i).to_u64()] = frame[i.to_u64()]
+    }
+    silk_plc_glue_frames(mut ch, mut frame, length)
+    silk_cng(mut ch, ctrl, mut frame, length)
+    ch.lag_prev = ctrl.pitch_l[(ch.nb_subfr - 1).to_u64()]
+}
+
+/// Builds one concealed SILK frame and updates the channel just as a received frame does.
+priv fn silk_decode_frame_lost(mut ch: SilkChannel, mut frame: [i32; 320]) {
+    let ctrl = silk_dec_control_new()
+    silk_plc(mut ch, mut ctrl, mut frame, true)
+    silk_frame_finish(mut ch, ctrl, mut frame)
+}
+
+/// Decodes one regularly received SILK frame, from its symbols to its synthesised samples.
+priv fn silk_decode_frame_normal(mut ch: SilkChannel, mut r: RangeDecoder, frame_index: u64, cond: i32, mut frame: [i32; 320]) {
+    let pulses: [i32; 320] = [0; 320]
+    silk_decode_indices(mut ch, mut r, frame_index, false, cond)
+    silk_decode_pulses(mut r, mut pulses, ch.indices.signal_type, ch.indices.quant_offset_type, ch.frame_length)
+    let ctrl = silk_dec_control_new()
+    silk_decode_parameters(mut ch, mut ctrl, cond)
+    silk_decode_core(mut ch, mut ctrl, pulses, mut frame)
+    silk_plc(mut ch, mut ctrl, mut frame, false)
+    ch.loss_cnt = 0
+    ch.prev_signal_type = ch.indices.signal_type
+    ch.first_frame_after_reset = false
+    silk_frame_finish(mut ch, ctrl, mut frame)
+}

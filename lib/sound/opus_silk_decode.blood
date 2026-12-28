@@ -1,0 +1,511 @@
+/// Reading the SILK bitstream of a frame: side information, excitation pulses and frame state
+/// (RFC 6716, sections 4.2.3 to 4.2.7).
+namespace sound
+
+priv const silk_type_no_voice: i32 = 0
+priv const silk_type_unvoiced: i32 = 1
+priv const silk_type_voiced: i32 = 2
+priv const silk_code_independently: i32 = 0
+priv const silk_code_independently_no_ltp: i32 = 1
+priv const silk_code_conditionally: i32 = 2
+priv const silk_shell_frame_length: u64 = 16
+priv const silk_max_pulses: i32 = 16
+
+/// Sets the sampling rate and frame lengths of a channel, resetting its predictor state when the
+/// rate changes (RFC 6716, section 4.2.2).
+priv fn silk_channel_set_fs(mut ch: SilkChannel, fs_khz: i32, api_hz: i32) {
+    ch.subfr_length = 5 * fs_khz
+    let frame_length = ch.nb_subfr * ch.subfr_length
+    if ch.fs_khz != fs_khz || ch.fs_api_hz != api_hz {
+        silk_resampler_init(mut ch.resampler, fs_khz)
+        ch.fs_api_hz = api_hz
+    }
+    if ch.fs_khz != fs_khz || frame_length != ch.frame_length {
+        if ch.fs_khz != fs_khz {
+            ch.ltp_mem_length = 20 * fs_khz
+            if fs_khz == 16 { ch.lpc_order = 16 } else { ch.lpc_order = 10 }
+            ch.first_frame_after_reset = true
+            ch.lag_prev = 100
+            ch.last_gain_index = 10
+            ch.prev_signal_type = silk_type_no_voice
+            for i in 0..480u64 {
+                ch.out_buf[i] = 0
+            }
+            for i in 0..16u64 {
+                ch.s_lpc_q14_buf[i] = 0
+            }
+        }
+        ch.fs_khz = fs_khz
+        ch.frame_length = frame_length
+    }
+}
+
+/// Reads the signal type, gains, NLSF indices, pitch and LTP indices of a frame
+/// (RFC 6716, section 4.2.7).
+priv fn silk_decode_indices(mut ch: SilkChannel, mut r: RangeDecoder, frame_index: u64, decode_lbrr: bool, cond: i32) {
+    let ix: i32 = 0
+    if decode_lbrr || ch.vad_flags[frame_index] {
+        ix = r.symbol(silk_type_offset_vad_icdf, 8).to_i32() + 2
+    } else {
+        ix = r.symbol(silk_type_offset_no_vad_icdf, 8).to_i32()
+    }
+    ch.indices.signal_type = ix >> 1
+    ch.indices.quant_offset_type = ix & 1
+
+    if cond == silk_code_conditionally {
+        ch.indices.gain_indices[0] = r.symbol(silk_delta_gain_icdf, 8).to_i32()
+    } else {
+        let high: i32 = 0
+        if ch.indices.signal_type == 0 {
+            high = r.symbol(silk_gain_icdf[..8], 8).to_i32()
+        } else if ch.indices.signal_type == 1 {
+            high = r.symbol(silk_gain_icdf[8..16], 8).to_i32()
+        } else {
+            high = r.symbol(silk_gain_icdf[16..24], 8).to_i32()
+        }
+        let low = r.symbol(silk_uniform8_icdf, 8).to_i32()
+        ch.indices.gain_indices[0] = high * 8 + low
+    }
+    for i in 1..ch.nb_subfr {
+        ch.indices.gain_indices[i.to_u64()] = r.symbol(silk_delta_gain_icdf, 8).to_i32()
+    }
+
+    let wide = ch.fs_khz == 16
+    let cb1_offset = ((ch.indices.signal_type >> 1) * 32).to_u64()
+    let first: i32 = 0
+    if wide {
+        first = r.symbol(silk_nlsf_cb1_icdf_wb[cb1_offset..], 8).to_i32()
+    } else {
+        first = r.symbol(silk_nlsf_cb1_icdf_nb_mb[cb1_offset..], 8).to_i32()
+    }
+    ch.indices.nlsf_indices[0] = first
+
+    let ec_ix: [i32; 16] = [0; 16]
+    let pairs = ch.lpc_order / 2
+    for pair in 0..pairs {
+        let entry: i32 = 0
+        if wide {
+            entry = silk_nlsf_select_wb[(first * 8 + pair).to_u64()]
+        } else {
+            entry = silk_nlsf_select_nb_mb[(first * 5 + pair).to_u64()]
+        }
+        ec_ix[(2 * pair).to_u64()] = ((entry >> 1) & 7) * 9
+        ec_ix[(2 * pair + 1).to_u64()] = ((entry >> 5) & 7) * 9
+    }
+    for i in 0..ch.lpc_order {
+        let value: i32 = 0
+        let offset = ec_ix[i.to_u64()].to_u64()
+        if wide {
+            value = r.symbol(silk_nlsf_cb2_icdf_wb[offset..], 8).to_i32()
+        } else {
+            value = r.symbol(silk_nlsf_cb2_icdf_nb_mb[offset..], 8).to_i32()
+        }
+        if value == 0 {
+            value -= r.symbol(silk_nlsf_ext_icdf, 8).to_i32()
+        } else if value == 8 {
+            value += r.symbol(silk_nlsf_ext_icdf, 8).to_i32()
+        }
+        ch.indices.nlsf_indices[(i + 1).to_u64()] = value - 4
+    }
+
+    if ch.nb_subfr == 4 {
+        ch.indices.nlsf_interp_coef_q2 = r.symbol(silk_nlsf_interp_icdf, 8).to_i32()
+    } else {
+        ch.indices.nlsf_interp_coef_q2 = 4
+    }
+
+    if ch.indices.signal_type == silk_type_voiced {
+        let decode_absolute = true
+        if cond == silk_code_conditionally && ch.ec_prev_signal_type == silk_type_voiced {
+            let delta = r.symbol(silk_pitch_delta_icdf, 8).to_i32()
+            if delta > 0 {
+                ch.indices.lag_index = ch.ec_prev_lag_index + delta - 9
+                decode_absolute = false
+            }
+        }
+        if decode_absolute {
+            let high = r.symbol(silk_pitch_lag_icdf, 8).to_i32()
+            let low: i32 = 0
+            if ch.fs_khz == 16 {
+                low = r.symbol(silk_uniform8_icdf, 8).to_i32()
+            } else if ch.fs_khz == 12 {
+                low = r.symbol(silk_uniform6_icdf, 8).to_i32()
+            } else {
+                low = r.symbol(silk_uniform4_icdf, 8).to_i32()
+            }
+            ch.indices.lag_index = high * (ch.fs_khz >> 1) + low
+        }
+        ch.ec_prev_lag_index = ch.indices.lag_index
+        if ch.fs_khz == 8 {
+            if ch.nb_subfr == 4 {
+                ch.indices.contour_index = r.symbol(silk_pitch_contour_nb_icdf, 8).to_i32()
+            } else {
+                ch.indices.contour_index = r.symbol(silk_pitch_contour_10ms_nb_icdf, 8).to_i32()
+            }
+        } else {
+            if ch.nb_subfr == 4 {
+                ch.indices.contour_index = r.symbol(silk_pitch_contour_icdf, 8).to_i32()
+            } else {
+                ch.indices.contour_index = r.symbol(silk_pitch_contour_10ms_icdf, 8).to_i32()
+            }
+        }
+        ch.indices.per_index = r.symbol(silk_ltp_per_index_icdf, 8).to_i32()
+        for k in 0..ch.nb_subfr {
+            let gain_index: i32 = 0
+            if ch.indices.per_index == 0 {
+                gain_index = r.symbol(silk_ltp_gain_icdf0, 8).to_i32()
+            } else if ch.indices.per_index == 1 {
+                gain_index = r.symbol(silk_ltp_gain_icdf1, 8).to_i32()
+            } else {
+                gain_index = r.symbol(silk_ltp_gain_icdf2, 8).to_i32()
+            }
+            ch.indices.ltp_index[k.to_u64()] = gain_index
+        }
+        if cond == silk_code_independently {
+            ch.indices.ltp_scale_index = r.symbol(silk_ltp_scale_icdf, 8).to_i32()
+        } else {
+            ch.indices.ltp_scale_index = 0
+        }
+    }
+    ch.ec_prev_signal_type = ch.indices.signal_type
+    ch.indices.seed = r.symbol(silk_uniform4_icdf, 8).to_i32()
+}
+
+/// Splits the pulse count `p` into its two child counts (RFC 6716, section 4.2.7.8.3).
+priv fn silk_shell_split(mut r: RangeDecoder, p: i32, table: [u8]) -> (i32, i32) {
+    if p > 0 {
+        let offset = silk_shell_code_offsets[p.to_u64()].to_u64()
+        let first = r.symbol(table[offset..], 8).to_i32()
+        (first, p - first)
+    } else {
+        (0, 0)
+    }
+}
+
+/// Decodes the 16 nonnegative pulse amplitudes of one shell block.
+priv fn silk_shell_decoder(mut pulses: [i32; 320], base: u64, mut r: RangeDecoder, p4: i32) {
+    let p3: [i32; 2] = [0; 2]
+    let p2: [i32; 4] = [0; 4]
+    let p1: [i32; 8] = [0; 8]
+    let (a3, b3) = silk_shell_split(mut r, p4, silk_shell_code_table3)
+    p3[0] = a3
+    p3[1] = b3
+    let (a2, b2) = silk_shell_split(mut r, p3[0], silk_shell_code_table2)
+    p2[0] = a2
+    p2[1] = b2
+    let (a1, b1) = silk_shell_split(mut r, p2[0], silk_shell_code_table1)
+    p1[0] = a1
+    p1[1] = b1
+    let (a0, b0) = silk_shell_split(mut r, p1[0], silk_shell_code_table0)
+    pulses[base] = a0
+    pulses[base + 1] = b0
+    let (a1b, b1b) = silk_shell_split(mut r, p1[1], silk_shell_code_table0)
+    pulses[base + 2] = a1b
+    pulses[base + 3] = b1b
+    let (a2b, b2b) = silk_shell_split(mut r, p2[1], silk_shell_code_table1)
+    p1[2] = a2b
+    p1[3] = b2b
+    let (a0b, b0b) = silk_shell_split(mut r, p1[2], silk_shell_code_table0)
+    pulses[base + 4] = a0b
+    pulses[base + 5] = b0b
+    let (a1c, b1c) = silk_shell_split(mut r, p1[3], silk_shell_code_table0)
+    pulses[base + 6] = a1c
+    pulses[base + 7] = b1c
+    let (a2c, b2c) = silk_shell_split(mut r, p3[1], silk_shell_code_table2)
+    p2[2] = a2c
+    p2[3] = b2c
+    let (a1d, b1d) = silk_shell_split(mut r, p2[2], silk_shell_code_table1)
+    p1[4] = a1d
+    p1[5] = b1d
+    let (a0c, b0c) = silk_shell_split(mut r, p1[4], silk_shell_code_table0)
+    pulses[base + 8] = a0c
+    pulses[base + 9] = b0c
+    let (a1e, b1e) = silk_shell_split(mut r, p1[5], silk_shell_code_table0)
+    pulses[base + 10] = a1e
+    pulses[base + 11] = b1e
+    let (a2d, b2d) = silk_shell_split(mut r, p2[3], silk_shell_code_table1)
+    p1[6] = a2d
+    p1[7] = b2d
+    let (a0d, b0d) = silk_shell_split(mut r, p1[6], silk_shell_code_table0)
+    pulses[base + 12] = a0d
+    pulses[base + 13] = b0d
+    let (a1f, b1f) = silk_shell_split(mut r, p1[7], silk_shell_code_table0)
+    pulses[base + 14] = a1f
+    pulses[base + 15] = b1f
+}
+
+/// Decodes the excitation pulse amplitudes and signs of one frame (RFC 6716, section 4.2.7.8).
+priv fn silk_decode_pulses(mut r: RangeDecoder, mut pulses: [i32; 320], signal_type: i32, quant_offset_type: i32, frame_length: i32) {
+    let rate_offset = ((signal_type >> 1) * 9).to_u64()
+    let rate_index = r.symbol(silk_rate_levels_icdf[rate_offset..], 8).to_i32()
+
+    let blocks16 = frame_length >> 4
+    let iter = if (blocks16 << 4) < frame_length { blocks16 + 1 } else { blocks16 }
+    let sum_pulses: [i32; 20] = [0; 20]
+    let n_shifts: [i32; 20] = [0; 20]
+    for i in 0..iter {
+        let u = i.to_u64()
+        let row = (rate_index * 18).to_u64()
+        sum_pulses[u] = r.symbol(silk_pulses_per_block_icdf[row..], 8).to_i32()
+        while sum_pulses[u] == silk_max_pulses + 1 {
+            n_shifts[u] += 1
+            let shifted: u64 = if n_shifts[u] == 10 { 1 } else { 0 }
+            sum_pulses[u] = r.symbol(silk_pulses_per_block_icdf[(162 + shifted)..], 8).to_i32()
+        }
+    }
+
+    for i in 0..iter {
+        let u = i.to_u64()
+        let base = u * silk_shell_frame_length
+        if sum_pulses[u] > 0 {
+            silk_shell_decoder(mut pulses, base, mut r, sum_pulses[u])
+        }
+    }
+
+    for i in 0..iter {
+        let u = i.to_u64()
+        if n_shifts[u] > 0 {
+            let nls = n_shifts[u]
+            let base = u * silk_shell_frame_length
+            for k in 0..16u64 {
+                let abs_q = pulses[base + k]
+                let value = abs_q
+                for _ in 0..nls {
+                    value = value * 2 + r.symbol(silk_lsb_icdf, 8).to_i32()
+                }
+                pulses[base + k] = value
+            }
+            sum_pulses[u] = sum_pulses[u] | (nls << 5)
+        }
+    }
+
+    let sign_base = 7 * (quant_offset_type + (signal_type << 1))
+    let blocks = (frame_length + 8) >> 4
+    for i in 0..blocks {
+        let u = i.to_u64()
+        let p = sum_pulses[u]
+        if p > 0 {
+            let index = std.num.min<i32>(p & 0x1F, 6)
+            let icdf: [u8; 2] = [silk_sign_icdf[(sign_base + index).to_u64()], 0]
+            let base = u * silk_shell_frame_length
+            for j in 0..16u64 {
+                let at = base + j
+                if pulses[at] > 0 {
+                    if r.symbol(icdf, 8) == 0 {
+                        pulses[at] = -pulses[at]
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Decodes one internal SILK frame, reading its symbols, synthesising its audio and updating the
+/// channel and stereo state as the reference decoder does.
+priv fn silk_decode_step(
+    mut s: SilkDecoder,
+    mut r: RangeDecoder,
+    channels_internal: i32,
+    fs_khz: i32,
+    n_frames_per_packet: i32,
+    nb_subfr: i32,
+    new_packet: bool,
+    lost: bool,
+    mut out: Vec<f32>,
+) {
+    if new_packet {
+        for n in 0..channels_internal {
+            s.ch[n.to_u64()].n_frames_decoded = 0
+        }
+    }
+    let prev_internal = s.prev_internal
+    let stereo_to_mono = channels_internal == 1 && prev_internal == 2 && fs_khz == s.ch[0].fs_khz
+    if channels_internal > prev_internal {
+        s.ch[1] = silk_channel_new()
+    }
+
+    if s.ch[0].n_frames_decoded == 0 {
+        for n in 0..channels_internal {
+            let idx = n.to_u64()
+            s.ch[idx].n_frames_per_packet = n_frames_per_packet
+            s.ch[idx].nb_subfr = nb_subfr
+            silk_channel_set_fs(mut s.ch[idx], fs_khz, 48000)
+        }
+    }
+
+    if s.channels == 2 && channels_internal == 2 && prev_internal == 1 {
+        s.stereo.pred_prev_q13 = [0; 2]
+        s.stereo.s_side = [0; 2]
+        s.ch[1].resampler = s.ch[0].resampler
+    }
+    s.prev_internal = channels_internal
+
+    if !lost && s.ch[0].n_frames_decoded == 0 {
+        for n in 0..channels_internal {
+            let idx = n.to_u64()
+            for i in 0..n_frames_per_packet {
+                s.ch[idx].vad_flags[i.to_u64()] = r.bit(1)
+            }
+            s.ch[idx].lbrr_flag = r.bit(1)
+        }
+        for n in 0..channels_internal {
+            let idx = n.to_u64()
+            s.ch[idx].lbrr_flags = [false; 3]
+            if s.ch[idx].lbrr_flag {
+                if n_frames_per_packet == 1 {
+                    s.ch[idx].lbrr_flags[0] = true
+                } else {
+                    let symbol = if n_frames_per_packet == 2 {
+                        r.symbol(silk_lbrr_flags_2_icdf, 8).to_i32() + 1
+                    } else {
+                        r.symbol(silk_lbrr_flags_3_icdf, 8).to_i32() + 1
+                    }
+                    for i in 0..n_frames_per_packet {
+                        s.ch[idx].lbrr_flags[i.to_u64()] = ((symbol >> i) & 1) != 0
+                    }
+                }
+            }
+        }
+        for i in 0..n_frames_per_packet {
+            for n in 0..channels_internal {
+                let idx = n.to_u64()
+                if s.ch[idx].lbrr_flags[i.to_u64()] {
+                    let pulses: [i32; 320] = [0; 320]
+                    if channels_internal == 2 && n == 0 {
+                        let _ = silk_stereo_decode_pred(mut r)
+                        if !s.ch[1].lbrr_flags[i.to_u64()] {
+                            let _ = silk_stereo_decode_mid_only(mut r)
+                        }
+                    }
+                    let cond = if i > 0 && s.ch[idx].lbrr_flags[(i - 1).to_u64()] {
+                        silk_code_conditionally
+                    } else {
+                        silk_code_independently
+                    }
+                    silk_decode_indices(mut s.ch[idx], mut r, i.to_u64(), true, cond)
+                    silk_decode_pulses(mut r, mut pulses, s.ch[idx].indices.signal_type, s.ch[idx].indices.quant_offset_type, s.ch[idx].frame_length)
+                }
+            }
+        }
+    }
+
+    let mut_pred0: i32 = 0
+    let mut_pred1: i32 = 0
+    let decode_only = if channels_internal == 2 {
+        if lost {
+            mut_pred0 = s.stereo.pred_prev_q13[0]
+            mut_pred1 = s.stereo.pred_prev_q13[1]
+            false
+        } else {
+            let (pred0, pred1) = silk_stereo_decode_pred(mut r)
+            mut_pred0 = pred0
+            mut_pred1 = pred1
+            if !s.ch[1].vad_flags[s.ch[0].n_frames_decoded.to_u64()] {
+                silk_stereo_decode_mid_only(mut r)
+            } else {
+                false
+            }
+        }
+    } else {
+        false
+    }
+
+    if channels_internal == 2 && !decode_only && s.prev_decode_only_middle {
+        for i in 0..480u64 {
+            s.ch[1].out_buf[i] = 0
+        }
+        for i in 0..16u64 {
+            s.ch[1].s_lpc_q14_buf[i] = 0
+        }
+        s.ch[1].lag_prev = 100
+        s.ch[1].last_gain_index = 10
+        s.ch[1].prev_signal_type = silk_type_no_voice
+        s.ch[1].first_frame_after_reset = true
+    }
+
+    let frame_length_out = s.ch[0].frame_length
+    let s1_0: [i32; 322] = [0; 322]
+    let s1_1: [i32; 322] = [0; 322]
+    let has_side = if lost { !s.prev_decode_only_middle } else { !decode_only }
+    for n in 0..channels_internal {
+        let idx = n.to_u64()
+        if n == 0 || has_side {
+            let frame_index = s.ch[0].n_frames_decoded - n
+            let cond: i32 = 0
+            if frame_index <= 0 {
+                cond = silk_code_independently
+            } else if n > 0 && s.prev_decode_only_middle {
+                cond = silk_code_independently_no_ltp
+            } else {
+                cond = silk_code_conditionally
+            }
+            let frame: [i32; 320] = [0; 320]
+            if lost {
+                silk_decode_frame_lost(mut s.ch[idx], mut frame)
+            } else {
+                let visible_index = s.ch[idx].n_frames_decoded.to_u64()
+                silk_decode_frame_normal(mut s.ch[idx], mut r, visible_index, cond, mut frame)
+            }
+            let length = s.ch[idx].frame_length
+            if n == 0 {
+                for i in 0..length {
+                    s1_0[(2 + i).to_u64()] = frame[i.to_u64()]
+                }
+            } else {
+                for i in 0..length {
+                    s1_1[(2 + i).to_u64()] = frame[i.to_u64()]
+                }
+            }
+        } else {
+            for i in 0..frame_length_out {
+                s1_1[(2 + i).to_u64()] = 0
+            }
+        }
+        s.ch[idx].n_frames_decoded += 1
+    }
+
+    let fs_used = s.ch[0].fs_khz
+    let n_samples_out = frame_length_out * 48 / fs_used
+    let res_l: [i32; 960] = [0; 960]
+    let res_r: [i32; 960] = [0; 960]
+    if s.channels == 2 && channels_internal == 2 {
+        silk_stereo_ms_to_lr(mut s.stereo, mut s1_0, mut s1_1, mut_pred0, mut_pred1, fs_used, frame_length_out)
+    } else {
+        s1_0[0] = s.stereo.s_mid[0]
+        s1_0[1] = s.stereo.s_mid[1]
+        s.stereo.s_mid[0] = s1_0[frame_length_out.to_u64()]
+        s.stereo.s_mid[1] = s1_0[(frame_length_out + 1).to_u64()]
+    }
+    let _ = silk_resampler_process(mut s.ch[0].resampler, mut res_l, s1_0[1..], frame_length_out)
+    if s.channels == 2 {
+        if channels_internal == 2 {
+            let _ = silk_resampler_process(mut s.ch[1].resampler, mut res_r, s1_1[1..], frame_length_out)
+        } else if stereo_to_mono {
+            let _ = silk_resampler_process(mut s.ch[1].resampler, mut res_r, s1_0[1..], frame_length_out)
+        } else {
+            for i in 0..n_samples_out {
+                let at = i.to_u64()
+                res_r[at] = res_l[at]
+            }
+        }
+    }
+    if s.channels == 1 {
+        for i in 0..n_samples_out {
+            out.push(res_l[i.to_u64()].to_f32() / 32768.0)
+        }
+    } else {
+        for i in 0..n_samples_out {
+            let at = i.to_u64()
+            out.push(res_l[at].to_f32() / 32768.0)
+            out.push(res_r[at].to_f32() / 32768.0)
+        }
+    }
+
+    if lost {
+        for n in 0..channels_internal {
+            s.ch[n.to_u64()].last_gain_index = 10
+        }
+    } else {
+        s.prev_decode_only_middle = decode_only
+    }
+}

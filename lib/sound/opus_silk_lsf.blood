@@ -1,0 +1,295 @@
+/// Normalized line spectral frequencies of SILK: decoding, stabilization and conversion to LPC
+/// coefficients (RFC 6716, section 4.2.7.5, corrected by RFC 8251 sections 6 and 7).
+namespace sound
+
+/// Unpacks the predictor coefficients and entropy coding indices for a first-stage NLSF vector.
+priv fn silk_nlsf_unpack(mut ec_ix: [i32; 16], mut pred_q8: [i32; 16], wide: bool, cb1_index: i32, order: i32) {
+    let pairs = order / 2
+    let max_index = (2 * (order - 1) - 1).to_u64()
+    for pair in 0..pairs {
+        let entry: i32 = if wide {
+            silk_nlsf_select_wb[(cb1_index * 8 + pair).to_u64()]
+        } else {
+            silk_nlsf_select_nb_mb[(cb1_index * 5 + pair).to_u64()]
+        }
+        let i = 2 * pair
+        let even = (i + (entry & 1) * (order - 1)).to_u64()
+        let odd = (i + ((entry >> 4) & 1) * (order - 1) + 1).to_u64()
+        let even_at = if even > max_index { max_index } else { even }
+        let odd_at = if odd > max_index { max_index } else { odd }
+        if wide {
+            pred_q8[i.to_u64()] = silk_nlsf_pred_q8_wb[even_at]
+            pred_q8[(i + 1).to_u64()] = silk_nlsf_pred_q8_wb[odd_at]
+        } else {
+            pred_q8[i.to_u64()] = silk_nlsf_pred_q8_nb_mb[even_at]
+            pred_q8[(i + 1).to_u64()] = silk_nlsf_pred_q8_nb_mb[odd_at]
+        }
+        ec_ix[i.to_u64()] = ((entry >> 1) & 7) * 9
+        ec_ix[(i + 1).to_u64()] = ((entry >> 5) & 7) * 9
+    }
+}
+
+/// The residual stage of the NLSF decoder, Q10 (RFC 6716, section 4.2.7.5.2).
+@overflow(wrap)
+priv fn silk_nlsf_residual_dequant(mut x_q10: [i32; 16], indices: [i32; 17], pred_q8: [i32; 16], quant_step_q16: i32, order: i32) {
+    let out_q10: i32 = 0
+    let i = order - 1
+    while i >= 0 {
+        let at = i.to_u64()
+        let pred_q10 = silk_rshift(silk_smulbb(out_q10, pred_q8[at]), 8)
+        out_q10 = silk_lshift(indices[(i + 1).to_u64()], 10)
+        if out_q10 > 0 {
+            out_q10 -= 102
+        } else if out_q10 < 0 {
+            out_q10 += 102
+        }
+        out_q10 = silk_smlawb(pred_q10, out_q10, quant_step_q16)
+        x_q10[at] = silk_i16(out_q10)
+        i -= 1
+    }
+}
+
+/// Laroia weights of a first-stage NLSF vector (RFC 6716, section 4.2.7.5.2).
+priv fn silk_nlsf_vq_weights_laroia(mut weights_qw: [i32; 16], nlsf: [i32; 16], d: i32) {
+    let tmp1 = std.num.max<i32>(nlsf[0], 1)
+    let first = (1 << 17) / tmp1
+    let tmp2 = std.num.max<i32>(nlsf[1] - nlsf[0], 1)
+    let mut_second = (1 << 17) / tmp2
+    weights_qw[0] = std.num.min<i32>(first + mut_second, 32767)
+    let k = 1
+    while k < d - 1 {
+        let uk = k.to_u64()
+        let a = (1 << 17) / std.num.max<i32>(nlsf[(k + 1).to_u64()] - nlsf[uk], 1)
+        weights_qw[uk] = std.num.min<i32>(a + mut_second, 32767)
+        let b = (1 << 17) / std.num.max<i32>(nlsf[(k + 2).to_u64()] - nlsf[(k + 1).to_u64()], 1)
+        mut_second = b
+        weights_qw[(k + 1).to_u64()] = std.num.min<i32>(a + b, 32767)
+        k += 2
+    }
+    let last_gap = std.num.max<i32>(32768 - nlsf[(d - 1).to_u64()], 1)
+    let last = (1 << 17) / last_gap
+    weights_qw[(d - 1).to_u64()] = std.num.min<i32>(last + mut_second, 32767)
+}
+
+/// Sorts the first `l` NLSF values in increasing order.
+priv fn silk_nlsf_sort(mut nlsf: [i32; 16], l: i32) {
+    for i in 1..l {
+        let ui = i.to_u64()
+        let value = nlsf[ui]
+        let j = i
+        while j > 0 && nlsf[(j - 1).to_u64()] > value {
+            nlsf[j.to_u64()] = nlsf[(j - 1).to_u64()]
+            j -= 1
+        }
+        nlsf[j.to_u64()] = value
+    }
+}
+
+/// Keeps the NLSFs in order and apart by their minimum distances (RFC 6716, section 4.2.7.5.4,
+/// corrected by RFC 8251 section 7).
+@overflow(wrap)
+priv fn silk_nlsf_stabilize(mut nlsf: [i32; 16], delta_min: [i32], l: i32) {
+    let loops: i32 = 0
+    while loops < 20 {
+        let min_diff = nlsf[0] - delta_min[0]
+        let index = 0
+        for i in 1..l {
+            let ui = i.to_u64()
+            let diff = nlsf[ui] - (nlsf[ui - 1] + delta_min[ui])
+            if diff < min_diff {
+                min_diff = diff
+                index = i
+            }
+        }
+        let last_diff = 32768 - (nlsf[(l - 1).to_u64()] + delta_min[l.to_u64()])
+        if last_diff < min_diff {
+            min_diff = last_diff
+            index = l
+        }
+        if min_diff >= 0 { return }
+        if index == 0 {
+            nlsf[0] = delta_min[0]
+        } else if index == l {
+            nlsf[(l - 1).to_u64()] = 32768 - delta_min[l.to_u64()]
+        } else {
+            let min_center: i32 = 0
+            for k in 0..index {
+                min_center += delta_min[k.to_u64()]
+            }
+            min_center += silk_rshift(delta_min[index.to_u64()], 1)
+            let max_center = 32768
+            let k = l
+            while k > index {
+                max_center -= delta_min[k.to_u64()]
+                k -= 1
+            }
+            max_center -= silk_rshift(delta_min[index.to_u64()], 1)
+            let center = std.num.clamp(
+                silk_rshift_round(nlsf[(index - 1).to_u64()] + nlsf[index.to_u64()], 1),
+                min_center,
+                max_center,
+            )
+            let half = silk_rshift(delta_min[index.to_u64()], 1)
+            nlsf[(index - 1).to_u64()] = center - half
+            nlsf[index.to_u64()] = center - half + delta_min[index.to_u64()]
+        }
+        loops += 1
+    }
+    silk_nlsf_sort(mut nlsf, l)
+    nlsf[0] = std.num.max<i32>(nlsf[0], delta_min[0])
+    for i in 1..l {
+        let ui = i.to_u64()
+        let least = silk_add_sat16(nlsf[ui - 1], delta_min[ui])
+        if nlsf[ui] < least { nlsf[ui] = least }
+    }
+    let last_at = (l - 1).to_u64()
+    let upper = 32768 - delta_min[l.to_u64()]
+    if nlsf[last_at] > upper { nlsf[last_at] = upper }
+    let i = l - 2
+    while i >= 0 {
+        let ui = i.to_u64()
+        let upper_i = nlsf[ui + 1] - delta_min[ui + 1]
+        if nlsf[ui] > upper_i { nlsf[ui] = upper_i }
+        i -= 1
+    }
+}
+
+@overflow(wrap)
+priv fn silk_nlsf2a_find_poly(mut out: [i32; 9], c_lsf: [i32; 16], base: u64, dd: i32) {
+    out[0] = 1 << 16
+    out[1] = -c_lsf[base]
+    for k in 1..dd {
+        let uk = k.to_u64()
+        let ftmp = c_lsf[base + 2 * uk]
+        let term = silk_rshift_round64(ftmp.to_i64() * out[uk].to_i64(), 16).to_i32()
+        out[uk + 1] = silk_lshift(out[uk - 1], 1) - term
+        let n = k
+        while n > 1 {
+            let un = n.to_u64()
+            let sub = silk_rshift_round64(ftmp.to_i64() * out[un - 1].to_i64(), 16).to_i32()
+            out[un] = out[un] + out[un - 2] - sub
+            n -= 1
+        }
+        out[1] -= ftmp
+    }
+}
+
+/// Converts normalized LSFs into the Q12 LPC coefficients of the whitening filter
+/// (RFC 6716, section 4.2.7.5.6 and 4.2.7.5.7).
+@overflow(wrap)
+priv fn silk_nlsf2a(mut a_q12: [i32; 16], nlsf: [i32; 16], d: i32) {
+    let cos_lsf: [i32; 16] = [0; 16]
+    for k in 0..d {
+        let uk = k.to_u64()
+        let value = std.num.clamp(nlsf[uk], 0, 32767)
+        let f_int = value >> 8
+        let f_frac = value - (f_int << 8)
+        let cos_val = silk_lsf_cos_q12[f_int.to_u64()]
+        let delta = silk_lsf_cos_q12[(f_int + 1).to_u64()] - cos_val
+        let placed = if d == 16 {
+            silk_nlsf2a_ordering16[uk]
+        } else {
+            silk_nlsf2a_ordering10[uk]
+        }
+        cos_lsf[placed.to_u64()] = silk_rshift_round(silk_lshift(cos_val, 8) + delta * f_frac, 4)
+    }
+    let dd = d >> 1
+    let p: [i32; 9] = [0; 9]
+    let q: [i32; 9] = [0; 9]
+    silk_nlsf2a_find_poly(mut p, cos_lsf, 0, dd)
+    silk_nlsf2a_find_poly(mut q, cos_lsf, 1, dd)
+    let a32: [i32; 16] = [0; 16]
+    for k in 0..dd {
+        let uk = k.to_u64()
+        let ptmp = p[uk + 1] + p[uk]
+        let qtmp = q[uk + 1] - q[uk]
+        a32[uk] = -qtmp - ptmp
+        a32[(d - k - 1).to_u64()] = qtmp - ptmp
+    }
+
+    let iteration: i32 = 0
+    while iteration < 10 {
+        let maxabs: i32 = 0
+        let idx: i32 = 0
+        for k in 0..d {
+            let absval = silk_abs_i32(a32[k.to_u64()])
+            if absval > maxabs {
+                maxabs = absval
+                idx = k
+            }
+        }
+        let maxabs_q12 = silk_rshift_round(maxabs, 5)
+        if maxabs_q12 > 32767 {
+            let capped = std.num.min<i32>(maxabs_q12, 163838)
+            let numerator = silk_lshift(capped - 32767, 14)
+            let denom = silk_rshift(capped * (idx + 1), 2)
+            let quotient = if denom == 0 { 0 } else { numerator / denom }
+            let scale = 65470 - quotient
+            silk_bwexpander_32(mut a32, d, scale)
+            iteration += 1
+        } else {
+            break
+        }
+    }
+    if iteration == 10 {
+        for k in 0..d {
+            let uk = k.to_u64()
+            a_q12[uk] = silk_sat16(silk_rshift_round(a32[uk], 5))
+            a32[uk] = silk_lshift(a_q12[uk], 5)
+        }
+    } else {
+        for k in 0..d {
+            let uk = k.to_u64()
+            a_q12[uk] = silk_i16(silk_rshift_round(a32[uk], 5))
+        }
+    }
+    let stabilization: i32 = 0
+    while stabilization < 16 {
+        if silk_lpc_inverse_pred_gain(a_q12, d) < silk_min_inv_pred_gain_q30 {
+            let chirp = 65536 - silk_lshift(2, stabilization)
+            silk_bwexpander_32(mut a32, d, chirp)
+            for k in 0..d {
+                let uk = k.to_u64()
+                a_q12[uk] = silk_i16(silk_rshift_round(a32[uk], 5))
+            }
+            stabilization += 1
+        } else {
+            break
+        }
+    }
+}
+
+/// Decodes one NLSF vector from its indices and stabilizes it (RFC 6716, section 4.2.7.5).
+priv fn silk_nlsf_decode(mut nlsf_q15: [i32; 16], indices: [i32; 17], wide: bool) {
+    let order: i32 = if wide { 16 } else { 10 }
+    let cb1 = std.num.clamp(indices[0], 0, 31)
+    for i in 0..order {
+        let at = (cb1 * order + i).to_u64()
+        let value = if wide { silk_nlsf_cb1_q8_wb[at] } else { silk_nlsf_cb1_q8_nb_mb[at] }
+        nlsf_q15[i.to_u64()] = silk_lshift(value, 7)
+    }
+    let ec_ix: [i32; 16] = [0; 16]
+    let pred_q8: [i32; 16] = [0; 16]
+    silk_nlsf_unpack(mut ec_ix, mut pred_q8, wide, cb1, order)
+    let res_q10: [i32; 16] = [0; 16]
+    let step: i32 = if wide { 9830 } else { 11796 }
+    silk_nlsf_residual_dequant(mut res_q10, indices, pred_q8, step, order)
+    let weights: [i32; 16] = [0; 16]
+    silk_nlsf_vq_weights_laroia(mut weights, nlsf_q15, order)
+    for i in 0..order {
+        let at = i.to_u64()
+        let w_q9 = silk_sqrt_approx(silk_lshift(weights[at], 16))
+        let quotient = if w_q9 == 0 { 0 } else { silk_lshift(res_q10[at], 14) / w_q9 }
+        let value = nlsf_q15[at] + quotient
+        nlsf_q15[at] = std.num.clamp(value, 0, 32767)
+    }
+    if wide {
+        silk_nlsf_stabilize(mut nlsf_q15, silk_nlsf_delta_min_wb, order)
+    } else {
+        silk_nlsf_stabilize(mut nlsf_q15, silk_nlsf_delta_min_nb_mb, order)
+    }
+    for i in 0..order {
+        let at = i.to_u64()
+        nlsf_q15[at] = std.num.clamp(nlsf_q15[at], 0, 32767)
+    }
+}

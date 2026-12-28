@@ -1,20 +1,87 @@
 /// The SILK layer of Opus: speech up to 8 kHz (RFC 6716, section 4.2).
 namespace sound
 
+/// One decoder for SILK frames: one or two internal channels, the stereo state and the
+/// configuration of the previous frame.
 pub struct SilkDecoder {
     priv channels: u64,
+    priv ch: [SilkChannel; 2],
+    priv stereo: SilkStereoState,
+    priv prev_internal: i32,
+    priv prev_decode_only_middle: bool,
 }
 
 /// A decoder that writes 1 or 2 channels at 48 kHz.
-pub fn SilkDecoder.new(channels: u64) -> SilkDecoder requires channels == 1 || channels == 2 { SilkDecoder { channels } }
+pub fn SilkDecoder.new(channels: u64) -> SilkDecoder requires channels == 1 || channels == 2 {
+    SilkDecoder {
+        channels,
+        ch: [silk_channel_new(), silk_channel_new()],
+        stereo: silk_stereo_state_new(),
+        prev_internal: 0,
+        prev_decode_only_middle: false,
+    }
+}
+
+/// Resets every SILK state when a CELT-only frame comes before the next SILK or Hybrid frame
+/// (RFC 6716, section 4.5.2, with the stereo reset of RFC 8251, section 3).
+pub fn SilkDecoder.reset(mut s: SilkDecoder) {
+    s.ch = [silk_channel_new(), silk_channel_new()]
+    s.stereo = silk_stereo_state_new()
+    s.prev_internal = 0
+    s.prev_decode_only_middle = false
+}
 
 /// Decodes the SILK part of one frame. Appends `kind.samples` samples per channel, interleaved.
 pub fn SilkDecoder.decode(mut s: SilkDecoder, mut r: RangeDecoder, kind: OpusKind, mut out: Vec<f32>)
     requires kind.mode != .Celt {
-    for _ in 0..kind.samples * s.channels { out.push(0.0) }
+    let channels_internal: i32 = if kind.stereo { 2 } else { 1 }
+    let fs_khz: i32 = if kind.mode == .Hybrid {
+        16
+    } else {
+        match kind.band {
+            .Narrow => 8,
+            .Medium => 12,
+            .Wide | .SuperWide | .Full => 16,
+        }
+    }
+    let payload_ms = std.num.max<u64>(10, kind.samples * 1000 / 48000).to_i32()
+    let frame_count: i32 = if payload_ms == 40 { 2 } else if payload_ms == 60 { 3 } else { 1 }
+    let nb_subfr: i32 = if payload_ms == 10 { 2 } else { 4 }
+    for i in 0..frame_count {
+        silk_decode_step(mut s, mut r, channels_internal, fs_khz, frame_count, nb_subfr, i == 0, false, mut out)
+    }
 }
 
-/// Appends what probably was in a frame that is lost.
+/// Appends what probably was in a frame that is lost, `samples` per channel, from the pitch and
+/// filter of the last received frame (RFC 6716, section 4.4). Silence before any received frame.
 pub fn SilkDecoder.conceal(mut s: SilkDecoder, samples: u64, mut out: Vec<f32>) {
-    for _ in 0..samples * s.channels { out.push(0.0) }
+    let before = out.len()
+    let want = samples * s.channels
+    if s.prev_internal == 0 || samples == 0 {
+        for _ in 0..want {
+            out.push(0.0)
+        }
+        return
+    }
+    let channels_internal = s.prev_internal
+    let payload_ms = std.num.max<u64>(10, samples * 1000 / 48000).to_i32()
+    let frame_count: i32 = if payload_ms == 40 { 2 } else if payload_ms == 60 { 3 } else { 1 }
+    let nb_subfr: i32 = if payload_ms == 10 { 2 } else { 4 }
+    let per_frame: u64 = if nb_subfr == 2 { 480 } else { 960 }
+    let calls = (samples + per_frame - 1) / per_frame
+    let fs_khz = s.ch[0].fs_khz
+    let r = RangeDecoder.new([])
+    let i: u64 = 0
+    while i < calls {
+        silk_decode_step(mut s, mut r, channels_internal, fs_khz, frame_count, nb_subfr, i == 0, true, mut out)
+        i += 1
+    }
+    let added = out.len() - before
+    if added > want {
+        out.truncate(before + want)
+    } else if added < want {
+        for _ in added..want {
+            out.push(0.0)
+        }
+    }
 }

@@ -1,0 +1,419 @@
+/// Fixed-point arithmetic of the SILK decoder (RFC 6716, section 4.2). The reference keeps
+/// intermediate values in signed 32-bit integers, so operations that it lets wrap do so here.
+namespace sound
+
+/// The first step of the stereo predictor, Q16.
+priv const silk_stereo_quant_step_q16: i32 = 6554
+/// The offset of the gain quantizer, on its logarithmic scale.
+priv const silk_gain_offset_q7: i32 = 2090
+/// The step of the gain quantizer, Q16.
+priv const silk_gain_inv_scale_q16: i32 = 1_907_825
+/// The largest gain quantizer index maps to this value, Q7.
+priv const silk_gain_log_limit: i32 = 3967
+/// The largest AR coefficient magnitude that keeps the inverse gain filter in range, Q24.
+priv const silk_lpc_a_limit: i32 = 16_773_022
+/// The inverse prediction gain below which an LPC filter counts as unstable, Q30.
+priv const silk_min_inv_pred_gain_q30: i32 = 107374
+/// Bandwidth expansion applied to LPC coefficients after a lost frame, Q16.
+priv const silk_bwe_after_loss_q16: i32 = 64881
+/// A chirp factor that moves the first coefficient, Q16.
+priv const silk_bwe_coef_q16: i32 = 64881
+
+/// `(a * (signed low 16 bits of b)) >> 16`.
+@overflow(wrap) @inline
+priv fn silk_smulwb(a: i32, b: i32) -> i32 {
+    let b16 = b.to_i16().to_i32()
+    ((a >> 16) * b16) + (((a & 0xFFFF) * b16) >> 16)
+}
+
+/// `(signed low 16 bits of a) * (signed low 16 bits of b)`.
+@overflow(wrap) @inline
+priv fn silk_smulbb(a: i32, b: i32) -> i32 {
+    a.to_i16().to_i32() * b.to_i16().to_i32()
+}
+
+/// `a + (signed low 16 bits of b) * (signed low 16 bits of c)`.
+@overflow(wrap) @inline
+priv fn silk_smlabb(a: i32, b: i32, c: i32) -> i32 {
+    a + b.to_i16().to_i32() * c.to_i16().to_i32()
+}
+
+/// `a + ((b * (signed low 16 bits of c)) >> 16)`.
+@overflow(wrap) @inline
+priv fn silk_smlawb(a: i32, b: i32, c: i32) -> i32 {
+    let c16 = c.to_i16().to_i32()
+    a + (((b >> 16) * c16) + (((b & 0xFFFF) * c16) >> 16))
+}
+
+/// Rounds `a` right by `shift` bits, toward the nearer integer.
+@overflow(wrap) @inline
+priv fn silk_rshift_round(a: i32, shift: i32) -> i32 {
+    if shift == 1 { (a >> 1) + (a & 1) } else { ((a >> (shift - 1)) + 1) >> 1 }
+}
+
+/// Rounds the 64-bit `a` right by `shift` bits.
+@overflow(wrap) @inline
+priv fn silk_rshift_round64(a: i64, shift: i32) -> i64 {
+    let s = shift.to_i64()
+    if s == 1 { (a >> 1) + (a & 1) } else { ((a >> (s - 1)) + 1) >> 1 }
+}
+
+/// `(a * (b rounded to Q16-down))` with the low 16 bits kept.
+@overflow(wrap) @inline
+priv fn silk_smulww(a: i32, b: i32) -> i32 {
+    silk_smulwb(a, b) + a * silk_rshift_round(b, 16)
+}
+
+/// `a + ((b * (c rounded down)) >> 16)`.
+@overflow(wrap) @inline
+priv fn silk_smlaww(a: i32, b: i32, c: i32) -> i32 {
+    silk_smlawb(a, b, c) + b * silk_rshift_round(c, 16)
+}
+
+/// The signed low 32 bits of the 64-bit product, exactly as C's cast keeps them.
+@overflow(wrap) @inline
+priv fn silk_smulll(a: i64, b: i64) -> i64 {
+    a * b
+}
+
+/// The high 32 bits of the signed 64-bit product `a * b`.
+@inline
+priv fn silk_smmul(a: i32, b: i32) -> i32 {
+    ((a.to_i64() * b.to_i64()) >> 32).to_i32()
+}
+
+/// `(a * b) >> q`, rounded, into 32 bits.
+@overflow(wrap) @inline
+priv fn silk_mul32_frac_q(a: i32, b: i32, q: i32) -> i32 {
+    silk_rshift_round64(a.to_i64() * b.to_i64(), q).to_i32()
+}
+
+@inline
+priv fn silk_sat16(x: i32) -> i32 {
+    if x > 32767 { 32767 } else if x < -32768 { -32768 } else { x }
+}
+
+@inline
+priv fn silk_i16(x: i32) -> i32 { x.to_i16().to_i32() }
+
+@inline
+priv fn silk_sat32_from_i64(x: i64) -> i32 {
+    if x > std.i32.MAX.to_i64() {
+        std.i32.MAX
+    } else if x < std.i32.MIN.to_i64() {
+        std.i32.MIN
+    } else {
+        x.to_i32()
+    }
+}
+
+@inline
+priv fn silk_add_sat16(a: i32, b: i32) -> i32 {
+    let sum = a.to_i64() + b.to_i64()
+    if sum > 32767 { 32767 } else if sum < -32768 { -32768 } else { sum.to_i32() }
+}
+
+@inline
+priv fn silk_add_sat32(a: i32, b: i32) -> i32 {
+    silk_sat32_from_i64(a.to_i64() + b.to_i64())
+}
+
+@inline
+priv fn silk_sub_sat32(a: i32, b: i32) -> i32 {
+    silk_sat32_from_i64(a.to_i64() - b.to_i64())
+}
+
+@overflow(wrap) @inline
+priv fn silk_abs_i32(a: i32) -> i32 {
+    if a > 0 { a } else { -a }
+}
+
+@inline
+priv fn silk_clz32(x: i32) -> i32 {
+    x.to_u32().leading_zeros().to_i32()
+}
+
+@inline
+priv fn silk_lshift(a: i32, shift: i32) -> i32 {
+    if shift <= 0 {
+        if shift == 0 { a } else { silk_rshift(a, -shift) }
+    } else if shift >= 32 {
+        0
+    } else {
+        (a.to_u32() << shift.to_u32()).to_i32()
+    }
+}
+
+@inline
+priv fn silk_rshift(a: i32, shift: i32) -> i32 {
+    if shift <= 0 {
+        if shift == 0 { a } else { silk_lshift(a, -shift) }
+    } else if shift >= 32 {
+        if a < 0 { -1 } else { 0 }
+    } else {
+        a >> shift
+    }
+}
+
+@inline
+priv fn silk_lshift_sat32(a: i32, shift: i32) -> i32 {
+    if shift <= 0 {
+        a
+    } else if shift >= 32 {
+        0
+    } else {
+        let low = std.i32.MIN >> shift
+        let high = std.i32.MAX >> shift
+        let x = if a < low { low } else if a > high { high } else { a }
+        silk_lshift(x, shift)
+    }
+}
+
+@overflow(wrap)
+priv fn silk_sqrt_approx(x: i32) -> i32 {
+    if x <= 0 { return 0 }
+    let lz = silk_clz32(x)
+    let frac = (x.to_u32().rotate_right((24 - lz).to_u32()) & 0x7F).to_i32()
+    let y: i32 = if (lz & 1) != 0 { 32768 } else { 46214 }
+    let scaled = y >> (lz >> 1)
+    silk_smlawb(scaled, scaled, silk_smulbb(213, frac))
+}
+
+@overflow(wrap)
+priv fn silk_div32_varq(a: i32, b: i32, qres: i32) -> i32 {
+    if b == 0 { return 0 }
+    let a_headrm = silk_clz32(silk_abs_i32(a)) - 1
+    let a_nrm = silk_lshift(a, a_headrm)
+    let b_headrm = silk_clz32(silk_abs_i32(b)) - 1
+    let b_nrm = silk_lshift(b, b_headrm)
+    let denom = b_nrm >> 16
+    let b_inv = if denom == 0 { 0 } else { (std.i32.MAX >> 2) / denom }
+    let result = silk_smulwb(a_nrm, b_inv)
+    let rem = a_nrm - silk_lshift(silk_smmul(b_nrm, result), 3)
+    let refined = silk_smlawb(result, rem, b_inv)
+    let lshift = 29 + a_headrm - b_headrm - qres
+    if lshift < 0 {
+        silk_lshift_sat32(refined, -lshift)
+    } else if lshift < 32 {
+        silk_rshift(refined, lshift)
+    } else {
+        0
+    }
+}
+
+/// An approximation of `(1 << qres) / b`, in Qres (RFC 6716, section 4.2.7.9.1).
+@overflow(wrap)
+priv fn silk_inverse32_varq(b: i32, qres: i32) -> i32 {
+    if b == 0 { return 0 }
+    let b_headrm = silk_clz32(silk_abs_i32(b)) - 1
+    let b_nrm = silk_lshift(b, b_headrm)
+    let denom = b_nrm >> 16
+    let b_inv = if denom == 0 { 0 } else { (std.i32.MAX >> 2) / denom }
+    let first = silk_lshift(b_inv, 16)
+    let err = silk_lshift((1 << 29) - silk_smulwb(b_nrm, b_inv), 3)
+    let result = silk_smlaww(first, err, b_inv)
+    let lshift = 61 - b_headrm - qres
+    if lshift <= 0 {
+        silk_lshift_sat32(result, -lshift)
+    } else if lshift < 32 {
+        silk_rshift(result, lshift)
+    } else {
+        0
+    }
+}
+
+/// Chirps an AR filter in place (RFC 6716, section 4.2.7.5.7).
+@overflow(wrap)
+priv fn silk_bwexpander_32(mut ar: [i32; 16], d: i32, chirp_q16_in: i32) {
+    let chirp_minus_one = chirp_q16_in - 65536
+    let chirp = chirp_q16_in
+    for i in 0..(d - 1) {
+        let at = i.to_u64()
+        ar[at] = silk_smulww(chirp, ar[at])
+        chirp = chirp + silk_rshift_round(chirp * chirp_minus_one, 16)
+    }
+    let last = (d - 1).to_u64()
+    ar[last] = silk_smulww(chirp, ar[last])
+}
+
+/// The same chirp for a filter stored in 16-bit coefficients.
+@overflow(wrap)
+priv fn silk_bwexpander(mut ar: [i32; 16], d: i32, chirp_q16_in: i32) {
+    let chirp_minus_one = chirp_q16_in - 65536
+    let chirp = chirp_q16_in
+    for i in 0..(d - 1) {
+        let at = i.to_u64()
+        ar[at] = silk_i16(silk_rshift_round(chirp * ar[at], 16))
+        chirp = chirp + silk_rshift_round(chirp * chirp_minus_one, 16)
+    }
+    let last = (d - 1).to_u64()
+    ar[last] = silk_i16(silk_rshift_round(chirp * ar[last], 16))
+}
+
+/// The linear gain that logarithmic gain `in_log_q7` stands for.
+@overflow(wrap)
+priv fn silk_log2lin(in_log_q7: i32) -> i32 {
+    if in_log_q7 < 0 { return 0 }
+    let exponent = in_log_q7 >> 7
+    let out0 = if exponent >= 31 { std.i32.MAX } else { 1 << exponent }
+    let frac = in_log_q7 & 0x7F
+    let term = silk_smlawb(frac, silk_smulbb(frac, 128 - frac), -174)
+    if in_log_q7 < 2048 {
+        out0 + ((out0 * term) >> 7)
+    } else {
+        out0 + (out0 >> 7) * term
+    }
+}
+
+/// Turns the gain indices of a frame into Q16 gains, returning the updated last gain index
+/// (RFC 6716, section 4.2.7.4).
+priv fn silk_gains_dequant(mut gains: [i32; 4], ind: [i32; 4], prev_ind0: i32, conditional: bool, nb_subfr: i32) -> i32 {
+    let prev = prev_ind0
+    for k in 0..nb_subfr {
+        let at = k.to_u64()
+        if k == 0 && !conditional {
+            let floor = prev - 16
+            if ind[at] > floor { prev = ind[at] } else { prev = floor }
+        } else {
+            let ind_tmp = ind[at] - 4
+            let threshold = 8 + prev
+            if ind_tmp > threshold {
+                prev = prev + ind_tmp * 2 - threshold
+            } else {
+                prev = prev + ind_tmp
+            }
+        }
+        if prev < 0 { prev = 0 } else if prev > 63 { prev = 63 }
+        let log_arg = std.num.min<i32>(silk_smulwb(silk_gain_inv_scale_q16, prev) + silk_gain_offset_q7, silk_gain_log_limit)
+        gains[at] = silk_log2lin(log_arg)
+    }
+    prev
+}
+
+/// The SILK pseudo-random generator step.
+@overflow(wrap)
+priv fn silk_rand(seed: i32) -> i32 {
+    907633515 + seed * 196314165
+}
+
+/// The inverse prediction gain of an AR filter in Q30, zero when its poles leave the unit circle
+/// (RFC 6716, section 4.2.7.5.8, with the RFC 8251 overflow check).
+@overflow(wrap)
+priv fn silk_lpc_inverse_pred_gain(a_q12: [i32; 16], order: i32) -> i32 {
+    let bit0: [i32; 16] = [0; 16]
+    let bit1: [i32; 16] = [0; 16]
+    let dc_resp: i32 = 0
+    for k in 0..order {
+        let at = k.to_u64()
+        dc_resp += a_q12[at]
+        if (order & 1) == 0 {
+            bit0[at] = silk_lshift(a_q12[at], 12)
+        } else {
+            bit1[at] = silk_lshift(a_q12[at], 12)
+        }
+    }
+    if dc_resp >= 4096 { return 0 }
+
+    let current = if (order & 1) == 0 { bit0 } else { bit1 }
+    let spare = if (order & 1) == 0 { bit1 } else { bit0 }
+    let mut_cur = current
+    let mut_spare = spare
+    let inv_gain = 1 << 30
+    let k0 = order - 1
+    while k0 > 0 {
+        let ck = mut_cur[k0.to_u64()]
+        if ck > silk_lpc_a_limit || ck < -silk_lpc_a_limit { return 0 }
+        let rc_q31 = -silk_lshift(ck, 7)
+        let rc_mult1 = (1 << 30) - silk_smmul(rc_q31, rc_q31)
+        let mult2q = 32 - silk_clz32(silk_abs_i32(rc_mult1))
+        let rc_mult2 = silk_inverse32_varq(rc_mult1, mult2q + 30)
+        inv_gain = silk_lshift(silk_smmul(inv_gain, rc_mult1), 2)
+        for n in 0..k0 {
+            let un = n.to_u64()
+            let mirrored = mut_cur[(k0 - n - 1).to_u64()]
+            let sub = silk_mul32_frac_q(mirrored, rc_q31, 31)
+            let tmp_qa = silk_sub_sat32(mut_cur[un], sub)
+            let tmp64 = silk_rshift_round64(tmp_qa.to_i64() * rc_mult2.to_i64(), mult2q)
+            if tmp64 > std.i32.MAX.to_i64() || tmp64 < std.i32.MIN.to_i64() { return 0 }
+            mut_spare[un] = tmp64.to_i32()
+        }
+        let swap = mut_cur
+        mut_cur = mut_spare
+        mut_spare = swap
+        k0 -= 1
+    }
+    let c0 = mut_cur[0]
+    if c0 > silk_lpc_a_limit || c0 < -silk_lpc_a_limit { return 0 }
+    let rc_q31 = -silk_lshift(c0, 7)
+    let rc_mult1 = (1 << 30) - silk_smmul(rc_q31, rc_q31)
+    silk_lshift(silk_smmul(inv_gain, rc_mult1), 2)
+}
+
+/// Applies the whitening filter `B` to `inp[in_base + d .. in_base + len]`, writing the residual
+/// into `out[out_base ..]` with its first `d` samples zero (RFC 6716, section 4.2.7.9.1).
+@overflow(wrap)
+priv fn silk_lpc_analysis_filter(
+    mut out: [i32; 320],
+    out_base: u64,
+    inp: [i32; 480],
+    in_base: u64,
+    b: [i32; 16],
+    len: i32,
+    d: i32,
+) {
+    for j in 0..d {
+        out[out_base + j.to_u64()] = 0
+    }
+    for ix in d..len {
+        let any_ix = ix.to_u64()
+        let center = in_base + any_ix - 1
+        let sum0 = silk_smulbb(inp[center], b[0])
+        let sum = sum0
+        for j in 1..d {
+            let uj = j.to_u64()
+            sum = silk_smlabb(sum, inp[center - uj], b[uj])
+        }
+        let sub = silk_lshift(inp[center + 1], 12) - sum
+        out[out_base + any_ix] = silk_sat16(silk_rshift_round(sub, 12))
+    }
+}
+
+/// The energy of `x[base .. base + len]` and the shift applied to fit it in 32 bits.
+@overflow(wrap)
+priv fn silk_sum_sqr_shift(x: [i32], base: u64, len_in: i32) -> (i32, i32) {
+    let mut_nrg: i32 = 0
+    let mut_shft: i32 = 0
+    let len = len_in - 1
+    let i: i32 = 0
+    while i < len {
+        let ui = i.to_u64()
+        mut_nrg += silk_smulbb(x[base + ui], x[base + ui])
+        mut_nrg += silk_smulbb(x[base + ui + 1], x[base + ui + 1])
+        if mut_nrg < 0 {
+            mut_nrg = (mut_nrg.to_u32() >> 2).to_i32()
+            mut_shft = 2
+            break
+        }
+        i += 2
+    }
+    while i < len {
+        let ui = i.to_u64()
+        let tmp0 = silk_smulbb(x[base + ui], x[base + ui]) + silk_smulbb(x[base + ui + 1], x[base + ui + 1])
+        mut_nrg = (mut_nrg.to_u32() + (tmp0.to_u32() >> mut_shft.to_u32())).to_i32()
+        if mut_nrg < 0 {
+            mut_nrg = (mut_nrg.to_u32() >> 2).to_i32()
+            mut_shft += 2
+        }
+        i += 2
+    }
+    if i == len {
+        let ui = i.to_u64()
+        let tmp = silk_smulbb(x[base + ui], x[base + ui])
+        mut_nrg = (mut_nrg.to_u32() + (tmp.to_u32() >> mut_shft.to_u32())).to_i32()
+    }
+    if (mut_nrg.to_u32() & 0xC0000000) != 0 {
+        mut_nrg = (mut_nrg.to_u32() >> 2).to_i32()
+        mut_shft += 2
+    }
+    (mut_nrg, mut_shft)
+}

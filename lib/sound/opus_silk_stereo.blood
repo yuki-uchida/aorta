@@ -1,0 +1,85 @@
+/// Stereo prediction and mid/side to left/right conversion (RFC 6716, section 4.2.8).
+namespace sound
+
+/// Reads the two Q13 mid/side prediction weights of a stereo frame. The first value returned is
+/// the first predictor after subtracting the second, as the reference applies them.
+priv fn silk_stereo_decode_pred(mut r: RangeDecoder) -> (i32, i32) {
+    let joint = r.symbol(silk_stereo_pred_joint_icdf, 8).to_i32()
+    let high0 = joint / 5
+    let high1 = joint - 5 * high0
+    let low0 = r.symbol(silk_uniform3_icdf, 8).to_i32()
+    let mid0 = r.symbol(silk_uniform5_icdf, 8).to_i32()
+    let low1 = r.symbol(silk_uniform3_icdf, 8).to_i32()
+    let mid1 = r.symbol(silk_uniform5_icdf, 8).to_i32()
+    let base0 = low0 + 3 * high0
+    let low_quant0 = silk_stereo_pred_quant_q13[base0.to_u64()]
+    let step0 = silk_smulwb(silk_stereo_pred_quant_q13[(base0 + 1).to_u64()] - low_quant0, silk_stereo_quant_step_q16)
+    let pred0 = silk_smlabb(low_quant0, step0, 2 * mid0 + 1)
+    let base1 = low1 + 3 * high1
+    let low_quant1 = silk_stereo_pred_quant_q13[base1.to_u64()]
+    let step1 = silk_smulwb(silk_stereo_pred_quant_q13[(base1 + 1).to_u64()] - low_quant1, silk_stereo_quant_step_q16)
+    let pred1 = silk_smlabb(low_quant1, step1, 2 * mid1 + 1)
+    (pred0 - pred1, pred1)
+}
+
+/// Reads the flag that says only the mid channel is coded.
+priv fn silk_stereo_decode_mid_only(mut r: RangeDecoder) -> bool {
+    r.symbol(silk_stereo_only_mid_icdf, 8) != 0
+}
+
+/// Turns the decoded mid and side signals of one frame into left and right, in place
+/// (RFC 6716, section 4.2.8). `x1` and `x2` hold two previous samples before the frame at
+/// index 0 and 1, and the frame's decoded samples at index 2 and up.
+@overflow(wrap)
+priv fn silk_stereo_ms_to_lr(
+    mut state: SilkStereoState,
+    mut x1: [i32; 322],
+    mut x2: [i32; 322],
+    pred0_new: i32,
+    pred1_new: i32,
+    fs_khz: i32,
+    frame_length: i32,
+) {
+    x1[0] = state.s_mid[0]
+    x1[1] = state.s_mid[1]
+    x2[0] = state.s_side[0]
+    x2[1] = state.s_side[1]
+    state.s_mid[0] = x1[frame_length.to_u64()]
+    state.s_mid[1] = x1[(frame_length + 1).to_u64()]
+    state.s_side[0] = x2[frame_length.to_u64()]
+    state.s_side[1] = x2[(frame_length + 1).to_u64()]
+
+    let pred0 = state.pred_prev_q13[0]
+    let pred1 = state.pred_prev_q13[1]
+    let denom = (1 << 16) / (8 * fs_khz)
+    let delta0 = silk_rshift_round(silk_smulbb(pred0_new - state.pred_prev_q13[0], denom), 16)
+    let delta1 = silk_rshift_round(silk_smulbb(pred1_new - state.pred_prev_q13[1], denom), 16)
+    let interp_len = 8 * fs_khz
+    for n in 0..interp_len {
+        let un = n.to_u64()
+        pred0 += delta0
+        pred1 += delta1
+        let neighbours = x1[un] + x1[un + 2] + silk_lshift(x1[un + 1], 1)
+        let sum0 = silk_lshift(neighbours, 9)
+        let sum1 = silk_smlawb(silk_lshift(x2[un + 1], 8), sum0, pred0)
+        let sum2 = silk_smlawb(sum1, silk_lshift(x1[un + 1], 11), pred1)
+        x2[un + 1] = silk_sat16(silk_rshift_round(sum2, 8))
+    }
+    for n in interp_len..frame_length {
+        let un = n.to_u64()
+        let neighbours = x1[un] + x1[un + 2] + silk_lshift(x1[un + 1], 1)
+        let sum0 = silk_lshift(neighbours, 9)
+        let sum1 = silk_smlawb(silk_lshift(x2[un + 1], 8), sum0, pred0_new)
+        let sum2 = silk_smlawb(sum1, silk_lshift(x1[un + 1], 11), pred1_new)
+        x2[un + 1] = silk_sat16(silk_rshift_round(sum2, 8))
+    }
+    state.pred_prev_q13[0] = pred0_new
+    state.pred_prev_q13[1] = pred1_new
+    for n in 0..frame_length {
+        let at = (n + 1).to_u64()
+        let mid = x1[at]
+        let side = x2[at]
+        x1[at] = silk_sat16(mid + side)
+        x2[at] = silk_sat16(mid - side)
+    }
+}

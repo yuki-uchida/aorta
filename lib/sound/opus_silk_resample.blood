@@ -1,0 +1,154 @@
+/// Resampling SILK's internal rate to 48 kHz (RFC 6716, section 4.2.9, with the buffer
+/// corrections of RFC 8251 section 5).
+namespace sound
+
+priv const silk_resampler_buf_len: u64 = 968
+
+/// Prepares a resampler for the internal rate `fs_in_khz` to 48 kHz.
+@overflow(wrap)
+priv fn silk_resampler_init(mut s: SilkResampler, fs_in_khz: i32) {
+    s.s_iir = [0; 6]
+    s.s_fir = [0; 8]
+    s.delay_buf = [0; 48]
+    s.fs_in_khz = fs_in_khz
+    s.batch_size = fs_in_khz * 10
+    let row: u64 = if fs_in_khz == 8 { 0 } else if fs_in_khz == 12 { 1 } else { 2 }
+    s.input_delay = silk_resampler_delay_dec[row * 5 + 4]
+    let fs_hz = fs_in_khz * 1000
+    s.inv_ratio_q16 = silk_lshift(silk_lshift(fs_hz, 15) / 48000, 2)
+    while silk_smulww(s.inv_ratio_q16, 48000) < silk_lshift(fs_hz, 1) {
+        s.inv_ratio_q16 += 1
+    }
+}
+
+/// Upsamples by two through three all-pass sections, state in Q10 (RFC 6716, section 4.2.9.2).
+@overflow(wrap)
+priv fn silk_resampler_up2_hq(
+    mut s: [i32; 6],
+    mut buf: [i32; 968],
+    base: u64,
+    inp: [i32],
+    inp_start: u64,
+    len: i32,
+) {
+    for k in 0..len {
+        let uk = k.to_u64()
+        let in32 = silk_lshift(inp[inp_start + uk], 10)
+
+        let y0 = in32 - s[0]
+        let x0 = silk_smulwb(y0, silk_resampler_up2_hq_0[0])
+        let out1 = s[0] + x0
+        s[0] = in32 + x0
+        let y1 = out1 - s[1]
+        let x1 = silk_smulwb(y1, silk_resampler_up2_hq_0[1])
+        let out2 = s[1] + x1
+        s[1] = out1 + x1
+        let y2 = out2 - s[2]
+        let x2 = silk_smlawb(y2, y2, silk_resampler_up2_hq_0[2])
+        let out3 = s[2] + x2
+        s[2] = out2 + x2
+        buf[base + 2 * uk] = silk_sat16(silk_rshift_round(out3, 10))
+
+        let y3 = in32 - s[3]
+        let x3 = silk_smulwb(y3, silk_resampler_up2_hq_1[0])
+        let out4 = s[3] + x3
+        s[3] = in32 + x3
+        let y4 = out4 - s[4]
+        let x4 = silk_smulwb(y4, silk_resampler_up2_hq_1[1])
+        let out5 = s[4] + x4
+        s[4] = out4 + x4
+        let y5 = out5 - s[5]
+        let x5 = silk_smlawb(y5, y5, silk_resampler_up2_hq_1[2])
+        let out6 = s[5] + x5
+        s[5] = out5 + x5
+        buf[base + 2 * uk + 1] = silk_sat16(silk_rshift_round(out6, 10))
+    }
+}
+
+/// The band-limited fractional interpolator after the 2x upsampler (RFC 6716, section 4.2.9.1).
+@overflow(wrap)
+priv fn silk_resampler_interpolate(
+    mut out: [i32; 960],
+    mut out_at: u64,
+    buf: [i32; 968],
+    max_index_q16: i32,
+    index_increment_q16: i32,
+) -> u64 {
+    let index: i32 = 0
+    while index < max_index_q16 {
+        let table_index = silk_smulwb(index & 0xFFFF, 12).to_u64()
+        let buf_at = (index >> 16).to_u64()
+        let rev = 11 - table_index
+        let mut_res = silk_smulbb(buf[buf_at], silk_resampler_frac_fir_12[table_index * 4])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 1], silk_resampler_frac_fir_12[table_index * 4 + 1])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 2], silk_resampler_frac_fir_12[table_index * 4 + 2])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 3], silk_resampler_frac_fir_12[table_index * 4 + 3])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 4], silk_resampler_frac_fir_12[rev * 4 + 3])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 5], silk_resampler_frac_fir_12[rev * 4 + 2])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 6], silk_resampler_frac_fir_12[rev * 4 + 1])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 7], silk_resampler_frac_fir_12[rev * 4])
+        out[out_at] = silk_sat16(silk_rshift_round(mut_res, 15))
+        out_at += 1
+        index += index_increment_q16
+    }
+    out_at
+}
+
+@overflow(wrap)
+priv fn silk_resampler_iir_fir(
+    mut s: SilkResampler,
+    mut out: [i32; 960],
+    mut_out_at: u64,
+    inp: [i32],
+    inp_start: u64,
+    in_len: i32,
+) -> u64 {
+    let out_at = mut_out_at
+    let buf: [i32; 968] = [0; 968]
+    let idx = 0u64
+    while idx < 8 {
+        buf[idx] = s.s_fir[idx]
+        idx += 1
+    }
+    let remaining = in_len
+    let in_at = inp_start
+    let last_chunk: i32 = 0
+    while remaining > 0 {
+        let chunk = std.num.min<i32>(remaining, s.batch_size)
+        silk_resampler_up2_hq(mut s.s_iir, mut buf, 8, inp, in_at, chunk)
+        let max_index = silk_lshift(chunk, 17)
+        out_at = silk_resampler_interpolate(mut out, mut out_at, buf, max_index, s.inv_ratio_q16)
+        in_at += chunk.to_u64()
+        remaining -= chunk
+        last_chunk = chunk
+        if remaining > 0 {
+            let from = (chunk * 2).to_u64()
+            for j in 0..8u64 {
+                buf[j] = buf[from + j]
+            }
+        }
+    }
+    if in_len > 0 {
+        let from = (last_chunk * 2).to_u64()
+        for j in 0..8u64 {
+            s.s_fir[j] = buf[from + j]
+        }
+    }
+    out_at
+}
+
+/// Resamples `in_len` samples of `inp` to 48 kHz, returning how many samples were written.
+@overflow(wrap)
+priv fn silk_resampler_process(mut s: SilkResampler, mut out: [i32; 960], inp: [i32], in_len: i32) -> u64 {
+    let n_samples = s.fs_in_khz - s.input_delay
+    for k in 0..n_samples {
+        s.delay_buf[(s.input_delay + k).to_u64()] = inp[k.to_u64()]
+    }
+    let head: [i32; 48] = s.delay_buf
+    let out_at = silk_resampler_iir_fir(mut s, mut out, 0, head, 0, s.fs_in_khz)
+    let out_at2 = silk_resampler_iir_fir(mut s, mut out, out_at, inp, n_samples.to_u64(), in_len - s.fs_in_khz)
+    for k in 0..s.input_delay {
+        s.delay_buf[k.to_u64()] = inp[(in_len - s.input_delay + k).to_u64()]
+    }
+    out_at2
+}

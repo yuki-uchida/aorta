@@ -1,0 +1,211 @@
+/// State of one SILK channel and the side information of its current frame.
+namespace sound
+
+/// The quantized side information of one SILK frame (RFC 6716, section 4.2.7).
+priv struct SilkIndices {
+    signal_type: i32,
+    quant_offset_type: i32,
+    gain_indices: [i32; 4],
+    nlsf_indices: [i32; 17],
+    nlsf_interp_coef_q2: i32,
+    lag_index: i32,
+    contour_index: i32,
+    ltp_index: [i32; 4],
+    per_index: i32,
+    ltp_scale_index: i32,
+    seed: i32,
+}
+
+priv fn silk_indices_new() -> SilkIndices {
+    SilkIndices {
+        signal_type: 0,
+        quant_offset_type: 0,
+        gain_indices: [0; 4],
+        nlsf_indices: [0; 17],
+        nlsf_interp_coef_q2: 4,
+        lag_index: 0,
+        contour_index: 0,
+        ltp_index: [0; 4],
+        per_index: 0,
+        ltp_scale_index: 0,
+        seed: 0,
+    }
+}
+
+/// The parameters that one frame's side information decodes into.
+priv struct SilkDecControl {
+    pitch_l: [i32; 4],
+    gains_q16: [i32; 4],
+    pred_coef0: [i32; 16],
+    pred_coef1: [i32; 16],
+    ltp_coef_q14: [i32; 20],
+    ltp_scale_q14: i32,
+}
+
+priv fn silk_dec_control_new() -> SilkDecControl {
+    SilkDecControl {
+        pitch_l: [0; 4],
+        gains_q16: [0; 4],
+        pred_coef0: [0; 16],
+        pred_coef1: [0; 16],
+        ltp_coef_q14: [0; 20],
+        ltp_scale_q14: 0,
+    }
+}
+
+/// Packet loss concealment state (RFC 6716, section 4.4).
+priv struct SilkPlc {
+    pitch_l_q8: i32,
+    ltp_coef_q14: [i32; 5],
+    prev_lpc_q12: [i32; 16],
+    last_frame_lost: bool,
+    rand_seed: i32,
+    rand_scale_q14: i32,
+    conc_energy: i32,
+    conc_energy_shift: i32,
+    prev_ltp_scale_q14: i32,
+    prev_gain_q16: [i32; 2],
+    fs_khz: i32,
+    nb_subfr: i32,
+    subfr_length: i32,
+}
+
+priv fn silk_plc_new() -> SilkPlc {
+    SilkPlc {
+        pitch_l_q8: 0,
+        ltp_coef_q14: [0; 5],
+        prev_lpc_q12: [0; 16],
+        last_frame_lost: false,
+        rand_seed: 0,
+        rand_scale_q14: 0,
+        conc_energy: 0,
+        conc_energy_shift: 0,
+        prev_ltp_scale_q14: 0,
+        prev_gain_q16: [65536, 65536],
+        fs_khz: 0,
+        nb_subfr: 2,
+        subfr_length: 20,
+    }
+}
+
+/// Comfort noise state (RFC 6716, section 4.4).
+priv struct SilkCng {
+    exc_buf_q14: [i32; 320],
+    smth_nlsf_q15: [i32; 16],
+    synth_state: [i32; 16],
+    smth_gain_q16: i32,
+    rand_seed: i32,
+    fs_khz: i32,
+}
+
+priv fn silk_cng_new() -> SilkCng {
+    SilkCng {
+        exc_buf_q14: [0; 320],
+        smth_nlsf_q15: [0; 16],
+        synth_state: [0; 16],
+        smth_gain_q16: 0,
+        rand_seed: 3176576,
+        fs_khz: 0,
+    }
+}
+
+/// The resampler from the SILK rate to 48 kHz (RFC 6716, section 4.2.9).
+priv struct SilkResampler {
+    s_iir: [i32; 6],
+    s_fir: [i32; 8],
+    delay_buf: [i32; 48],
+    batch_size: i32,
+    inv_ratio_q16: i32,
+    fs_in_khz: i32,
+    input_delay: i32,
+}
+
+priv fn silk_resampler_new() -> SilkResampler {
+    SilkResampler {
+        s_iir: [0; 6],
+        s_fir: [0; 8],
+        delay_buf: [0; 48],
+        batch_size: 0,
+        inv_ratio_q16: 0,
+        fs_in_khz: 0,
+        input_delay: 0,
+    }
+}
+
+/// The part of the stereo state that survives between frames (RFC 6716, section 4.2.8).
+@derive(Copy)
+priv struct SilkStereoState {
+    pred_prev_q13: [i32; 2],
+    s_mid: [i32; 2],
+    s_side: [i32; 2],
+}
+
+priv fn silk_stereo_state_new() -> SilkStereoState {
+    SilkStereoState { pred_prev_q13: [0; 2], s_mid: [0; 2], s_side: [0; 2] }
+}
+
+/// One of the decoder's two SILK channels.
+priv struct SilkChannel {
+    fs_khz: i32,
+    nb_subfr: i32,
+    frame_length: i32,
+    subfr_length: i32,
+    ltp_mem_length: i32,
+    lpc_order: i32,
+    prev_gain_q16: i32,
+    exc_q14: [i32; 320],
+    s_lpc_q14_buf: [i32; 16],
+    out_buf: [i32; 480],
+    lag_prev: i32,
+    last_gain_index: i32,
+    prev_nlsf_q15: [i32; 16],
+    first_frame_after_reset: bool,
+    fs_api_hz: i32,
+    n_frames_decoded: i32,
+    n_frames_per_packet: i32,
+    ec_prev_signal_type: i32,
+    ec_prev_lag_index: i32,
+    vad_flags: [bool; 3],
+    lbrr_flag: bool,
+    lbrr_flags: [bool; 3],
+    loss_cnt: i32,
+    prev_signal_type: i32,
+    indices: SilkIndices,
+    plc: SilkPlc,
+    cng: SilkCng,
+    resampler: SilkResampler,
+}
+
+/// A channel before any frame has set its sampling rate, as `silk_init_decoder` leaves it.
+priv fn silk_channel_new() -> SilkChannel {
+    SilkChannel {
+        fs_khz: 0,
+        nb_subfr: 0,
+        frame_length: 0,
+        subfr_length: 0,
+        ltp_mem_length: 0,
+        lpc_order: 0,
+        prev_gain_q16: 65536,
+        exc_q14: [0; 320],
+        s_lpc_q14_buf: [0; 16],
+        out_buf: [0; 480],
+        lag_prev: 0,
+        last_gain_index: 0,
+        prev_nlsf_q15: [0; 16],
+        first_frame_after_reset: true,
+        fs_api_hz: 0,
+        n_frames_decoded: 0,
+        n_frames_per_packet: 1,
+        ec_prev_signal_type: 0,
+        ec_prev_lag_index: 0,
+        vad_flags: [false; 3],
+        lbrr_flag: false,
+        lbrr_flags: [false; 3],
+        loss_cnt: 0,
+        prev_signal_type: 0,
+        indices: silk_indices_new(),
+        plc: silk_plc_new(),
+        cng: silk_cng_new(),
+        resampler: silk_resampler_new(),
+    }
+}
