@@ -1,0 +1,756 @@
+namespace studio
+
+priv const RUN_FLOW: str = r#"{
+  "version": 1,
+  "name": "予約の受付",
+  "inputs": [ { "name": "today", "example": "12月28日" } ],
+  "start": "hello",
+  "nodes": [
+    { "id": "hello", "type": "say", "text": "お電話ありがとうございます。{{today}}。", "barge_in": true },
+    { "id": "ask", "type": "listen", "variable": "wish", "silence_ms": 8000 },
+    { "id": "sort", "type": "branch", "cases": [
+      { "port": "c1", "label": "予約", "variable": "wish", "test": "contains", "values": ["予約", "取りたい"] },
+      { "port": "c2", "label": "3回目", "variable": "", "test": "visits", "values": ["2"] },
+      { "port": "c3", "label": "小さい", "variable": "wish", "test": "less", "values": ["10"] }
+    ] },
+    { "id": "talk", "type": "model", "instructions": "日付と人数を聞く。今日は{{today}}。", "silence_ms": 10000, "max_turns": 3,
+      "exits": [ { "port": "e1", "label": "聞けた", "description": "日付と人数がそろった",
+        "variables": [ { "name": "date", "description": "予約の日付" }, { "name": "people", "description": "人数" } ] } ] },
+    { "id": "save", "type": "call", "method": "POST", "url": "http://localhost:9000/book/{{date}}",
+      "headers": [ { "name": "X-Date", "value": "{{date}}" } ],
+      "body": "{\"date\":\"{{date}}\",\"people\":\"{{people}}\"}", "timeout_ms": 10000,
+      "save": [ { "variable": "number", "path": "booking.id" } ] },
+    { "id": "bye", "type": "end", "text": "ご予約を承りました。{{number}}" }
+  ],
+  "edges": [
+    { "from": "hello", "port": "next", "to": "ask" },
+    { "from": "ask", "port": "next", "to": "sort" },
+    { "from": "ask", "port": "silence", "to": "bye" },
+    { "from": "sort", "port": "c1", "to": "talk" },
+    { "from": "sort", "port": "c2", "to": "bye" },
+    { "from": "sort", "port": "c3", "to": "bye" },
+    { "from": "sort", "port": "else", "to": "bye" },
+    { "from": "talk", "port": "e1", "to": "save" },
+    { "from": "talk", "port": "silence", "to": "bye" },
+    { "from": "talk", "port": "failed", "to": "bye" },
+    { "from": "save", "port": "ok", "to": "bye" },
+    { "from": "save", "port": "failed", "to": "bye" }
+  ]
+}"#
+
+priv fn new_runner() -> Runner fails { BadFlow, NotRunnable } {
+    let inputs: Map<str, str> = Map.new()
+    inputs.insert("today", "12月28日")
+    let f = Flow.parse(RUN_FLOW)?
+    Runner.new(f, inputs)?
+}
+
+priv fn started() -> (Runner, Vec<Step>) fails { BadFlow, NotRunnable } {
+    let r = new_runner()?
+    let out: Vec<Step> = []
+    r.start(mut out)
+    (r, out)
+}
+
+priv fn step(mut r: Runner, input: RunInput) -> Vec<Step> {
+    let out: Vec<Step> = []
+    r.handle(input, mut out)
+    out
+}
+
+priv fn count_chars(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += 1 }
+    n
+}
+
+@overflow(wrap)
+priv fn rnd(mut s: u64) -> u64 {
+    s = s * 6364136223846793005 + 1442695040888963407
+    s
+}
+
+priv fn pick_text(state: u64) -> str {
+    match state % 5 {
+        0 => "yes",
+        1 => "1",
+        2 => "5",
+        3 => "予約したい",
+        _ => "ABC",
+    }
+}
+
+test "the booking flow runs from start to end through the model and call exits" {
+    let (r, out) = started()?
+    assert out == [Step.Say { text: "お電話ありがとうございます。12月28日。", barge_in: true }]
+    assert r.node() == "hello"
+    assert step(mut r, .Said { complete: true }) == [Step.Listen { silence_ms: 8000 }]
+    assert r.node() == "ask"
+    let next = step(mut r, .UserSaid { text: "予約したい" })
+    assert next.len() == 1
+    match next[0] {
+        .Converse { instructions, exits, silence_ms } => {
+            assert instructions == "日付と人数を聞く。今日は12月28日。"
+            assert exits.len() == 1
+            assert silence_ms == 10000
+        },
+        _ => assert false,
+    }
+    assert r.node() == "talk"
+    let values: Map<str, str> = Map.new()
+    values.insert("date", "2026-12-28")
+    values.insert("people", "2")
+    assert step(mut r, .Exit { port: "e1", values }) == []
+    assert r.node() == "talk"
+    let call_steps = step(mut r, .Said { complete: true })
+    assert call_steps.len() == 1
+    match call_steps[0] {
+        .Call { method, url, headers, body, timeout_ms } => {
+            assert method == "POST"
+            assert url == "http://localhost:9000/book/2026-12-28"
+            assert headers.len() == 1
+            assert headers[0].value == "2026-12-28"
+            assert body == "{\"date\":\"2026-12-28\",\"people\":\"2\"}"
+            assert timeout_ms == 10000
+        },
+        _ => assert false,
+    }
+    assert r.node() == "save"
+    let bye_steps = step(mut r, .CallDone { status: 200, body: "{\"booking\":{\"id\":\"42\"}}" })
+    assert bye_steps == [Step.Say { text: "ご予約を承りました。42", barge_in: true }]
+    assert r.variable("number") is .Some("42")
+    assert r.variable("wish") is .Some("予約したい")
+    assert r.variable("date") is .Some("2026-12-28")
+    assert step(mut r, .Said { complete: true }) == [Step.End]
+    assert r.node() == "bye"
+    assert step(mut r, .Said { complete: true }) == []
+}
+
+test "the silence exit ends the conversation when there is no edge" {
+    let f = Flow.parse(r#"{"version":1,"start":"ask","nodes":[
+      {"id":"ask","type":"listen","variable":"wish","silence_ms":8000},
+      {"id":"bye","type":"end","text":"goodbye"}
+    ],"edges":[
+      {"from":"ask","port":"next","to":"bye"}
+    ]}"#)?
+    let r = Runner.new(f, Map.new())?
+    let out: Vec<Step> = []
+    r.start(mut out)
+    assert out == [Step.Listen { silence_ms: 8000 }]
+    let ended = step(mut r, .Silence)
+    assert ended == [Step.End]
+    assert r.node() == "ask"
+}
+
+test "branch visits and numeric less choose their exits" {
+    let f = Flow.parse(r#"{"version":1,"start":"ask","nodes":[
+      {"id":"ask","type":"listen","variable":"wish","silence_ms":8000},
+      {"id":"sort","type":"branch","cases":[
+        {"port":"c1","label":"予約","variable":"wish","test":"contains","values":["予約"]},
+        {"port":"c2","label":"2回目","variable":"","test":"visits","values":["2"]},
+        {"port":"c3","label":"小さい","variable":"wish","test":"less","values":["10"]}
+      ]},
+      {"id":"end_c1","type":"end","text":"c1"},
+      {"id":"end_c2","type":"end","text":"c2"},
+      {"id":"end_c3","type":"end","text":"c3"},
+      {"id":"end_else","type":"end","text":"else"},
+      {"id":"end_silence","type":"end","text":"silence"}
+    ],"edges":[
+      {"from":"ask","port":"next","to":"sort"},
+      {"from":"ask","port":"silence","to":"end_silence"},
+      {"from":"sort","port":"c1","to":"ask"},
+      {"from":"sort","port":"c2","to":"end_c2"},
+      {"from":"sort","port":"c3","to":"end_c3"},
+      {"from":"sort","port":"else","to":"end_else"}
+    ]}"#)?
+    let r_less = Runner.new(f, Map.new())?
+    let out1: Vec<Step> = []
+    r_less.start(mut out1)
+    assert out1 == [Step.Listen { silence_ms: 8000 }]
+    assert step(mut r_less, .UserSaid { text: "5" }) == [Step.Say { text: "c3", barge_in: true }]
+    assert r_less.node() == "end_c3"
+
+    let r_else = Runner.new(f, Map.new())?
+    let out2: Vec<Step> = []
+    r_else.start(mut out2)
+    assert step(mut r_else, .UserSaid { text: "20" }) == [Step.Say { text: "else", barge_in: true }]
+    assert r_else.node() == "end_else"
+
+    let r_visits = Runner.new(f, Map.new())?
+    let out3: Vec<Step> = []
+    r_visits.start(mut out3)
+    assert step(mut r_visits, .UserSaid { text: "予約" }) == [Step.Listen { silence_ms: 8000 }]
+    assert step(mut r_visits, .UserSaid { text: "20" }) == [Step.Say { text: "c2", barge_in: true }]
+    assert r_visits.node() == "end_c2"
+    let _ = r_visits
+}
+
+test "model exits refuse unknown ports and missing variables without leaving the node" {
+    let (r, out) = started()?
+    assert out.len() == 1
+    assert step(mut r, .Said { complete: true }).len() == 1
+    let talk = step(mut r, .UserSaid { text: "予約" })
+    assert talk.len() == 1
+    let refused = step(mut r, .Exit { port: "nope", values: Map.new() })
+    assert refused.len() == 1
+    match refused[0] {
+        .Refuse { why } => assert why.contains("nope"),
+        _ => assert false,
+    }
+    let missing = step(mut r, .Exit { port: "e1", values: Map.new() })
+    assert missing.len() == 1
+    match missing[0] {
+        .Refuse { why } => assert why.contains("date"),
+        _ => assert false,
+    }
+    assert r.node() == "talk"
+    let values: Map<str, str> = Map.new()
+    values.insert("date", "d")
+    values.insert("people", "p")
+    assert step(mut r, .Exit { port: "e1", values }).len() == 0
+}
+
+test "interrupting a pending model exit cancels it and keeps the model node" {
+    let (r, out) = started()?
+    assert out.len() == 1
+    assert step(mut r, .Said { complete: true }).len() == 1
+    assert step(mut r, .UserSaid { text: "予約" }).len() == 1
+    let values: Map<str, str> = Map.new()
+    values.insert("date", "d")
+    values.insert("people", "p")
+    assert step(mut r, .Exit { port: "e1", values }).len() == 0
+    assert step(mut r, .Said { complete: false }).len() == 0
+    assert r.node() == "talk"
+    assert r.variable("date") is .None
+    let again = step(mut r, .UserSaid { text: "もう一度" })
+    assert again.len() == 1
+    match again[0] {
+        .Converse { .. } => {},
+        _ => assert false,
+    }
+}
+
+test "model max turns leaves through failed" {
+    let r = distinct_runner()?
+    let out: Vec<Step> = []
+    r.start(mut out)
+    assert step(mut r, .Said { complete: true }).len() == 1
+    assert step(mut r, .UserSaid { text: "go" }).len() == 1
+    assert step(mut r, .UserSaid { text: "a" }).len() == 1
+    assert step(mut r, .UserSaid { text: "b" }).len() == 1
+    let failed = step(mut r, .UserSaid { text: "c" })
+    assert failed == [Step.Say { text: "talk_failed", barge_in: true }]
+    assert r.node() == "end_talk_failed"
+}
+
+test "words spoken during a say are given to the following listen or model" {
+    let (r, out) = started()?
+    assert out.len() == 1
+    assert step(mut r, .UserSaid { text: "予約" }) == []
+    assert r.variable("wish") is .None
+    let talk = step(mut r, .Said { complete: true })
+    assert talk.len() == 1
+    assert r.node() == "talk"
+    assert r.variable("wish") is .Some("予約")
+    match talk[0] {
+        .Converse { .. } => {},
+        _ => assert false,
+    }
+}
+
+test "kept words at the start of a model count as its first user turn" {
+    let f = Flow.parse(r#"{"version":1,"start":"s","nodes":[
+      {"id":"s","type":"say","text":"hi"},
+      {"id":"m","type":"model","instructions":"go","max_turns":1,"exits":[{"port":"e","label":"done","description":"d","variables":[]}]},
+      {"id":"b","type":"end","text":"bye"}
+    ],"edges":[
+      {"from":"s","port":"next","to":"m"},
+      {"from":"m","port":"e","to":"b"},
+      {"from":"m","port":"silence","to":"b"},
+      {"from":"m","port":"failed","to":"b"}
+    ]}"#)?
+    let r = Runner.new(f, Map.new())?
+    let out: Vec<Step> = []
+    r.start(mut out)
+    assert out.len() == 1
+    assert step(mut r, .UserSaid { text: "early" }) == []
+    let converse = step(mut r, .Said { complete: true })
+    assert converse.len() == 1
+    assert r.node() == "m"
+    let failed = step(mut r, .UserSaid { text: "again" })
+    assert failed.len() == 1
+    assert r.node() == "b"
+}
+
+test "wrong-time inputs are ignored" {
+    let (r, out) = started()?
+    assert out.len() == 1
+    assert step(mut r, .Silence) == []
+    assert step(mut r, .Exit { port: "e1", values: Map.new() }) == []
+    assert step(mut r, .CallDone { status: 200, body: "{}" }) == []
+    assert step(mut r, .Said { complete: true }).len() == 1
+    assert step(mut r, .Said { complete: true }) == []
+    assert step(mut r, .Exit { port: "e1", values: Map.new() }) == []
+    assert step(mut r, .CallDone { status: 200, body: "{}" }) == []
+    assert step(mut r, .UserSaid { text: "予約" }).len() == 1
+    assert step(mut r, .Exit { port: "bad", values: Map.new() }).len() == 1
+    let v: Map<str, str> = Map.new()
+    v.insert("date", "d")
+    v.insert("people", "p")
+    assert step(mut r, .Exit { port: "e1", values: v }) == []
+    assert step(mut r, .Silence) == []
+    assert step(mut r, .Exit { port: "e1", values: Map.new() }) == []
+    assert step(mut r, .CallDone { status: 404, body: "{}" }) == []
+}
+
+priv fn distinct_runner() -> Runner fails { BadFlow, NotRunnable } {
+    let f = Flow.parse(r#"{"version":1,"start":"hello","nodes":[
+      {"id":"hello","type":"say","text":"hi"},
+      {"id":"ask","type":"listen","variable":"wish","silence_ms":8000},
+      {"id":"talk","type":"model","instructions":"go","silence_ms":10000,"max_turns":2,
+        "exits":[{"port":"e1","label":"ok","description":"ok","variables":[{"name":"date","description":"d"}]}]},
+      {"id":"save","type":"call","method":"POST","url":"http://localhost:9000/book",
+        "body":"{\"date\":\"{{date}}\"}","timeout_ms":10000,
+        "save":[{"variable":"number","path":"booking.id"}]},
+      {"id":"end_listen_silence","type":"end","text":"listen_silence"},
+      {"id":"end_talk_silence","type":"end","text":"talk_silence"},
+      {"id":"end_talk_failed","type":"end","text":"talk_failed"},
+      {"id":"end_save_ok","type":"end","text":"save_ok"},
+      {"id":"end_save_failed","type":"end","text":"save_failed"}
+    ],"edges":[
+      {"from":"hello","port":"next","to":"ask"},
+      {"from":"ask","port":"next","to":"talk"},
+      {"from":"ask","port":"silence","to":"end_listen_silence"},
+      {"from":"talk","port":"e1","to":"save"},
+      {"from":"talk","port":"silence","to":"end_talk_silence"},
+      {"from":"talk","port":"failed","to":"end_talk_failed"},
+      {"from":"save","port":"ok","to":"end_save_ok"},
+      {"from":"save","port":"failed","to":"end_save_failed"}
+    ]}"#)?
+    Runner.new(f, Map.new())?
+}
+
+test "failed ends a say with broken and follows failed exits from model and call" {
+    let r = distinct_runner()?
+    let out: Vec<Step> = []
+    r.start(mut out)
+    assert out.len() == 1
+    let broken = step(mut r, .Failed)
+    assert broken.len() == 1
+    match broken[0] {
+        .Broken { why } => assert !why.is_empty(),
+        _ => assert false,
+    }
+    let r2 = distinct_runner()?
+    let out2: Vec<Step> = []
+    r2.start(mut out2)
+    assert step(mut r2, .Said { complete: true }).len() == 1
+    assert step(mut r2, .UserSaid { text: "go" }).len() == 1
+    let failed = step(mut r2, .Failed)
+    assert failed == [Step.Say { text: "talk_failed", barge_in: true }]
+    assert r2.node() == "end_talk_failed"
+
+    let r3 = distinct_runner()?
+    let out3: Vec<Step> = []
+    r3.start(mut out3)
+    assert step(mut r3, .Said { complete: true }).len() == 1
+    assert step(mut r3, .UserSaid { text: "go" }).len() == 1
+    let v: Map<str, str> = Map.new()
+    v.insert("date", "d")
+    assert step(mut r3, .Exit { port: "e1", values: v }) == []
+    assert step(mut r3, .Said { complete: true }).len() == 1
+    let call_failed = step(mut r3, .Failed)
+    assert call_failed == [Step.Say { text: "save_failed", barge_in: true }]
+    assert r3.node() == "end_save_failed"
+}
+
+test "a non-2xx call and a response without the wanted value or with null go to failed" {
+    let cases: Vec<(u16, str)> = [
+        (404, "{}"),
+        (200, "not json"),
+        (200, "{\"booking\":{}}"),
+        (200, "{\"booking\":{\"id\":null}}"),
+    ]
+    for c in cases {
+        let (status, body) = c
+        let r = distinct_runner()?
+        let out: Vec<Step> = []
+        r.start(mut out)
+        assert step(mut r, .Said { complete: true }).len() == 1
+        assert step(mut r, .UserSaid { text: "go" }).len() == 1
+        let v: Map<str, str> = Map.new()
+        v.insert("date", "d")
+        assert step(mut r, .Exit { port: "e1", values: v }) == []
+        assert step(mut r, .Said { complete: true }).len() == 1
+        let failed = step(mut r, .CallDone { status, body: body.clone() })
+        assert failed == [Step.Say { text: "save_failed", barge_in: true }]
+        assert r.node() == "end_save_failed"
+        assert r.variable("number") is .None
+    }
+}
+
+test "branch numbers keep signs and decimals and equals compares finite numbers" {
+    let v1: Map<str, str> = Map.new()
+    v1.insert("n", "1")
+    assert !run_branch_matches(.Less, "n", ["-5"], v1, 1)
+    assert run_branch_matches(.Greater, "n", ["-5"], v1, 1)
+
+    let vneg: Map<str, str> = Map.new()
+    vneg.insert("n", "-3")
+    assert run_branch_matches(.Less, "n", ["0"], vneg, 1)
+
+    let vdec: Map<str, str> = Map.new()
+    vdec.insert("n", ".5")
+    assert run_branch_matches(.Less, "n", ["1"], vdec, 1)
+
+    let vfull: Map<str, str> = Map.new()
+    vfull.insert("n", " ５ ")
+    assert run_branch_matches(.Greater, "n", ["－５"], vfull, 1)
+    assert run_branch_matches(.Visits, "", [" ２ "], Map.new(), 2)
+    assert !run_branch_matches(.Visits, "", [" ２ "], Map.new(), 1)
+
+    let v5: Map<str, str> = Map.new()
+    v5.insert("n", "5")
+    assert !run_branch_matches(.Equals, "n", ["-5"], v5, 1)
+    assert run_branch_matches(.Equals, "n", ["5.0"], v5, 1)
+
+    let vempty: Map<str, str> = Map.new()
+    vempty.insert("n", "")
+    assert run_branch_matches(.Equals, "n", [""], vempty, 1)
+    assert !run_branch_matches(.Equals, "n", ["。"], vempty, 1)
+
+    let vpunct: Map<str, str> = Map.new()
+    vpunct.insert("n", "。")
+    assert !run_branch_matches(.Equals, "n", ["。"], vpunct, 1)
+}
+
+test "a call whose rendered request exceeds the byte limit leaves through failed" {
+    let f = Flow.parse(r#"{"version":1,"start":"c","inputs":[{"name":"v","example":"x"}],"nodes":[
+      {"id":"c","type":"call","method":"POST","url":"http://example.test/","body":"{\"a\":\"{{v}}\",\"b\":\"{{v}}\"}","save":[]},
+      {"id":"ok_end","type":"end","text":"ok"},
+      {"id":"fail_end","type":"end","text":"failed"}
+    ],"edges":[
+      {"from":"c","port":"ok","to":"ok_end"},
+      {"from":"c","port":"failed","to":"fail_end"}
+    ]}"#)?
+    let inputs: Map<str, str> = Map.new()
+    inputs.insert("v", std.text.repeat(std.text.from_scalar(1), 8000))
+    let r = Runner.new(f, inputs)?
+    let out: Vec<Step> = []
+    r.start(mut out)
+    assert out == [Step.Say { text: "failed", barge_in: true }]
+    assert r.node() == "fail_end"
+
+    let fu = Flow.parse(r#"{"version":1,"start":"c","inputs":[{"name":"v","example":"x"}],"nodes":[
+      {"id":"c","type":"call","method":"GET","url":"http://example.test/{{v}}","save":[]},
+      {"id":"ok_end","type":"end","text":"ok"},
+      {"id":"fail_end","type":"end","text":"failed"}
+    ],"edges":[
+      {"from":"c","port":"ok","to":"ok_end"},
+      {"from":"c","port":"failed","to":"fail_end"}
+    ]}"#)?
+    let inputsu: Map<str, str> = Map.new()
+    inputsu.insert("v", std.text.repeat("あ", 8000))
+    let ru = Runner.new(fu, inputsu)?
+    let outu: Vec<Step> = []
+    ru.start(mut outu)
+    assert outu == [Step.Say { text: "failed", barge_in: true }]
+    assert ru.node() == "fail_end"
+}
+
+test "the runner refuses an invalid call method and control characters in url or header name" {
+    let bad_method_flow = Flow {
+        version: 1,
+        name: "m",
+        inputs: [],
+        start: "c",
+        nodes: [Node {
+            id: "c",
+            title: "",
+            x: 0,
+            y: 0,
+            kind: .Call {
+                method: "{{m}}",
+                url: "http://example.test/",
+                headers: [],
+                body: "",
+                timeout_ms: 1000,
+                save: [],
+            },
+        }],
+        edges: [],
+    }
+    let rm = Runner {
+        flow: bad_method_flow,
+        id_to_index: { let m: Map<str, u64> = Map.new(); m.insert("c", 0); m },
+        edge_to: Map.new(),
+        variables: { let m: Map<str, str> = Map.new(); m.insert("m", "GET"); m },
+        visits: Map.new(),
+        unheard: 0,
+        phase: .NotStarted,
+        current: "c",
+        kept: "",
+        pending_port: "",
+        pending_values: [],
+    }
+    let outm: Vec<Step> = []
+    rm.start(mut outm)
+    assert outm.len() == 1
+    assert outm[0] is .Broken { .. }
+
+    let bad_header_flow = Flow {
+        version: 1,
+        name: "h",
+        inputs: [],
+        start: "c",
+        nodes: [Node {
+            id: "c",
+            title: "",
+            x: 0,
+            y: 0,
+            kind: .Call {
+                method: "GET",
+                url: "http://example.test/",
+                headers: [Header { name: "X${std.text.from_scalar(10)}Y", value: "1" }],
+                body: "",
+                timeout_ms: 1000,
+                save: [],
+            },
+        }],
+        edges: [],
+    }
+    let rh = Runner {
+        flow: bad_header_flow,
+        id_to_index: { let m: Map<str, u64> = Map.new(); m.insert("c", 0); m },
+        edge_to: Map.new(),
+        variables: Map.new(),
+        visits: Map.new(),
+        unheard: 0,
+        phase: .NotStarted,
+        current: "c",
+        kept: "",
+        pending_port: "",
+        pending_values: [],
+    }
+    let outh: Vec<Step> = []
+    rh.start(mut outh)
+    assert outh.len() == 1
+    assert outh[0] is .Broken { .. }
+
+    let bad_url_flow = Flow {
+        version: 1,
+        name: "u",
+        inputs: [],
+        start: "c",
+        nodes: [Node {
+            id: "c",
+            title: "",
+            x: 0,
+            y: 0,
+            kind: .Call {
+                method: "GET",
+                url: "http://example.test/a${std.text.from_scalar(10)}b",
+                headers: [],
+                body: "",
+                timeout_ms: 1000,
+                save: [],
+            },
+        }],
+        edges: [],
+    }
+    let ru = Runner {
+        flow: bad_url_flow,
+        id_to_index: { let m: Map<str, u64> = Map.new(); m.insert("c", 0); m },
+        edge_to: Map.new(),
+        variables: Map.new(),
+        visits: Map.new(),
+        unheard: 0,
+        phase: .NotStarted,
+        current: "c",
+        kept: "",
+        pending_port: "",
+        pending_values: [],
+    }
+    let outu: Vec<Step> = []
+    ru.start(mut outu)
+    assert outu.len() == 1
+    assert outu[0] is .Broken { .. }
+}
+
+test "a value of nothing but punctuation is contained in nothing" {
+    let vars: Map<str, str> = Map.new()
+    vars.insert("wish", "予約")
+    assert !run_branch_matches(.Contains, "wish", ["。"], vars, 1)
+    assert run_branch_matches(.Contains, "wish", ["。", "予約。"], vars, 1)
+}
+
+test "a header value with a newline breaks the call step" {
+    let f = Flow.parse(r#"{"version":1,"start":"c","inputs":[{"name":"v","example":"x"}],"nodes":[{"id":"c","type":"call","method":"GET","url":"http://example.test/","headers":[{"name":"X","value":"{{v}}"}],"save":[]}],"edges":[{"from":"c","port":"ok","to":"c"},{"from":"c","port":"failed","to":"c"}]}"#)?
+    let inputs: Map<str, str> = Map.new()
+    inputs.insert("v", "line1${std.text.from_scalar(10)}line2")
+    let r = Runner.new(f, inputs)?
+    let out: Vec<Step> = []
+    r.start(mut out)
+    assert out.len() == 1
+    match out[0] {
+        .Broken { why } => assert why.contains("ヘッダー"),
+        _ => assert false,
+    }
+}
+
+test "variables are capped at 200 and values are cut at 8000 characters" {
+    let inputs: Map<str, str> = Map.new()
+    let long = std.text.repeat("あ", 9000)
+    inputs.insert("v0", long)
+    for i in 1..205 {
+        inputs.insert("v$i", "x")
+    }
+    let r = Runner.new(Flow.parse(RUN_FLOW)?, inputs)?
+    let vars = r.variables()
+    assert vars.len() == 200
+    let .Some(v) = vars.lookup("v0") else { assert false; return }
+    assert count_chars(v) == 8000
+    assert v.len() == 8000 * 3
+}
+
+test "the exit schema describes ports and variables for a model tool" {
+    let exits: Vec<ModelExit> = [
+        ModelExit { port: "e1", label: "聞けた", description: "そろった",
+            variables: [VariableSpec { name: "date", description: "日付" }, VariableSpec { name: "people", description: "人数" }] },
+        ModelExit { port: "e2", label: "別", description: "だめ",
+            variables: [VariableSpec { name: "date", description: "重複" }] },
+    ]
+    let schema = exits_schema(exits)
+    assert schema.contains("\"type\":\"object\"")
+    assert schema.contains("\"enum\":[\"e1\",\"e2\"]")
+    assert schema.contains("\"description\":\"e1: そろった\\ne2: だめ\"")
+    assert schema.contains("\"date\":{\"type\":\"string\",\"description\":\"日付\"}")
+    assert schema.contains("\"people\":{\"type\":\"string\",\"description\":\"人数\"}")
+    assert schema.contains("\"required\":[\"exit\"]")
+    assert Flow.parse(RUN_FLOW)?.name.len() > 0
+}
+
+test "exit_from reads string, number and boolean arguments and refuses bad json" {
+    let got = exit_from("{\"exit\":\"e1\",\"date\":\"2026-12-28\",\"people\":2,\"yes\":true,\"no\":false}")
+    let .Some(input) = got else { assert false; return }
+    match input {
+        .Exit { port, values } => {
+            assert port == "e1"
+            assert values.lookup("date") is .Some("2026-12-28")
+            assert values.lookup("people") is .Some("2")
+            assert values.lookup("yes") is .Some("true")
+            assert values.lookup("no") is .Some("false")
+            assert values.len() == 4
+        },
+        _ => assert false,
+    }
+    assert exit_from("not json") is .None
+    assert exit_from("[]") is .None
+    assert exit_from("{\"date\":\"x\"}") is .None
+    assert exit_from("{\"exit\":3}") is .None
+    assert exit_from("{\"exit\":\"e1\"} trailing") is .None
+}
+
+test "random valid flows with random inputs never trap and always wait or end" (seed: u64) {
+    let state = seed + 17
+    for flow_i in 0..5 {
+        state = rnd(mut state)
+        let max_turns = 1 + state % 4
+        state = rnd(mut state)
+        let test_name = match state % 5 {
+            0 => "equals",
+            1 => "contains",
+            2 => "visits",
+            3 => "less",
+            _ => "greater",
+        }
+        let values_json = if test_name == "visits" || test_name == "less" || test_name == "greater" {
+            "[\"10\"]"
+        } else {
+            "[\"yes\",\"1\"]"
+        }
+        let variable = if test_name == "visits" { "" } else { "wish" }
+        let json = "{\"version\":1,\"name\":\"f\",\"start\":\"hello\",\"nodes\":["
+        json.push("{\"id\":\"hello\",\"type\":\"say\",\"text\":\"hi\",\"barge_in\":true},")
+        json.push("{\"id\":\"ask\",\"type\":\"listen\",\"variable\":\"wish\",\"silence_ms\":8000},")
+        json.push("{\"id\":\"sort\",\"type\":\"branch\",\"cases\":[{\"port\":\"c1\",\"label\":\"c\",\"variable\":\"$variable\",\"test\":\"$test_name\",\"values\":$values_json}]},")
+        json.push("{\"id\":\"talk\",\"type\":\"model\",\"instructions\":\"ask\",\"silence_ms\":5000,\"max_turns\":$max_turns,")
+        json.push("\"exits\":[{\"port\":\"e1\",\"label\":\"ok\",\"description\":\"done\",\"variables\":[{\"name\":\"x\",\"description\":\"x\"}]}]},")
+        json.push("{\"id\":\"save\",\"type\":\"call\",\"method\":\"POST\",\"url\":\"http://example.test/x\",\"headers\":[],\"body\":\"{}\",\"timeout_ms\":1000,")
+        json.push("\"save\":[{\"variable\":\"y\",\"path\":\"\"}]},")
+        json.push("{\"id\":\"bye\",\"type\":\"end\",\"text\":\"bye\"}],")
+        json.push("\"edges\":[{\"from\":\"hello\",\"port\":\"next\",\"to\":\"ask\"},{\"from\":\"ask\",\"port\":\"next\",\"to\":\"sort\"},")
+        json.push("{\"from\":\"ask\",\"port\":\"silence\",\"to\":\"bye\"},{\"from\":\"sort\",\"port\":\"c1\",\"to\":\"talk\"},")
+        json.push("{\"from\":\"sort\",\"port\":\"else\",\"to\":\"bye\"},{\"from\":\"talk\",\"port\":\"e1\",\"to\":\"save\"},")
+        json.push("{\"from\":\"talk\",\"port\":\"silence\",\"to\":\"bye\"},{\"from\":\"talk\",\"port\":\"failed\",\"to\":\"bye\"},")
+        json.push("{\"from\":\"save\",\"port\":\"ok\",\"to\":\"bye\"},{\"from\":\"save\",\"port\":\"failed\",\"to\":\"bye\"}]}")
+        let f = Flow.parse(json)?
+        let r = Runner.new(f, Map.new())?
+        let out: Vec<Step> = []
+        r.start(mut out)
+        assert out.len() >= 1
+        assert run_phase_ok(r)
+        for step_i in 0..40 {
+            if r.phase is .Ended { break }
+            state = rnd(mut state)
+            let choice = state % 7
+            let input: RunInput = match choice {
+                0 => .Said { complete: state % 2 == 0 },
+                1 => .UserSaid { text: pick_text(state) },
+                2 => .Silence,
+                3 => {
+                    let vals: Map<str, str> = Map.new()
+                    if state % 3 != 0 { vals.insert("x", pick_text(state)) }
+                    let port = if state % 4 == 0 { "bad" } else { "e1" }
+                    RunInput.Exit { port, values: vals }
+                },
+                4 => .CallDone { status: if state % 2 == 0 { 200 } else { 500 }, body: "{\"a\":\"1\"}" },
+                5 => .Failed,
+                _ => .Said { complete: true },
+            }
+            let produced: Vec<Step> = []
+            r.handle(input, mut produced)
+            let vars = r.variables()
+            assert vars.len() <= 200
+            let keys = vars.keys_view()
+            let vals = vars.values_view()
+            for i in 0..keys.len() {
+                assert count_chars(vals[i]) <= 8000
+            }
+            assert run_phase_ok(r)
+            let _ = step_i
+        }
+    }
+}
+
+priv fn run_phase_ok(r: Runner) -> bool {
+    match r.phase {
+        .AwaitSay { .. } | .AwaitListen { .. } | .AwaitModel { .. } | .AwaitModelSaid { .. }
+            | .AwaitCall { .. } | .Ended => true,
+        .NotStarted => false,
+    }
+}
+
+test "calls and models may follow each other twenty times, and hearing the caller starts the count again" {
+    let flow = Flow.parse(r#"{"version":1,"start":"ask","nodes":[
+        {"id":"ask","type":"listen","variable":"w"},
+        {"id":"c","type":"call","method":"GET","url":"http://a/"},
+        {"id":"e","type":"end"}],
+        "edges":[{"from":"ask","port":"next","to":"c"},{"from":"ask","port":"silence","to":"c"},
+        {"from":"c","port":"ok","to":"ask"},{"from":"c","port":"failed","to":"c"}]}"#)?
+    let r = Runner.new(flow, Map.new())?
+    let out: Vec<Step> = []
+    r.start(mut out)
+    for _ in 0..3 {
+        out.clear()
+        r.handle(.UserSaid { text: "x" }, mut out)
+        for _ in 1..MAX_UNHEARD_NODES { r.handle(.Failed, mut out) }
+        assert out.len() == MAX_UNHEARD_NODES
+        for step in out { assert step is .Call { .. } }
+        r.handle(.CallDone { status: 200, body: "" }, mut out)
+        assert out[out.len() - 1] is .Listen { .. }
+    }
+    r.handle(.UserSaid { text: "x" }, mut out)
+    for _ in 0..MAX_UNHEARD_NODES { r.handle(.Failed, mut out) }
+    assert out[out.len() - 1] is .Broken { .. }
+}

@@ -1,0 +1,17 @@
+namespace studio
+
+test "the editor page is one complete HTML document" {
+    let page = editor_html()
+    assert page.starts_with("<!doctype html>")
+    assert page.ends_with("</html>")
+    assert page.len() > 10000
+}
+
+test "the editor page needs nothing from the network" {
+    let page = editor_html()
+    assert page.contains("<style>")
+    assert page.contains("<script>")
+    assert !page.contains("<script src")
+    assert !page.contains("<link rel=\"stylesheet\"")
+    assert page.contains("http://localhost:9000/book")
+}

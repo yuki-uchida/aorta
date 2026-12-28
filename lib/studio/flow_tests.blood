@@ -1,0 +1,214 @@
+namespace studio
+
+priv const EXAMPLE: str = r#"{
+  "version": 1,
+  "name": "予約の受付",
+  "inputs": [ { "name": "today", "example": "12月28日" } ],
+  "start": "hello",
+  "nodes": [
+    { "id": "hello", "type": "say", "title": "あいさつ", "x": 80, "y": 80, "text": "お電話ありがとうございます。", "barge_in": true },
+    { "id": "ask", "type": "listen", "title": "用件", "x": 360, "y": 80, "variable": "wish", "silence_ms": 8000 },
+    { "id": "sort", "type": "branch", "title": "振り分け", "x": 640, "y": 80,
+      "cases": [ { "port": "c1", "label": "予約", "variable": "wish", "test": "contains", "values": ["予約", "取りたい"] },
+                 { "port": "c2", "label": "3回目", "variable": "", "test": "visits", "values": ["3"] } ] },
+    { "id": "talk", "type": "model", "title": "予約を聞く", "x": 920, "y": 80,
+      "instructions": "日付と人数を聞く。今日は{{today}}。", "silence_ms": 10000, "max_turns": 20,
+      "exits": [ { "port": "e1", "label": "聞けた", "description": "日付と人数がそろった",
+                   "variables": [ { "name": "date", "description": "予約の日付。例: 2026-12-28" } ] } ] },
+    { "id": "save", "type": "call", "title": "登録", "x": 1200, "y": 80,
+      "method": "POST", "url": "http://localhost:9000/book", "headers": [ { "name": "Content-Type", "value": "application/json" } ],
+      "body": "{\"date\":\"{{date}}\"}", "timeout_ms": 10000, "save": [ { "variable": "number", "path": "booking.id" } ] },
+    { "id": "bye", "type": "end", "title": "終わり", "x": 1480, "y": 80, "text": "ご予約を承りました。" }
+  ],
+  "edges": [ { "from": "hello", "port": "next", "to": "ask" } ]
+}"#
+
+priv fn parse_why(json: str) -> str {
+    try {
+        let _ = Flow.parse(json)?
+        "ok"
+    } catch {
+        BadFlow { why } => why,
+    }
+}
+
+priv fn parses(json: str) -> bool {
+    try {
+        let _ = Flow.parse(json)?
+        true
+    } catch {
+        BadFlow { .. } => false,
+    }
+}
+
+@overflow(wrap)
+priv fn lcg(mut s: u64) -> u64 {
+    s = s * 6364136223846793005 + 1442695040888963407
+    s
+}
+
+test "the example flow parses into the nodes and edges it names" {
+    let f = Flow.parse(EXAMPLE)?
+    assert f.version == 1
+    assert f.name == "予約の受付"
+    assert f.start == "hello"
+    assert f.inputs.len() == 1
+    assert f.inputs[0].name == "today"
+    assert f.nodes.len() == 6
+    assert f.edges.len() == 1
+    match f.nodes[0].kind {
+        .Say { text, barge_in } => {
+            assert text == "お電話ありがとうございます。"
+            assert barge_in
+        },
+        _ => assert false,
+    }
+    match f.nodes[1].kind {
+        .Listen { variable, silence_ms } => {
+            assert variable == "wish"
+            assert silence_ms == 8000
+        },
+        _ => assert false,
+    }
+    match f.nodes[4].kind {
+        .Call { method, timeout_ms, save, .. } => {
+            assert method == "POST"
+            assert timeout_ms == 10000
+            assert save.len() == 1
+            assert save[0].variable == "number"
+            assert save[0].path == "booking.id"
+        },
+        _ => assert false,
+    }
+    match f.nodes[5].kind {
+        .End { text } => assert text == "ご予約を承りました。",
+        _ => assert false,
+    }
+}
+
+test "the example flow round trips through json" {
+    let f = Flow.parse(EXAMPLE)?
+    let back = Flow.parse(f.to_json())?
+    assert back == f
+}
+
+test "unknown fields are ignored on reading" {
+    let f = Flow.parse(r#"{"version":1,"name":"x","start":"a","color":"red","nodes":[{"id":"a","type":"end","text":"bye","z":3}],"edges":[],"extra":{"a":[1,2]}}"#)?
+    assert f.nodes.len() == 1
+    assert f.nodes[0].id == "a"
+    assert f.nodes[0].title == ""
+    assert f.nodes[0].x == 0
+    assert f.nodes[0].y == 0
+}
+
+test "missing fields get defaults" {
+    let f = Flow.parse(r#"{"start":"a","nodes":[{"id":"a","type":"listen"},{"id":"b","type":"model"}],"edges":[]}"#)?
+    assert f.version == 1
+    match f.nodes[0].kind {
+        .Listen { variable, silence_ms } => {
+            assert variable == ""
+            assert silence_ms == 8000
+        },
+        _ => assert false,
+    }
+    match f.nodes[1].kind {
+        .Model { instructions, silence_ms, max_turns, .. } => {
+            assert instructions == ""
+            assert silence_ms == 10000
+            assert max_turns == 20
+        },
+        _ => assert false,
+    }
+}
+
+test "malformed json and bad versions are refused with a reason" {
+    let bad = parse_why("{ nope")
+    assert !bad.is_empty()
+    assert parse_why(r#"{"version":0,"nodes":[],"edges":[]}"#).contains("version 0")
+    assert parse_why(r#"{"version":null,"nodes":[],"edges":[]}"#).contains("version")
+    assert parse_why(r#"{"version":2,"nodes":[],"edges":[]}"#).contains("version 2")
+    assert parse_why(r#"{"version":1,"nodes":[{"id":"a","type":"dance"}],"edges":[]}"#).contains("dance")
+}
+
+test "over the size limits are refused" {
+    let many: Vec<str> = []
+    for i in 0..501 { many.push("{\"id\":\"n$i\",\"type\":\"end\"}") }
+    let json = "{\"version\":1,\"nodes\":[${std.text.join(many, ",")}],\"edges\":[]}"
+    assert parse_why(json).contains("500")
+    let text = std.text.repeat("あ", 8001)
+    let big = "{\"version\":1,\"nodes\":[{\"id\":\"a\",\"type\":\"end\",\"text\":\"$text\"}],\"edges\":[]}"
+    assert parse_why(big).contains("8000")
+    let edges: Vec<str> = []
+    for i in 0..2001 { edges.push("{\"from\":\"a\",\"port\":\"next\",\"to\":\"a\"}") }
+    let ejson = "{\"version\":1,\"nodes\":[{\"id\":\"a\",\"type\":\"end\"}],\"edges\":[${std.text.join(edges, ",")}]}"
+    assert parse_why(ejson).contains("2000")
+}
+
+test "lists inside a node over their limits are refused" {
+    let values: Vec<str> = []
+    for i in 0..101 { values.push("\"v$i\"") }
+    let vjson = "{\"version\":1,\"nodes\":[{\"id\":\"b\",\"type\":\"branch\",\"cases\":[{\"port\":\"c1\",\"variable\":\"x\",\"test\":\"equals\",\"values\":[${std.text.join(values, ",")}]}]}],\"edges\":[]}"
+    assert parse_why(vjson).contains("100")
+
+    let cases: Vec<str> = []
+    for i in 0..101 { cases.push("{\"port\":\"c$i\",\"variable\":\"x\",\"test\":\"exists\",\"values\":[]}") }
+    let cjson = "{\"version\":1,\"nodes\":[{\"id\":\"b\",\"type\":\"branch\",\"cases\":[${std.text.join(cases, ",")}]}],\"edges\":[]}"
+    assert parse_why(cjson).contains("100")
+
+    let exits: Vec<str> = []
+    for i in 0..101 { exits.push("{\"port\":\"e$i\",\"label\":\"x\",\"description\":\"x\",\"variables\":[]}") }
+    let ejson = "{\"version\":1,\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"instructions\":\"go\",\"exits\":[${std.text.join(exits, ",")}]}],\"edges\":[]}"
+    assert parse_why(ejson).contains("100")
+
+    let vars: Vec<str> = []
+    for i in 0..101 { vars.push("{\"name\":\"v$i\",\"description\":\"x\"}") }
+    let varjson = "{\"version\":1,\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"instructions\":\"go\",\"exits\":[{\"port\":\"e1\",\"variables\":[${std.text.join(vars, ",")}]}]}],\"edges\":[]}"
+    assert parse_why(varjson).contains("100")
+
+    let headers: Vec<str> = []
+    for i in 0..101 { headers.push("{\"name\":\"X-$i\",\"value\":\"v\"}") }
+    let hjson = "{\"version\":1,\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"http://example.test/\",\"headers\":[${std.text.join(headers, ",")}]}],\"edges\":[]}"
+    assert parse_why(hjson).contains("100")
+
+    let saves: Vec<str> = []
+    for i in 0..101 { saves.push("{\"variable\":\"v$i\",\"path\":\"a\"}") }
+    let sjson = "{\"version\":1,\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"http://example.test/\",\"save\":[${std.text.join(saves, ",")}]}],\"edges\":[]}"
+    assert parse_why(sjson).contains("100")
+}
+
+test "random damaged json never traps and a parsed flow round trips" (seed: u64) {
+    let state = seed + 1
+    for trial in 0..40 {
+        let s = std.bytes.Bytes.new()
+        let n = 3 + (state % 80)
+        for i in 0..n {
+            state = lcg(mut state)
+            let pick = state % 4
+            if pick == 0 {
+                s.push_byte(EXAMPLE.byte((state >> 8) % EXAMPLE.len()))
+            } else {
+                s.push_byte((state >> 32).to_u8())
+            }
+        }
+        let raw = std.text.from_utf8_lossy(s.view_of())
+        if parses(raw) {
+            let got = Flow.parse(raw)?
+            let back = Flow.parse(got.to_json())?
+            assert back == got
+        } else {
+            assert !parse_why(raw).is_empty()
+        }
+    }
+}
+
+test "cutting the example json never parses as a different flow" {
+    let full = Flow.parse(EXAMPLE)?
+    for cut in 0..EXAMPLE.len() {
+        if !EXAMPLE.is_char_boundary(cut) { continue }
+        let part: str = EXAMPLE[0..cut]
+        if parses(part) {
+            let got = Flow.parse(part)?
+            assert got == full
+        }
+    }
+}

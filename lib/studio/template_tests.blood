@@ -1,0 +1,76 @@
+namespace studio
+
+priv fn chars(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += 1 }
+    n
+}
+
+priv fn values2(a: str, b: str, c: str) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    m.insert("a", a.clone())
+    m.insert("b", b.clone())
+    m.insert("c", c.clone())
+    m
+}
+
+test "plain text replaces names once and drops unknown names" {
+    let v = values2("予約", "{{a}}", "")
+    assert render_text("こんにちは、{{a}}さん。{{missing}}また{{b}}。", v) == "こんにちは、予約さん。また{{a}}。"
+}
+
+test "url values percent encode everything outside the unreserved set" {
+    let m: Map<str, str> = Map.new()
+    m.insert("all", "AZaz09-._~")
+    m.insert("q", "a b/予約")
+    assert render_url("http://example.test/{{q}}?x={{all}}", m) is .Some("http://example.test/a%20b%2F%E4%BA%88%E7%B4%84?x=AZaz09-._~")
+}
+
+test "url literal text is not encoded and unknown values are empty" {
+    assert render_url("http://example.test/{{x}}?a=b", Map.new()) is .Some("http://example.test/?a=b")
+}
+
+test "json values are escaped without adding quotes" {
+    let m: Map<str, str> = Map.new()
+    let control = std.text.from_scalar(31)
+    m.insert("v", "a\"b\\c${std.text.from_scalar(10)}${std.text.from_scalar(9)}${control}日本")
+    assert render_json("{\"x\":\"{{v}}\"}", m) is .Some("{\"x\":\"a\\\"b\\\\c\\n\\t\\u001f日本\"}")
+}
+
+test "json escaping handles carriage return, backspace and form feed" {
+    let m: Map<str, str> = Map.new()
+    m.insert("v", "a${std.text.from_scalar(13)}b${std.text.from_scalar(8)}c${std.text.from_scalar(12)}d")
+    assert render_json("{{v}}", m) is .Some("a\\rb\\bc\\fd")
+}
+
+test "unclosed braces stay literal" {
+    let m: Map<str, str> = Map.new()
+    m.insert("a", "x")
+    assert render_text("hi {{a and {{", m) == "hi {{a and {{"
+}
+
+test "text output stops at the character limit without splitting characters" {
+    let m: Map<str, str> = Map.new()
+    let long = std.text.repeat("あ", 9000)
+    m.insert("v", long)
+    let plain = render_text("{{v}}", m)
+    assert chars(plain) == 8000
+    assert plain.len() == 8000 * 3
+    let literal = render_text(std.text.repeat("い", 9000), Map.new())
+    assert chars(literal) == 8000
+}
+
+test "url and json rendering refuse output over the request byte limit instead of cutting it" {
+    let m: Map<str, str> = Map.new()
+    m.insert("v", std.text.repeat("a", MAX_REQUEST_BYTES))
+    assert render_url("{{v}}", m) is .Some(_)
+    assert render_url("x{{v}}", m) is .None
+    assert render_json("{{v}}", m) is .Some(_)
+    assert render_json("x{{v}}", m) is .None
+
+    let wide: Map<str, str> = Map.new()
+    wide.insert("v", std.text.repeat("あ", 8000))
+    assert render_url("{{v}}", wide) is .None
+    let .Some(json) = render_json("{{v}}", wide) else { assert false; return }
+    assert json.len() == 8000 * 3
+}

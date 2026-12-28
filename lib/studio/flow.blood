@@ -1,0 +1,744 @@
+/// A conversation written as data: what to do at each step, and where to go next.
+///
+/// `Flow.parse` reads the fixed JSON format and refuses anything too large before keeping it.
+/// Unknown fields are ignored; missing presentation fields get defaults.
+namespace studio
+
+pub const MAX_JSON_BYTES: u64 = 4_194_304
+pub const MAX_NODES: u64 = 500
+pub const MAX_EDGES: u64 = 2000
+pub const MAX_TEXT_CHARS: u64 = 8000
+pub const MAX_VALUES: u64 = 100
+pub const MAX_CASES: u64 = 100
+pub const MAX_EXITS: u64 = 100
+pub const MAX_EXIT_VARIABLES: u64 = 100
+pub const MAX_HEADERS: u64 = 100
+pub const MAX_SAVES: u64 = 100
+
+pub const DEFAULT_LISTEN_SILENCE_MS: u64 = 8000
+pub const DEFAULT_MODEL_SILENCE_MS: u64 = 10000
+pub const DEFAULT_MAX_TURNS: u64 = 20
+pub const DEFAULT_CALL_TIMEOUT_MS: u64 = 10000
+
+/// The JSON is not a flow this version can read. `why` names the field or byte that is wrong.
+@derive(Eq, Show)
+pub struct BadFlow {
+    pub why: str,
+}
+
+/// One way out of a node and the node it leads to.
+@derive(Eq, Show)
+pub struct Edge {
+    pub from: str,
+    pub port: str,
+    pub to: str,
+}
+
+/// A value supplied from outside the conversation (for example the date).
+@derive(Eq, Show)
+pub struct InputSpec {
+    pub name: str,
+    pub example: str,
+}
+
+/// One branch condition. `port` is stable; `label` is what people read.
+@derive(Eq, Show)
+pub struct BranchCase {
+    pub port: str,
+    pub label: str,
+    pub variable: str,
+    pub r#test: BranchTest,
+    pub values: Vec<str>,
+}
+
+/// How a branch condition compares.
+@derive(Copy, Eq, Show)
+pub enum BranchTest {
+    Equals,
+    Contains,
+    Exists,
+    Less,
+    Greater,
+    Visits,
+}
+
+/// One variable a model exit fills in.
+@derive(Eq, Show)
+pub struct VariableSpec {
+    pub name: str,
+    pub description: str,
+}
+
+/// One way a model can leave its node.
+@derive(Eq, Show)
+pub struct ModelExit {
+    pub port: str,
+    pub label: str,
+    pub description: str,
+    pub variables: Vec<VariableSpec>,
+}
+
+/// One HTTP header of a call node.
+@derive(Eq, Show)
+pub struct Header {
+    pub name: str,
+    pub value: str,
+}
+
+/// One value taken from a call response's JSON body into a variable.
+@derive(Eq, Show)
+pub struct CallSave {
+    pub variable: str,
+    pub path: str,
+}
+
+/// What a node does. Each variant carries only the data that kind of node has.
+@derive(Eq, Show)
+pub enum NodeKind {
+    Say { text: str, barge_in: bool },
+    Listen { variable: str, silence_ms: u64 },
+    Model { instructions: str, silence_ms: u64, max_turns: u64, exits: Vec<ModelExit> },
+    Branch { cases: Vec<BranchCase> },
+    Call { method: str, url: str, headers: Vec<Header>, body: str, timeout_ms: u64, save: Vec<CallSave> },
+    End { text: str },
+}
+
+/// One node of the flow: its identity, where it sits on the editor canvas, and what it does.
+@derive(Eq, Show)
+pub struct Node {
+    pub id: str,
+    pub title: str,
+    pub x: i64,
+    pub y: i64,
+    pub kind: NodeKind,
+}
+
+/// A whole conversation flow.
+@derive(Eq, Show)
+pub struct Flow {
+    pub version: u64,
+    pub name: str,
+    pub inputs: Vec<InputSpec>,
+    pub start: str,
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+}
+
+/// Parses the fixed JSON flow format. A file over 4 MiB, over 500 nodes, over 2000 edges,
+/// a list inside a node over 100 entries, a text over 8000 characters, a version other than 1,
+/// or an unknown node type fails `BadFlow`.
+pub fn Flow.parse(json: str) -> Flow fails { BadFlow } {
+    if json.len() > MAX_JSON_BYTES {
+        fail BadFlow { why: "流れのファイルが4 MiBを超えています" }
+    }
+    let bytes: [u8] = json
+    let scanner = std.json.Cursor.new(bytes)
+    let first = scanner.next_doc() catch {
+        std.json.Bad { at, .. } => fail BadFlow { why: "JSONの${at}バイト目が正しくありません" },
+    }
+    let .Some(root) = first else { fail BadFlow { why: "流れのJSONが空です" } }
+    if !scanner.at_end() {
+        fail BadFlow { why: "流れのJSONの後に余分な文字があります" }
+    }
+    parse_flow_root(root) catch {
+        BadFlow { why } => fail BadFlow { why },
+        std.json.Bad { at, .. } => fail BadFlow { why: "JSONの${at}バイト目が正しくありません" },
+    }
+}
+
+/// The flow as compact JSON in the fixed format. `Flow.parse` reads it back identically.
+pub fn Flow.to_json(f: Flow) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"version\":")
+    out.push_u64(f.version)
+    out.push_str(",\"name\":")
+    std.json.push_str(mut out, f.name)
+    out.push_str(",\"inputs\":[")
+    for i in 0..f.inputs.len() {
+        if i > 0 { out.push_byte(',') }
+        let input = f.inputs[i]
+        out.push_str("{\"name\":")
+        std.json.push_str(mut out, input.name)
+        out.push_str(",\"example\":")
+        std.json.push_str(mut out, input.example)
+        out.push_byte('}')
+    }
+    out.push_str("],\"start\":")
+    std.json.push_str(mut out, f.start)
+    out.push_str(",\"nodes\":[")
+    for i in 0..f.nodes.len() {
+        if i > 0 { out.push_byte(',') }
+        write_node(mut out, f.nodes[i])
+    }
+    out.push_str("],\"edges\":[")
+    for i in 0..f.edges.len() {
+        if i > 0 { out.push_byte(',') }
+        let edge = f.edges[i]
+        out.push_str("{\"from\":")
+        std.json.push_str(mut out, edge.from)
+        out.push_str(",\"port\":")
+        std.json.push_str(mut out, edge.port)
+        out.push_str(",\"to\":")
+        std.json.push_str(mut out, edge.to)
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+    out.to_str() ?? ""
+}
+
+priv fn write_node(mut out: std.bytes.Bytes, node: Node) {
+    out.push_str("{\"id\":")
+    std.json.push_str(mut out, node.id)
+    out.push_str(",\"type\":")
+    match node.kind {
+        .Say { text, barge_in } => {
+            std.json.push_str(mut out, "say")
+            out.push_str(",\"title\":")
+            std.json.push_str(mut out, node.title)
+            out.push_str(",\"x\":")
+            out.push_i64(node.x)
+            out.push_str(",\"y\":")
+            out.push_i64(node.y)
+            out.push_str(",\"text\":")
+            std.json.push_str(mut out, text)
+            out.push_str(",\"barge_in\":")
+            out.push_str(if barge_in { "true" } else { "false" })
+        },
+        .Listen { variable, silence_ms } => {
+            std.json.push_str(mut out, "listen")
+            out.push_str(",\"title\":")
+            std.json.push_str(mut out, node.title)
+            out.push_str(",\"x\":")
+            out.push_i64(node.x)
+            out.push_str(",\"y\":")
+            out.push_i64(node.y)
+            out.push_str(",\"variable\":")
+            std.json.push_str(mut out, variable)
+            out.push_str(",\"silence_ms\":")
+            out.push_u64(silence_ms)
+        },
+        .Model { instructions, silence_ms, max_turns, exits } => {
+            std.json.push_str(mut out, "model")
+            out.push_str(",\"title\":")
+            std.json.push_str(mut out, node.title)
+            out.push_str(",\"x\":")
+            out.push_i64(node.x)
+            out.push_str(",\"y\":")
+            out.push_i64(node.y)
+            out.push_str(",\"instructions\":")
+            std.json.push_str(mut out, instructions)
+            out.push_str(",\"silence_ms\":")
+            out.push_u64(silence_ms)
+            out.push_str(",\"max_turns\":")
+            out.push_u64(max_turns)
+            out.push_str(",\"exits\":[")
+            for i in 0..exits.len() {
+                if i > 0 { out.push_byte(',') }
+                let exit = exits[i]
+                out.push_str("{\"port\":")
+                std.json.push_str(mut out, exit.port)
+                out.push_str(",\"label\":")
+                std.json.push_str(mut out, exit.label)
+                out.push_str(",\"description\":")
+                std.json.push_str(mut out, exit.description)
+                out.push_str(",\"variables\":[")
+                for j in 0..exit.variables.len() {
+                    if j > 0 { out.push_byte(',') }
+                    let v = exit.variables[j]
+                    out.push_str("{\"name\":")
+                    std.json.push_str(mut out, v.name)
+                    out.push_str(",\"description\":")
+                    std.json.push_str(mut out, v.description)
+                    out.push_byte('}')
+                }
+                out.push_str("]}")
+            }
+            out.push_byte(']')
+        },
+        .Branch { cases } => {
+            std.json.push_str(mut out, "branch")
+            out.push_str(",\"title\":")
+            std.json.push_str(mut out, node.title)
+            out.push_str(",\"x\":")
+            out.push_i64(node.x)
+            out.push_str(",\"y\":")
+            out.push_i64(node.y)
+            out.push_str(",\"cases\":[")
+            for i in 0..cases.len() {
+                if i > 0 { out.push_byte(',') }
+                let c = cases[i]
+                out.push_str("{\"port\":")
+                std.json.push_str(mut out, c.port)
+                out.push_str(",\"label\":")
+                std.json.push_str(mut out, c.label)
+                out.push_str(",\"variable\":")
+                std.json.push_str(mut out, c.variable)
+                out.push_str(",\"test\":")
+                std.json.push_str(mut out, test_name(c.r#test))
+                out.push_str(",\"values\":[")
+                for j in 0..c.values.len() {
+                    if j > 0 { out.push_byte(',') }
+                    std.json.push_str(mut out, c.values[j])
+                }
+                out.push_str("]}")
+            }
+            out.push_byte(']')
+        },
+        .Call { method, url, headers, body, timeout_ms, save } => {
+            std.json.push_str(mut out, "call")
+            out.push_str(",\"title\":")
+            std.json.push_str(mut out, node.title)
+            out.push_str(",\"x\":")
+            out.push_i64(node.x)
+            out.push_str(",\"y\":")
+            out.push_i64(node.y)
+            out.push_str(",\"method\":")
+            std.json.push_str(mut out, method)
+            out.push_str(",\"url\":")
+            std.json.push_str(mut out, url)
+            out.push_str(",\"headers\":[")
+            for i in 0..headers.len() {
+                if i > 0 { out.push_byte(',') }
+                let h = headers[i]
+                out.push_str("{\"name\":")
+                std.json.push_str(mut out, h.name)
+                out.push_str(",\"value\":")
+                std.json.push_str(mut out, h.value)
+                out.push_byte('}')
+            }
+            out.push_str("],\"body\":")
+            std.json.push_str(mut out, body)
+            out.push_str(",\"timeout_ms\":")
+            out.push_u64(timeout_ms)
+            out.push_str(",\"save\":[")
+            for i in 0..save.len() {
+                if i > 0 { out.push_byte(',') }
+                let s = save[i]
+                out.push_str("{\"variable\":")
+                std.json.push_str(mut out, s.variable)
+                out.push_str(",\"path\":")
+                std.json.push_str(mut out, s.path)
+                out.push_byte('}')
+            }
+            out.push_str("]")
+        },
+        .End { text } => {
+            std.json.push_str(mut out, "end")
+            out.push_str(",\"title\":")
+            std.json.push_str(mut out, node.title)
+            out.push_str(",\"x\":")
+            out.push_i64(node.x)
+            out.push_str(",\"y\":")
+            out.push_i64(node.y)
+            out.push_str(",\"text\":")
+            std.json.push_str(mut out, text)
+        },
+    }
+    out.push_byte('}')
+}
+
+priv fn test_name(test_kind: BranchTest) -> str {
+    match test_kind {
+        .Equals => "equals",
+        .Contains => "contains",
+        .Exists => "exists",
+        .Less => "less",
+        .Greater => "greater",
+        .Visits => "visits",
+    }
+}
+
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += 1 }
+    n
+}
+
+priv fn edge_key(from: str, port: str) -> str {
+    let s = ""
+    std.text.push_u64(mut s, from.len())
+    s.push(":")
+    s.push(from)
+    s.push(":")
+    s.push(port)
+    s
+}
+
+priv fn has_control(s: str) -> bool {
+    let bytes: [u8] = s
+    for b in bytes {
+        if b < 0x20 || b == 0x7f { return true }
+    }
+    false
+}
+
+priv fn valid_http_method(method: str) -> bool {
+    method == "GET" || method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE"
+}
+
+priv fn fold_char(c: std.text.Char) -> u32 {
+    let v: u32 = c
+    if v >= 0xFF01 && v <= 0xFF5E {
+        v = v - 0xFEE0
+    } else if v == 0x3000 {
+        v = ' '
+    }
+    if v >= 'A' && v <= 'Z' { v = v + 32 }
+    v
+}
+
+priv fn is_space(v: u32) -> bool {
+    v == ' ' || v == '\t' || v == '\n' || v == '\r'
+        || std.text.is_whitespace(std.text.Char(v))
+}
+
+priv fn parse_number(s: str) -> Option<f64> {
+    let chars: Vec<u32> = []
+    for c in s.chars() {
+        chars.push(fold_char(c))
+    }
+    let start: u64 = 0
+    let end: u64 = chars.len()
+    while start < end && is_space(chars[start]) { start += 1 }
+    while end > start && is_space(chars[end - 1]) { end -= 1 }
+    if start == end { return .None }
+    let out = std.bytes.Bytes.new()
+    for i in start..end { out.push_scalar(chars[i]) }
+    let folded = out.to_str() ?? ""
+    let v = std.num.parse_f64(folded) catch { std.Malformed { .. } => return .None }
+    if !std.f64.is_finite(v) { return .None }
+    .Some(v)
+}
+
+priv fn checked_text(move s: str, where: str) -> str fails { BadFlow } {
+    if char_count(s) > MAX_TEXT_CHARS {
+        fail BadFlow { why: "${where}: 8000文字を超えています" }
+    }
+    s
+}
+
+priv fn get_str(c: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    match c.get_field(key)? {
+        .None => .None,
+        .Some(v) => match v.kind()? {
+            .Null => .None,
+            .Str => .Some(v.as_str()?),
+            _ => fail std.json.Bad { at: v.offset(), field: .Some(key.clone()), expected: "str", found: .Other },
+        },
+    }
+}
+
+priv fn get_text(c: std.json.Cursor, key: str, default: str, where: str) -> str fails { BadFlow, std.json.Bad } {
+    let s = match get_str(c, key)? {
+        .Some(v) => v,
+        .None => default.clone(),
+    }
+    checked_text(move s, "${where}.${key}")?
+}
+
+priv fn get_u64(c: std.json.Cursor, key: str, default: u64) -> u64 fails { std.json.Bad } {
+    match c.opt_field(key)? {
+        .None => default,
+        .Some(v) => v.as_u64()?,
+    }
+}
+
+priv fn get_i64(c: std.json.Cursor, key: str, default: i64) -> i64 fails { std.json.Bad } {
+    match c.opt_field(key)? {
+        .None => default,
+        .Some(v) => v.as_i64()?,
+    }
+}
+
+priv fn get_bool(c: std.json.Cursor, key: str, default: bool) -> bool fails { std.json.Bad } {
+    match c.opt_field(key)? {
+        .None => default,
+        .Some(v) => v.as_bool()?,
+    }
+}
+
+priv fn get_array(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    match c.get_field(key)? {
+        .None => .None,
+        .Some(v) => match v.kind()? {
+            .Null => .None,
+            .Array => .Some(v),
+            _ => fail std.json.Bad { at: v.offset(), field: .Some(key.clone()), expected: "array", found: .Other },
+        },
+    }
+}
+
+priv fn parse_version(root: std.json.Cursor) -> u64 fails { BadFlow, std.json.Bad } {
+    match root.get_field("version")? {
+        .None => 1,
+        .Some(v) => {
+            if v.kind()? is .Null {
+                fail BadFlow { why: "version は1にしてください" }
+            }
+            let version = v.as_u64()?
+            if version != 1 {
+                fail BadFlow { why: "version $version は対応していません。この版が読めるのは1だけです" }
+            }
+            version
+        },
+    }
+}
+
+priv fn parse_flow_root(root: std.json.Cursor) -> Flow fails { BadFlow, std.json.Bad } {
+    if !(root.kind()? is .Object) { fail BadFlow { why: "流れのJSONはオブジェクトではありません" } }
+    let version = parse_version(root)?
+    let name = get_text(root, "name", "", "flow")?
+    let start = get_text(root, "start", "", "flow")?
+    let inputs = parse_inputs(get_array(root, "inputs")?)?
+    let nodes = parse_nodes(get_array(root, "nodes")?)?
+    let edges = parse_edges(get_array(root, "edges")?)?
+    Flow { version, name, inputs, start, nodes, edges }
+}
+
+priv fn parse_inputs(arr: Option<std.json.Cursor>) -> Vec<InputSpec> fails { BadFlow, std.json.Bad } {
+    let inputs: Vec<InputSpec> = []
+    let .Some(c) = arr else { return inputs }
+    let list = c
+    let index: u64 = 0
+    while (list.next_elem()?) is .Some(item) {
+        if !(item.kind()? is .Object) {
+            fail BadFlow { why: "inputs[$index] はオブジェクトではありません" }
+        }
+        if index >= MAX_NODES { fail BadFlow { why: "inputs が多すぎます" } }
+        let name = get_text(item, "name", "", "inputs[$index]")?
+        let example = get_text(item, "example", "", "inputs[$index]")?
+        inputs.push(InputSpec { name, example })
+        index += 1
+    }
+    inputs
+}
+
+priv fn parse_edges(arr: Option<std.json.Cursor>) -> Vec<Edge> fails { BadFlow, std.json.Bad } {
+    let edges: Vec<Edge> = []
+    let .Some(c) = arr else { return edges }
+    let list = c
+    let index: u64 = 0
+    while (list.next_elem()?) is .Some(item) {
+        if !(item.kind()? is .Object) {
+            fail BadFlow { why: "edges[$index] はオブジェクトではありません" }
+        }
+        if index >= MAX_EDGES {
+            fail BadFlow { why: "線が2000本を超えています" }
+        }
+        let from = get_text(item, "from", "", "edges[$index]")?
+        let port = get_text(item, "port", "", "edges[$index]")?
+        let to = get_text(item, "to", "", "edges[$index]")?
+        edges.push(Edge { from, port, to })
+        index += 1
+    }
+    edges
+}
+
+priv fn parse_nodes(arr: Option<std.json.Cursor>) -> Vec<Node> fails { BadFlow, std.json.Bad } {
+    let nodes: Vec<Node> = []
+    let .Some(c) = arr else { return nodes }
+    let list = c
+    let index: u64 = 0
+    while (list.next_elem()?) is .Some(item) {
+        if index >= MAX_NODES {
+            fail BadFlow { why: "ノードが500個を超えています" }
+        }
+        nodes.push(parse_node(item, index)?)
+        index += 1
+    }
+    nodes
+}
+
+priv fn parse_node(c: std.json.Cursor, index: u64) -> Node fails { BadFlow, std.json.Bad } {
+    let where = "nodes[$index]"
+    if !(c.kind()? is .Object) { fail BadFlow { why: "$where はオブジェクトではありません" } }
+    let id = get_text(c, "id", "", where)?
+    let kind_name = get_text(c, "type", "", where)?
+    let title = get_text(c, "title", "", where)?
+    let x = get_i64(c, "x", 0)?
+    let y = get_i64(c, "y", 0)?
+    let kind = match kind_name {
+        "say" => parse_say(c, where)?,
+        "listen" => parse_listen(c, where)?,
+        "branch" => parse_branch(c, where)?,
+        "model" => parse_model(c, where)?,
+        "call" => parse_call(c, where)?,
+        "end" => parse_end(c, where)?,
+        _ => fail BadFlow { why: "${where}.type: 知らないノードの種類「$kind_name」です" },
+    }
+    Node { id, title, x, y, kind }
+}
+
+priv fn parse_say(c: std.json.Cursor, where: str) -> NodeKind fails { BadFlow, std.json.Bad } {
+    let text = get_text(c, "text", "", where)?
+    let barge_in = get_bool(c, "barge_in", true)?
+    NodeKind.Say { text, barge_in }
+}
+
+priv fn parse_listen(c: std.json.Cursor, where: str) -> NodeKind fails { BadFlow, std.json.Bad } {
+    let variable = get_text(c, "variable", "", where)?
+    let silence_ms = get_u64(c, "silence_ms", DEFAULT_LISTEN_SILENCE_MS)?
+    NodeKind.Listen { variable, silence_ms }
+}
+
+priv fn parse_end(c: std.json.Cursor, where: str) -> NodeKind fails { BadFlow, std.json.Bad } {
+    let text = get_text(c, "text", "", where)?
+    NodeKind.End { text }
+}
+
+priv fn parse_values(item: std.json.Cursor, where: str) -> Vec<str> fails { BadFlow, std.json.Bad } {
+    let values: Vec<str> = []
+    let .Some(arr) = get_array(item, "values")? else { return values }
+    let list = arr
+    let index: u64 = 0
+    while (list.next_elem()?) is .Some(vitem) {
+        if index >= MAX_VALUES {
+            fail BadFlow { why: "${where}.values が${MAX_VALUES}個を超えています" }
+        }
+        if !(vitem.kind()? is .Str) {
+            fail BadFlow { why: "${where}.values[$index] は文字列ではありません" }
+        }
+        let value = checked_text(vitem.as_str()?, "${where}.values[$index]")?
+        values.push(value)
+        index += 1
+    }
+    values
+}
+
+priv fn parse_branch(c: std.json.Cursor, where: str) -> NodeKind fails { BadFlow, std.json.Bad } {
+    let cases: Vec<BranchCase> = []
+    let .Some(arr) = get_array(c, "cases")? else { return NodeKind.Branch { cases } }
+    let list = arr
+    let index: u64 = 0
+    while (list.next_elem()?) is .Some(item) {
+        if index >= MAX_CASES {
+            fail BadFlow { why: "${where}.cases が${MAX_CASES}個を超えています" }
+        }
+        if !(item.kind()? is .Object) {
+            fail BadFlow { why: "${where}.cases[$index] はオブジェクトではありません" }
+        }
+        let cwhere = "${where}.cases[$index]"
+        let port = get_text(item, "port", "", cwhere)?
+        let label = get_text(item, "label", "", cwhere)?
+        let variable = get_text(item, "variable", "", cwhere)?
+        let test_name = get_text(item, "test", "", cwhere)?
+        let test_kind = parse_branch_test(test_name, "${cwhere}.test")?
+        let values = parse_values(item, cwhere)?
+        cases.push(BranchCase { port, label, variable, r#test: test_kind, values })
+        index += 1
+    }
+    NodeKind.Branch { cases }
+}
+
+priv fn parse_branch_test(name: str, where: str) -> BranchTest fails { BadFlow } {
+    match name {
+        "equals" => .Equals,
+        "contains" => .Contains,
+        "exists" => .Exists,
+        "less" => .Less,
+        "greater" => .Greater,
+        "visits" => .Visits,
+        _ => fail BadFlow { why: "$where: 知らない比較「$name」です" },
+    }
+}
+
+priv fn parse_model(c: std.json.Cursor, where: str) -> NodeKind fails { BadFlow, std.json.Bad } {
+    let instructions = get_text(c, "instructions", "", where)?
+    let silence_ms = get_u64(c, "silence_ms", DEFAULT_MODEL_SILENCE_MS)?
+    let max_turns = get_u64(c, "max_turns", DEFAULT_MAX_TURNS)?
+    let exits: Vec<ModelExit> = []
+    let .Some(arr) = get_array(c, "exits")? else {
+        return NodeKind.Model { instructions, silence_ms, max_turns, exits }
+    }
+    let list = arr
+    let index: u64 = 0
+    while (list.next_elem()?) is .Some(item) {
+        if index >= MAX_EXITS {
+            fail BadFlow { why: "${where}.exits が${MAX_EXITS}個を超えています" }
+        }
+        if !(item.kind()? is .Object) {
+            fail BadFlow { why: "${where}.exits[$index] はオブジェクトではありません" }
+        }
+        let ewhere = "${where}.exits[$index]"
+        let port = get_text(item, "port", "", ewhere)?
+        let label = get_text(item, "label", "", ewhere)?
+        let description = get_text(item, "description", "", ewhere)?
+        let variables = parse_variables(item, ewhere)?
+        exits.push(ModelExit { port, label, description, variables })
+        index += 1
+    }
+    NodeKind.Model { instructions, silence_ms, max_turns, exits }
+}
+
+priv fn parse_variables(item: std.json.Cursor, where: str) -> Vec<VariableSpec> fails { BadFlow, std.json.Bad } {
+    let variables: Vec<VariableSpec> = []
+    let .Some(arr) = get_array(item, "variables")? else { return variables }
+    let list = arr
+    let index: u64 = 0
+    while (list.next_elem()?) is .Some(vitem) {
+        if index >= MAX_EXIT_VARIABLES {
+            fail BadFlow { why: "${where}.variables が${MAX_EXIT_VARIABLES}個を超えています" }
+        }
+        if !(vitem.kind()? is .Object) {
+            fail BadFlow { why: "${where}.variables[$index] はオブジェクトではありません" }
+        }
+        let vwhere = "${where}.variables[$index]"
+        let name = get_text(vitem, "name", "", vwhere)?
+        let vdesc = get_text(vitem, "description", "", vwhere)?
+        variables.push(VariableSpec { name, description: vdesc })
+        index += 1
+    }
+    variables
+}
+
+priv fn parse_headers(item: std.json.Cursor, where: str) -> Vec<Header> fails { BadFlow, std.json.Bad } {
+    let headers: Vec<Header> = []
+    let .Some(arr) = get_array(item, "headers")? else { return headers }
+    let list = arr
+    let index: u64 = 0
+    while (list.next_elem()?) is .Some(hitem) {
+        if index >= MAX_HEADERS {
+            fail BadFlow { why: "${where}.headers が${MAX_HEADERS}個を超えています" }
+        }
+        if !(hitem.kind()? is .Object) {
+            fail BadFlow { why: "${where}.headers[$index] はオブジェクトではありません" }
+        }
+        let hwhere = "${where}.headers[$index]"
+        let name = get_text(hitem, "name", "", hwhere)?
+        let value = get_text(hitem, "value", "", hwhere)?
+        headers.push(Header { name, value })
+        index += 1
+    }
+    headers
+}
+
+priv fn parse_saves(item: std.json.Cursor, where: str) -> Vec<CallSave> fails { BadFlow, std.json.Bad } {
+    let save: Vec<CallSave> = []
+    let .Some(arr) = get_array(item, "save")? else { return save }
+    let list = arr
+    let index: u64 = 0
+    while (list.next_elem()?) is .Some(sitem) {
+        if index >= MAX_SAVES {
+            fail BadFlow { why: "${where}.save が${MAX_SAVES}個を超えています" }
+        }
+        if !(sitem.kind()? is .Object) {
+            fail BadFlow { why: "${where}.save[$index] はオブジェクトではありません" }
+        }
+        let swhere = "${where}.save[$index]"
+        let variable = get_text(sitem, "variable", "", swhere)?
+        let path = get_text(sitem, "path", "", swhere)?
+        save.push(CallSave { variable, path })
+        index += 1
+    }
+    save
+}
+
+priv fn parse_call(c: std.json.Cursor, where: str) -> NodeKind fails { BadFlow, std.json.Bad } {
+    let method = get_text(c, "method", "", where)?
+    let url = get_text(c, "url", "", where)?
+    let headers = parse_headers(c, where)?
+    let body = get_text(c, "body", "", where)?
+    let timeout_ms = get_u64(c, "timeout_ms", DEFAULT_CALL_TIMEOUT_MS)?
+    let save = parse_saves(c, where)?
+    NodeKind.Call { method, url, headers, body, timeout_ms, save }
+}

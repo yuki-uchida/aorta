@@ -1,0 +1,648 @@
+/// Follows a flow without doing any I/O.
+///
+/// The caller passes what happened and carries out the appended steps. The runner always waits
+/// for one input or has ended; speech that arrives while it isn't listening is kept for the next
+/// listen or model node.
+namespace studio
+
+pub const MAX_VARIABLES: u64 = 200
+pub const MAX_HANDLER_NODES: u64 = 1000
+/// How many `model` and `call` nodes may follow each other before the caller speaks or stays silent.
+pub const MAX_UNHEARD_NODES: u64 = 20
+
+/// What happened outside the flow. `Said` reports the speech of the current step; `Failed` can
+/// arrive at any step.
+@derive(Eq, Show)
+pub enum RunInput {
+    Said { complete: bool },
+    UserSaid { text: str },
+    Silence,
+    Exit { port: str, values: Map<str, str> },
+    CallDone { status: u16, body: str },
+    Failed,
+}
+
+/// What the caller has to do next. One call appends one waiting step or `End`/`Broken`.
+@derive(Eq, Show)
+pub enum Step {
+    Say { text: str, barge_in: bool },
+    Listen { silence_ms: u64 },
+    Converse { instructions: str, exits: Vec<ModelExit>, silence_ms: u64 },
+    Refuse { why: str },
+    Call { method: str, url: str, headers: Vec<Header>, body: str, timeout_ms: u64 },
+    End,
+    Broken { why: str },
+}
+
+@derive(Copy, Eq)
+priv enum Phase {
+    NotStarted,
+    AwaitSay { node: u64, end_after: bool },
+    AwaitListen { node: u64 },
+    AwaitModel { node: u64, turns: u64 },
+    AwaitModelSaid { node: u64, turns: u64 },
+    AwaitCall { node: u64 },
+    Ended,
+}
+
+/// A running conversation. `Runner.new` refuses a flow with errors.
+pub struct Runner {
+    priv flow: Flow,
+    priv id_to_index: Map<str, u64>,
+    priv edge_to: Map<str, u64>,
+    priv variables: Map<str, str>,
+    priv visits: Map<str, u64>,
+    priv unheard: u64,
+    priv phase: Phase,
+    priv current: str,
+    priv kept: str,
+    priv pending_port: str,
+    priv pending_values: Vec<(str, str)>,
+}
+
+/// Builds a runner with the external values already in its variables. Fails `NotRunnable` when
+/// the flow has any Error problem.
+pub fn Runner.new(flow: Flow, inputs: Map<str, str>) -> Runner fails { NotRunnable } {
+    let all = flow.problems()
+    let errors: Vec<Problem> = []
+    for p in all {
+        if p.severity is .Error { errors.push(p.clone()) }
+    }
+    if errors.len() > 0 {
+        fail NotRunnable { problems: errors }
+    }
+    let variables: Map<str, str> = Map.new()
+    inputs.for_each { k, v => run_set_var(mut variables, k, v) }
+    let id_to_index: Map<str, u64> = Map.new()
+    for i in 0..flow.nodes.len() {
+        id_to_index.insert(flow.nodes[i].id.clone(), i)
+    }
+    let edge_to: Map<str, u64> = Map.new()
+    for i in 0..flow.edges.len() {
+        let e = flow.edges[i]
+        if id_to_index.lookup(e.to) is .Some(ti) {
+            edge_to.insert(edge_key(e.from, e.port), ti)
+        }
+    }
+    let current = flow.start.clone()
+    Runner {
+        flow: flow.clone(),
+        id_to_index,
+        edge_to,
+        variables,
+        visits: Map.new(),
+        unheard: 0,
+        phase: .NotStarted,
+        current,
+        kept: "",
+        pending_port: "",
+        pending_values: [],
+    }
+}
+
+/// Starts at the flow's start node and appends the first step.
+pub fn Runner.start(mut r: Runner, mut out: Vec<Step>) {
+    if !(r.phase is .NotStarted) { return }
+    let .Some(start) = r.id_to_index.lookup(r.flow.start) else {
+        out.push(.End)
+        r.phase = .Ended
+        return
+    }
+    r.enter(start, mut out)
+}
+
+/// Applies one input that happened outside the runner, appending any steps it causes.
+pub fn Runner.handle(mut r: Runner, input: RunInput, mut out: Vec<Step>) {
+    if r.phase is .Ended || r.phase is .NotStarted { return }
+    if input is .UserSaid { .. } { r.unheard = 0 }
+    match input {
+        .Failed => r.on_failed(mut out),
+        .UserSaid { text } => match r.phase {
+            .AwaitListen { node } => r.on_user_said_listen(node, text, mut out),
+            .AwaitModel { node, turns } => r.next_turn(node, turns, mut out),
+            _ => r.keep_words(text),
+        },
+        .Said { complete } => r.on_said(complete, mut out),
+        .Silence => r.on_silence(mut out),
+        .Exit { port, values } => r.on_exit(port, values, mut out),
+        .CallDone { status, body } => r.on_call_done(status, body, mut out),
+    }
+}
+
+/// The id of the node the runner is at.
+pub fn Runner.node(r: Runner) -> str { r.current.clone() }
+
+/// All variables and their current values.
+pub fn Runner.variables(r: Runner) -> Map<str, str> { r.variables.clone() }
+
+/// One variable's value, if it has been set.
+pub fn Runner.variable(r: Runner, name: str) -> Option<str> { r.variables.lookup(name) }
+
+/// The JSON Schema of the tool a language model calls to choose one model exit.
+pub fn exits_schema(exits: [ModelExit]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"object\",\"properties\":{\"exit\":{\"type\":\"string\",\"enum\":[")
+    for i in 0..exits.len() {
+        if i > 0 { out.push_byte(',') }
+        std.json.push_str(mut out, exits[i].port)
+    }
+    out.push_str("],\"description\":")
+    let lines = ""
+    for i in 0..exits.len() {
+        if i > 0 { lines.push("\n") }
+        lines.push(exits[i].port)
+        if !exits[i].description.is_empty() {
+            lines.push(": ")
+            lines.push(exits[i].description)
+        }
+    }
+    std.json.push_str(mut out, lines)
+    out.push_byte('}')
+    let seen: Map<str, bool> = Map.new()
+    for exit in exits {
+        for v in exit.variables {
+            if v.name == "exit" || seen.contains(v.name) { continue }
+            seen.insert(v.name.clone(), true)
+            out.push_byte(',')
+            std.json.push_str(mut out, v.name)
+            out.push_str(":{\"type\":\"string\",\"description\":")
+            std.json.push_str(mut out, v.description)
+            out.push_byte('}')
+        }
+    }
+    out.push_str("},\"required\":[\"exit\"]}")
+    out.to_str() ?? ""
+}
+
+/// Reads a model tool call's arguments as `RunInput.Exit`. Numbers and booleans become text
+/// values; bad JSON, other value shapes and a missing `exit` return `.None`.
+pub fn exit_from(arguments: str) -> Option<RunInput> {
+    if arguments.len() > MAX_JSON_BYTES { return .None }
+    let bytes: [u8] = arguments
+    let scanner = std.json.Cursor.new(bytes)
+    let first = scanner.next_doc() catch { std.json.Bad { .. } => return .None }
+    let .Some(root) = first else { return .None }
+    if !scanner.at_end() { return .None }
+    let kind = root.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    let port: Option<str> = .None
+    let values: Map<str, str> = Map.new()
+    let list = root
+    while true {
+        let item = list.next_field() catch { std.json.Bad { .. } => return .None }
+        let .Some(f) = item else { break }
+        if f.key_eq("exit") {
+            let vk = f.value.kind() catch { std.json.Bad { .. } => return .None }
+            if vk is .Str {
+                let text = f.value.as_str() catch { std.json.Bad { .. } => return .None }
+                port = .Some(text)
+            } else {
+                return .None
+            }
+            continue
+        }
+        let key = f.key_str() catch { std.json.Bad { .. } => return .None }
+        let vk = f.value.kind() catch { std.json.Bad { .. } => return .None }
+        match vk {
+            .Str => {
+                let text = f.value.as_str() catch { std.json.Bad { .. } => return .None }
+                if values.contains(key) || values.len() < MAX_VARIABLES { values.insert(key, text) }
+            },
+            .Number | .Bool => {
+                let raw = f.value.raw() catch { std.json.Bad { .. } => return .None }
+                let text: str = try {
+                    std.text.from_utf8_slice(raw)?
+                } catch { std.Malformed { .. } => return .None }
+                if values.contains(key) || values.len() < MAX_VARIABLES { values.insert(key, text) }
+            },
+            .Null | .Array | .Object => {},
+        }
+    }
+    let .Some(p) = port else { return .None }
+    .Some(RunInput.Exit { port: p, values })
+}
+
+priv fn run_truncate(s: str, max_chars: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let n: u64 = 0
+    for c in s.chars() {
+        if n >= max_chars { break }
+        out.push_scalar(c)
+        n += 1
+    }
+    out.to_str() ?? ""
+}
+
+priv fn run_set_var(mut vars: Map<str, str>, name: str, value: str) {
+    if !vars.contains(name) && vars.len() >= MAX_VARIABLES { return }
+    let text = run_truncate(value, MAX_TEXT_CHARS)
+    vars.insert(name.clone(), text)
+}
+
+priv fn Runner.keep_words(mut r: Runner, text: str) {
+    let joined = if r.kept.is_empty() {
+        text.clone()
+    } else {
+        let s = r.kept.clone()
+        s.push(" ")
+        s.push(text)
+        s
+    }
+    r.kept = run_truncate(joined, MAX_TEXT_CHARS)
+}
+
+priv fn Runner.enter_edge(mut r: Runner, from_node: u64, port: str, mut out: Vec<Step>) {
+    let from = r.flow.nodes[from_node].id
+    let key = edge_key(from, port)
+    if r.edge_to.lookup(key) is .Some(next) {
+        r.enter(next, mut out)
+    } else {
+        out.push(.End)
+        r.phase = .Ended
+    }
+}
+
+/// Goes from node to node until one has to wait or the conversation ends.
+priv fn Runner.enter(mut r: Runner, first: u64, mut out: Vec<Step>) {
+    let index = first
+    for _ in 0..MAX_HANDLER_NODES {
+        let node = r.flow.nodes[index]
+        r.current = node.id.clone()
+        if node.kind is .Model { .. } || node.kind is .Call { .. } {
+            r.unheard += 1
+            if r.unheard > MAX_UNHEARD_NODES {
+                out.push(.Broken { why: "相手の言葉を聞かないまま、AIと外部への問い合わせが${MAX_UNHEARD_NODES}回続きました" })
+                r.phase = .Ended
+                return
+            }
+        }
+        let port: str = match node.kind {
+            .Say { text, barge_in } => {
+                out.push(.Say { text: render_text(text, r.variables), barge_in })
+                r.phase = .AwaitSay { node: index, end_after: false }
+                return
+            },
+            .End { text } => {
+                if text.is_empty() {
+                    out.push(.End)
+                    r.phase = .Ended
+                } else {
+                    out.push(.Say { text: render_text(text, r.variables), barge_in: true })
+                    r.phase = .AwaitSay { node: index, end_after: true }
+                }
+                return
+            },
+            .Listen { variable, silence_ms } => {
+                if r.kept.is_empty() {
+                    out.push(.Listen { silence_ms })
+                    r.phase = .AwaitListen { node: index }
+                    return
+                }
+                let words = r.kept.clone()
+                r.kept = ""
+                run_set_var(mut r.variables, variable, words)
+                "next"
+            },
+            .Model { instructions, silence_ms, exits, .. } => {
+                let turns: u64 = if r.kept.is_empty() { 0 } else { 1 }
+                r.kept = ""
+                let rendered = render_text(instructions, r.variables)
+                out.push(.Converse { instructions: rendered, exits: exits.clone(), silence_ms })
+                r.phase = .AwaitModel { node: index, turns }
+                return
+            },
+            .Call { method, url, headers, body, timeout_ms, .. } => {
+                match run_call(method, url, headers, body, timeout_ms, r.variables) {
+                    .Some(step) => {
+                        r.phase = if step is .Call { .. } { .AwaitCall { node: index } } else { .Ended }
+                        out.push(step)
+                        return
+                    },
+                    .None => "failed",
+                }
+            },
+            .Branch { cases } => {
+                let visits = (r.visits.lookup(node.id) ?? 0).saturating_add(1)
+                r.visits.insert(node.id.clone(), visits)
+                run_choose_branch(cases, r.variables, visits) ?? "else"
+            },
+        }
+        let Some(next) = r.edge_to.lookup(edge_key(node.id, port)) else {
+            out.push(.End)
+            r.phase = .Ended
+            return
+        }
+        index = next
+    }
+    out.push(.Broken { why: "一度に進めるノードが1000個を超えました" })
+    r.phase = .Ended
+}
+
+/// The step that sends the request of a `call` node, or `Broken` when no such request may be sent.
+/// `.None` when the request would be longer than `MAX_REQUEST_BYTES`.
+priv fn run_call(
+    method: str, url_template: str, headers: Vec<Header>, body_template: str, timeout_ms: u64,
+    variables: Map<str, str>,
+) -> Option<Step> {
+    if !valid_http_method(method) {
+        return .Some(.Broken { why: "呼び出し方が GET / POST / PUT / PATCH / DELETE のどれかではありません" })
+    }
+    let Some(url) = render_url(url_template, variables) else { return .None }
+    let Some(body) = render_json(body_template, variables) else { return .None }
+    let size = url.len() + body.len()
+    let rendered: Vec<Header> = []
+    for h in headers {
+        let value = render_text(h.value, variables)
+        if has_control(h.name) || has_control(value) {
+            return .Some(.Broken { why: "ヘッダーに改行や制御文字が入っています" })
+        }
+        size += h.name.len() + value.len()
+        rendered.push(Header { name: h.name.clone(), value })
+    }
+    if size > MAX_REQUEST_BYTES { return .None }
+    if has_control(url) || !(url.starts_with("http://") || url.starts_with("https://")) {
+        return .Some(.Broken { why: "URLに改行や制御文字が入っているか、httpで始まっていません" })
+    }
+    .Some(.Call { method: method.clone(), url, headers: rendered, body, timeout_ms })
+}
+
+priv fn Runner.on_failed(mut r: Runner, mut out: Vec<Step>) {
+    match r.phase {
+        .AwaitModel { node, .. } | .AwaitModelSaid { node, .. } | .AwaitCall { node } => {
+            r.pending_port = ""
+            r.pending_values = []
+            r.enter_edge(node, "failed", mut out)
+        },
+        .AwaitSay { .. } | .AwaitListen { .. } => {
+            out.push(.Broken { why: "会話の途中で失敗しました" })
+            r.phase = .Ended
+        },
+        _ => {},
+    }
+}
+
+priv fn Runner.on_said(mut r: Runner, complete: bool, mut out: Vec<Step>) {
+    match r.phase {
+        .AwaitSay { node, end_after } => {
+            if end_after {
+                out.push(.End)
+                r.phase = .Ended
+            } else {
+                r.enter_edge(node, "next", mut out)
+            }
+        },
+        .AwaitModelSaid { node, turns } => {
+            if complete {
+                let values = r.pending_values.clone()
+                for i in 0..values.len() {
+                    let (name, value) = values[i]
+                    run_set_var(mut r.variables, name, value)
+                }
+                let port = r.pending_port.clone()
+                r.pending_port = ""
+                r.pending_values = []
+                r.enter_edge(node, port, mut out)
+            } else {
+                r.pending_port = ""
+                r.pending_values = []
+                r.phase = .AwaitModel { node, turns }
+                if !r.kept.is_empty() {
+                    r.kept = ""
+                    r.next_turn(node, turns, mut out)
+                }
+            }
+        },
+        _ => {},
+    }
+}
+
+priv fn Runner.on_silence(mut r: Runner, mut out: Vec<Step>) {
+    match r.phase {
+        .AwaitListen { node } | .AwaitModel { node, .. } => {
+            r.unheard = 0
+            r.enter_edge(node, "silence", mut out)
+        },
+        _ => {},
+    }
+}
+
+priv fn Runner.on_user_said_listen(mut r: Runner, node: u64, text: str, mut out: Vec<Step>) {
+    let variable = match r.flow.nodes[node].kind {
+        .Listen { variable, .. } => variable.clone(),
+        _ => "",
+    }
+    run_set_var(mut r.variables, variable, text)
+    r.enter_edge(node, "next", mut out)
+}
+
+/// The other person spoke while the model has the conversation. The words themselves are in the
+/// caller's history, so the step only asks for the next reply.
+priv fn Runner.next_turn(mut r: Runner, node: u64, turns: u64, mut out: Vec<Step>) {
+    let (max_turns, instructions, exits, silence_ms): (u64, str, Vec<ModelExit>, u64) = match r.flow.nodes[node].kind {
+        .Model { instructions, silence_ms, max_turns, exits } => {
+            (max_turns, instructions.clone(), exits.clone(), silence_ms)
+        },
+        _ => (0, "", [], 0),
+    }
+    if turns >= max_turns {
+        r.enter_edge(node, "failed", mut out)
+        return
+    }
+    let next_turns = turns + 1
+    let rendered = render_text(instructions, r.variables)
+    out.push(.Converse { instructions: rendered, exits, silence_ms })
+    r.phase = .AwaitModel { node, turns: next_turns }
+}
+
+priv fn Runner.on_exit(mut r: Runner, port: str, values: Map<str, str>, mut out: Vec<Step>) {
+    let .AwaitModel { node, turns } = r.phase else { return }
+    let found: Option<ModelExit> = match r.flow.nodes[node].kind {
+        .Model { exits, .. } => run_find_exit(exits, port),
+        _ => Option.None,
+    }
+    let .Some(exit) = found else {
+        out.push(.Refuse { why: "出口「$port」はありません" })
+        return
+    }
+    let pending: Vec<(str, str)> = []
+    for i in 0..exit.variables.len() {
+        let spec = exit.variables[i]
+        if !values.contains(spec.name) {
+            out.push(.Refuse { why: "出口「$port」には変数「${spec.name}」が必要です" })
+            return
+        }
+        let value = values.lookup(spec.name) ?? ""
+        pending.push((spec.name.clone(), value))
+    }
+    r.pending_port = port.clone()
+    r.pending_values = pending
+    r.phase = .AwaitModelSaid { node, turns }
+}
+
+priv fn run_find_exit(exits: [ModelExit], port: str) -> Option<ModelExit> {
+    for i in 0..exits.len() {
+        if exits[i].port == port { return .Some(exits[i].clone()) }
+    }
+    .None
+}
+
+priv fn Runner.on_call_done(mut r: Runner, status: u16, body: str, mut out: Vec<Step>) {
+    let .AwaitCall { node } = r.phase else { return }
+    if status < 200 || status > 299 {
+        r.enter_edge(node, "failed", mut out)
+        return
+    }
+    let saves: Vec<CallSave> = match r.flow.nodes[node].kind {
+        .Call { save, .. } => save.clone(),
+        _ => [],
+    }
+    let extracted: Vec<(str, str)> = []
+    for i in 0..saves.len() {
+        let spec = saves[i]
+        let .Some(value) = run_json_path(body, spec.path) else {
+            r.enter_edge(node, "failed", mut out)
+            return
+        }
+        extracted.push((spec.variable.clone(), value))
+    }
+    for i in 0..extracted.len() {
+        let (name, value) = extracted[i]
+        run_set_var(mut r.variables, name, value)
+    }
+    r.enter_edge(node, "ok", mut out)
+}
+
+priv fn run_json_path(body: str, path: str) -> Option<str> {
+    if path.is_empty() { return .Some(body.clone()) }
+    let bytes: [u8] = body
+    let scanner = std.json.Cursor.new(bytes)
+    let first = scanner.next_doc() catch { std.json.Bad { .. } => return .None }
+    let .Some(root) = first else { return .None }
+    if !scanner.at_end() { return .None }
+    let segments: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while true {
+        while i < path.len() && path.byte(i) != '.' { i += 1 }
+        if i == start { return .None }
+        let segment = ""
+        let j = start
+        while j < i {
+            let decoded = std.text.decode_char(path, j)
+            std.text.push_scalar(mut segment, decoded.c)
+            j += decoded.len
+        }
+        segments.push(segment)
+        if i >= path.len() { break }
+        start = i + 1
+        i = start
+    }
+    if segments.len() > 64 { return .None }
+    run_json_lookup(root, segments, 0)
+}
+
+priv fn run_json_lookup(cur: std.json.Cursor, segments: Vec<str>, index: u64) -> Option<str> {
+    if index == segments.len() {
+        let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
+        if kind is .Null { return .None }
+        if kind is .Str {
+            return .Some(cur.as_str() catch { std.json.Bad { .. } => return .None })
+        }
+        let raw = cur.raw() catch { std.json.Bad { .. } => return .None }
+        let text: str = try {
+            std.text.from_utf8_slice(raw)?
+        } catch { std.Malformed { .. } => return .None }
+        return .Some(text)
+    }
+    let .Some(child) = run_json_child(cur, segments[index]) else { return .None }
+    run_json_lookup(child, segments, index + 1)
+}
+
+priv fn run_json_child(cur: std.json.Cursor, segment: str) -> Option<std.json.Cursor> {
+    let kind = cur.kind() catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Object) { return .None }
+    cur.get_field(segment) catch { std.json.Bad { .. } => return .None }
+}
+
+priv fn run_choose_branch(cases: [BranchCase], vars: Map<str, str>, visits: u64) -> Option<str> {
+    for i in 0..cases.len() {
+        let c = cases[i]
+        if run_branch_matches(c.r#test, c.variable, c.values, vars, visits) {
+            return .Some(c.port.clone())
+        }
+    }
+    .None
+}
+
+priv fn run_branch_matches(
+    kind_test: BranchTest,
+    variable: str,
+    values: Vec<str>,
+    vars: Map<str, str>,
+    visits: u64,
+) -> bool {
+    if kind_test is .Exists { return vars.contains(variable) }
+    if kind_test is .Visits {
+        if values.len() == 0 { return false }
+        let .Some(limit) = parse_number(values[0]) else { return false }
+        return visits.to_f64() >= limit
+    }
+    if values.len() == 0 { return false }
+    let value = vars.lookup(variable) ?? ""
+    let input = run_normalize(value)
+    if kind_test is .Equals {
+        let input_num = parse_number(value)
+        for i in 0..values.len() {
+            let raw = values[i]
+            if input_num is .Some(a) {
+                if parse_number(raw) is .Some(b) {
+                    if a == b { return true }
+                    continue
+                }
+            }
+            let wanted = run_normalize(raw)
+            if wanted.is_empty() {
+                if raw.is_empty() && input.is_empty() { return true }
+            } else if input == wanted {
+                return true
+            }
+        }
+        return false
+    }
+    if kind_test is .Contains {
+        for i in 0..values.len() {
+            let wanted = run_normalize(values[i])
+            if !wanted.is_empty() && input.contains(wanted) { return true }
+        }
+        return false
+    }
+    let .Some(limit) = parse_number(values[0]) else { return false }
+    let .Some(current) = parse_number(value) else { return false }
+    if kind_test is .Less { current < limit } else { current > limit }
+}
+
+priv fn run_is_punct(v: u32) -> bool {
+    (v >= 0x21 && v <= 0x2F) || (v >= 0x3A && v <= 0x40) || (v >= 0x5B && v <= 0x60)
+        || (v >= 0x7B && v <= 0x7E) || (v >= 0x2000 && v <= 0x206F)
+        || (v >= 0x3000 && v <= 0x303F) || v == 0x30FB
+        || (v >= 0xFF01 && v <= 0xFF0F) || (v >= 0xFF1A && v <= 0xFF20)
+        || (v >= 0xFF3B && v <= 0xFF40) || (v >= 0xFF5B && v <= 0xFF65)
+}
+
+priv fn run_is_trim(v: u32) -> bool {
+    is_space(v) || run_is_punct(v)
+}
+
+priv fn run_normalize(s: str) -> str {
+    let chars: Vec<u32> = []
+    for c in s.chars() {
+        chars.push(fold_char(c))
+    }
+    let start: u64 = 0
+    let end: u64 = chars.len()
+    while start < end && run_is_trim(chars[start]) { start += 1 }
+    while end > start && run_is_trim(chars[end - 1]) { end -= 1 }
+    let out = std.bytes.Bytes.new()
+    for i in start..end { out.push_scalar(chars[i]) }
+    out.to_str() ?? ""
+}

@@ -1,0 +1,7 @@
+/// `studio`: conversation flows as data, the runner that follows them, and the editor page.
+Package {
+    name: "studio"
+    version: "0.1.0"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}
