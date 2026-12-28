@@ -82,10 +82,13 @@ test "a zero-length ChannelData message and a ChannelData length of one are both
     let wire: Vec<u8> = []
     wire.push_bytes(fram_channel(0x4000, "", true))
     wire.push_bytes(fram_channel(0x4fff, "x", true))
-    let out = fram_feed(.Turn, wire, [1, 3, 5])?
-    assert out.len() == 2
+    let tail = fram_stun(0)
+    wire.push_bytes(tail.clone())
+    let out = fram_feed(.Turn, wire, [1, 3, 5, 8, 13])?
+    assert out.len() == 3
     assert std.bytes.eq(out[0], [0x40, 0, 0, 0])
     assert std.bytes.eq(out[1], [0x4f, 0xff, 0, 1, 'x'])
+    assert out[2] == tail
 }
 
 test "a length-prefixed stream cut in random places gives the same packets" {
