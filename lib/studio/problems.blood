@@ -234,7 +234,7 @@ priv fn prob_valid_name(s: str) -> bool {
 
 priv fn prob_check_name(
     mut out: Vec<Problem>, field: str, port: str, name: str, node: Option<str>,
-    what: str, empty_text: str, language: Language, what_en: str, empty_en: str,
+    what_en: str, empty_en: str, language: Language, what: str, empty_text: str,
 ) {
     if name.is_empty() {
         prob_error(mut out, node, field, port, in_language(language, empty_en, empty_text))
@@ -259,8 +259,8 @@ priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exit
         .Listen { variable, silence_ms } => {
             prob_check_name(
                 mut out, "variable", "", variable, n,
-                "変数名", "聞いた言葉を入れる変数が空です", language,
-                "Variable name", "The variable that stores the heard words is empty.",
+                "Variable name", "The variable that stores the heard words is empty.", language,
+                "変数名", "聞いた言葉を入れる変数が空です",
             )
             if !variable.is_empty() { assigned.insert(variable.clone(), true) }
             if silence_ms == 0 {
@@ -298,7 +298,7 @@ priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exit
                     prob_error(mut out, n, "description", eport, in_language(language, "The exit description is over 8000 characters.", "出口の説明が8000文字を超えています"))
                 }
                 if eport == "silence" || eport == "failed" {
-                    prob_error(mut out, n, "exits", eport, in_language(language, "Exit \"$eport\" is a reserved name the model uses, so it can't be used.", "出口「$eport」はモデルが最初から使う名前なので付けられません"))
+                    prob_error(mut out, n, "exits", eport, in_language(language, "Exit \"$eport\" is a reserved name. Choose another one.", "出口「$eport」はモデルが最初から使う名前なので付けられません"))
                 } else if eport.is_empty() {
                 } else if ports.contains(eport) {
                     prob_error(mut out, n, "exits", eport, in_language(language, "Exit \"$eport\" is used twice.", "出口「$eport」が重なっています"))
@@ -311,8 +311,8 @@ priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exit
                     let spec = exit.variables[j]
                     prob_check_name(
                         mut out, "variables", eport, spec.name, n,
-                        "変数名", "モデルが埋める変数の名前が空です", language,
-                        "Variable name", "A variable that the model fills in has no name.",
+                        "Variable name", "A variable that the model fills in has no name.", language,
+                        "変数名", "モデルが埋める変数の名前が空です",
                     )
                     if spec.name == "exit" {
                         prob_error(mut out, n, "variables", eport, in_language(language, "The variable name \"exit\" chooses the exit, so it can't be used.", "変数名「exit」は出口を選ぶために使うので付けられません"))
@@ -341,8 +341,8 @@ priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exit
                 let cport = c.port
                 prob_check_name(
                     mut out, "cases", cport, cport, n,
-                    "出口の名前", "条件の出口の名前が空です", language,
-                    "Exit name", "A condition exit has no name.",
+                    "Exit name", "A condition exit has no name.", language,
+                    "出口の名前", "条件の出口の名前が空です",
                 )
                 if cport == "else" {
                     prob_error(mut out, n, "cases", cport, in_language(language, "Exit \"else\" is reserved for when no condition matches, so it can't be used.", "出口「else」は条件に合わなかったときに使う名前なので付けられません"))
@@ -359,8 +359,8 @@ priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exit
                 if needs_var || !c.variable.is_empty() {
                     prob_check_name(
                         mut out, "variable", cport, c.variable, n,
-                        "変数名", "比べる変数が空です", language,
-                        "Variable name", "The variable to compare is empty.",
+                        "Variable name", "The variable to compare is empty.", language,
+                        "変数名", "比べる変数が空です",
                     )
                 }
                 if c.r#test is .Visits {
@@ -438,8 +438,8 @@ priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exit
                 let s = save[i]
                 prob_check_name(
                     mut out, "save", "", s.variable, n,
-                    "変数名", "応答を入れる変数が空です", language,
-                    "Variable name", "The variable that stores the response is empty.",
+                    "Variable name", "The variable that stores the response is empty.", language,
+                    "変数名", "応答を入れる変数が空です",
                 )
                 if !s.variable.is_empty() { assigned.insert(s.variable.clone(), true) }
                 if char_count(s.path) > MAX_TEXT_CHARS {

@@ -273,7 +273,7 @@ priv fn Runner.enter(mut r: Runner, first: u64, mut out: Vec<Step>) {
         if node.kind is .Model { .. } || node.kind is .Call { .. } {
             r.unheard += 1
             if r.unheard > MAX_UNHEARD_NODES {
-                out.push(.Broken { why: in_language(r.language, "AI and external calls continued ${MAX_UNHEARD_NODES} times without listening to the other side.", "相手の言葉を聞かないまま、AIと外部への問い合わせが${MAX_UNHEARD_NODES}回続きました") })
+                out.push(.Broken { why: in_language(r.language, "The flow made ${MAX_UNHEARD_NODES} AI or API calls in a row without listening to the caller.", "相手の言葉を聞かないまま、AIと外部への問い合わせが${MAX_UNHEARD_NODES}回続きました") })
                 r.phase = .Ended
                 return
             }
@@ -614,13 +614,54 @@ priv fn run_branch_matches(
     if kind_test is .Contains {
         for i in 0..values.len() {
             let wanted = run_normalize(values[i])
-            if !wanted.is_empty() && input.contains(wanted) { return true }
+            if !wanted.is_empty() && run_contains_words(input, wanted) { return true }
         }
         return false
     }
     let .Some(limit) = parse_number(values[0]) else { return false }
     let .Some(current) = parse_number(value) else { return false }
     if kind_test is .Less { current < limit } else { current > limit }
+}
+
+priv fn run_is_latin_word(v: u32) -> bool {
+    (v >= 'a' && v <= 'z') || (v >= '0' && v <= '9') || (v >= 0x00C0 && v <= 0x024F)
+}
+
+priv fn run_chars_of(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let v: u32 = c
+        out.push(v)
+    }
+    out
+}
+
+priv fn run_contains_words(input: str, wanted: str) -> bool {
+    let hay = run_chars_of(input)
+    let needle = run_chars_of(wanted)
+    if needle.len() == 0 || needle.len() > hay.len() { return false }
+    let check_start = run_is_latin_word(needle[0])
+    let check_end = run_is_latin_word(needle[needle.len() - 1])
+    let start: u64 = 0
+    while start + needle.len() <= hay.len() {
+        let same = true
+        let j: u64 = 0
+        while j < needle.len() {
+            if hay[start + j] != needle[j] {
+                same = false
+                break
+            }
+            j += 1
+        }
+        if same {
+            let ok_start = !check_start || start == 0 || !run_is_latin_word(hay[start - 1])
+            let after = start + needle.len()
+            let ok_end = !check_end || after == hay.len() || !run_is_latin_word(hay[after])
+            if ok_start && ok_end { return true }
+        }
+        start += 1
+    }
+    false
 }
 
 priv fn run_is_punct(v: u32) -> bool {

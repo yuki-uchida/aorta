@@ -25,19 +25,58 @@ priv fn check_parse_en(json: str) {
     assert !has_japanese(why)
 }
 
-priv fn check_problems_en(json: str) {
-    let f = try {
-        Flow.parse(json, .En)?
-    } catch {
-        BadFlow { why } => {
-            assert !why.is_empty()
-            assert !has_japanese(why)
-            return
-        },
-    }
-    for p in f.problems(.En) {
+priv fn problems_en(json: str) -> Vec<Problem> fails { BadFlow } {
+    let f = Flow.parse(json, .En)?
+    let problems = f.problems(.En)
+    for p in problems {
         assert !p.text.is_empty()
         assert !has_japanese(p.text)
+    }
+    problems
+}
+
+priv fn assert_fields(problems: Vec<Problem>, fields: [str]) {
+    for field in fields {
+        let found = false
+        for p in problems {
+            if p.field == field { found = true }
+        }
+        assert found
+    }
+}
+
+priv fn check_parse_en_has(json: str, needle: str) {
+    let why = parse_reason_en(json)
+    assert !why.is_empty()
+    assert !has_japanese(why)
+    assert why.contains(needle)
+}
+
+priv fn raw_runner(flow: Flow) -> Runner {
+    let id_to_index: Map<str, u64> = Map.new()
+    for i in 0..flow.nodes.len() {
+        id_to_index.insert(flow.nodes[i].id.clone(), i)
+    }
+    let edge_to: Map<str, u64> = Map.new()
+    for i in 0..flow.edges.len() {
+        let e = flow.edges[i]
+        if id_to_index.lookup(e.to) is .Some(ti) {
+            edge_to.insert(edge_key(e.from, e.port), ti)
+        }
+    }
+    Runner {
+        flow: flow.clone(),
+        id_to_index,
+        edge_to,
+        variables: Map.new(),
+        visits: Map.new(),
+        unheard: 0,
+        phase: .NotStarted,
+        current: flow.start.clone(),
+        kept: "",
+        pending_port: "",
+        pending_values: [],
+        language: .En,
     }
 }
 
@@ -63,15 +102,31 @@ test "every flow parse error in English has no Japanese character" {
     check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"exits\":[{\"port\":\"e\",\"variables\":[1]}]}],\"edges\":[]}")
     check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"headers\":[1],\"save\":[1]}],\"edges\":[]}")
     let long = std.text.repeat("a", 8001)
-    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"a\",\"type\":\"end\",\"text\":\"$long\"}],\"edges\":[]}")
+    check_parse_en_has("{\"version\":1,\"name\":\"$long\",\"nodes\":[],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"inputs\":[{\"name\":\"a\",\"example\":\"$long\"}],\"nodes\":[],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"title\":\"$long\",\"text\":\"x\"}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"$long\"}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"a\",\"type\":\"end\",\"text\":\"$long\"}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"instructions\":\"$long\"}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"instructions\":\"go\",\"exits\":[{\"port\":\"e\",\"label\":\"$long\"}]}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"instructions\":\"go\",\"exits\":[{\"port\":\"e\",\"description\":\"$long\"}]}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"instructions\":\"go\",\"exits\":[{\"port\":\"e\",\"variables\":[{\"name\":\"v\",\"description\":\"$long\"}]}]}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"b\",\"type\":\"branch\",\"cases\":[{\"port\":\"c\",\"label\":\"$long\"}]}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"b\",\"type\":\"branch\",\"cases\":[{\"port\":\"c\",\"test\":\"equals\",\"values\":[\"$long\"]}]}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"$long\",\"url\":\"http://a/\"}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"$long\"}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"http://a/\",\"headers\":[{\"name\":\"$long\",\"value\":\"v\"}]}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"http://a/\",\"headers\":[{\"name\":\"X\",\"value\":\"$long\"}]}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"http://a/\",\"body\":\"$long\"}],\"edges\":[]}", "8000")
+    check_parse_en_has("{\"version\":1,\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"http://a/\",\"save\":[{\"variable\":\"v\",\"path\":\"$long\"}]}],\"edges\":[]}", "8000")
     let too_big = std.text.repeat("x", MAX_JSON_BYTES + 1)
     check_parse_en(too_big)
     let many_nodes: Vec<str> = []
     for i in 0..501 { many_nodes.push("{\"id\":\"n$i\",\"type\":\"end\"}") }
-    check_parse_en("{\"version\":1,\"nodes\":[${std.text.join(many_nodes, ",")}],\"edges\":[]}")
+    check_parse_en_has("{\"version\":1,\"nodes\":[${std.text.join(many_nodes, ",")}],\"edges\":[]}", "500")
     let many_edges: Vec<str> = []
     for i in 0..2001 { many_edges.push("{\"from\":\"a\",\"port\":\"next\",\"to\":\"a\"}") }
-    check_parse_en("{\"version\":1,\"nodes\":[],\"edges\":[${std.text.join(many_edges, ",")}]}")
+    check_parse_en_has("{\"version\":1,\"nodes\":[],\"edges\":[${std.text.join(many_edges, ",")}]}", "2000")
     let many_inputs: Vec<str> = []
     for i in 0..501 { many_inputs.push("{\"name\":\"i$i\"}") }
     check_parse_en("{\"version\":1,\"inputs\":[${std.text.join(many_inputs, ",")}],\"nodes\":[],\"edges\":[]}")
@@ -96,33 +151,50 @@ test "every flow parse error in English has no Japanese character" {
 }
 
 test "every flow problem in English has no Japanese character" {
-    let long = std.text.repeat("a", 8001)
-    let name = std.text.repeat("a", 8001)
-    check_problems_en("{\"version\":1,\"name\":\"$name\",\"start\":\"\",\"nodes\":[],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"ghost\",\"nodes\":[{\"id\":\"\",\"type\":\"end\"},{\"id\":\"a\",\"type\":\"end\"},{\"id\":\"a\",\"type\":\"end\"}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"inputs\":[{\"name\":\"\",\"example\":\"$long\"},{\"name\":\"bad name\"},{\"name\":\"a\"},{\"name\":\"a\"}],\"nodes\":[{\"id\":\"a\",\"type\":\"end\"}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"title\":\"$long\",\"text\":\"\"}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"$long\"}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"{{open\"}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"{{bad name}} {{missing}}\"}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"listen\",\"variable\":\"\",\"silence_ms\":0},{\"id\":\"b\",\"type\":\"listen\",\"variable\":\"bad name\"}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"model\",\"instructions\":\"\",\"silence_ms\":0,\"max_turns\":0,\"exits\":[{\"port\":\"\",\"label\":\"$long\",\"description\":\"$long\",\"variables\":[{\"name\":\"\",\"description\":\"$long\"},{\"name\":\"exit\"},{\"name\":\"v\"},{\"name\":\"v\"}]},{\"port\":\"silence\"},{\"port\":\"failed\"},{\"port\":\"x\"},{\"port\":\"x\"}]}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"model\",\"instructions\":\"$long\",\"exits\":[{\"port\":\"bad port\"},{\"port\":\"e\"}]}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"branch\",\"cases\":[{\"port\":\"\",\"label\":\"$long\",\"variable\":\"\",\"test\":\"visits\",\"values\":[]},{\"port\":\"else\",\"variable\":\"bad name\",\"test\":\"visits\",\"values\":[\"x\"]},{\"port\":\"c\",\"variable\":\"\",\"test\":\"less\",\"values\":[]},{\"port\":\"d\",\"variable\":\"bad name\",\"test\":\"less\",\"values\":[\"x\"]},{\"port\":\"f\",\"variable\":\"\",\"test\":\"equals\",\"values\":[]},{\"port\":\"f\",\"variable\":\"\",\"test\":\"equals\",\"values\":[\"$long\"]}]}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"call\",\"method\":\"\",\"url\":\"\",\"headers\":[{\"name\":\"\",\"value\":\"$long\"}],\"body\":\"{bad\",\"timeout_ms\":0,\"save\":[{\"variable\":\"\",\"path\":\"$long\"},{\"variable\":\"bad name\",\"path\":\"a..b\"}]}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"call\",\"method\":\"$long\",\"url\":\"ftp://x\",\"headers\":[{\"name\":\"$long\",\"value\":\"x\"}],\"body\":\"$long\",\"save\":[]}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"call\",\"method\":\"get\",\"url\":\"http://a\\nb\",\"headers\":[{\"name\":\"X\",\"value\":\"a\\nb\"}],\"body\":\"ok\",\"save\":[]}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"https://{{host}}/x\",\"save\":[]}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"end\",\"text\":\"$long\"}],\"edges\":[]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"hi\"},{\"id\":\"b\",\"type\":\"end\",\"text\":\"bye\"}],\"edges\":[{\"from\":\"\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"bad port\",\"to\":\"\"},{\"from\":\"ghost\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"next\",\"to\":\"ghost\"},{\"from\":\"a\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"bogus\",\"to\":\"b\"}]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"hi\"},{\"id\":\"b\",\"type\":\"say\",\"text\":\"again\"}],\"edges\":[{\"from\":\"a\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"b\",\"port\":\"next\",\"to\":\"a\"}]}")
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"listen\",\"variable\":\"x\"},{\"id\":\"b\",\"type\":\"say\",\"text\":\"island\"}],\"edges\":[{\"from\":\"a\",\"port\":\"next\",\"to\":\"a\"},{\"from\":\"a\",\"port\":\"silence\",\"to\":\"a\"}]}")
-    let many_nodes: Vec<str> = []
-    for i in 0..501 { many_nodes.push("{\"id\":\"n$i\",\"type\":\"end\"}") }
-    check_problems_en("{\"version\":1,\"start\":\"n0\",\"nodes\":[${std.text.join(many_nodes, ",")}],\"edges\":[]}")
-    let many_edges: Vec<str> = []
-    for i in 0..2001 { many_edges.push("{\"from\":\"a\",\"port\":\"next\",\"to\":\"a\"}") }
-    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"end\"}],\"edges\":[${std.text.join(many_edges, ",")}]}")
+    let p = problems_en("{\"version\":1,\"start\":\"\",\"nodes\":[],\"edges\":[]}")?
+    assert_fields(p, ["start"])
+    let p = problems_en("{\"version\":1,\"start\":\"ghost\",\"nodes\":[{\"id\":\"\",\"type\":\"end\"},{\"id\":\"a\",\"type\":\"end\"},{\"id\":\"a\",\"type\":\"end\"}],\"edges\":[]}")?
+    assert_fields(p, ["start", "id"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"inputs\":[{\"name\":\"\",\"example\":\"ok\"},{\"name\":\"bad name\"},{\"name\":\"a\"},{\"name\":\"a\"}],\"nodes\":[{\"id\":\"a\",\"type\":\"end\"}],\"edges\":[]}")?
+    assert_fields(p, ["inputs"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"\"}],\"edges\":[]}")?
+    assert_fields(p, ["text", "next"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"{{open\"}],\"edges\":[]}")?
+    assert_fields(p, ["text", "next"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"{{bad name}} {{missing}}\"}],\"edges\":[]}")?
+    assert_fields(p, ["text", "next"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"listen\",\"variable\":\"\",\"silence_ms\":0},{\"id\":\"b\",\"type\":\"listen\",\"variable\":\"bad name\"}],\"edges\":[]}")?
+    assert_fields(p, ["variable", "silence_ms"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"model\",\"instructions\":\"\",\"silence_ms\":0,\"max_turns\":0,\"exits\":[{\"port\":\"\",\"label\":\"ok\",\"description\":\"d\",\"variables\":[{\"name\":\"\",\"description\":\"d\"},{\"name\":\"exit\",\"description\":\"d\"},{\"name\":\"v\",\"description\":\"d\"},{\"name\":\"v\",\"description\":\"d\"}]},{\"port\":\"silence\"},{\"port\":\"failed\"},{\"port\":\"x\"},{\"port\":\"x\"}]}],\"edges\":[]}")?
+    assert_fields(p, ["instructions", "silence_ms", "max_turns", "exits", "variables"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"model\",\"instructions\":\"go\",\"exits\":[{\"port\":\"bad port\"},{\"port\":\"e\"}]}],\"edges\":[]}")?
+    assert_fields(p, ["exits"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"branch\",\"cases\":[{\"port\":\"\",\"variable\":\"\",\"test\":\"visits\",\"values\":[]},{\"port\":\"else\",\"variable\":\"bad name\",\"test\":\"visits\",\"values\":[\"x\"]},{\"port\":\"c\",\"variable\":\"\",\"test\":\"less\",\"values\":[]},{\"port\":\"d\",\"variable\":\"bad name\",\"test\":\"less\",\"values\":[\"x\"]},{\"port\":\"f\",\"variable\":\"\",\"test\":\"equals\",\"values\":[]},{\"port\":\"f\",\"variable\":\"\",\"test\":\"equals\",\"values\":[\"ok\"]}]}],\"edges\":[]}")?
+    assert_fields(p, ["cases", "variable", "values"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"call\",\"method\":\"\",\"url\":\"\",\"headers\":[{\"name\":\"\",\"value\":\"v\"}],\"body\":\"{bad\",\"timeout_ms\":0,\"save\":[{\"variable\":\"\",\"path\":\"a..b\"},{\"variable\":\"bad name\",\"path\":\"ok\"}]}],\"edges\":[]}")?
+    assert_fields(p, ["method", "url", "headers", "body", "timeout_ms", "save"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"call\",\"method\":\"get\",\"url\":\"ftp://x\",\"headers\":[],\"body\":\"ok\",\"save\":[]}],\"edges\":[]}")?
+    assert_fields(p, ["method", "url"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"call\",\"method\":\"get\",\"url\":\"http://a\\nb\",\"headers\":[{\"name\":\"X\",\"value\":\"a\\nb\"}],\"body\":\"ok\",\"save\":[]}],\"edges\":[]}")?
+    assert_fields(p, ["method", "url", "headers"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"https://{{host}}/x\",\"save\":[]}],\"edges\":[]}")?
+    assert_fields(p, ["url"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"hi\"},{\"id\":\"b\",\"type\":\"end\",\"text\":\"bye\"}],\"edges\":[{\"from\":\"\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"bad port\",\"to\":\"\"},{\"from\":\"ghost\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"next\",\"to\":\"ghost\"},{\"from\":\"a\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"bogus\",\"to\":\"b\"}]}")?
+    assert_fields(p, ["from", "to", "port", "edges"])
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"hi\"},{\"id\":\"b\",\"type\":\"say\",\"text\":\"again\"}],\"edges\":[{\"from\":\"a\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"b\",\"port\":\"next\",\"to\":\"a\"}]}")?
+    let saw_cycle = false
+    for x in p {
+        if x.severity is .Error && x.field == "" && x.text.contains("cycle") { saw_cycle = true }
+    }
+    assert saw_cycle
+    let p = problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"listen\",\"variable\":\"x\"},{\"id\":\"b\",\"type\":\"say\",\"text\":\"island\"}],\"edges\":[{\"from\":\"a\",\"port\":\"next\",\"to\":\"a\"},{\"from\":\"a\",\"port\":\"silence\",\"to\":\"a\"}]}")?
+    let saw_unreachable = false
+    let saw_no_end = false
+    for x in p {
+        if x.severity is .Warning && x.node is .Some("b") && x.field == "" { saw_unreachable = true }
+        if x.severity is .Warning && x.node is .Some("a") && x.field == "" { saw_no_end = true }
+    }
+    assert saw_unreachable && saw_no_end
 }
 
 test "runner refusals and broken reasons in English have no Japanese character" {
@@ -134,28 +206,42 @@ test "runner refusals and broken reasons in English have no Japanese character" 
     r.start(mut out)
     let refused: Vec<Step> = []
     r.handle(.Exit { port: "nope", values: Map.new() }, mut refused)
+    let saw_nope = false
     for s in refused {
         if s is .Refuse { why } {
+            saw_nope = true
             assert !why.is_empty() && !has_japanese(why)
         }
     }
+    assert saw_nope
     let missing: Vec<Step> = []
     r.handle(.Exit { port: "e1", values: Map.new() }, mut missing)
+    let saw_missing = false
     for s in missing {
         if s is .Refuse { why } {
+            saw_missing = true
             assert !why.is_empty() && !has_japanese(why)
         }
     }
-    let broken: Vec<Step> = []
-    let r2 = Runner.new(flow, Map.new(), .En)?
+    assert saw_missing
+    let say_flow = Flow.parse(r#"{"version":1,"start":"s","nodes":[
+      {"id":"s","type":"say","text":"hi"},
+      {"id":"e","type":"end"}
+    ],"edges":[{"from":"s","port":"next","to":"e"}]}"#, .En)?
+    let r2 = Runner.new(say_flow, Map.new(), .En)?
     let start_out: Vec<Step> = []
     r2.start(mut start_out)
+    assert start_out.len() == 1 && start_out[0] is .Say { .. }
+    let broken: Vec<Step> = []
     r2.handle(.Failed, mut broken)
+    let saw_broken = false
     for s in broken {
         if s is .Broken { why } {
+            saw_broken = true
             assert !why.is_empty() && !has_japanese(why)
         }
     }
+    assert saw_broken
     let bad_call = Flow.parse(r#"{"version":1,"start":"c","nodes":[{"id":"c","type":"call","method":"{{m}}","url":"http://a/","headers":[],"body":"","timeout_ms":1000,"save":[]}],"edges":[]}"#, .En)?
     let r3 = Runner {
         flow: bad_call,
@@ -173,9 +259,74 @@ test "runner refusals and broken reasons in English have no Japanese character" 
     }
     let out3: Vec<Step> = []
     r3.start(mut out3)
+    let saw_call_broken = false
     for s in out3 {
         if s is .Broken { why } {
+            saw_call_broken = true
             assert !why.is_empty() && !has_japanese(why)
         }
     }
+    assert saw_call_broken
+
+    let header_flow = Flow.parse(r#"{"version":1,"start":"c","inputs":[{"name":"v","example":"x"}],"nodes":[{"id":"c","type":"call","method":"GET","url":"http://example.test/","headers":[{"name":"X","value":"{{v}}"}],"save":[]}],"edges":[{"from":"c","port":"ok","to":"c"},{"from":"c","port":"failed","to":"c"}]}"#, .En)?
+    let inputs: Map<str, str> = Map.new()
+    inputs.insert("v", "line1${std.text.from_scalar(10)}line2")
+    let rh = Runner.new(header_flow, inputs, .En)?
+    let outh: Vec<Step> = []
+    rh.start(mut outh)
+    let saw_header = false
+    for s in outh {
+        if s is .Broken { why } {
+            saw_header = why.contains("A header contains a line break or control character.")
+            assert !has_japanese(why)
+        }
+    }
+    assert saw_header
+
+    let url_flow = Flow.parse(r#"{"version":1,"start":"c","nodes":[{"id":"c","type":"call","method":"GET","url":"http://example.test/a\nb","headers":[],"body":"","timeout_ms":1000,"save":[]}],"edges":[{"from":"c","port":"ok","to":"c"},{"from":"c","port":"failed","to":"c"}]}"#, .En)?
+    let ru = raw_runner(url_flow)
+    let outu: Vec<Step> = []
+    ru.start(mut outu)
+    let saw_url = false
+    for s in outu {
+        if s is .Broken { why } {
+            saw_url = why.contains("The URL contains a line break or control character, or does not start with http.")
+            assert !has_japanese(why)
+        }
+    }
+    assert saw_url
+
+    let spin_flow = Flow.parse(r#"{"version":1,"start":"b","nodes":[{"id":"b","type":"branch","cases":[{"port":"c1","variable":"x","test":"exists","values":[]}]}],"edges":[{"from":"b","port":"else","to":"b"}]}"#, .En)?
+    let rs = raw_runner(spin_flow)
+    let outs: Vec<Step> = []
+    rs.start(mut outs)
+    let saw_spin = false
+    for s in outs {
+        if s is .Broken { why } {
+            saw_spin = why.contains("The flow passed more than 1000 nodes at once.")
+            assert !has_japanese(why)
+        }
+    }
+    assert saw_spin
+
+    let loop_flow = Flow.parse(r#"{"version":1,"start":"ask","nodes":[
+      {"id":"ask","type":"listen","variable":"w"},
+      {"id":"c","type":"call","method":"GET","url":"http://a/"},
+      {"id":"e","type":"end"}
+    ],"edges":[{"from":"ask","port":"next","to":"c"},{"from":"ask","port":"silence","to":"c"},
+      {"from":"c","port":"ok","to":"ask"},{"from":"c","port":"failed","to":"c"}]}"#, .En)?
+    let rl = Runner.new(loop_flow, Map.new(), .En)?
+    let loop_out: Vec<Step> = []
+    rl.start(mut loop_out)
+    loop_out.clear()
+    rl.handle(.UserSaid { text: "x" }, mut loop_out)
+    for _ in 0..MAX_UNHEARD_NODES { rl.handle(.Failed, mut loop_out) }
+    let saw_unheard = false
+    for s in loop_out {
+        if s is .Broken { why } {
+            saw_unheard = why == "The flow made 20 AI or API calls in a row without listening to the caller."
+            assert !has_japanese(why)
+        }
+    }
+    assert saw_unheard
 }

@@ -587,6 +587,36 @@ test "a value of nothing but punctuation is contained in nothing" {
     assert run_branch_matches(.Contains, "wish", ["。", "予約。"], vars, 1)
 }
 
+test "contains matches whole Latin words and digits but not inside longer ones" {
+    let cases: Vec<(str, str, bool)> = [
+        ("noon", "no", false),
+        ("know", "no", false),
+        ("now", "no", false),
+        ("not", "no", false),
+        ("No, sorry.", "no", true),
+        ("broken", "ok", false),
+        ("ok", "ok", true),
+        ("remove", "move", false),
+        ("move", "move", true),
+        ("100", "10", false),
+        ("10時", "10", true),
+        ("時10", "10", true),
+        ("ご予約を", "予約", true),
+        ("no problem", "no", true),
+        ("say no", "no", true),
+        ("know no", "no", true),
+        ("not now, no.", "no", true),
+        ("café", "é", false),
+        ("é", "é", true),
+    ]
+    for c in cases {
+        let (text, wanted, expected) = c
+        let vars: Map<str, str> = Map.new()
+        vars.insert("v", text.clone())
+        assert run_branch_matches(.Contains, "v", [wanted.clone()], vars, 1) == expected
+    }
+}
+
 test "a header value with a newline breaks the call step" {
     let f = Flow.parse(r#"{"version":1,"start":"c","inputs":[{"name":"v","example":"x"}],"nodes":[{"id":"c","type":"call","method":"GET","url":"http://example.test/","headers":[{"name":"X","value":"{{v}}"}],"save":[]}],"edges":[{"from":"c","port":"ok","to":"c"},{"from":"c","port":"failed","to":"c"}]}"#, .Ja)?
     let inputs: Map<str, str> = Map.new()
