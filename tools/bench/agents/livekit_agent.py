@@ -11,8 +11,8 @@ idle = os.environ.get("IDLE_PROCESSES")
 # Its WebRTC library complains about every network card that can't reach the server.
 logging.getLogger("livekit").setLevel(logging.ERROR)
 logging.getLogger("livekit.agents").setLevel(logging.INFO)
-# Without the limit it refuses calls while the computer is busy.
-server = AgentServer(load_threshold=float("inf"), port=18301, host="127.0.0.1", **({"num_idle_processes": int(idle)} if idle else {}))
+# It tells its server how busy the whole computer is, and gets no calls when other programs keep it busy.
+server = AgentServer(load_fnc=lambda: 0.0, port=18301, host="127.0.0.1", **({"num_idle_processes": int(idle)} if idle else {}))
 
 
 @server.rtc_session()
