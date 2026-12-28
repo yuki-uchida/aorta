@@ -1109,6 +1109,30 @@ test "an answer held back at another address does not keep the consent" {
     assert ice.selected() == .Some(used) && ice.expired(at + 30 * IT_SEC)
 }
 
+test "a controlled agent that lost its TCP connection follows the peer to another address" {
+    let (used, other) = (it_via(2, 5000, .Tcp), it_addr(3, 5000))
+    let ice = it_two_known(used, other)
+    ice.forget(2 * IT_SEC, used)
+    ice.receive(5 * IT_SEC, other, it_ask_full(false), mut [])
+    assert ice.selected() is .None
+    ice.receive(12 * IT_SEC, other, it_ask_full(false), mut [])
+    assert ice.selected() == .Some(other)
+}
+
+test "another address that answers just before the consent ends keeps the call" {
+    let (first, second) = (it_addr(2, 5000), it_addr(3, 5000))
+    let ice = it_nominating(first, second)
+    let nominations: Vec<Transmit> = []
+    ice.tick(IT_SEC + 50 * IT_MS, mut nominations)
+    it_answer_check(mut ice, first, IT_SEC + 50 * IT_MS, nominations[0].bytes)
+    let checks = it_run(mut ice, 2 * IT_SEC, 31 * IT_SEC).filter(|s| s.1.to == second)
+    ice.receive(31 * IT_SEC, second, it_answer(transaction_of(checks[0].1.bytes), it_theirs().password), mut [])
+    let last: Vec<Transmit> = []
+    ice.tick(ice.deadline() ?? 0, mut last)
+    ice.receive(31 * IT_SEC + 40 * IT_MS, second, it_answer(transaction_of(last[0].bytes), it_theirs().password), mut [])
+    assert ice.selected() == .Some(second) && !ice.expired(60 * IT_SEC)
+}
+
 /// A controlled agent that uses `used`. `other` has answered it, too, but nobody has nominated it.
 priv fn it_two_known(used: Addr, other: Addr) -> Ice {
     let ice = Ice.new(.Controlled, it_ours(), it_theirs(), [other], [7; 32], 0)

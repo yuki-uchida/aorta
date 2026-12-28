@@ -46,8 +46,8 @@ pub struct Ice {
     priv expires_at: u64,
     priv valid: Vec<ValidAddr>,
     priv selected: Option<Addr>,
-    /// When the peer last showed that it uses the selected address, or named a new one.
-    priv used_at: u64,
+    /// When the peer last showed that it uses the selected address, or named a new one. `.None` before it has.
+    priv used_at: Option<u64>,
     /// The address that a controlling peer wants to use and that has not answered a check of ours yet.
     priv nominated: Option<Addr>,
     /// The peer has sent more than STUN from the selected address, so it uses that address too.
@@ -98,7 +98,7 @@ pub fn Ice.new(
 ) -> Ice {
     let ice = Ice {
         local, remote, role, secret, check_count: 0, next_check: now, targets: [],
-        expires_at: now.saturating_add(ICE_TIMEOUT_NS), valid: [], selected: .None, used_at: now, nominated: .None, settled: false, over: false,
+        expires_at: now.saturating_add(ICE_TIMEOUT_NS), valid: [], selected: .None, used_at: .None, nominated: .None, settled: false, over: false,
     }
     for addr in candidates { ice.add_candidate(now, Candidate { addr }) }
     ice
@@ -127,7 +127,7 @@ pub fn Ice.heard_from(mut ice: Ice, now: u64, addr: Addr) {
     if ice.selected != .Some(addr) { return }
     ice.settled = true
     // What a lite agent uses has to be checked, or the consent ends.
-    if ice.role != .Lite { ice.used_at = now }
+    if ice.role != .Lite { ice.used_at = .Some(now) }
 }
 
 /// True when the peer has shown no sign of ICE for 30 seconds or took its consent back. Nothing may
@@ -223,15 +223,14 @@ priv fn Ice.receive_request(mut ice: Ice, now: u64, from: Addr, request: Binding
         .Controlled if is_wanted => ice.take_nomination(now, from, request.use_candidate),
         _ => ice.remember(now, from),
     }
-    if ice.selected == .Some(from) { ice.used_at = now }
+    if ice.selected == .Some(from) { ice.used_at = .Some(now) }
 }
 
 /// Whether the peer uses `addr` now without nominating it again. A peer may nominate several and then ask for consent
 /// from only one of them (RFC 5245, section 8.1.1.2), and a NAT may give it a new address.
 priv fn Ice.has_moved_to(ice: Ice, now: u64, addr: Addr) -> bool {
-    let is_unused = now >= ice.used_at.saturating_add(UNUSED_NS)
-    if ice.role == .Lite { return ice.may_use(addr) && (ice.selected is .None || is_unused) }
-    is_unused && (ice.selected is .Some(_) || ice.nominated is .Some(_))
+    let is_unused = ice.used_at is .Some(at) && now >= at.saturating_add(UNUSED_NS)
+    if ice.role == .Lite { ice.may_use(addr) && (ice.selected is .None || is_unused) } else { is_unused }
 }
 
 priv fn Ice.may_use(ice: Ice, addr: Addr) -> bool { ice.valid.any(|v| v.addr == addr && v.usable) }
@@ -267,7 +266,7 @@ priv fn Ice.take_nomination(mut ice: Ice, now: u64, addr: Addr, is_named: bool) 
     if ice.may_use(addr) { ice.select(now, addr); return }
     if ice.nominated != .Some(addr) {
         // Our check needs time, and a late one from an old address must not win meanwhile.
-        if is_named { ice.used_at = now }
+        if is_named { ice.used_at = .Some(now) }
         if ice.selected is .Some(_) { ice.pause_probes() }
     }
     ice.nominated = .Some(addr)
@@ -288,7 +287,7 @@ priv fn Ice.take_nomination(mut ice: Ice, now: u64, addr: Addr, is_named: bool) 
 priv fn Ice.select(mut ice: Ice, now: u64, addr: Addr) {
     if ice.selected == .Some(addr) { return }
     ice.selected = .Some(addr)
-    ice.used_at = now
+    ice.used_at = .Some(now)
     ice.nominated = .None
     ice.settled = false
     if ice.role == .Lite { return }
@@ -350,7 +349,7 @@ priv fn Ice.take_response(mut ice: Ice, now: u64, from: Addr, response: BindingR
         return
     }
     // An answer that the peer has held back at another address says nothing about the one in use.
-    if ice.selected is .None || ice.selected == .Some(from) || ice.nominated == .Some(from) {
+    if ice.selected is .None || ice.selected == .Some(from) || ice.nominated == .Some(from) || purpose == .Nominate {
         ice.expires_at = now.saturating_add(ICE_TIMEOUT_NS)
     }
     ice.trust(now, from, true)
