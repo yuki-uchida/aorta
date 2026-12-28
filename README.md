@@ -15,7 +15,7 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 
 ## Run it
 
-You need Blood 0.0.25. The pages of both apps and the builder's `--help` are in Japanese for now.
+You need Blood 0.0.25. Both pages follow the browser's language: Japanese when the browser's first language is Japanese, English for everything else. Messages the server sends to a page follow the request's `Accept-Language` the same way. The builder's `--help` is in English. `--language CODE` is the spoken language told to speech recognition; without it, the session's language (`ja` or `en`) is used.
 
 **The parrot** says back what you say in a slightly higher voice. It needs no API key. Open the URL it prints in a browser and allow the microphone.
 

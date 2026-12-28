@@ -182,19 +182,23 @@ speech_request(SpeechModel, text, AudioFormat)  transcription_request(..)  trans
 ## studio: the visual builder
 
 ```blood
-Flow.parse(json: str) -> Flow fails { BadFlow }    flow.to_json() -> str
-flow.problems() -> Vec<Problem>                    // Problem { node, field, port, text, severity: Error / Warning }
-Runner.new(flow, inputs: Map<str, str>) -> Runner fails { NotRunnable }     // refuses a flow with even one Error
+Language: En / Ja
+in_language(language, en: str, ja: str) -> str     // picks the wording for the language
+Flow.parse(json: str, language: Language) -> Flow fails { BadFlow }    flow.to_json() -> str
+flow.problems(language: Language) -> Vec<Problem>  // Problem { node, field, port, text, severity: Error / Warning }
+Runner.new(flow, inputs: Map<str, str>, language: Language) -> Runner fails { NotRunnable }     // refuses a flow with even one Error
 runner.start(mut out: Vec<Step>)
 runner.handle(input: RunInput, mut out: Vec<Step>)
 runner.node() -> str    runner.variables()
 exits_schema(exits) -> str                         // the arguments of the tool that chooses an exit, as a JSON Schema
-editor_html() -> str                               // one HTML page that loads nothing from outside
+editor_html() -> str                               // one HTML page that loads nothing from outside; its language follows navigator.language
 
 RunInput: Said{complete} / UserSaid{text} / Silence / Exit{port, values} / CallDone{status, body} / Failed
 Step:     Say{text, barge_in} / Listen{silence_ms} / Converse{instructions, exits, silence_ms} / Refuse{why} /
           Call{method, url, headers, body, timeout_ms} / End / Broken{why}
 ```
+
+`Flow.parse`, `flow.problems` and `Runner` write their reasons and refusals in the language they are given. The editor page picks Japanese when `navigator.language` has the primary subtag `ja` and English otherwise, and sets `<html lang>` to match.
 
 - `Runner` always waits for one thing. What the other side says while it isn't listening is kept as one text (up to 8000 characters) and passed to the next `listen` or `model`, because some people answer in the middle of a question.
 - When the model chooses an exit, we don't go on until the sentence being spoken is over (`Said`). If it is interrupted, we take back the exit and go on with the conversation. Most of the time the other side is correcting something.
@@ -274,7 +278,7 @@ The WebRTC answer names this computer's address on the LAN. Once a page may use 
 
 In `apps/studio`, `Session` carries out a trial run. It joins the flow (`Runner`), the conversation (`Talk`) and the outside services, and holds no sockets. Text and voice take the same path. Typed text counts as speech, and without voice a reply counts as played after a short silence. When a call drops, or while it reconnects, the conversation goes on in text: sentences in synthesis or waiting to be played count as spoken, and speech still being recognized is discarded.
 
-Audio over WebSocket is 16 kHz, 16-bit, one-channel PCM in both directions, 20 ms per binary message. Text messages are JSON. When `{"type":"flush"}` arrives, the page discards the audio it has stored.
+Audio over WebSocket is 16 kHz, 16-bit, one-channel PCM in both directions, 20 ms per binary message. Text messages are JSON. When `{"type":"flush"}` arrives, the page discards the audio it has stored. The session's language comes from the WebSocket upgrade request's `Accept-Language`; every message the session sends to the page, every tool description it writes for the language model and every refusal uses it. HTTP answers, including problem texts on save, use the request's `Accept-Language` the same way: Japanese when the first tag's primary subtag is `ja`, English otherwise or when the header is missing. Without `--language`, speech recognition is told the session's language (`ja` or `en`); the command-line help and errors are in English.
 
 What `apps/studio` and its page agree on:
 
