@@ -1,35 +1,35 @@
-# 後で直すこと
+# To do
 
-設計の相談やレビューで出た弱点のうち、今は見送ったもの。上ほど先に直す。
+Weak points that design discussions and reviews found and that we put off. The ones nearer the top come first.
 
 ## studio
-- `call`の間に話す文（`wait_text`）。今は問い合わせの間、無音になる。
-- 話さずに分類だけをする`model`（`"speak": false`）。「はい」と「いいえ」の言い回しが多いとき、`branch`では足りない。
-- ある道筋では代入されない変数の警告。今は、どこかで代入されていれば通す。
-- 前の条件に隠れて決して選ばれない`branch`の条件の警告。
-- 言語モデルの最初の読み込みが10秒を超えると、返事が来る前に時間切れになる。待つ時間を設定できるようにする。
-- 秘密の値。APIキーを`headers`に書くと、流れのファイルに残る。`inputs`に`secret`を足し、サーバーの環境変数から入れる。
-- 知らない`type`のノードがあっても、そのノードの問題として扱い、ファイルを開けるようにする。
-- 「いつでも取り消し」のような、どこからでも進める出口。人への転送。留守番電話の検出。部品としての流れ。
+- A sentence to say during a `call` (`wait_text`). Now there is silence while the request runs.
+- A `model` that only classifies and does not speak (`"speak": false`). `branch` is not enough when there are many ways to say yes and no.
+- A warning for a variable that some paths leave unset. Now it passes if any node sets it.
+- A warning for a `branch` case that can never be chosen because an earlier one hides it.
+- When a language model takes more than 10 seconds to load for the first time, the request times out before the answer comes. Make the wait configurable.
+- Secret values. An API key written in `headers` stays in the flow's file. Add `secret` to `inputs` and fill it from the server's environment variables.
+- Treat a node of an unknown `type` as a problem of that node, so that the file still opens.
+- An exit that can be taken from anywhere, such as "cancel at any time". Handing over to a person. Detecting an answering machine. Flows as parts of other flows.
 
 ## voice
-- 文の合成を2つ先まで同時に頼む。今は1つずつなので、合成が実時間より遅いと文の間が空く。
-- 咳などの雑音で止まった返答の続きを話す。今は止まったままになる。
-- 合成が失敗したとき、すでに届いた音声は最後まで流す。今はそこで止める。
+- Ask for the synthesis of up to two sentences ahead. Now it is one at a time, so there are gaps between sentences when synthesis is slower than real time.
+- Go on with a reply that a cough or other noise stopped. Now it stays stopped.
+- When synthesis fails, play the audio that has already arrived to its end. Now it stops there.
 
 ## evloop
-- 読み取りの一時停止（`pause`と`resume`）。今は、速すぎる相手を上限で切る。
-- 接続ごとのタイマー。`deadline`は1つなので、会話が数百になるとアプリ側の探索が重くなる。
-- 名前解決。待たせずに行う方法がまだない。
-- 閉じた後も、少しずつ読み続ける相手。1バイト読むたびに5秒の期限が延びるので、全体の上限を足す。
-- 接続が上限に達しているときの`connect`。閉じて相手を待っている接続は、受ける側だけが場所を譲らせる。
+- Pausing reads (`pause` and `resume`). Now a peer that sends too fast is cut off at a limit.
+- Timers per connection. There is only one `deadline`, so with hundreds of conversations the app's search for the next one gets slow.
+- Name resolution. There is no way yet to do it without blocking.
+- A peer that keeps reading a little at a time after a close. Every byte it reads extends the 5-second limit, so add a limit on the whole.
+- `connect` when all connections are in use. Only accepting makes a connection that is closed and waits for its peer give up its place.
 
 ## rtc
-- Opus、DTLS 1.3、データチャネル、TURN、発信側（offer）。
-- 通話を閉じるとき、メモリーに残ったSRTPの鍵を消す。
-- DTLSの鍵ができる前は、相手のアドレスとポートを騙ったデータを本物と見分けられない。`ClientHello`と早着の`Finished`は相手の再送で直るが、偽の証明書などが先に届くと通話の開始が失敗する。失敗で終わらせず、本物の再送を待つようにする。
+- Opus, DTLS 1.3, data channels, TURN, and making the offer.
+- Wipe the SRTP keys from memory when a call closes.
+- Until DTLS has its keys, data that forges the peer's address and port can't be told from the real data. The peer's retransmission repairs a forged `ClientHello` or early `Finished`, but if something like a forged certificate arrives first, the call fails to start. Wait for the real retransmission instead of failing.
 
-## 全体
-- 外向きのTLS。
-- 暗号の監査。
-- 1コアを超える規模での計測。
+## Everything
+- TLS for outgoing connections.
+- An audit of the cryptography.
+- Measurements beyond one core.

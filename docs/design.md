@@ -1,47 +1,47 @@
-# 設計
+# Design
 
-Bloodで書く、音声AIエージェントの部品6つと、それをつなぐアプリ。
+Six parts of a voice AI agent, written in Blood, and the apps that join them.
 
-## 原則
+## Principles
 
-1. **ゼロ依存。** 使うのはBloodの標準ライブラリ（`std`）だけ。テストだけは公式の`verify`を使う。
-2. **Sans-I/O。** `evloop`以外は`caps: []`で、通信も時計も乱数も持たない。受け取ったバイト列と時刻を渡すと、送るべきバイト列と起きたことを返す。
-3. **ライブラリ同士は互いを知らない。** 境界を越えるのは`[u8]`、`[f32]`、`str`、`u64`といった標準の型だけ。つなぐのは`apps/`の仕事。
-4. **増えるものには必ず上限を置く。** 相手が埋められるバッファ、待ち行列、一覧のすべて。
-5. **外から来たバイト列でプログラムを止めない。** 不正な入力はエラー値になる。
-6. **返答には番号を付ける。** 番号は使い回さない。取り消した返答の音声が遅れて届いても、再生されない。
-7. **履歴に残すのは、相手に聞こえた分だけ。**
-8. **会話の流れはデータである。** 画面で作った流れと、コードで書いた流れは同じ形をしている。
+1. **No dependencies.** We use only Blood's standard library (`std`). Only the tests use Blood's own `verify`.
+2. **Sans-I/O.** Everything but `evloop` has `caps: []`: no network, no clock, no randomness. You pass in the bytes that arrived and the time, and get back the bytes to send and what happened.
+3. **The libraries don't know each other.** Only standard types such as `[u8]`, `[f32]`, `str` and `u64` cross a border. Joining them is the job of `apps/`.
+4. **Everything that grows has a limit.** Every buffer, queue and list that a peer can fill.
+5. **Bytes from outside never stop the program.** Bad input becomes an error value.
+6. **Every reply has a number.** Numbers are never used again. Audio of a cancelled reply that arrives late is not played.
+7. **The history keeps only what the other side heard.**
+8. **A conversation flow is data.** A flow drawn on the page and a flow written in code have the same form.
 
-1から3は`sh tools/check.sh --rules`が検査する。
+`sh tools/check.sh --rules` checks 1 to 3.
 
-## 全体
+## Overview
 
 ```
-           apps/parrot  apps/studio      ← つなぐのはここだけ
+           apps/parrot  apps/studio      ← only these join the parts
    ┌────────┬──────┬───────┬───────┬────────┐
  evloop    web    rtc    sound   voice   studio
- (OS)     (純粋)  (純粋)  (純粋)  (純粋)   (純粋)
+ (OS)     (pure)  (pure)  (pure)  (pure)   (pure)
 ```
 
-どのライブラリも同じ形をしている。
+Every library has the same form.
 
 ```
-receive(now, input, mut out, mut events)   入力を渡す。送るものは out、起きたことは events に入る
-deadline() -> Option<u64>                  次に起こしてほしい時刻
-tick(now, mut out, mut events)             その時刻が来た
+receive(now, input, mut out, mut events)   pass in input; what to send goes to out, what happened to events
+deadline() -> Option<u64>                  when it wants to be woken next
+tick(now, mut out, mut events)             that time has come
 ```
 
-## evloop: ランタイム
+## evloop: the runtime
 
-ソケットとタイマーを1つのスレッドで待つ。唯一OSに触る。アプリは`App`トレイトを実装し、頼みごとを`Io`に積む。`Io`はただのデータなので、アプリもソケットなしでテストできる。
+Waits for sockets and timers on one thread. It is the only part that touches the OS. An app implements the `App` trait and puts its requests into `Io`. `Io` is plain data, so an app can be tested without sockets too.
 
 ```blood
 pub trait App {
-    fn accepted(mut a: Self, conn: u64, mut io: Io)              // 受け付けた接続
-    fn connected(mut a: Self, conn: u64, mut io: Io)             // io.connect がつながった
+    fn accepted(mut a: Self, conn: u64, mut io: Io)              // a connection we accepted
+    fn connected(mut a: Self, conn: u64, mut io: Io)             // io.connect has connected
     fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io)
-    fn closed(mut a: Self, conn: u64, mut io: Io)                // どちらが閉じても1回だけ
+    fn closed(mut a: Self, conn: u64, mut io: Io)                // exactly once, whoever closed it
     fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: Io)
     fn deadline(a: Self) -> Option<u64>
     fn tick(mut a: Self, mut io: Io)
@@ -49,254 +49,253 @@ pub trait App {
 io.now  io.send(conn, bytes)  io.close(conn)  io.abort(conn)  io.connect(addr) -> u64
 io.send_to(addr, bytes)  io.stop()
 evloop.run<A: App>(mut app, config) fails { std.sys.IoError }
-Loop.open(config)  loop.port()  loop.udp_port()  loop.run(mut app)  loop.turn(mut app) -> bool   // 1回だけ待つ。falseなら終わり
+Loop.open(config)  loop.port()  loop.udp_port()  loop.run(mut app)  loop.turn(mut app) -> bool   // waits once; false means it is over
 ```
 
-- `App`はOSに触れない（Bloodのトレイトは副作用を持てない）。ファイルの読み書きのような仕事は、アプリがデータとして積み、`main`が`loop.turn`の合間に実行して結果を返す。アプリは`deadline`に過ぎた時刻を答えれば、次の周ですぐ`tick`が呼ばれる。
-- 接続の番号は世代を含み、使い回さない。閉じた接続への`send`は無視する。
-- `close`は送り残しを出し、こちら側の終わりを伝え、相手が終わるまで最大2秒読み捨ててから閉じる。読み残しがあるまま閉じると、最後の返事が相手に届く前に接続が切れるため。`abort`はすぐ閉じる。
-- 送り残しが上限を超えた接続は切る。遅い相手のためにメモリを使い続けない。
-- 1回の待ちで読む量に上限を置き、1つの接続がほかを待たせない。
-- 複数コアは、スレッドごとに1つずつループを動かして使う。会話は1つのループの中で完結するので、ロックがいらない。
+- An `App` can't touch the OS (a Blood trait can't have side effects). For work such as reading and writing files, the app stores a request as data, and `main` does it between calls of `loop.turn` and hands back the result. If the app answers `deadline` with a time that has passed, `tick` is called right away in the next turn.
+- A connection's number contains a generation and is never used again. A `send` to a closed connection is ignored.
+- `close` sends what is left, tells the peer that our side has ended, reads and discards for up to 2 seconds until the peer ends too, and then closes. Closing with unread data would cut the connection before the last answer reaches the peer. `abort` closes at once.
+- A connection with too much unsent data is cut off. We don't keep using memory for a slow peer.
+- Each wait reads a limited amount, so that one connection doesn't make the others wait.
+- To use several cores, run one loop per thread. A conversation stays within one loop, so no locks are needed.
 
-## web: HTTPとWebSocket
+## web: HTTP and WebSocket
 
-HTTP/1.1のサーバーとクライアント、Server-Sent Events、WebSocketの両端。TLSは持たない。外に公開するときは、前段にTLSを終端するプロキシを置く。
+An HTTP/1.1 server and client, Server-Sent Events, and both ends of WebSocket. There is no TLS. To serve the public, put a proxy that terminates TLS in front.
 
 ```blood
 RequestReader.new(max_head, max_body)  .receive(bytes) -> Option<Request> fails { BadRequest }
 respond(mut out, status, headers, body) fails { BadHeader }
 write_request(mut out, method, host, target, headers, body) fails { BadHeader }
-ResponseReader.new(max_head)  .receive(bytes, mut events)  .finish(mut events)  // Head / Body(部分) / End
+ResponseReader.new(max_head)  .receive(bytes, mut events)  .finish(mut events)  // Head / Body (a piece) / End
 SseReader.new(max_event)      .receive(bytes, mut events)                       // { event, data }
 accept_ws(request, max_message, mut out) -> Ws fails { BadRequest }
-WsConnect.new(nonce, seed, max_message)  .write_request(..)  .accept(head) -> Ws   // クライアント側。乱数は呼び出し側が渡す
+WsConnect.new(nonce, seed, max_message)  .write_request(..)  .accept(head) -> Ws   // the client side; the caller passes in the randomness
 ```
 
-- 2つのサーバーで解釈が分かれうる要求は断る。折り返したヘッダー、コロン前の空白、裸の改行、`Host`の欠落と重複、`Content-Length`と`Transfer-Encoding`の同時指定。
-- `write_request`は`Host`と`Content-Length`を自分で書き、呼び出し側が渡した同じ名前のヘッダーは断る。流れの`call`に書かれたヘッダーで、要求の終わりを変えられないようにする。
+- We refuse requests that two servers could read differently: folded headers, a space before the colon, a bare line feed, a missing or repeated `Host`, and `Content-Length` together with `Transfer-Encoding`.
+- `write_request` writes `Host` and `Content-Length` itself and refuses headers of those names from the caller. Headers written in a flow's `call` can't change where a request ends.
 
 ## rtc: WebRTC
 
-ブラウザとの音声の双方向通信。こちらは常に応答側（answerer）で、ICE-liteとして動く。
+Two-way audio with browsers. We are always the answerer and run as ICE-lite.
 
 ```blood
-Identity.new(entropy: [u8; 32], now_unix: u64) -> Identity       // P-256の鍵と自己署名証明書。プロセスに1つでよい
+Identity.new(entropy: [u8; 32], now_unix: u64) -> Identity       // a P-256 key and a self-signed certificate; one per process is enough
 Peer.answer(identity, offer: str, address: Addr, entropy: [u8; 64], now) -> Answered { peer, sdp } fails { BadOffer }
 peer.receive(now, identity, from: Addr, datagram, mut out: Vec<Transmit>, mut events: Vec<PeerEvent>)
-peer.send(now, payload: [u8], mut out)                            // 20msぶんの符号化済み音声
+peer.send(now, payload: [u8], mut out)                            // 20 ms of encoded audio
 peer.deadline()  peer.tick(now, mut out, mut events)  peer.close(now, mut out)
 peer.codec() -> Codec                                             // G722 / Pcmu / Pcma
-peer.ufrag() -> str   peer_of(datagram) -> Option<str>            // 1つのUDPポートを何人もで使うための振り分け
-peer.has(addr) -> bool                                            // 正しい署名のSTUNを送ってきたアドレスか
+peer.ufrag() -> str   peer_of(datagram) -> Option<str>            // to share one UDP port among many peers
+peer.has(addr) -> bool                                            // has this address sent STUN with a valid signature?
 
 PeerEvent: Connected / Audio { payload } / Lost / Closed { why }
 ```
 
-- 順番を守る。正しい署名のSTUNを送ってきた相手とだけDTLSを話し、DTLSが済んだ相手の音声だけを受ける。STUNの署名だけでは送信元を偽れるので、DTLSの最初に`HelloVerifyRequest`で往復を確かめる。確かめるまでに届いたものは誰でも送れるので、状態を変えず、断りも返さない。確認できていない相手に、受け取った量より多くを送り返さない。
-- 送り先は、最後に`USE-CANDIDATE`付きの正しいSTUNが来たアドレス。Wi-Fiから携帯回線に変わっても会話は続く。
-- 正しいSTUNが30秒来なければ閉じる。接続が30秒で成立しなければ諦める。
-- `send`は、しばらく送っていなかった後の最初の音声に印（marker）を付け、時刻を経過時間ぶん進める。
-- 中身: STUN（RFC 8489）とICE-lite（RFC 8445）、SDP（RFC 8866, 8829）、DTLS 1.2サーバー（RFC 6347、use_srtpはRFC 5764）、SRTP（RFC 3711）、RTPとRTCP（RFC 3550）、並べ替えバッファ。
-- 暗号は`std.crypto`（AES-GCM、SHA、HMAC、X25519）を使い、足りないP-256とAES-CMだけを自分で書く。秘密に触れる計算は定数時間で行う。
-- 相手の証明書はSDPの指紋と照合する。合わなければつながない。
-- 音声の符号はG.722（16kHz）とG.711。どのブラウザも持っていて、小さく書ける。Opusは後で足す。
-- `FakeBrowser`は、ネットワークなしで通話を試すための、ブラウザ側の相手役。試験だけで使う。
-- 作らないもの: 映像、データチャネル、TURN、こちらからの発信（offer）、DTLS 1.3。
+- The order matters. We speak DTLS only with a peer that has sent STUN with a valid signature, and take audio only from a peer that has finished DTLS. A STUN signature alone doesn't stop a forged source address, so DTLS starts with a `HelloVerifyRequest` that proves the round trip. Anyone can send what arrives before that proof, so it changes no state and gets no refusal. We never send an unproven peer more than we received from it.
+- We send to the address that the last valid STUN with `USE-CANDIDATE` came from. The conversation goes on when a phone moves from Wi-Fi to the mobile network.
+- We close when no valid STUN comes for 30 seconds, and give up when no connection is made within 30 seconds.
+- The first audio that `send` sends after a pause carries the marker, and its timestamp moves on by the time that passed.
+- Inside: STUN (RFC 8489) and ICE-lite (RFC 8445), SDP (RFC 8866, 8829), a DTLS 1.2 server (RFC 6347, with use_srtp from RFC 5764), SRTP (RFC 3711), RTP and RTCP (RFC 3550), and a reordering buffer.
+- For cryptography we use `std.crypto` (AES-GCM, SHA, HMAC, X25519) and write only what it lacks, P-256 and AES-CM. Calculations that touch secrets take constant time.
+- We check the peer's certificate against the fingerprint in the SDP and don't connect if they differ.
+- The audio codecs are G.722 (16 kHz) and G.711. Every browser has them, and they are small to write. Opus comes later.
+- `FakeBrowser` plays the browser's side, to try a call without a network. Only tests use it.
+- Not planned here: video, data channels, TURN, making the offer, DTLS 1.3.
 
-## sound: 音声処理
+## sound: audio processing
 
 ```blood
-decode_pcm16 / encode_pcm16        // 16bit整数と [f32]
+decode_pcm16 / encode_pcm16        // between 16-bit integers and [f32]
 ulaw / alaw / G722Encoder / G722Decoder
-Resampler.new(from_hz, to_hz)      // 途切れのない窓付きsinc
-Gate                               // エネルギーで発話の始まりと終わりを見つける
+Resampler.new(from_hz, to_hz)      // a windowed sinc without breaks between calls
+Gate                               // finds the start and end of speech from the energy
 write_wav / read_wav
 ```
 
-- 標本は`f32`で-1から1。1チャンネル。
-- `Gate`は直近の静かな時間を雑音の床とみなし、そこから10dB上がれば声とする。始まりの4秒は-40dBFSの部屋と仮定するので、つないですぐ話しても聞き取る。学習済みモデルは使わない。
+- A sample is an `f32` from -1 to 1. There is one channel.
+- `Gate` takes the quietest recent time as the noise floor and calls it speech when the sound is 10 dB above that. For the first 4 seconds it assumes a room at -40 dBFS, so it hears someone who speaks right after connecting. It uses no trained model.
 
-## voice: 会話エンジン
+## voice: the conversation engine
 
-`Agent`が話す番を決め、音声認識、言語モデル、音声合成の順番を管理する。どのサービスも名前では知らない。何を答えるかも決めない。相手の言葉が分かったら`UserSaid`で知らせ、アプリが`say`か`ask`を選ぶ。
+`Agent` decides whose turn it is and keeps speech recognition, the language model and speech synthesis in order. It knows no service by name. It doesn't decide what to answer either. When it knows what the other side said, it reports `UserSaid`, and the app chooses `say` or `ask`.
 
-すべての仕事は返答の番号（`reply`）で呼ぶ。発話と、それへの返答は同じ番号を持つ。その間に別の返答を始めていたら、新しい番号になる。番号は増えるだけで、戻らない。
+Every job is named by the number of its reply (`reply`). Something said and the reply to it have the same number. If another reply has started in between, the reply gets a new number. Numbers only go up.
 
 ```blood
 Agent.new(config)
 agent.handle(now, input: Input, mut out: Vec<Action>)
-agent.audio(now, reply, part, samples: u64) -> bool               // true のときだけ再生してよい
-agent.say(now, text, barge_in: bool, mut out)                     // 決まった文を話す。こちらから話し始めるときも使う
-agent.ask(now, prompt: Prompt, mut out)                           // 言語モデルに答えさせる。Prompt { instructions, tools }
-agent.pass(now)                                                   // 何も答えない。次の発話を待つ
-agent.expect(now, silence_ns: u64)                                // 誰も話していない時間がこれだけ続いたら Silence を1回出す。咳などの雑音では消えない
-agent.stop_expecting()                                            // それをやめる
+agent.audio(now, reply, part, samples: u64) -> bool               // play it only when this is true
+agent.say(now, text, barge_in: bool, mut out)                     // speaks a fixed text; also used to speak first
+agent.ask(now, prompt: Prompt, mut out)                           // lets the language model answer; Prompt { instructions, tools }
+agent.pass(now)                                                   // answers nothing and waits for the next words
+agent.expect(now, silence_ns: u64)                                // gives Silence once when nobody has spoken for this long; a cough or other noise doesn't cancel it
+agent.stop_expecting()                                            // stops that
 agent.deadline() -> Option<u64>
 
 Input:
-  SpeechStarted / SpeechStopped                 発話検出の結果
-  Transcript { reply, text }                    音声認識の結果。空なら雑音とみなす
-  Delta { reply, text }                         言語モデルの出力の断片
-  ToolCall { reply, name, arguments }           言語モデルが道具を呼んだ
+  SpeechStarted / SpeechStopped                 from speech detection
+  Transcript { reply, text }                    from speech recognition; empty means it was noise
+  Delta { reply, text }                         a piece of the language model's output
+  ToolCall { reply, name, arguments }           the language model called a tool
   ModelDone { reply }
-  ToolResult { id, content, go_on: bool }       go_on が全部 false なら、モデルにもう一度は聞かない
-  PartDone { reply, part }                      1文ぶんの音声を全部渡した
-  Played { reply, samples }                     相手の機械が再生した量
-  Failed { reply }                              どれかの仕事が失敗した
+  ToolResult { id, content, go_on: bool }       if go_on is false for all, the model is not asked again
+  PartDone { reply, part }                      all audio of one sentence has been passed in
+  Played { reply, samples }                     how much the other side's device has played
+  Failed { reply }                              one of the jobs failed
   Tick
 Action:
-  Transcribe { reply }                          直前の発話を文字にする
-  UserSaid { reply, text }                      相手の言葉が分かった。say か ask で答える
+  Transcribe { reply }                          turn the last words into text
+  UserSaid { reply, text }                      we know what the other side said; answer with say or ask
   Ask { reply, messages, tools }
-  CallTool { reply, id, name, arguments }       id は Agent が付ける。サーバーの番号は重なることがある
-  Speak { reply, part, text }                   1文を音声にする。同時に1つだけ頼む
-  Cancel { reply }                              この番号の仕事を止める。返答なら言語モデルと音声合成、発話なら10秒たっても終わらない音声認識
-  Flush { reply }                               相手の機械に溜まった音声を捨てる
-  Finished { reply, heard, complete }           返答が終わった。heard は実際に聞こえた文章
-  GaveUp { reply, why }                         時間切れか失敗
-  Silence                                       expect で決めた時間、誰も話さなかった
+  CallTool { reply, id, name, arguments }       Agent gives the id, because a server's own numbers can repeat
+  Speak { reply, part, text }                   turn one sentence into audio; only one at a time
+  Cancel { reply }                              stop the jobs of this number: for a reply the language model and the synthesis, for something said a recognition that has not ended after 10 seconds
+  Flush { reply }                               discard the audio that waits on the other side's device
+  Finished { reply, heard, complete }           the reply is over; heard is the text that was really heard
+  GaveUp { reply, why }                         out of time, or failed
+  Silence                                       nobody spoke for the time set with expect
 ```
 
-- `barge_in`が`false`の返答の間に始まって終わった発話は捨てる。それ以外の発話は、返答の途中で終わっても必ず文字にする。
-- 音声は相手の機械に先回りして送らず、`Player`が実時間に合わせて出す。相手側に溜まるのは0.1秒ほどなので、割り込みにすぐ反応でき、どこまで聞こえたかもこちらで分かる。WebSocketでもWebRTCでも同じ仕組みになる。
-- 次の文の合成は、まだ聞こえていない音声が20秒を切ってから頼む。長い返答でも音声がたまりすぎず、割り込まれたときに無駄になる合成も減る。
-- `say`と`ask`は、1回につき必ず1つの`Finished`か`GaveUp`で終わる。モデルが何も話さず道具だけを呼んだときも、`heard`が空の`Finished`になる。
-- 相手が考えながら区切って話し、返答が聞こえる前に続きを話したときは、前の発話と続きを1つの発言として扱う。前の音声認識は止めず、結果がそろってから`UserSaid`を出す。
-- 途中で割り込まれた返答は、聞こえたところまでを文字の割合で見積もり、履歴に残す。合成の途中だった文は全体の長さが分からないので、それまでの文の速さから見積もる。
-- 道具の結果を待つ間に割り込まれても、道具は止めない。結果は後から履歴に入る。もう実行してしまった予約などを、モデルが知らないままにしない。
-- 道具の呼び出しは1つの返答で8周まで。履歴は件数と文字数に上限があり、古いものから捨てる。道具の呼び出しと結果は必ず組で捨てる。
+- Speech that starts and ends during a reply with `barge_in` set to `false` is discarded. All other speech becomes text, even when it ends in the middle of a reply.
+- We don't send audio ahead to the other side's device. `Player` gives it out in real time. Only about 0.1 seconds wait on the other side, so an interruption takes effect at once, and we know here how much was heard. This works the same over WebSocket and WebRTC.
+- We ask for the synthesis of the next sentence once less than 20 seconds of audio are still unheard. Audio doesn't pile up in a long reply, and an interruption wastes less synthesis.
+- Every `say` and `ask` ends with exactly one `Finished` or `GaveUp`. When the model only calls a tool and says nothing, that is a `Finished` with an empty `heard`.
+- When the other side pauses to think and goes on before the reply is heard, the earlier words and the rest count as one utterance. We don't stop the earlier recognition, and report `UserSaid` when all results are in.
+- For a reply that was interrupted, we estimate how far it was heard as a share of its characters and keep that in the history. The full length of a sentence still in synthesis is unknown, so we estimate it from the speed of the sentences before it.
+- An interruption while we wait for a tool's result doesn't stop the tool. The result goes into the history later. The model must not be left unaware of, say, a booking that has already been made.
+- One reply may go through at most 8 rounds of tool calls. The history has a limit on entries and on characters and drops the oldest first. Tool calls and their results are always dropped together.
 
 ```blood
-Player                             // 返答の音声をためて、実時間に合わせて20msずつ出す
-  player.push(now, reply, samples: [f32])   player.next(now, mut frame: Vec<f32>) -> Option<u64>   // 出した返答の番号
-  player.flush(reply)                    // 返答を終える。残りの音を捨て、次の返答を受け付ける
+Player                             // stores a reply's audio and gives it out in real time, 20 ms at a time
+  player.push(now, reply, samples: [f32])   player.next(now, mut frame: Vec<f32>) -> Option<u64>   // the number of the reply it gave out
+  player.flush(reply)                    // ends the reply: discards the rest and takes the next reply
   player.played(now) -> Option<Played { reply, samples }>   player.deadline()
-Sentences                          // 言語モデルの出力を、合成に渡せる文に切る。日本語と英語
-History                            // 発言の一覧。続けて来た相手の発言は1つにまとめる
-chat_request(model, messages, tools) -> str        // OpenAI互換の要求と応答の本文。HTTPは知らない
-ChatReader  .receive(data: str, mut out)           // ストリームの1行ずつ
+Sentences                          // cuts the language model's output into sentences for synthesis, in Japanese and English
+History                            // the list of messages; the other side's messages in a row become one
+chat_request(model, messages, tools) -> str        // bodies of OpenAI-compatible requests and responses; it knows no HTTP
+ChatReader  .receive(data: str, mut out)           // one line of the stream at a time
 speech_request(SpeechModel, text, AudioFormat)  transcription_request(..)  transcription_response(body)
 ```
 
-## studio: ビジュアルビルダー
+## studio: the visual builder
 
 ```blood
 Flow.parse(json: str) -> Flow fails { BadFlow }    flow.to_json() -> str
 flow.problems() -> Vec<Problem>                    // Problem { node, field, port, text, severity: Error / Warning }
-Runner.new(flow, inputs: Map<str, str>) -> Runner fails { NotRunnable }     // Error が1つでもあれば断る
+Runner.new(flow, inputs: Map<str, str>) -> Runner fails { NotRunnable }     // refuses a flow with even one Error
 runner.start(mut out: Vec<Step>)
 runner.handle(input: RunInput, mut out: Vec<Step>)
 runner.node() -> str    runner.variables()
-exits_schema(exits) -> str                         // 出口を選ぶ道具の引数。JSON Schema
-editor_html() -> str                               // 1枚のHTML。外部の読み込みなし
+exits_schema(exits) -> str                         // the arguments of the tool that chooses an exit, as a JSON Schema
+editor_html() -> str                               // one HTML page that loads nothing from outside
 
 RunInput: Said{complete} / UserSaid{text} / Silence / Exit{port, values} / CallDone{status, body} / Failed
 Step:     Say{text, barge_in} / Listen{silence_ms} / Converse{instructions, exits, silence_ms} / Refuse{why} /
           Call{method, url, headers, body, timeout_ms} / End / Broken{why}
 ```
 
-- `Runner`はいつも1つのことを待つ。待っていない間に相手が話した言葉は1つにまとめて取っておき（8000文字まで）、次の`listen`か`model`に渡す。質問の途中で答える人がいるため。
-- モデルが出口を選んでも、話している文が終わる（`Said`）まで次へ進まない。途中で割り込まれたら、出口は取り消して会話を続ける。相手はたいてい訂正している。
-- モデルが知らない出口を選んだり、必要な変数を渡さなかったりしたら`Refuse`を返す。アプリはそれを道具の結果としてモデルに伝える。
-- `Failed`はどの段階でも受け取れる。`say`なら`Broken`、`model`と`call`なら`failed`の出口へ進む。
+- `Runner` always waits for one thing. What the other side says while it isn't listening is kept as one text (up to 8000 characters) and passed to the next `listen` or `model`, because some people answer in the middle of a question.
+- When the model chooses an exit, we don't go on until the sentence being spoken is over (`Said`). If it is interrupted, we take back the exit and go on with the conversation. Most of the time the other side is correcting something.
+- When the model chooses an unknown exit or leaves out a variable that is needed, we return `Refuse`. The app tells the model so as the tool's result.
+- `Failed` can come at any stage. For `say` it leads to `Broken`, for `model` and `call` to the exit `failed`.
 
-流れのJSONは次の形で固定する。
+The JSON of a flow has this fixed form.
 
 ```json
 {
   "version": 1,
-  "name": "予約の受付",
-  "inputs": [ { "name": "today", "example": "12月28日" } ],
+  "name": "Take a booking",
+  "inputs": [ { "name": "today", "example": "December 28" } ],
   "start": "hello",
   "nodes": [
-    { "id": "hello", "type": "say", "title": "あいさつ", "x": 80, "y": 80, "text": "お電話ありがとうございます。", "barge_in": true },
-    { "id": "ask", "type": "listen", "title": "用件", "x": 360, "y": 80, "variable": "wish", "silence_ms": 8000 },
-    { "id": "sort", "type": "branch", "title": "振り分け", "x": 640, "y": 80,
-      "cases": [ { "port": "c1", "label": "予約", "variable": "wish", "test": "contains", "values": ["予約", "取りたい"] },
-                 { "port": "c2", "label": "3回目", "variable": "", "test": "visits", "values": ["3"] } ] },
-    { "id": "talk", "type": "model", "title": "予約を聞く", "x": 920, "y": 80,
-      "instructions": "日付と人数を聞く。今日は{{today}}。", "silence_ms": 10000, "max_turns": 20,
-      "exits": [ { "port": "e1", "label": "聞けた", "description": "日付と人数がそろった",
-                   "variables": [ { "name": "date", "description": "予約の日付。例: 2026-12-28" } ] } ] },
-    { "id": "save", "type": "call", "title": "登録", "x": 1200, "y": 80,
+    { "id": "hello", "type": "say", "title": "Greeting", "x": 80, "y": 80, "text": "Thank you for calling.", "barge_in": true },
+    { "id": "ask", "type": "listen", "title": "Request", "x": 360, "y": 80, "variable": "wish", "silence_ms": 8000 },
+    { "id": "sort", "type": "branch", "title": "Sort", "x": 640, "y": 80,
+      "cases": [ { "port": "c1", "label": "Booking", "variable": "wish", "test": "contains", "values": ["book", "reserve"] },
+                 { "port": "c2", "label": "Third time", "variable": "", "test": "visits", "values": ["3"] } ] },
+    { "id": "talk", "type": "model", "title": "Ask for the details", "x": 920, "y": 80,
+      "instructions": "Ask for the date and the number of people. Today is {{today}}.", "silence_ms": 10000, "max_turns": 20,
+      "exits": [ { "port": "e1", "label": "Got them", "description": "The date and the number of people are known",
+                   "variables": [ { "name": "date", "description": "Date of the booking, for example 2026-12-28" } ] } ] },
+    { "id": "save", "type": "call", "title": "Save", "x": 1200, "y": 80,
       "method": "POST", "url": "http://localhost:9000/book", "headers": [ { "name": "Content-Type", "value": "application/json" } ],
       "body": "{\"date\":\"{{date}}\"}", "timeout_ms": 10000, "save": [ { "variable": "number", "path": "booking.id" } ] },
-    { "id": "bye", "type": "end", "title": "終わり", "x": 1480, "y": 80, "text": "ご予約を承りました。" }
+    { "id": "bye", "type": "end", "title": "End", "x": 1480, "y": 80, "text": "Your booking is made." }
   ],
   "edges": [ { "from": "hello", "port": "next", "to": "ask" } ]
 }
 ```
 
-| 種類 | すること | 出口 |
+| Type | What it does | Exits |
 | --- | --- | --- |
-| `say` | 決まった文を話す。`barge_in`が`false`なら割り込ませない | `next` |
-| `listen` | 相手の発話を待ち、変数に入れる | `next`, `silence` |
-| `model` | 指示を渡して言語モデルに会話を任せる。モデルが出口を選ぶ | `exits`の`port`ごと、`silence`, `failed` |
-| `branch` | 上から最初に合った条件へ進む | `cases`の`port`ごと、`else` |
-| `call` | HTTPのAPIを呼び、応答のJSONから`path`の値を変数に入れる。空の`path`は本文全体、`null`は見つからなかった扱い | `ok`（200番台で、値を全部取り出せた）, `failed`（組み立て後のURLや本文が64 KiBを超える場合も含む） |
-| `end` | `text`があれば話し、会話を終える | なし |
+| `say` | Speaks a fixed text. With `barge_in` set to `false` it can't be interrupted | `next` |
+| `listen` | Waits for the other side to speak and stores it in a variable | `next`, `silence` |
+| `model` | Gives the language model instructions and lets it hold the conversation. The model chooses the exit | one per `port` in `exits`, `silence`, `failed` |
+| `branch` | Goes to the first case from the top that matches | one per `port` in `cases`, `else` |
+| `call` | Calls an HTTP API and stores the values at each `path` of the JSON response in variables. An empty `path` means the whole body, and `null` counts as not found | `ok` (a 2xx status, and every value was found), `failed` (also when the finished URL or body is over 64 KiB) |
+| `end` | Speaks `text` if there is one and ends the conversation | none |
 
-- `inputs`は会話の外から渡す値。画面での試し運転では`example`を使う。
-- `port`は機械が付ける名前で、変わらない。人が付ける名前は`label`。
-- `test`は、`equals`と`contains`（`values`のどれかに合えばよい）、`exists`、`less`と`greater`（`values`の最初の数と比べる）、`visits`（このノードに来た回数が`values`の最初の数以上）。文字として比べるときは前後の空白と句読点を落とし、全角と半角、大文字と小文字をそろえる。数として比べるとき（`less`、`greater`、`visits`、および両側が有限な数のときの`equals`）は全角と半角と前後の空白だけを整えて符号や小数点を保つ。整えた結果が空になる値（`。`など）は一致しないが、`equals`で明示的に`""`と書いた値は空の変数に一致する。
-- `{{変数名}}`は`say`、`end`、`model`、`call`の文章で1回だけ置き換わる（`call`の`method`は置き換えない）。値の中の`{{`はもう置き換えない。`call`の`url`ではURLの符号化、JSONの`body`では文字列の符号化をしてから入れるので、相手の言葉が宛先や項目を書き換えることはない。`render_url`と`render_json`は`MAX_REQUEST_BYTES`（64 KiB）を超えると途中では切らず`.None`を返し、`call`は`failed`の出口へ進む。
-- 相手が話すか黙るかするまでに進める`model`と`call`は、合わせて20回まで。超えたら`Broken`で会話を止める。すぐ失敗する問い合わせが自分に戻る流れで、止まらなくなるのを防ぐ。
-- `version`は`1`だけを開く（省略時は`1`）。`0`や`null`、2以上のファイルは開かず、知らない項目を落として保存してしまうのを防ぐ。
-- `problems`の`Error`: 開始の欠落、行き先のない出口（`silence`と`failed`は警告）、存在しないノードや出口からの線、同じ出口からの2本の線、重なったIDや`port`、`listen`も`model`も`call`も通らない輪、空の必須欄、どこでも代入されない変数、閉じていない`{{`、数でない値（`nan`や`inf`を含む）との大小比較、`GET`/`POST`/`PUT`/`PATCH`/`DELETE`以外の`method`、`http`でないURL、URLの制御文字、URLの宛先部分の`{{`、改行や制御文字を含むヘッダー、JSONとして読めない`body`、空の区切り（`a..b`、`.a`、`a.`）を含む`save`の`path`、上限（ノード500、線2000、ノード内の`values`/`cases`/`exits`/`variables`/`headers`/`save`各100、文章1つ8000文字）。
-- `problems`の`Warning`: たどり着けないノード、どうやっても`end`に着かないノード。
+- `inputs` are values passed in from outside the conversation. A trial run on the page uses `example`.
+- `port` is a name the machine gives, and it never changes. `label` is the name a person gives.
+- `test` is one of `equals` and `contains` (any of `values` may match), `exists`, `less` and `greater` (compared with the first number in `values`), and `visits` (this node has been reached at least as often as the first number in `values`). To compare text, we drop spaces and punctuation at both ends and ignore the difference between full and half width and between upper and lower case. To compare numbers (`less`, `greater`, `visits`, and `equals` when both sides are finite numbers), we only even out the width and drop spaces at both ends, and keep signs and decimal points. A value that ends up empty (such as `。`) doesn't match, but an explicit `""` in `equals` matches an empty variable.
+- `{{variable}}` is replaced once in the texts of `say`, `end`, `model` and `call` (but not in the `method` of a `call`). A `{{` inside a value is not replaced again. In the `url` of a `call` we encode the value for a URL, and in a JSON `body` for a string, so the other side's words can't rewrite the destination or the fields. Above `MAX_REQUEST_BYTES` (64 KiB), `render_url` and `render_json` return `.None` instead of cutting the text off, and the `call` goes to the exit `failed`.
+- Until the other side speaks or stays silent, a flow may go through at most 20 `model` and `call` nodes together. Beyond that, `Broken` stops the conversation. This keeps a flow from running forever when a request that fails at once leads back to itself.
+- Only `version` `1` opens (and `1` is assumed when it is missing). We don't open a file with `0`, `null`, or 2 and above, so that saving it can't drop fields we don't know.
+- An `Error` in `problems`: no start; an exit that leads nowhere (only a warning for `silence` and `failed`); an edge from a node or exit that doesn't exist; two edges from the same exit; a repeated ID or `port`; a circle without a `listen`, `model` or `call`; an empty required field; a variable that is set nowhere; an unclosed `{{`; a greater or less comparison with something that is not a number (including `nan` and `inf`); a `method` other than `GET`, `POST`, `PUT`, `PATCH` and `DELETE`; a URL that is not `http`; a control character in a URL; a `{{` in the host part of a URL; a header with a line break or control character; a `body` that can't be read as JSON; a `path` in `save` with an empty part (`a..b`, `.a`, `a.`); and anything over a limit (500 nodes, 2000 edges, 100 each of `values`, `cases`, `exits`, `variables`, `headers` and `save` in a node, 8000 characters in one text).
+- A `Warning` in `problems`: a node that can't be reached, and a node from which no path leads to an `end`.
 
-## アプリ
+## The apps
 
-- **`apps/parrot`**: 話しかけると声で返し、途中で割り込めるオウム。APIキーはいらない。WebSocketとWebRTCの両方で話せる。
-- **`apps/studio`**: 流れを画面で作り、保存し、その場で話して試す。言語モデルなどは、OpenAI互換のHTTPサーバー（OllamaやローカルのWhisperなど）につなぐ。なくても、`model`を含まない流れは文字で試せる。
-
-- **`apps/call`**: 2つのアプリが共有する、通話1本ぶんの配線。ライブラリをつなぐだけで、ソケットは持たない（`caps: []`）。
+- **`apps/parrot`**: a parrot that answers with your voice when you speak and that you can interrupt. It needs no API key. You can talk to it over both WebSocket and WebRTC.
+- **`apps/studio`**: draw a flow on the page, save it, and try it right there by talking. For the language model and the rest it connects to OpenAI-compatible HTTP servers (such as Ollama or a local Whisper). Without them you can still try a flow that has no `model`, by text.
+- **`apps/call`**: the wiring of one call, which the two apps share. It only joins the libraries and holds no sockets (`caps: []`).
 
 ```blood
-Talk                               // 会話1つ。発話を見つけ、録音し、返答の音を時間どおりに出す。音はいつも16kHz
+Talk                               // one conversation: finds speech, records it, and gives out the reply's audio on time; always 16 kHz
   talk.hear(now, samples: [f32], mut out: Vec<voice.Action>)
-  talk.recording(reply) -> [f32]                                      // Transcribe で頼まれた発話。頭の0.3秒を含む
-  talk.speak(now, reply, part, rate_hz, samples: [f32]) -> bool       // 合成した音。true なら受け取った。16kHzに直すのは中でする
-  talk.say / ask / pass / expect / handle                             // Agent の同じ名前の関数。Flush はここで Player にも伝わる
-  talk.stop_sound(now, mut out)                                       // 音なしで続ける。話の途中なら捨て、沈黙も数えず、再生を待つ音は聞こえたことにする
-  talk.deadline()  talk.tick(now, mut frames: Vec<Vec<f32>>, mut out)  // frames は相手に送る20ms（320標本）ずつの音
-SocketLine                         // WebSocketの音の通り道
-  line.receive(bytes, mut out: Bytes, mut heard: Vec<f32>, mut texts: Vec<str>) -> bool    // false なら閉じた
+  talk.recording(reply) -> [f32]                                      // the speech that Transcribe asks for, with 0.3 seconds before it
+  talk.speak(now, reply, part, rate_hz, samples: [f32]) -> bool       // synthesized audio; true if it was taken; converts to 16 kHz inside
+  talk.say / ask / pass / expect / handle                             // as in Agent; a Flush reaches the Player here too
+  talk.stop_sound(now, mut out)                                       // goes on without audio: discards speech in progress, stops counting silence, and treats audio that waits to be played as heard
+  talk.deadline()  talk.tick(now, mut frames: Vec<Vec<f32>>, mut out)  // frames holds the audio to send, 20 ms (320 samples) each
+SocketLine                         // audio over WebSocket
+  line.receive(bytes, mut out: Bytes, mut heard: Vec<f32>, mut texts: Vec<str>) -> bool    // false if it closed
   line.send(frame, mut out)   line.flush(mut out)   line.text(json, mut out)   line.close(mut out)
-RtcDesk                            // WebRTCの通話全部。1つのUDPポートに届いたものを通話に振り分け、符号化と復号もする
+RtcDesk                            // all WebRTC calls: sorts what arrives on one UDP port into calls, and encodes and decodes
   desk.answer(now, offer, address, entropy) -> { call: u64, sdp: str } fails { rtc.BadOffer }
-  desk.replace(now, old, offer, address, entropy, mut out)            // つなぎ直し。offer が正しければ old を終える。満員でもできる
-  desk.receive(now, from, datagram, mut out: Vec<rtc.Transmit>, mut events: Vec<DeskEvent>)   // Connected / Heard / Closed。どれも call が付く
+  desk.replace(now, old, offer, address, entropy, mut out)            // reconnects: ends old if the offer is valid; works even when full
+  desk.receive(now, from, datagram, mut out: Vec<rtc.Transmit>, mut events: Vec<DeskEvent>)   // Connected / Heard / Closed, each with its call
   desk.send(now, call, frame, mut out)   desk.close(now, call, mut out)   desk.deadline()   desk.tick(now, mut out, mut events)
 ```
 
-WebRTCの返事（answer）には、このパソコンのLAN側のアドレスを書く。ページにマイクを許すと、ChromeもEdgeも`127.0.0.1`の候補を試さなくなる（実測）。UDPもそのアドレスで待つ。LANがなければ`127.0.0.1`を使う。HTTPは`127.0.0.1`だけで待つ。
+The WebRTC answer names this computer's address on the LAN. Once a page may use the microphone, neither Chrome nor Edge tries a candidate at `127.0.0.1` any more (we measured this). UDP listens on the LAN address too. Without a LAN we use `127.0.0.1`. HTTP listens only on `127.0.0.1`.
 
-`apps/studio`の試し運転は`Session`が受け持つ。流れ（`Runner`）と会話（`Talk`）と外のサービスをつなぎ、ソケットは持たない。文字でも声でも同じ道を通る。打った文字は発話として扱い、声を使わないときの返答は短い無音を再生したことにする。通話が切れたときやつなぎ直しているあいだは文字で続け、合成中や再生待ちの文は話し終えたことにし、認識中の声は捨てる。
+In `apps/studio`, `Session` runs a trial. It joins the flow (`Runner`), the conversation (`Talk`) and the outside services, and holds no sockets. Text and voice take the same path. Typed text counts as speech, and without voice a reply counts as played after a short silence. When a call drops, or while it reconnects, the conversation goes on in text: sentences in synthesis or waiting to be played count as spoken, and speech still being recognized is discarded.
 
-WebSocketでの音は、どちらの向きも16kHz、16bit、1チャンネルのPCMを20msずつ、1つのバイナリの伝文で送る。文字の伝文はJSONで、`{"type":"flush"}`が来たら、画面は溜めた音を捨てる。
+Audio over WebSocket is 16 kHz, 16-bit, one-channel PCM in both directions, 20 ms per binary message. Text messages are JSON. When `{"type":"flush"}` arrives, the page discards the audio it has stored.
 
-`apps/studio`と画面のあいだの約束:
+What `apps/studio` and its page agree on:
 
 ```
-GET  /                       画面
-GET  /api/flows              [ { "id": "booking", "name": "予約の受付" } ]
-GET  /api/flows/ID           流れのJSON
-PUT  /api/flows/ID           保存する。{ "problems": [ { "node": "ask", "field": "variable", "port": "", "text": "...", "severity": "error" } ] }。問題があっても保存する
-POST /api/offer              WebRTCのoffer（SDP）を渡し、answerを受け取る。ヘッダー X-Session に /api/talk の番号
-WS   /api/talk               試し運転
-  画面 → { "type": "start", "flow": {...}, "inputs": { "today": "..." }, "real_calls": false }
-         { "type": "text", "text": "..." }  { "type": "silence" }  { "type": "stop" }
-         { "type": "call_result", "status": 200, "body": "..." }          real_calls が false のとき、call に人が答える
-  返事 → { "type": "session", "id": "..." }  { "type": "node", "id": "ask" }  { "type": "say", "text": "..." }
-         { "type": "user", "text": "..." }   { "type": "listen" }  { "type": "variables", "values": { "wish": "..." } }
-         { "type": "call", "method": "POST", "url": "...", "body": "..." }
-         { "type": "end" }  { "type": "error", "text": "...", "node": "ask" }
+GET  /                       the page
+GET  /api/flows              [ { "id": "booking", "name": "Take a booking" } ]
+GET  /api/flows/ID           the flow's JSON
+PUT  /api/flows/ID           saves it, even with problems. { "problems": [ { "node": "ask", "field": "variable", "port": "", "text": "...", "severity": "error" } ] }
+POST /api/offer              takes a WebRTC offer (SDP) and returns the answer. The header X-Session holds the number from /api/talk
+WS   /api/talk               a trial run
+  page →   { "type": "start", "flow": {...}, "inputs": { "today": "..." }, "real_calls": false }
+           { "type": "text", "text": "..." }  { "type": "silence" }  { "type": "stop" }
+           { "type": "call_result", "status": 200, "body": "..." }          with real_calls false, a person answers the call
+  server → { "type": "session", "id": "..." }  { "type": "node", "id": "ask" }  { "type": "say", "text": "..." }
+           { "type": "user", "text": "..." }   { "type": "listen" }  { "type": "variables", "values": { "wish": "..." } }
+           { "type": "call", "method": "POST", "url": "...", "body": "..." }
+           { "type": "end" }  { "type": "error", "text": "...", "node": "ask" }
 ```
 
-## 知っている弱点
+## Known weak points
 
-- 暗号は監査を受けていない。`std.crypto`も同じ。公開の場で使う前に監査が必要。
-- 外向きのTLSがないので、クラウドのAPIにはローカルのプロキシを通してつなぐ。
-- Bloodは1.0前で、版が上がると書き直しが要る。`workspace.blood`で版を固定している。
+- The cryptography has not been audited, and neither has `std.crypto`. It needs an audit before use in public.
+- There is no TLS for outgoing connections, so cloud APIs are reached through a local proxy.
+- Blood is not at 1.0 yet, and a new version can mean rewriting. `workspace.blood` pins the version.

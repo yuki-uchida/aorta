@@ -1,35 +1,35 @@
 # aorta
 
-[Blood](https://github.com/anomalyco/blood)で書いた、音声AIエージェントの部品一式。ランタイム、HTTPとWebSocket、WebRTC、音声処理、会話エンジン、ビジュアルビルダーの6つを、外部のライブラリを使わずに作っている。どれも単独で使え、互いを知らない。
+The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/blood): a runtime, HTTP and WebSocket, WebRTC, audio processing, a conversation engine and a visual builder. None of them uses an outside library. Each one works on its own and knows nothing of the others.
 
-| ライブラリ | 役目 |
+| Library | What it does |
 | --- | --- |
-| `lib/evloop` | TCPとUDPの待ち受けと接続、時計。OSに触れるのはここだけ |
-| `lib/web` | HTTP/1.1、WebSocket、SSEの読み書き |
-| `lib/rtc` | ブラウザとのWebRTC音声（ICE-lite、DTLS、SRTP、RTP） |
-| `lib/sound` | G.722、G.711、周波数の変換、発話の検出、WAV |
-| `lib/voice` | 会話の順番、割り込み、履歴、言語モデルと音声認識と音声合成の要求の形 |
-| `lib/studio` | 会話の流れの形式、検査、実行、編集画面 |
+| `lib/evloop` | Listens and connects over TCP and UDP, and keeps the time. The only part that touches the OS |
+| `lib/web` | Reads and writes HTTP/1.1, WebSocket and SSE |
+| `lib/rtc` | WebRTC audio with browsers (ICE-lite, DTLS, SRTP, RTP) |
+| `lib/sound` | G.722, G.711, resampling, speech detection, WAV |
+| `lib/voice` | Turns, interruptions, history, and the format of requests to language, speech recognition and speech synthesis services |
+| `lib/studio` | The format of a conversation flow, and its checks, runner and editor |
 
-考え方とAPIは [docs/design.md](docs/design.md)、後で直すことは [docs/todo.md](docs/todo.md)、作業のしかたは [AGENTS.md](AGENTS.md) にある。
+[docs/design.md](docs/design.md) explains the ideas and the APIs, [docs/todo.md](docs/todo.md) lists what is left to improve, and [AGENTS.md](AGENTS.md) says how to work in this repository.
 
-## 動かす
+## Run it
 
-Blood 0.0.25が必要。
+You need Blood 0.0.25. The pages of both apps are in Japanese for now.
 
-**オウム**: 話しかけると、少し高い声でくり返す。APIキーはいらない。表示されたURLをブラウザで開き、マイクを許可する。
+**The parrot** says back what you say in a slightly higher voice. It needs no API key. Open the URL it prints in a browser and allow the microphone.
 
 ```sh
 blood run --release parrot.main
 ```
 
-**ビルダー**: 会話の流れを画面で作り、その場で試す。流れは`flows`フォルダーに保存される。
+**The builder** lets you draw a conversation flow and try it on the same page. It saves flows in the `flows` folder.
 
 ```sh
 blood run --release studio_app.main
 ```
 
-言語モデルと声を使うには、OpenAI互換のHTTPサーバーを渡す。暗号化なしの`http://`だけを話すので、クラウドのAPIにはローカルのプロキシを通す。APIキーは環境変数`STUDIO_AI_KEY`に入れる。
+To use a language model and speech, point it at OpenAI-compatible HTTP servers. It only speaks plain `http://`, so reach a cloud API through a local proxy. Put the API key in the environment variable `STUDIO_AI_KEY`.
 
 ```sh
 blood run --release studio_app.main -- \
@@ -38,28 +38,28 @@ blood run --release studio_app.main -- \
     --tts http://127.0.0.1:8001/v1 --tts-model tts-1 --voice alloy
 ```
 
-オプションの一覧は`-- --help`で出る。どちらのアプリも、画面は自分のパソコン（`127.0.0.1`）からしか開けない。
+`-- --help` lists every option. The pages of both apps open only on your own computer (`127.0.0.1`).
 
-## 1つだけ使う
+## Use one library
 
-どのライブラリも、フォルダーを指定して自分のプロジェクトに取り込める。
+Name its folder to add any library to your own project.
 
 ```sh
 blood pkg add https://github.com/yuki-uchida/aorta --branch main --path lib/sound
 ```
 
-## 試す
+## Test it
 
 ```sh
-sh tools/check.sh                  # 独立性の検査、型検査、lint、Bloodのテスト
-node --test tools/e2e/*.test.mjs   # アプリを実際のChromeで動かす。Node 24とChromeが必要
-node tools/e2e/dtls_openssl.mjs    # DTLSをOpenSSLと突き合わせる
+sh tools/check.sh                  # independence rules, type check, lint and the Blood tests
+node --test tools/e2e/*.test.mjs   # runs the apps in a real Chrome; needs Node 24 and Chrome
+node tools/e2e/dtls_openssl.mjs    # checks DTLS against OpenSSL
 ```
 
-Windows 11とChromeで確かめている。LinuxとmacOSではまだ動かしていない。
+We test on Windows 11 with Chrome. We have not run it on Linux or macOS yet.
 
-暗号は監査を受けていない。公開の場では使わないこと。
+The cryptography has not been audited. Do not use it where the public can reach it.
 
-## ライセンス
+## License
 
-[MIT](LICENSE)。G.722、G.711のA-law、AESとP-256の一部は、ほかの人のコードをもとにしている。出典は [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) にある。
+[MIT](LICENSE). Parts of G.722, G.711 A-law, AES and P-256 are based on other people's code. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) names the sources.
