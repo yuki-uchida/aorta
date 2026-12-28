@@ -1,4 +1,4 @@
-// lib/rtc as the side that offers: to our own echo and to a real Chrome, over real sockets.
+// lib/rtc over real sockets: our caller with our echo, our caller with Chrome, and Chrome with our echo.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -7,88 +7,197 @@ import { once } from 'node:events';
 import { buildApp, startEcho } from './apps_helper.mjs';
 import { launchBrowser } from './browser.mjs';
 
-const SECONDS = 2;
+const SECONDS = 4;
 
-/** Lets rtc_call offer to `url` and returns the JSON it ends with. */
-async function callTo(url) {
+/** Lets rtc_call offer to `url` with the given words and returns the JSON it ends with. */
+async function callTo(url, ...words) {
   const { port, pathname } = new URL(url);
-  const caller = spawn(buildApp('rtc_call'), [port, pathname, 'sendrecv', String(SECONDS)], { windowsHide: true });
+  const caller = spawn(buildApp('rtc_call'), [port, pathname, 'sendrecv', String(SECONDS), ...words], { windowsHide: true });
   let output = '';
   caller.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
   await once(caller, 'close');
   return JSON.parse(output.trim().split('\n').at(-1));
 }
 
-function assertHeardTone(result, hz) {
-  assert.equal(result.error, '');
-  assert.ok(result.heard > SECONDS * 50 - 20, `heard only ${result.heard} frames`);
-  assert.ok(Math.abs(hz - 440) < 10, `heard ${hz} Hz`);
+/** Starts a web server on a free port. `answer` gets the request and its body and says what to send back. */
+async function serve(answer) {
+  const server = http.createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const { headers = {}, text } = await answer(request, body);
+    response.writeHead(200, headers).end(text);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { url: `http://127.0.0.1:${server.address().port}/`, close: () => server.close() };
 }
 
-/** Runs in the page: answers `offer`, plays a 440 Hz tone and measures what comes in. */
-async function answerInPage(offer, setup) {
+/** Each track of rtc_call carries a tone of its own, so this also finds tracks that got mixed up. */
+function assertHeardTones(result, tracks) {
+  assert.equal(result.error, '');
+  assert.equal(result.tracks.length, tracks);
+  assert.ok(result.heard > SECONDS * 50 - 20, `heard only ${result.heard} frames`);
+  result.tracks.forEach((track, i) => {
+    assert.equal(track.codec, 'Codec.Opus');
+    assert.ok(Math.abs(track.hz - (440 + 220 * i)) < 10, `track ${i} came back with ${track.hz} Hz`);
+  });
+}
+
+/** Runs in the page: answers every offer of one call and sends back all that it hears and reads. */
+async function answerInPage(sdp, setup) {
+  const first = !window.pc;
+  if (first) {
+    window.pc = new RTCPeerConnection();
+    const context = new AudioContext();
+    await context.resume();
+    pc.ontrack = ({ track, transceiver }) => {
+      const stream = new MediaStream([track]);
+      const player = new Audio();
+      player.srcObject = stream;
+      player.muted = true;
+      player.play();
+      const back = context.createMediaStreamDestination();
+      context.createMediaStreamSource(stream).connect(back);
+      transceiver.direction = 'sendrecv';
+      transceiver.sender.replaceTrack(back.stream.getTracks()[0]);
+    };
+    pc.ondatachannel = ({ channel }) => { channel.onmessage = ({ data }) => channel.send(data); };
+  }
+  await pc.setRemoteDescription({ type: 'offer', sdp });
+  const answer = await pc.createAnswer();
+  if (first) answer.sdp = answer.sdp.replaceAll('a=setup:active', `a=setup:${setup}`);
+  await pc.setLocalDescription(answer);
+  return pc.localDescription.sdp;
+}
+
+/** Runs in the page: calls the echo with two tones and a channel, then adds a third tone and restarts ICE. */
+async function callFromPage(url, onlyTcp) {
   const pc = new RTCPeerConnection();
   const context = new AudioContext();
   await context.resume();
-  const tone = new OscillatorNode(context, { frequency: 440 });
-  const microphone = context.createMediaStreamDestination();
-  tone.connect(microphone);
-  tone.start();
-  const analyser = new AnalyserNode(context, { fftSize: 8192 });
-  pc.ontrack = ({ track }) => {
+  const analysers = [];
+  const addTone = (frequency) => {
+    const tone = new OscillatorNode(context, { frequency });
+    const microphone = context.createMediaStreamDestination();
+    tone.connect(microphone);
+    tone.start();
+    pc.addTrack(microphone.stream.getTracks()[0], microphone.stream);
+  };
+  pc.ontrack = ({ track, transceiver }) => {
     const stream = new MediaStream([track]);
     const player = new Audio();
     player.srcObject = stream;
     player.muted = true;
     player.play();
-    context.createMediaStreamSource(stream).connect(analyser);
+    analysers[Number(transceiver.mid)] = new AnalyserNode(context, { fftSize: 8192 });
+    context.createMediaStreamSource(stream).connect(analysers[Number(transceiver.mid)]);
   };
-  window.heardHz = () => {
+  const negotiate = async () => {
+    await pc.setLocalDescription();
+    const response = await fetch(url, { method: 'POST', body: pc.localDescription.sdp });
+    url = new URL(response.headers.get('location') ?? url, url);
+    let sdp = await response.text();
+    if (onlyTcp) sdp = sdp.replaceAll(/a=candidate:\S+ \d+ udp .*\r\n/gi, '');
+    await pc.setRemoteDescription({ type: 'answer', sdp });
+  };
+  const until = async (what, done) => {
+    for (let i = 0; i < 200; i++) {
+      if (await done()) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`no ${what} in the page`);
+  };
+  const heard = () => analysers.filter(Boolean).map((analyser) => {
     const levels = new Float32Array(analyser.frequencyBinCount);
     analyser.getFloatFrequencyData(levels);
     return (levels.indexOf(Math.max(...levels)) * context.sampleRate) / analyser.fftSize;
-  };
-  await pc.setRemoteDescription({ type: 'offer', sdp: offer });
-  pc.addTrack(microphone.stream.getTracks()[0], microphone.stream);
-  const answer = await pc.createAnswer();
-  answer.sdp = answer.sdp.replace('a=setup:active', `a=setup:${setup}`);
-  await pc.setLocalDescription(answer);
-  return pc.localDescription.sdp;
+  });
+  const hears = (...tones) => () => heard().length === tones.length && heard().every((hz, i) => Math.abs(hz - tones[i]) < 10);
+
+  addTone(440);
+  addTone(660);
+  const channel = pc.createDataChannel('words');
+  const messages = [];
+  channel.onmessage = ({ data }) => messages.push(data);
+  await negotiate();
+  await until('open channel', () => channel.readyState === 'open');
+  channel.send('before');
+  await until('two tones', hears(440, 660));
+
+  addTone(880);
+  pc.restartIce();
+  await negotiate();
+  await until('three tones', hears(440, 660, 880));
+  channel.send('after');
+  await until('two messages', () => messages.length === 2);
+
+  const stats = [...(await pc.getStats()).values()];
+  const pair = stats.find((s) => s.id === stats.find((t) => t.type === 'transport').selectedCandidatePairId);
+  return { messages, protocol: stats.find((s) => s.id === pair.remoteCandidateId).protocol };
 }
 
-test('our caller and our echo hear the tone', async () => {
+test('our caller and our echo keep every tone and message while the call grows and ICE starts again', async () => {
   const echo = await startEcho();
   try {
-    const result = await callTo(echo.url);
-    assertHeardTone(result, result.hz);
-    assert.equal(result.codec, 'Codec.G722');
+    const result = await callTo(echo.url, 'tracks=2', 'data', 'more=1', 'restart=2');
+    assertHeardTones(result, 3);
+    assert.ok(result.messages > 0, 'no message came back');
   } finally {
     await echo.stop();
   }
 });
 
-test('Chrome answers our offer as DTLS client and as DTLS server, and both sides hear the tone', async () => {
+test('our caller and our echo talk when only TCP gets through', async () => {
+  const echo = await startEcho('tcp', 'only=tcp');
+  try {
+    const result = await callTo(echo.url, 'tcp', 'only=tcp', 'data');
+    assertHeardTones(result, 1);
+    assert.equal(result.via, 'Via.Tcp');
+    assert.ok(result.messages > 0, 'no message came back');
+  } finally {
+    await echo.stop();
+  }
+});
+
+test('Chrome answers our offers as DTLS client and as DTLS server while the call grows and ICE starts again', async () => {
   const browser = await launchBrowser();
   try {
     await Promise.all(['active', 'passive'].map(async (setup) => {
       const page = await browser.open();
-      const server = http.createServer(async (request, response) => {
-        let offer = '';
-        for await (const chunk of request) offer += chunk;
-        response.end(await page.evaluate(`(${answerInPage})(${JSON.stringify(offer)}, '${setup}')`));
-      });
-      server.listen(0, '127.0.0.1');
-      await once(server, 'listening');
+      const server = await serve(async (_, offer) => (
+        { text: await page.evaluate(`(${answerInPage})(${JSON.stringify(offer)}, '${setup}')`) }
+      ));
       try {
-        const calling = callTo(`http://127.0.0.1:${server.address().port}/`);
-        const pageHears = page.waitFor('window.heardHz && Math.abs(heardHz() - 440) < 10', { timeoutMs: 10_000, description: `the tone with setup:${setup}` });
-        const [result] = await Promise.all([calling, pageHears]);
-        assertHeardTone(result, result.hz);
+        const result = await callTo(server.url, 'tracks=2', 'data', 'more=1', 'restart=2');
+        assertHeardTones(result, 3);
+        assert.ok(result.messages > 0, 'no message came back');
       } finally {
         server.close();
       }
     }));
   } finally {
     await browser.close();
+  }
+});
+
+test('Chrome calls our echo over UDP and over TCP, adds a track and starts ICE again', async () => {
+  const echo = await startEcho('tcp');
+  // The echo has no page of its own, and a page may only post to where it came from.
+  const site = await serve(async ({ method, url }, body) => {
+    if (method === 'GET') return { headers: { 'content-type': 'text/html' }, text: '<!doctype html>' };
+    const reply = await fetch(new URL(url, echo.url), { method, body });
+    return { headers: { location: reply.headers.get('location') }, text: await reply.text() };
+  });
+  const browser = await launchBrowser();
+  try {
+    await Promise.all(['udp', 'tcp'].map(async (protocol) => {
+      const page = await browser.open(site.url);
+      const result = await page.evaluate(`(${callFromPage})('${site.url}', ${protocol === 'tcp'})`, { timeoutMs: 40_000 });
+      assert.deepEqual(result, { messages: ['before', 'after'], protocol });
+    }));
+  } finally {
+    await browser.close();
+    site.close();
+    await echo.stop();
   }
 });

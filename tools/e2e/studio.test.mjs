@@ -1382,7 +1382,29 @@ assert.equal(await page.evaluate('navigator.language'), 'en-US');
 // 8. Chrome WebRTC voice conversation with a fake microphone and fake AI.
 // ---------------------------------------------------------------------------
 
-test('studio voice try-out in Chrome over WebRTC hears fake mic speech, answers through fake AI, displays both sides and receives audio packets', async () => {
+/** Runs in the page: leaves only TCP in the answers of the server, as if the network blocked UDP. */
+function dropUdp() {
+  const set = RTCPeerConnection.prototype.setRemoteDescription;
+  RTCPeerConnection.prototype.setRemoteDescription = function only({ type, sdp }) {
+    return set.call(this, { type, sdp: sdp.replaceAll(/a=candidate:\S+ \d+ udp .*\r\n/gi, '') });
+  };
+}
+
+/** Runs in the page: how much audio has come in, and by which way. */
+async function callStats() {
+  if (typeof voice === 'undefined' || !voice.pc) return { packets: 0, lost: 0, state: 'none' };
+  const stats = [...(await voice.pc.getStats()).values()];
+  const inbound = stats.filter((s) => s.type === 'inbound-rtp' && s.kind === 'audio');
+  const pair = stats.find((s) => s.id === stats.find((t) => t.type === 'transport')?.selectedCandidatePairId);
+  return {
+    packets: inbound.reduce((sum, s) => sum + (s.packetsReceived ?? 0), 0),
+    lost: inbound.reduce((sum, s) => sum + (s.packetsLost ?? 0), 0),
+    state: voice.pc.connectionState,
+    protocol: stats.find((s) => s.id === pair?.remoteCandidateId)?.protocol,
+  };
+}
+
+for (const protocol of ['udp', 'tcp']) test(`studio voice try-out in Chrome over WebRTC (${protocol}) hears fake mic speech, answers through fake AI, displays both sides and receives audio packets`, async () => {
   const dir = makeFlowsDir();
   const shotsDir = process.env.STUDIO_E2E_SHOTS || '';
   const fake = await startFakeAi();
@@ -1412,7 +1434,7 @@ test('studio voice try-out in Chrome over WebRTC hears fake mic speech, answers 
   });
 
   try {
-    await withApp(() => startStudio({ flowsDir: dir, aiUrl: `${fake.url}/v1`, apiKey }), async (app) => {
+    await withApp(() => startStudio({ flowsDir: dir, aiUrl: `${fake.url}/v1`, apiKey, tcpPort: protocol === 'tcp' ? 0 : undefined }), async (app) => {
       const saved = await httpJson(new URL('api/flows/webrtc-voice', app.url).toString(), { method: 'PUT', body: flow });
       assert.equal(saved.status, 200);
       const browser = await launchBrowser({ fakeAudioFile: wavPath, fakeAudioLoops: true });
@@ -1428,6 +1450,7 @@ test('studio voice try-out in Chrome over WebRTC hears fake mic speech, answers 
           { timeoutMs: 4000, intervalMs: 60, description: 'saved webrtc-voice flow to load in the editor' },
         );
 
+        if (protocol === 'tcp') await page.evaluate(`(${dropUdp})()`);
         await page.click('#try-open');
         await page.click('#try-start');
         await waitUntil(
@@ -1462,19 +1485,7 @@ test('studio voice try-out in Chrome over WebRTC hears fake mic speech, answers 
 
         const firstAudioAt = await waitUntil(
           async () => {
-            const stats = await page.evaluate(`(async () => {
-              if (typeof voice === 'undefined' || !voice.pc) return { packets: 0, lost: 0, state: 'none' };
-              const report = await voice.pc.getStats();
-              let packets = 0;
-              let lost = 0;
-              report.forEach((entry) => {
-                if (entry.type === 'inbound-rtp' && (entry.kind === 'audio' || entry.mediaType === 'audio')) {
-                  packets += entry.packetsReceived ?? 0;
-                  lost += entry.packetsLost ?? 0;
-                }
-              });
-              return { packets, lost, state: voice.pc.connectionState };
-            })()`);
+            const stats = await page.evaluate(`(${callStats})()`);
             return stats.packets > 0 ? { at: performance.now(), ...stats } : null;
           },
           { timeoutMs: 10_000, intervalMs: 25, description: 'Chrome WebRTC inbound-rtp to receive answer audio packets' },
@@ -1483,37 +1494,13 @@ test('studio voice try-out in Chrome over WebRTC hears fake mic speech, answers 
         await waitUntil(
           async () => {
             const chat = await page.evaluate(`document.getElementById('try-chat')?.innerText || ''`);
-            const stats = await page.evaluate(`(async () => {
-              if (typeof voice === 'undefined' || !voice.pc) return { packets: 0, lost: 0, state: 'none' };
-              const report = await voice.pc.getStats();
-              let packets = 0;
-              let lost = 0;
-              report.forEach((entry) => {
-                if (entry.type === 'inbound-rtp' && (entry.kind === 'audio' || entry.mediaType === 'audio')) {
-                  packets += entry.packetsReceived ?? 0;
-                  lost += entry.packetsLost ?? 0;
-                }
-              });
-              return { packets, lost, state: voice.pc.connectionState };
-            })()`);
+            const stats = await page.evaluate(`(${callStats})()`);
             return chat.includes(callerText) && chat.includes(answerText) && stats.packets >= 10 ? { chat, stats } : null;
           },
           { timeoutMs: 8000, intervalMs: 50, description: 'try-out chat to display both caller and agent text and receive >= 10 audio packets' },
         );
 
-        const finalStats = await page.evaluate(`(async () => {
-          if (typeof voice === 'undefined' || !voice.pc) return { packets: 0, lost: 0, state: 'none' };
-          const report = await voice.pc.getStats();
-          let packets = 0;
-          let lost = 0;
-          report.forEach((entry) => {
-            if (entry.type === 'inbound-rtp' && (entry.kind === 'audio' || entry.mediaType === 'audio')) {
-              packets += entry.packetsReceived ?? 0;
-              lost += entry.packetsLost ?? 0;
-            }
-          });
-          return { packets, lost, state: voice.pc.connectionState };
-        })()`);
+        const finalStats = await page.evaluate(`(${callStats})()`);
 
         const delayFromEndMs = firstAudioAt.at - speechEndedAtApprox;
         console.log(
@@ -1524,6 +1511,7 @@ test('studio voice try-out in Chrome over WebRTC hears fake mic speech, answers 
           `packets=${finalStats.packets}, lost=${finalStats.lost}, state=${finalStats.state}`,
         );
 
+        assert.equal(finalStats.protocol, protocol);
         assert.ok(firstAudioAt.packets > 0, `expected inbound audio packets over WebRTC, got ${JSON.stringify(firstAudioAt)}`);
         assert.ok(fake.transcriptionRequests.length >= 1);
         assert.ok(fake.chatRequests.length >= 1);

@@ -120,9 +120,9 @@ export async function startParrot(options = {}) {
   return app;
 }
 
-/** Start tools/e2e/rtc_echo, which answers a posted offer and sends the audio back. */
-export async function startEcho() {
-  return startUrlServer(buildApp('rtc_echo'), [], { name: 'rtc_echo', timeoutMs: 20_000 });
+/** Start tools/e2e/rtc_echo, which answers posted offers and sends audio and messages back. `words` are those of tools/e2e/ways. */
+export async function startEcho(...words) {
+  return startUrlServer(buildApp('rtc_echo'), words, { name: 'rtc_echo', timeoutMs: 20_000 });
 }
 
 /**
@@ -142,6 +142,7 @@ export async function startStudio(options = {}) {
     language,
     ttsRate,
     address,
+    tcpPort,
     apiKey,
     env = {},
     timeoutMs = 20_000,
@@ -159,6 +160,7 @@ export async function startStudio(options = {}) {
   if (language) args.push('--language', language);
   if (ttsRate) args.push('--tts-rate', String(ttsRate));
   if (address) args.push('--address', address);
+  if (tcpPort !== undefined) args.push('--tcp-port', String(tcpPort));
   const mergedEnv = { ...env };
   if (apiKey !== undefined) mergedEnv.STUDIO_AI_KEY = apiKey;
   const app = await startUrlServer(exe, args, {
