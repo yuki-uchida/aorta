@@ -78,11 +78,14 @@ WsConnect.new(nonce, seed, max_message)  .write_request(..)  .accept(head) -> Ws
 
 ## rtc: WebRTC
 
-Two-way audio with browsers. We are always the answerer and run as ICE-lite.
+Audio with browsers and with SFUs, one track each way. We answer offers as ICE-lite, or make the offer and the ICE checks ourselves.
 
 ```blood
 Identity.new(entropy: [u8; 32], now_unix: u64) -> Identity       // a P-256 key and a self-signed certificate; one per process is enough
 Peer.answer(identity, offer: str, address: Addr, entropy: [u8; 64], now) -> Answered { peer, sdp } fails { BadSdp }
+Peer.offer(identity, address: Addr, direction: Direction, entropy: [u8; 64], now) -> Offered { peer, sdp }
+peer.accept(now, answer: str) fails { BadSdp }                    // takes the answer to our offer and starts to connect
+peer.add_candidate(now, candidate: str)                           // one that came after the SDP
 peer.receive(now, identity, from: Addr, datagram, mut out: Vec<Transmit>, mut events: Vec<PeerEvent>)
 peer.send(now, payload: [u8], mut out)                            // 20 ms of encoded audio
 peer.deadline()  peer.tick(now, mut out, mut events)  peer.close(now, mut out)
@@ -94,15 +97,17 @@ PeerEvent: Connected / Audio { payload } / Lost / Closed { why }
 ```
 
 - The order matters. We speak DTLS only with a peer that has sent STUN with a valid signature, and take audio only from a peer that has finished DTLS. A STUN signature alone doesn't stop a forged source address, so DTLS starts with a `HelloVerifyRequest` that proves the round trip. Anyone can send what arrives before that proof, so it changes no state and gets no refusal. We never send an unproven peer more than we received from it.
-- We send to the address that the last valid STUN with `USE-CANDIDATE` came from. The conversation goes on when a phone moves from Wi-Fi to the mobile network.
-- We close when no valid STUN comes for 30 seconds, and give up when no connection is made within 30 seconds.
+- When we answer, the browser chooses the address. We send to the one that its last valid STUN with `USE-CANDIDATE` came from. The conversation goes on when a phone moves from Wi-Fi to the mobile network.
+- When we offer, or when the other side is ICE-lite, we choose. We check up to 16 candidates and nominate the first that answers, twice a second until the peer sends more than STUN. After that we ask for consent every 4 to 6 seconds (RFC 7675).
+- We close when no valid STUN comes for 30 seconds, or no answer to ours when we choose, or when the peer takes its consent back with a 403. We give up when no connection is made within 30 seconds.
 - The first audio that `send` sends after a pause carries the marker, and its timestamp moves on by the time that passed.
-- Inside: STUN (RFC 8489) and ICE-lite (RFC 8445), SDP (RFC 8866, 8829), a DTLS 1.2 server (RFC 6347, with use_srtp from RFC 5764), SRTP (RFC 3711), RTP and RTCP (RFC 3550), and a reordering buffer.
+- Inside: STUN (RFC 8489) and ICE (RFC 8445), SDP (RFC 8866, 8829), both sides of DTLS 1.2 (RFC 6347, with use_srtp from RFC 5764), SRTP (RFC 3711), RTP and RTCP (RFC 3550), and a reordering buffer.
 - For cryptography we use `std.crypto` (AES-GCM, SHA, HMAC, X25519) and write only what it lacks, P-256 and AES-CM. Calculations that touch secrets take constant time.
 - We check the peer's certificate against the fingerprint in the SDP and don't connect if they differ.
 - The audio codecs are G.722 (16 kHz) and G.711. Every browser has them, and they are small to write. Opus comes later.
 - `FakeBrowser` plays the browser's side, to try a call without a network. Only tests use it.
-- Not included: video, data channels, TURN, making the offer, DTLS 1.3.
+- Not included: video, data channels, TURN, a second offer in the same call, DTLS 1.3.
+- [webrtc-interop.md](webrtc-interop.md) lists the browsers, libraries and SFUs it has been tried with, and what is missing for more of them.
 
 ## sound: audio processing
 

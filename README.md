@@ -6,7 +6,7 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 | --- | --- |
 | `lib/evloop` | Listens and connects over TCP and UDP, and keeps the time. The only part that touches the OS |
 | `lib/web` | Reads and writes HTTP/1.1, WebSocket and SSE |
-| `lib/rtc` | WebRTC audio with browsers (ICE-lite, DTLS, SRTP, RTP) |
+| `lib/rtc` | WebRTC audio with browsers and SFUs (ICE, DTLS, SRTP, RTP) |
 | `lib/sound` | G.722, G.711, resampling, speech detection, WAV |
 | `lib/voice` | Turns, interruptions, history, and the format of requests to language models, speech recognition and speech synthesis |
 | `lib/studio` | The format of a conversation flow, and its checks, runner and editor |
