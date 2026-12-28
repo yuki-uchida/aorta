@@ -222,15 +222,15 @@ test "our part in ICE follows from the first agreement and stays" {
     assert b.accept(settled.sdp)?.get()?.ice == .Lite
 }
 
-test "a home router keeps others from a private address, but not from any other" {
-    for (a, b, is_private) in [
-        (10u8, 1u8, true), (11, 1, false), (172, 15, false), (172, 16, true), (172, 31, true), (172, 32, false), (192, 168, true),
-        (192, 169, false), (100, 63, false), (100, 64, true), (100, 127, true), (100, 128, false), (127, 0, false), (203, 0, false),
+test "a router may keep others from a private address and from any of IPv6" {
+    for (a, b, is_open) in [
+        (10u8, 1u8, false), (11, 1, true), (172, 15, true), (172, 16, false), (172, 31, false), (172, 32, true), (192, 168, false),
+        (192, 169, true), (100, 63, true), (100, 64, false), (100, 127, false), (100, 128, true), (127, 0, true), (203, 0, true),
     ] {
-        assert Addr { ip: [a, b, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 9 }.is_private() == is_private
+        assert Reach { udp: Addr { ip: [a, b, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 9 } }.is_open() == is_open
     }
-    for (first, is_private) in [(0x20u8, false), (0xfc, true), (0xfd, true), (0xfe, false)] {
-        assert Addr { is_v6: true, ip: [first, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], port: 9 }.is_private() == is_private
+    for (first, is_open) in [(0u8, true), (0x20, false), (0xfd, false), (0xfe, false)] {
+        assert Reach { udp: Addr { is_v6: true, ip: [first, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], port: 9 } }.is_open() == is_open
     }
 }
 

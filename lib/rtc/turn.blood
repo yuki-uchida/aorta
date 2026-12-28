@@ -491,8 +491,8 @@ priv fn Turn.push_send_indication(mut t: Turn, to: Addr, data: [u8], mut out: Ve
     out.push(msg.into_vec())
 }
 
-/// A free channel for `addr`. An address that comes back gets the one it had, because the server keeps a channel
-/// bound for ten minutes after we have let go of the peer (RFC 8656, section 12).
+/// A free channel for `addr`. An address that comes back gets the one it had unless another has that now, because the
+/// server keeps a channel bound for ten minutes after we have let go of the peer (RFC 8656, section 12).
 priv fn Turn.channel_for(t: Turn, addr: Addr) -> u16 {
     let name: Vec<u8> = addr.ip.to_vec()
     name.push_u16_be(addr.port)

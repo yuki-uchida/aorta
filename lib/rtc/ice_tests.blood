@@ -462,6 +462,50 @@ test "a nomination that is repeated while another address is in use still counts
     assert ice.selected() == .Some(other)
 }
 
+test "nominations that alternate while another address is in use still win" {
+    let ice = Ice.new(.Controlled, it_ours(), it_theirs(), [], [7; 32], 0)
+    let _ = it_nominate(mut ice, 0, it_addr(9, 5000))
+    let flying: Vec<(u64, Transmit)> = []
+    for ms in 1000..3000u64 {
+        let now = ms * IT_MS
+        if ms % 50 == 0 { ice.receive(now, it_addr(2 + ((ms / 50) % 2).to_u8(), 5000), it_use_candidate(), mut []) }
+        for f in flying { if f.0 == ms { ice.receive(now, f.1.to, it_answer(transaction_of(f.1.bytes), it_theirs().password), mut []) } }
+        let out: Vec<Transmit> = []
+        ice.tick(now, mut out)
+        for t in move out { flying.push((ms + 120, t)) }
+    }
+    assert ice.selected() is .Some(_) && ice.selected() != .Some(it_addr(9, 5000))
+}
+
+test "a late answer from another address does not take over from the one we have chosen" {
+    let (first, second) = (it_addr(2, 5000), it_addr(3, 5000))
+    let ice = Ice.new(.Controlling, it_ours(), it_theirs(), [first, second], [7; 32], 0)
+    let checks = it_run(mut ice, 0, 100 * IT_MS)
+    ice.receive(100 * IT_MS, first, it_answer(transaction_of(checks[0].1.bytes), it_theirs().password), mut [])
+    ice.receive(100 * IT_MS, second, it_answer(transaction_of(checks[1].1.bytes), it_theirs().password), mut [])
+    assert it_run(mut ice, 100 * IT_MS, IT_SEC).all(|s| s.1.to == first)
+}
+
+test "an address in use keeps its consent when our role changes" {
+    let addr = it_addr(2, 5000)
+    let ice = Ice.new(.Controlling, it_ours(), it_theirs(), [addr], [7; 32], 0)
+    let role_changed = false
+    for ms in 0..60_000u64 {
+        let now = ms * IT_MS
+        let out: Vec<Transmit> = []
+        ice.tick(now, mut out)
+        for t in out { ice.receive(now, t.to, it_answer(transaction_of(t.bytes), it_theirs().password), mut []) }
+        if !role_changed && ice.selected() == .Some(addr) {
+            role_changed = true
+            // The peer wins the conflict, names another address for a moment and then comes back.
+            let check = Check { transaction: [2; 12], priority: 1, tie_breaker: u64.MAX, controlling: true, use_candidate: true }
+            for from in [it_addr(3, 5000), addr] { ice.receive(now, from, it_wire(check, "ours:them", it_ours().password), mut []) }
+            assert ice.role == .Controlled
+        }
+    }
+    assert role_changed && ice.selected() == .Some(addr) && !ice.expired(60 * IT_SEC)
+}
+
 test "a nomination that the peer has taken back does not win later" {
     let (used, other) = (it_addr(2, 5000), it_addr(3, 5000))
     let ice = Ice.new(.Controlled, it_ours(), it_theirs(), [], [7; 32], 0)
@@ -747,6 +791,16 @@ test "an address at the peer's TURN server is checked a second after the direct 
     assert !relayed.is_empty() && relayed.all(|s| s.0 >= IT_SEC)
 }
 
+test "it also waits a second when the nominated address falls silent" {
+    let caller = it_caller([it_addr(3, 5000)])
+    caller.add_candidate(0, Candidate { addr: it_addr(2, 5000), is_relayed: true })
+    it_exchange(mut caller, mut it_answerer(), 0)
+    let sent = it_run(mut caller, IT_MS, 8 * IT_SEC)
+    let again = sent.find_index(|s| s.0 >= 3 * IT_SEC && s.1.to == it_addr(3, 5000)).get()?
+    let relayed = sent.find_index(|s| s.1.to == it_addr(2, 5000)).get()?
+    assert sent[relayed].0 >= sent[again].0 + IT_SEC - 100 * IT_MS
+}
+
 test "a TCP address a signed request came from is proven and checked in every role" {
     let tcp = it_via(6, 6000, .Tcp)
     for role in [IceRole.Lite, .Controlled, .Controlling] {
@@ -931,8 +985,11 @@ test "a lite agent goes back to a nominated address when only that one still ask
         // The next check is enough once the connection to the other one is gone.
         if is_closed { lite.forget(5 * IT_SEC, second); lite.receive(5 * IT_SEC, first, it_ask_lite(false), mut []) }
         assert (lite.selected() == .Some(first)) == is_closed
-        // Nobody has nominated the third one.
-        for i in 6..60 { for addr in [it_addr(4, 5000), first] { lite.receive(i * IT_SEC, addr, it_ask_lite(false), mut []) } }
+        // Nobody has nominated the third one, and media from the second doesn't keep the consent.
+        for i in 6..60 {
+            lite.heard_from(i * IT_SEC, second)
+            for addr in [it_addr(4, 5000), first] { lite.receive(i * IT_SEC, addr, it_ask_lite(false), mut []) }
+        }
         assert lite.selected() == .Some(first) && !lite.expired(60 * IT_SEC)
     }
 }
@@ -987,10 +1044,46 @@ test "a controlled agent goes to the address the peer uses when it was not the l
     assert ice.selected() == .Some(second)
     // One that has not answered us is not used, whoever asks from there.
     ice.receive(start + 19 * IT_SEC, it_addr(4, 5000), it_ask_full(false), mut [])
-    assert ice.selected() == .Some(second)
+    assert ice.selected() == .Some(second) && ice.nominated is .None
     ice.receive(start + 19 * IT_SEC, first, it_ask_full(false), mut [])
     assert ice.selected() == .Some(first)
     assert it_run(mut ice, start + 19 * IT_SEC, start + 29 * IT_SEC).all(|s| s.1.to == first)
+}
+
+/// A controlled agent that uses `used`. `other` has answered it, too, but nobody has nominated it.
+priv fn it_two_known(used: Addr, other: Addr) -> Ice {
+    let ice = Ice.new(.Controlled, it_ours(), it_theirs(), [other], [7; 32], 0)
+    let checks: Vec<Transmit> = []
+    ice.tick(0, mut checks)
+    ice.receive(0, other, it_answer(transaction_of(checks[0].bytes), it_theirs().password), mut [])
+    let _ = it_nominate(mut ice, IT_SEC, used)
+    ice
+}
+
+test "a late check from an old address does not undo a nomination that is under way" {
+    let (used, other, next) = (it_addr(2, 5000), it_addr(3, 5000), it_addr(4, 5000))
+    for late in [used, other] {
+        let ice = it_two_known(used, other)
+        let _ = it_run(mut ice, IT_SEC, 15 * IT_SEC)
+        ice.receive(15 * IT_SEC, next, it_use_candidate(), mut [])
+        let sent: Vec<Transmit> = []
+        ice.tick(15 * IT_SEC, mut sent)
+        assert sent.len() == 1 && sent[0].to == next
+        ice.receive(15 * IT_SEC + 20 * IT_MS, late, it_ask_full(false), mut [])
+        assert ice.selected() == .Some(used)
+        ice.receive(15 * IT_SEC + 40 * IT_MS, next, it_answer(transaction_of(sent[0].bytes), it_theirs().password), mut [])
+        assert ice.selected() == .Some(next)
+    }
+}
+
+test "media shows that the peer still uses an address" {
+    let (used, other) = (it_addr(2, 5000), it_addr(3, 5000))
+    let ice = it_two_known(used, other)
+    for i in 2..15 { ice.heard_from(i * IT_SEC, used) }
+    ice.receive(15 * IT_SEC, other, it_ask_full(false), mut [])
+    assert ice.selected() == .Some(used)
+    ice.receive(24 * IT_SEC, other, it_ask_full(false), mut [])
+    assert ice.selected() == .Some(other)
 }
 
 test "a controlled agent waits for a nomination, even at an address that has answered" {
