@@ -124,16 +124,16 @@ test "the oldest connection that no call uses makes room for a new one" {
     assert io.take_requests()[0] == .Abort { conn: 3 }
 }
 
-test "calls that are over make room for new ones ten seconds later" {
+test "a call that is over makes room for new ones, and a quiet one doesn't" {
     let l = plain_lines()
     let io = evloop.Io.for_test(0)
-    for conn in 1..=128 { l.accepted(conn, mut io); l.claimed(stand_in(conn), conn / 8, if conn == 1 { 5 * SECOND } else { 0 }) }
-    io.now = 10 * SECOND - 1
+    for conn in 1..=128 { l.accepted(conn, mut io); l.claimed(stand_in(conn), conn / 8, 0) }
+    io.now = 29 * SECOND
     l.accepted(129, mut io)
     assert io.take_requests() == [evloop.Request.Abort { conn: 129 }]
-    io.now = 10 * SECOND
+    l.released(1)
     l.accepted(130, mut io)
-    assert io.take_requests() == [evloop.Request.Abort { conn: 2 }]
+    assert io.take_requests() == [evloop.Request.Abort { conn: 8 }]
 }
 
 test "a call has at most eight connections, and the one that was quiet the longest goes" {

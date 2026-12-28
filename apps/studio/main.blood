@@ -434,6 +434,7 @@ priv fn close_rtc_call(mut s: Studio, now: u64, call_id: u64, mut io: evloop.Io)
     let dgrams: Vec<rtc.Transmit> = []
     s.desk.close(now, call_id, mut dgrams)
     s.lines.send(dgrams, mut io)
+    s.lines.released(call_id)
 }
 
 /// Hands datagrams to their calls and sends what those answer.
@@ -526,6 +527,7 @@ priv fn on_offer(mut a: Studio, conn: u64, session_id: str, offer: str, language
         },
     }
     a.lines.send(dgrams, mut io)
+    if old_call is .Some(old) { a.lines.released(old) }
     send_now(conn, sdp_reply(answered.sdp), mut io)
     // The voice comes back once the new call connects.
     let wants: Vec<Want> = []
@@ -593,6 +595,7 @@ priv fn handle_desk_events(mut a: Studio, move events: Vec<call.DeskEvent>, mut 
                 finish_talk_step(mut a, conn, sid, move line, move session, rtc_call, ws_audio, [], move wants, mut io)
             },
             .Closed { call: call_id, .. } => {
+                a.lines.released(call_id)
                 let .Some(entry) = take_talk_by_call(mut a, call_id) else { continue }
                 let Connection { conn, state } = move entry
                 let .Talk { id: sid, line, session, ws_audio, .. } = move state else { continue }

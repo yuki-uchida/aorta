@@ -702,6 +702,33 @@ test "a session joins again even when all 16 calls are taken" {
     assert http_reply_text(retry_reqs, 200).starts_with("HTTP/1.1 200 OK")
 }
 
+test "a call gives its TCP connections back when the caller joins again, leaves or falls silent" {
+    for ending in 0..3u64 {
+        let app = new_test_studio(settings_voice(), .None)
+        let io = evloop.Io.for_test(100)
+        let sid = open_talk(mut app, 1, mut io)
+        let browser = rtc.FakeBrowser.new([7u8; 32], lines.rtc_address(std.sys.SocketAddr.localhost(51000), .Udp))
+        assert http_reply_text(post_offer(mut app, 2, sid, browser.offer(), mut io), 2).starts_with("HTTP/1.1 200 OK")
+        let .Talk { rtc_call: .Some(id), .. } = app.conns[0].state else { assert false; return }
+        io.now = 29_000_000_000
+        for i in 0..lines.MAX_STREAMS {
+            let to = lines.rtc_address(std.sys.SocketAddr.localhost(1000 + i.to_u16()), .Tcp)
+            app.lines.send([rtc.Transmit { to, bytes: [1] }], mut io)
+            app.lines.claimed(to, id, io.now)
+        }
+        app.accepted(500, 1, mut io)
+        assert abort_count(io.take_requests(), 500) == 1
+        match ending {
+            0 => { let _ = post_offer(mut app, 3, sid, browser.offer(), mut io) },
+            1 => app.closed(1, mut io),
+            _ => { io.now = 31_000_000_000; app.tick(mut io) },
+        }
+        let _ = io.take_requests()
+        app.accepted(501, 1, mut io)
+        assert abort_count(io.take_requests(), 501) == 0
+    }
+}
+
 test "after joining again the voice waits for the new call" {
     let app = new_test_studio(settings_voice(), .Some("KEY"))
     let io = evloop.Io.for_test(100)

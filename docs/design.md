@@ -309,6 +309,7 @@ Lines                              // tell it what the loop tells you, hand what
   Lines.new(udp, tcp, relay, seed)   lines.reach() -> rtc.Reach       // `relay` is in it once the TURN server has given us an address
   lines.accepted / received / closed / datagram / tick / deadline     // as in evloop's App
   lines.send(out: [rtc.Transmit], mut io)   lines.claimed(from, call, now)  // keeps the connection of a call open
+  lines.released(call)               // the call is over, and its connections make room for others
 ```
 
 The WebRTC answer names this computer's address on the LAN. Once a page may use the microphone, neither Chrome nor Edge tries a candidate at `127.0.0.1` any more (we measured this). UDP listens on the LAN address too. Without a LAN we use `127.0.0.1`. HTTP listens only on `127.0.0.1`.

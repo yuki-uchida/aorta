@@ -274,6 +274,7 @@ pub fn Server.tick(mut s: Server, mut io: evloop.Io) {
         let RtcCall { call, conversation } = item
         if idle {
             s.desk.close(io.now, call, mut transmits)
+            s.lines.released(call)
         } else {
             let conv = conversation
             let frames: Vec<Vec<f32>> = []
@@ -437,6 +438,7 @@ priv fn Server.rtc_heard(mut s: Server, now: u64, call: u64, samples: [f32], mut
 }
 
 priv fn Server.remove_rtc_call(mut s: Server, call: u64) {
+    s.lines.released(call)
     let .Some(i) = s.rtc_index(call) else { return }
     let _ = s.rtc_calls.try_remove(i)
 }

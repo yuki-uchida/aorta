@@ -160,7 +160,9 @@ priv fn Echo.finish_turn(
     }
     let ways = e.ways.clone()
     e.lines.send(out.filter(|t| ways.lets(t.to)), mut io)
-    if over { let _ = e.calls.try_remove(i) }
+    if !over { return }
+    e.lines.released(id)
+    let _ = e.calls.try_remove(i)
 }
 
 priv fn reply(mut io: evloop.Io, conn: u64, status: u16, headers: [web.Header], body: str) {
