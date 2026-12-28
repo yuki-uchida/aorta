@@ -158,6 +158,20 @@ test "a datagram of 2048 bytes arrives, a longer one is lost, and the next arriv
     }
 }
 
+test "datagrams that are too long don't hold up the next one for another turn" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let client = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move client)
+        let l = Loop.open(Config { udp: .Some(std.sys.SocketAddr.localhost(0)) })?
+        defer Loop.close(move l)
+        let to = std.sys.SocketAddr.localhost(l.udp_port() ?? 0)
+        for size in [3000u64, 3000, 3000, 5] { let _ = std.sys.Net.send_to(client, to, Vec.filled<u8>(size, 7)) ?? 0 }
+        let app = UdpSizes { heard: [] }
+        let _ = l.turn(mut app)?
+        assert app.heard == [5]
+    }
+}
+
 @derive(Copy)
 priv struct HoldTwo {
     delivered: u64 = 0,

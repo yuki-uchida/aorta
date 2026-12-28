@@ -852,8 +852,8 @@ priv fn handle_udp<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.sys
             },
             .Err(e) => {
                 if e.kind is std.sys.IoKind.WouldBlock { return }
-                if e.is_interrupted() { continue }
-                return
+                // One that was too long, or word that one we sent never arrived. The next may be good.
+                l.datagrams += 1
             },
         }
     }
