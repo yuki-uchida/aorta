@@ -47,9 +47,10 @@ function assertHeardTones(result, starts) {
   });
 }
 
-/** rtc_call sends a message every second and once at the start. The last one may still be on its way. */
+/** rtc_call sends a message when the channel opens and then every second, so the last one has time to come back. */
 function assertEveryMessage(result) {
-  assert.ok(result.messages >= SECONDS - 1, `only ${result.messages} messages came back`);
+  assert.ok(result.asked >= SECONDS - 1, `only ${result.asked} messages went out`);
+  assert.equal(result.messages, result.asked);
 }
 
 /** Runs in the page: answers every offer of one call and sends back all that it hears and reads. */
@@ -110,6 +111,11 @@ async function callFromPage(url, onlyTcp) {
     await pc.setRemoteDescription({ type: 'answer', sdp });
   };
   const logins = () => [pc.localDescription, pc.remoteDescription].map(({ sdp }) => sdp.match(/a=ice-ufrag:(\S+)/)[1]);
+  const candidatesInUse = async () => {
+    const stats = [...(await pc.getStats()).values()];
+    const pair = stats.find((s) => s.id === stats.find((t) => t.type === 'transport').selectedCandidatePairId);
+    return [pair.localCandidateId, pair.remoteCandidateId].map((id) => stats.find((s) => s.id === id));
+  };
   const until = async (what, done) => {
     for (let i = 0; i < 200; i++) {
       if (await done()) return;
@@ -138,14 +144,12 @@ async function callFromPage(url, onlyTcp) {
   addTone(880);
   pc.restartIce();
   await negotiate();
-  const restarted = logins().every((name, i) => name !== before[i]);
+  await until('new logins', () => logins().every((name, i) => name !== before[i]));
+  await until('address of the new logins', async () => (await candidatesInUse()).every((c, i) => c.usernameFragment === logins()[i]));
   await until('three tones', hears(440, 660, 880));
   channel.send('after');
   await until('two messages', () => messages.length === 2);
-
-  const stats = [...(await pc.getStats()).values()];
-  const pair = stats.find((s) => s.id === stats.find((t) => t.type === 'transport').selectedCandidatePairId);
-  return { messages, restarted, protocol: stats.find((s) => s.id === pair.remoteCandidateId).protocol };
+  return { messages, protocol: (await candidatesInUse())[1].protocol };
 }
 
 test('our caller and our echo keep every tone and message while the call grows and ICE starts again', async () => {
@@ -207,7 +211,7 @@ test('Chrome calls our echo over UDP and over TCP, adds a track and starts ICE a
     await Promise.all(['udp', 'tcp'].map(async (protocol) => {
       const page = await browser.open(site.url);
       const result = await page.evaluate(`(${callFromPage})('${site.url}', ${protocol === 'tcp'})`, { timeoutMs: 40_000 });
-      assert.deepEqual(result, { messages: ['before', 'after'], restarted: true, protocol });
+      assert.deepEqual(result, { messages: ['before', 'after'], protocol });
     }));
   } finally {
     await browser.close();

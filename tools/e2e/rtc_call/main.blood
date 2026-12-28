@@ -54,13 +54,19 @@ pub struct Caller {
     priv voices: Vec<Voice>,
     priv post: Option<Post>,
     priv location: Option<str>,
-    /// The ICE usernames of the last offer and answer, and how often both were new.
+    /// The ICE usernames of the last offer and answer.
     priv login: Option<(str, str)>,
+    /// The username of our checks after an ICE restart until one is answered, and those checks.
+    priv new_name: Option<str>,
+    priv new_checks: Vec<[u8; 12]>,
+    /// How many restarts had a check answered.
     priv restarts: u64,
     priv connected_at: Option<u64>,
     priv next_frame: u64,
     priv channel: Option<u16>,
     priv next_message: u64,
+    /// Messages that went out and that came back.
+    priv asked: u64,
     priv messages: u64,
     priv via: Option<rtc.Via>,
     priv ends_at: u64,
@@ -157,7 +163,7 @@ priv fn Caller.accept(mut c: Caller, post: Post, mut io: evloop.Io) {
     c.said.push(text.clone())
     c.peer.accept(io.now, text) catch { rtc.BadSdp { why } => { c.end(why, mut io); return } }
     let login = (ice_username(post.offer), ice_username(text))
-    if c.login is .Some(old) && old.0 != login.0 && old.1 != login.1 { c.restarts += 1 }
+    if c.login is .Some(old) && old.0 != login.0 && old.1 != login.1 { c.new_name = .Some("${login.1}:${login.0}") }
     c.login = .Some(login)
     c.next_frame = std.num.min<u64>(c.next_frame, io.now)
 }
@@ -172,6 +178,11 @@ priv fn Caller.hear(mut c: Caller, arrived: [lines.Arrival], mut io: evloop.Io) 
     for one in arrived {
         if !c.plan.ways.lets(one.from) || !c.peer.claims(one.from, one.bytes) { continue }
         c.via = .Some(one.from.via)
+        if rtc.is_stun(one.bytes) && c.new_checks.contains(rtc.transaction_of(one.bytes)) {
+            c.restarts += 1
+            c.new_name = .None
+            c.new_checks.clear()
+        }
         c.lines.claimed(one.from, 0, io.now)
         c.peer.receive(io.now, c.identity, one.from, one.bytes, mut out, mut events)
     }
@@ -180,6 +191,9 @@ priv fn Caller.hear(mut c: Caller, arrived: [lines.Arrival], mut io: evloop.Io) 
 }
 
 priv fn Caller.send(mut c: Caller, move out: Vec<rtc.Transmit>, mut io: evloop.Io) {
+    if c.new_name is .Some(_) {
+        for t in out { if rtc.stun_username(t.bytes) == c.new_name { c.new_checks.push(rtc.transaction_of(t.bytes)) } }
+    }
     let ways = c.plan.ways.clone()
     c.lines.send(out.filter(|t| ways.lets(t.to)), mut io)
 }
@@ -239,7 +253,7 @@ priv fn Caller.run_timers(mut c: Caller, mut io: evloop.Io) {
     if c.channel is .Some(channel) && io.now >= c.next_message {
         c.next_message = io.now.saturating_add(SECOND_NS)
         let sent = try c.peer.send_message(io.now, channel, .Text("ping ${io.now}"), mut out)
-        if sent is .Err(why) { c.said.push("message not sent: $why") }
+        if sent is .Err(why) { c.said.push("message not sent: $why") } else { c.asked += 1 }
     }
     c.follow(events, mut io)
     let over = io.now >= c.ends_at
@@ -299,6 +313,7 @@ priv fn Caller.end(mut c: Caller, error: str, mut io: evloop.Io) {
     json.begin_object()
     json.field_str("error", error)
     json.field_str("via", match c.via { .Some(via) => "$via", .None => "none" })
+    json.field_u64("asked", c.asked)
     json.field_u64("messages", c.messages)
     json.field_u64("restarts", c.restarts)
     if c.voices.len() > 0 { c.voices[0].write(mut json) }
@@ -363,8 +378,8 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
     for _ in 0..plan.tracks { voices.push(new_voice(peer.add_audio(plan.direction)?)) }
     if plan.data { peer.open_channel("test")? }
     let caller = Caller {
-        plan, identity, peer, lines: in_and_out, voices, post: .None, location: .None, login: .None, restarts: 0, connected_at: .None, next_frame: u64.MAX,
-        channel: .None, next_message: 0, messages: 0, via: .None, ends_at: 0, ended: false, said: [],
+        plan, identity, peer, lines: in_and_out, voices, post: .None, location: .None, login: .None, new_name: .None, new_checks: [], restarts: 0, connected_at: .None, next_frame: u64.MAX,
+        channel: .None, next_message: 0, asked: 0, messages: 0, via: .None, ends_at: 0, ended: false, said: [],
     }
     let going = true
     while going {
