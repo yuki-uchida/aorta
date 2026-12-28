@@ -300,28 +300,20 @@ priv fn silk_rand(seed: i32) -> i32 {
 /// (RFC 6716, section 4.2.7.5.8, with the RFC 8251 overflow check).
 @overflow(wrap)
 priv fn silk_lpc_inverse_pred_gain(a_q12: [i32; 16], order: i32) -> i32 {
-    let bit0: [i32; 16] = [0; 16]
-    let bit1: [i32; 16] = [0; 16]
+    let cur: [i32; 16] = [0; 16]
+    let spare: [i32; 16] = [0; 16]
     let dc_resp: i32 = 0
     for k in 0..order {
         let at = k.to_u64()
         dc_resp += a_q12[at]
-        if (order & 1) == 0 {
-            bit0[at] = silk_lshift(a_q12[at], 12)
-        } else {
-            bit1[at] = silk_lshift(a_q12[at], 12)
-        }
+        cur[at] = silk_lshift(a_q12[at], 12)
     }
     if dc_resp >= 4096 { return 0 }
 
-    let current = if (order & 1) == 0 { bit0 } else { bit1 }
-    let spare = if (order & 1) == 0 { bit1 } else { bit0 }
-    let mut_cur = current
-    let mut_spare = spare
     let inv_gain = 1 << 30
     let k0 = order - 1
     while k0 > 0 {
-        let ck = mut_cur[k0.to_u64()]
+        let ck = cur[k0.to_u64()]
         if ck > SILK_LPC_A_LIMIT || ck < -SILK_LPC_A_LIMIT { return 0 }
         let rc_q31 = -silk_lshift(ck, 7)
         let rc_mult1 = (1 << 30) - silk_smmul(rc_q31, rc_q31)
@@ -330,19 +322,19 @@ priv fn silk_lpc_inverse_pred_gain(a_q12: [i32; 16], order: i32) -> i32 {
         inv_gain = silk_lshift(silk_smmul(inv_gain, rc_mult1), 2)
         for n in 0..k0 {
             let un = n.to_u64()
-            let mirrored = mut_cur[(k0 - n - 1).to_u64()]
+            let mirrored = cur[(k0 - n - 1).to_u64()]
             let sub = silk_mul32_frac_q(mirrored, rc_q31, 31)
-            let tmp_qa = silk_sub_sat32(mut_cur[un], sub)
+            let tmp_qa = silk_sub_sat32(cur[un], sub)
             let tmp64 = silk_rshift_round64(tmp_qa.to_i64() * rc_mult2.to_i64(), mult2q)
             if tmp64 > std.i32.MAX.to_i64() || tmp64 < std.i32.MIN.to_i64() { return 0 }
-            mut_spare[un] = tmp64.to_i32()
+            spare[un] = tmp64.to_i32()
         }
-        let swap = mut_cur
-        mut_cur = mut_spare
-        mut_spare = swap
+        let swap = cur
+        cur = spare
+        spare = swap
         k0 -= 1
     }
-    let c0 = mut_cur[0]
+    let c0 = cur[0]
     if c0 > SILK_LPC_A_LIMIT || c0 < -SILK_LPC_A_LIMIT { return 0 }
     let rc_q31 = -silk_lshift(c0, 7)
     let rc_mult1 = (1 << 30) - silk_smmul(rc_q31, rc_q31)
@@ -381,17 +373,17 @@ priv fn silk_lpc_analysis_filter(
 /// The energy of `x[base .. base + len]` and the shift applied to fit it in 32 bits.
 @overflow(wrap)
 priv fn silk_sum_sqr_shift(x: [i32], base: u64, len_in: i32) -> (i32, i32) {
-    let mut_nrg: i32 = 0
-    let mut_shft: i32 = 0
+    let nrg: i32 = 0
+    let shft: i32 = 0
     let len = len_in - 1
     let i: i32 = 0
     while i < len {
         let ui = i.to_u64()
-        mut_nrg += silk_smulbb(x[base + ui], x[base + ui])
-        mut_nrg += silk_smulbb(x[base + ui + 1], x[base + ui + 1])
-        if mut_nrg < 0 {
-            mut_nrg = (mut_nrg.to_u32() >> 2).to_i32()
-            mut_shft = 2
+        nrg += silk_smulbb(x[base + ui], x[base + ui])
+        nrg += silk_smulbb(x[base + ui + 1], x[base + ui + 1])
+        if nrg < 0 {
+            nrg = (nrg.to_u32() >> 2).to_i32()
+            shft = 2
             break
         }
         i += 2
@@ -399,21 +391,21 @@ priv fn silk_sum_sqr_shift(x: [i32], base: u64, len_in: i32) -> (i32, i32) {
     while i < len {
         let ui = i.to_u64()
         let tmp0 = silk_smulbb(x[base + ui], x[base + ui]) + silk_smulbb(x[base + ui + 1], x[base + ui + 1])
-        mut_nrg = (mut_nrg.to_u32() + (tmp0.to_u32() >> mut_shft.to_u32())).to_i32()
-        if mut_nrg < 0 {
-            mut_nrg = (mut_nrg.to_u32() >> 2).to_i32()
-            mut_shft += 2
+        nrg = (nrg.to_u32() + (tmp0.to_u32() >> shft.to_u32())).to_i32()
+        if nrg < 0 {
+            nrg = (nrg.to_u32() >> 2).to_i32()
+            shft += 2
         }
         i += 2
     }
     if i == len {
         let ui = i.to_u64()
         let tmp = silk_smulbb(x[base + ui], x[base + ui])
-        mut_nrg = (mut_nrg.to_u32() + (tmp.to_u32() >> mut_shft.to_u32())).to_i32()
+        nrg = (nrg.to_u32() + (tmp.to_u32() >> shft.to_u32())).to_i32()
     }
-    if (mut_nrg.to_u32() & 0xC0000000) != 0 {
-        mut_nrg = (mut_nrg.to_u32() >> 2).to_i32()
-        mut_shft += 2
+    if (nrg.to_u32() & 0xC0000000) != 0 {
+        nrg = (nrg.to_u32() >> 2).to_i32()
+        shft += 2
     }
-    (mut_nrg, mut_shft)
+    (nrg, shft)
 }

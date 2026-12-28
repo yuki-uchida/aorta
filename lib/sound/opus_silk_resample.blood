@@ -79,15 +79,15 @@ priv fn silk_resampler_interpolate(
         let table_index = silk_smulwb(index & 0xFFFF, 12).to_u64()
         let buf_at = (index >> 16).to_u64()
         let rev = 11 - table_index
-        let mut_res = silk_smulbb(buf[buf_at], SILK_RESAMPLER_FRAC_FIR_12[table_index * 4])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 1], SILK_RESAMPLER_FRAC_FIR_12[table_index * 4 + 1])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 2], SILK_RESAMPLER_FRAC_FIR_12[table_index * 4 + 2])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 3], SILK_RESAMPLER_FRAC_FIR_12[table_index * 4 + 3])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 4], SILK_RESAMPLER_FRAC_FIR_12[rev * 4 + 3])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 5], SILK_RESAMPLER_FRAC_FIR_12[rev * 4 + 2])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 6], SILK_RESAMPLER_FRAC_FIR_12[rev * 4 + 1])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 7], SILK_RESAMPLER_FRAC_FIR_12[rev * 4])
-        out[out_at] = silk_sat16(silk_rshift_round(mut_res, 15))
+        let res = silk_smulbb(buf[buf_at], SILK_RESAMPLER_FRAC_FIR_12[table_index * 4])
+        res = silk_smlabb(res, buf[buf_at + 1], SILK_RESAMPLER_FRAC_FIR_12[table_index * 4 + 1])
+        res = silk_smlabb(res, buf[buf_at + 2], SILK_RESAMPLER_FRAC_FIR_12[table_index * 4 + 2])
+        res = silk_smlabb(res, buf[buf_at + 3], SILK_RESAMPLER_FRAC_FIR_12[table_index * 4 + 3])
+        res = silk_smlabb(res, buf[buf_at + 4], SILK_RESAMPLER_FRAC_FIR_12[rev * 4 + 3])
+        res = silk_smlabb(res, buf[buf_at + 5], SILK_RESAMPLER_FRAC_FIR_12[rev * 4 + 2])
+        res = silk_smlabb(res, buf[buf_at + 6], SILK_RESAMPLER_FRAC_FIR_12[rev * 4 + 1])
+        res = silk_smlabb(res, buf[buf_at + 7], SILK_RESAMPLER_FRAC_FIR_12[rev * 4])
+        out[out_at] = silk_sat16(silk_rshift_round(res, 15))
         out_at += 1
         index += index_increment_q16
     }
@@ -98,12 +98,12 @@ priv fn silk_resampler_interpolate(
 priv fn silk_resampler_iir_fir(
     mut s: SilkResampler,
     mut out: [i32; 960],
-    mut_out_at: u64,
+    out_start: u64,
     inp: [i32],
     inp_start: u64,
     in_len: i32,
 ) -> u64 {
-    let out_at = mut_out_at
+    let out_at = out_start
     let buf: [i32; 968] = [0; 968]
     let idx = 0u64
     while idx < 8 {

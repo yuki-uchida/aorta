@@ -161,13 +161,13 @@ priv fn celt_band_one_sample(mut f: CeltFrame, mut frame: CeltBandFrame, mut r: 
     let count: u64 = if p.stereo { 2 } else { 1 }
     for ch in 0..count {
         let at = if ch == 0 { p.x_idx } else { p.y_idx }
-        let mut_sign: u64 = 0
+        let sign: u64 = 0
         if frame.remaining_bits >= 8 {
-            mut_sign = r.raw(1)
+            sign = r.raw(1)
             frame.remaining_bits -= 8
             p.b -= 8
         }
-        f.x_buf[at] = if mut_sign != 0 { -1.0 } else { 1.0 }
+        f.x_buf[at] = if sign != 0 { -1.0 } else { 1.0 }
     }
     if p.lowband_out >= 0 {
         f.norm_buf[p.lowband_out.to_u64()] = f.x_buf[p.x_idx]
@@ -230,16 +230,16 @@ priv fn celt_band_split_wide(mut p: CeltBandPiece) -> bool {
 
 /// Decodes the theta angle and side flag of a split band (RFC 6716, section 4.3.4.4).
 priv fn celt_band_theta_decode(mut r: RangeDecoder, frame: CeltBandFrame, mut p: CeltBandPiece) {
-    let pulse_cap = celt_log_n[p.band] + p.lm * 8
+    let pulse_cap = CELT_LOG_N[p.band] + p.lm * 8
     let offset = (pulse_cap >> 1) - (if p.stereo && p.n == 2 { 16 } else { 4 })
-    let mut_qn = celt_compute_qn(p.n, p.b, offset, pulse_cap, p.stereo)
-    if p.stereo && p.band.to_i64() >= frame.intensity { mut_qn = 1 }
+    let qn = celt_compute_qn(p.n, p.b, offset, pulse_cap, p.stereo)
+    if p.stereo && p.band.to_i64() >= frame.intensity { qn = 1 }
     let tell = r.tell_frac().to_i64()
-    let mut_theta: i64 = 0
-    if mut_qn != 1 {
+    let angle: i64 = 0
+    if qn != 1 {
         if p.stereo && p.n > 2 {
             let p0: i64 = 3
-            let x0 = mut_qn / 2
+            let x0 = qn / 2
             let ft = p0 * (x0 + 1) + x0
             let fs = r.peek(ft.to_u64()).to_i64()
             let x: i64 = if fs < (x0 + 1) * p0 {
@@ -250,11 +250,11 @@ priv fn celt_band_theta_decode(mut r: RangeDecoder, frame: CeltBandFrame, mut p:
             let fl = if x <= x0 { p0 * x } else { (x - 1 - x0) + (x0 + 1) * p0 }
             let fh = if x <= x0 { p0 * (x + 1) } else { (x - x0) + (x0 + 1) * p0 }
             r.take(fl.to_u64(), fh.to_u64(), ft.to_u64())
-            mut_theta = x
+            angle = x
         } else if p.b0 > 1 || p.stereo {
-            mut_theta = r.uniform((mut_qn + 1).to_u64()).to_i64()
+            angle = r.uniform((qn + 1).to_u64()).to_i64()
         } else {
-            let half = mut_qn >> 1
+            let half = qn >> 1
             let ft = (half + 1) * (half + 1)
             let fm = r.peek(ft.to_u64()).to_i64()
             let tri = (half * (half + 1)) >> 1
@@ -265,28 +265,27 @@ priv fn celt_band_theta_decode(mut r: RangeDecoder, frame: CeltBandFrame, mut p:
                 celt_isqrt32((8 * (ft - fm - 1) + 1).to_u64()).to_i64()
             }
             if low_side {
-                mut_theta = (root - 1) >> 1
+                angle = (root - 1) >> 1
             } else {
-                mut_theta = (2 * (mut_qn + 1) - root) >> 1
+                angle = (2 * (qn + 1) - root) >> 1
             }
-            let fs = if low_side { mut_theta + 1 } else { mut_qn + 1 - mut_theta }
+            let fs = if low_side { angle + 1 } else { qn + 1 - angle }
             let fl = if low_side {
-                (mut_theta * (mut_theta + 1)) >> 1
+                (angle * (angle + 1)) >> 1
             } else {
-                ft - (((mut_qn + 1 - mut_theta) * (mut_qn + 2 - mut_theta)) >> 1)
+                ft - (((qn + 1 - angle) * (qn + 2 - angle)) >> 1)
             }
             r.take(fl.to_u64(), (fl + fs).to_u64(), ft.to_u64())
         }
-        mut_theta = mut_theta * 16384 / mut_qn
+        angle = angle * 16384 / qn
     } else if p.stereo {
-        if p.b > 16 && frame.remaining_bits > 16 { p.inv = r.bit(2) } else { p.inv = false }
-        mut_theta = 0
+        p.inv = p.b > 16 && frame.remaining_bits > 16 && r.bit(2)
     }
     let qalloc = r.tell_frac().to_i64() - tell
     p.b -= qalloc
     p.orig_fill = p.fill
     p.qalloc = qalloc
-    p.theta = mut_theta
+    p.theta = angle
 }
 
 /// Turns a decoded theta into mid and side gains, masking the fill bits when one side is empty.
@@ -313,24 +312,21 @@ priv fn celt_band_theta_weights(mut p: CeltBandPiece) {
 /// A split stereo band of two samples: one mid sample and a sign bit for the side sample.
 priv fn celt_band_stereo_two(mut f: CeltFrame, mut r: RangeDecoder, mut frame: CeltBandFrame,
         mut p: CeltBandPiece) -> u64 {
-    let mut_sign: i64 = 0
     let sbits: i64 = if p.theta != 0 && p.theta != 16384 { 8 } else { 0 }
     let mbits = p.b - sbits
     let swap = p.theta > 8192
     frame.remaining_bits -= p.qalloc + sbits
     let x2 = if swap { p.y_idx } else { p.x_idx }
     let y2 = if swap { p.x_idx } else { p.y_idx }
-    if sbits > 0 { mut_sign = r.raw(1).to_i64() }
-    let sign = 1 - 2 * mut_sign
+    let sign: f32 = if sbits > 0 && r.raw(1) == 1 { -1.0 } else { 1.0 }
     let child = CeltBandPiece {
         band: p.band, x_idx: x2, n: 2, b: mbits, blocks: p.blocks, lm: p.lm,
         tf_change: p.tf_change, lowband: p.lowband, lowband_out: p.lowband_out,
         level: p.level, gain: p.gain, fill: p.orig_fill,
     }
     let cm = celt_quant_band(mut f, mut r, mut frame, mut child)
-    let sf = sign.to_f32()
-    f.x_buf[y2] = -sf * f.x_buf[x2 + 1]
-    f.x_buf[y2 + 1] = sf * f.x_buf[x2]
+    f.x_buf[y2] = -sign * f.x_buf[x2 + 1]
+    f.x_buf[y2 + 1] = sign * f.x_buf[x2]
     f.x_buf[p.x_idx] *= p.mid
     f.x_buf[p.x_idx + 1] *= p.mid
     f.x_buf[p.y_idx] *= p.side
@@ -350,17 +346,17 @@ priv fn celt_band_split_halves(mut f: CeltFrame, mut r: RangeDecoder, mut frame:
     let next_lowband2: i64 = if p.lowband >= 0 && !p.stereo { p.lowband + p.n.to_i64() } else { -1 }
     let next_lowband_out1: i64 = if p.stereo { p.lowband_out } else { -1 }
     let next_level: u64 = if p.stereo { p.level } else { p.level + 1 }
-    let mut_delta = p.delta
+    let delta = p.delta
     if p.b0 > 1 && !p.stereo && (p.theta & 0x3fff) != 0 {
         if p.theta > 8192 {
-            mut_delta -= mut_delta >> (4 - p.lm)
+            delta -= delta >> (4 - p.lm)
         } else {
             let add = (p.n.to_i64() << 3) >> (5 - p.lm)
-            let sum = mut_delta + add
-            mut_delta = if sum < 0 { sum } else { 0 }
+            let sum = delta + add
+            delta = if sum < 0 { sum } else { 0 }
         }
     }
-    let mbits = std.num.max<i64>(0, std.num.min<i64>(p.b, (p.b - mut_delta) / 2))
+    let mbits = std.num.max<i64>(0, std.num.min<i64>(p.b, (p.b - delta) / 2))
     let sbits = p.b - mbits
     frame.remaining_bits -= p.qalloc
     let shift = if p.stereo { 0u64 } else { p.b0 >> 1 }
@@ -444,17 +440,16 @@ priv fn celt_band_leaf_without_pulses(mut f: CeltFrame, mut frame: CeltBandFrame
 priv fn celt_band_leaf(mut f: CeltFrame, mut r: RangeDecoder, mut frame: CeltBandFrame,
         mut p: CeltBandPiece) -> u64 {
     let q = celt_bits2pulses(p.band, p.lm, p.b)
-    let mut_bits = celt_pulses2bits(p.band, p.lm, q)
-    frame.remaining_bits -= mut_bits
-    let mut_q = q
-    while frame.remaining_bits < 0 && mut_q > 0 {
-        frame.remaining_bits += mut_bits
-        mut_q -= 1
-        mut_bits = celt_pulses2bits(p.band, p.lm, mut_q)
-        frame.remaining_bits -= mut_bits
+    let bits = celt_pulses2bits(p.band, p.lm, q)
+    frame.remaining_bits -= bits
+    while frame.remaining_bits < 0 && q > 0 {
+        frame.remaining_bits += bits
+        q -= 1
+        bits = celt_pulses2bits(p.band, p.lm, q)
+        frame.remaining_bits -= bits
     }
-    if mut_q != 0 {
-        celt_band_leaf_with_pulses(mut f, mut r, p, frame.spread, mut_q)
+    if q != 0 {
+        celt_band_leaf_with_pulses(mut f, mut r, p, frame.spread, q)
     } else {
         celt_band_leaf_without_pulses(mut f, mut frame, mut p)
     }
@@ -462,30 +457,30 @@ priv fn celt_band_leaf(mut f: CeltFrame, mut r: RangeDecoder, mut frame: CeltBan
 
 /// Restores the time and frequency resolution changes after the band is decoded.
 priv fn celt_band_after_tf_change(mut f: CeltFrame, p: CeltBandPiece, cm_in: u64) -> u64 {
-    let mut_cm = cm_in
+    let cm = cm_in
     if p.b0 > 1 {
         celt_interleave_hadamard(mut f, p.x_idx, p.norm_n >> p.recombine, p.b0 << p.recombine, p.long_blocks)
     }
-    let mut_blocks = p.b0
-    let mut_n = p.norm_n0
+    let blocks = p.b0
+    let n = p.norm_n0
     for _ in 0..p.time_divide {
-        mut_blocks >>= 1
-        mut_n <<= 1
-        mut_cm |= mut_cm >> mut_blocks
-        celt_haar1(mut f.x_buf, p.x_idx, mut_n, mut_blocks)
+        blocks >>= 1
+        n <<= 1
+        cm |= cm >> blocks
+        celt_haar1(mut f.x_buf, p.x_idx, n, blocks)
     }
     for k in 0..p.recombine {
-        mut_cm = CELT_BIT_DEINTERLEAVE[mut_cm & 0xf].to_u64()
+        cm = CELT_BIT_DEINTERLEAVE[cm & 0xf].to_u64()
         celt_haar1(mut f.x_buf, p.x_idx, p.n0 >> k, 1u64 << k)
     }
-    mut_blocks <<= p.recombine
+    blocks <<= p.recombine
     if p.lowband_out >= 0 {
         let scale = std.f32.sqrt(p.n0.to_f32())
         for j in 0..p.n0 {
             f.norm_buf[p.lowband_out.to_u64() + j] = scale * f.x_buf[p.x_idx + j]
         }
     }
-    mut_cm & ((1u64 << mut_blocks) - 1)
+    cm & ((1u64 << blocks) - 1)
 }
 
 /// Decodes one band, splitting it as the allocation and theta say. Returns the collapse mask.
@@ -544,16 +539,16 @@ priv fn celt_band_wanted_bits(f: CeltFrame, mut frame: CeltBandFrame, i: u64, te
 priv fn celt_band_track_lowband(mut f: CeltFrame, mut frame: CeltBandFrame, i: u64) {
     let m = 1u64 << frame.lm
     let start = frame.start
-    let n_local = m * (celt_bands[i + 1] - celt_bands[i])
-    let n_start = m * celt_bands[i]
-    let start_pos = m * celt_bands[start]
+    let n_local = m * (CELT_BANDS[i + 1] - CELT_BANDS[i])
+    let n_start = m * CELT_BANDS[i]
+    let start_pos = m * CELT_BANDS[start]
     if (n_start.to_i64() - n_local.to_i64() >= start_pos.to_i64() || i == start + 1) &&
             (frame.update_lowband || frame.lowband_offset == 0) {
         frame.lowband_offset = i
     }
     if i == start + 1 {
-        let n1 = m * (celt_bands[start + 1] - celt_bands[start])
-        let n2 = m * (celt_bands[start + 2] - celt_bands[start + 1])
+        let n1 = m * (CELT_BANDS[start + 1] - CELT_BANDS[start])
+        let n2 = m * (CELT_BANDS[start + 2] - CELT_BANDS[start + 1])
         let offset = start_pos
         if n2 > n1 {
             let src = offset + 2 * n1 - n2
@@ -573,39 +568,39 @@ priv fn celt_band_track_lowband(mut f: CeltFrame, mut frame: CeltBandFrame, i: u
 priv fn celt_band_fold_masks(f: CeltFrame, frame: CeltBandFrame, i: u64) -> (i64, u64, u64) {
     let m = 1u64 << frame.lm
     let start = frame.start
-    let n_local = m * (celt_bands[i + 1] - celt_bands[i])
-    let start_pos = m * celt_bands[start]
+    let n_local = m * (CELT_BANDS[i + 1] - CELT_BANDS[i])
+    let start_pos = m * CELT_BANDS[start]
     let tf_change = f.tf_res[i]
     if frame.lowband_offset == 0 || !(frame.spread != 3 || frame.blocks > 1 || tf_change < 0) {
         let full = (1u64 << frame.blocks) - 1
         return (-1, full, full)
     }
-    let cand = (m * celt_bands[frame.lowband_offset]).to_i64() - n_local.to_i64()
+    let cand = (m * CELT_BANDS[frame.lowband_offset]).to_i64() - n_local.to_i64()
     let effective = std.num.max<i64>(start_pos.to_i64(), cand)
-    let mut_fold_start = frame.lowband_offset
+    let fold_start = frame.lowband_offset
     while true {
-        if mut_fold_start == 0 { break }
-        mut_fold_start -= 1
-        if (m * celt_bands[mut_fold_start]).to_i64() <= effective { break }
+        if fold_start == 0 { break }
+        fold_start -= 1
+        if (m * CELT_BANDS[fold_start]).to_i64() <= effective { break }
     }
-    let mut_fold_end = frame.lowband_offset - 1
+    let fold_end = frame.lowband_offset - 1
     while true {
-        mut_fold_end += 1
-        if !(mut_fold_end < i && (m * celt_bands[mut_fold_end]).to_i64() < effective + n_local.to_i64()) {
+        fold_end += 1
+        if !(fold_end < i && (m * CELT_BANDS[fold_end]).to_i64() < effective + n_local.to_i64()) {
             break
         }
     }
-    let mut_x_cm: u64 = 0
-    let mut_y_cm: u64 = 0
-    let mut_fi = mut_fold_start
+    let x_cm: u64 = 0
+    let y_cm: u64 = 0
+    let fi = fold_start
     while true {
-        let idx = mut_fi * frame.stream_channels
-        mut_x_cm |= f.collapse_masks[idx] & 0xff
-        mut_y_cm |= f.collapse_masks[idx + frame.stream_channels - 1] & 0xff
-        mut_fi += 1
-        if mut_fi >= mut_fold_end { break }
+        let idx = fi * frame.stream_channels
+        x_cm |= f.collapse_masks[idx] & 0xff
+        y_cm |= f.collapse_masks[idx + frame.stream_channels - 1] & 0xff
+        fi += 1
+        if fi >= fold_end { break }
     }
-    (effective, mut_x_cm, mut_y_cm)
+    (effective, x_cm, y_cm)
 }
 
 /// Ends dual stereo at the intensity band and mixes the two halves to mid.
@@ -613,7 +608,7 @@ priv fn celt_band_dual_merge(mut f: CeltFrame, mut frame: CeltBandFrame, i: u64)
     if !frame.dual_stereo || i.to_i64() != frame.intensity { return }
     frame.dual_stereo = false
     let m = 1u64 << frame.lm
-    for j in (m * celt_bands[frame.start])..(m * celt_bands[i]) {
+    for j in (m * CELT_BANDS[frame.start])..(m * CELT_BANDS[i]) {
         let a = f.norm_buf[j]
         let b = f.norm_buf[CELT_NORM_STRIDE + j]
         f.norm_buf[j] = 0.5 * (a + b)
@@ -637,7 +632,7 @@ priv fn celt_band_quant_top(mut f: CeltFrame, mut r: RangeDecoder, mut frame: Ce
     }
     let x_cm = celt_quant_band(mut f, mut r, mut frame, mut x_piece)
     let lb_y: i64 = if piece.lowband >= 0 { CELT_NORM_STRIDE.to_i64() + piece.lowband } else { -1 }
-    let n_start = m * celt_bands[piece.band]
+    let n_start = m * CELT_BANDS[piece.band]
     let y_piece = CeltBandPiece {
         band: piece.band, x_idx: frame_n + n_start, n: piece.n, b: half_b, blocks: piece.blocks,
         lm: piece.lm, tf_change: piece.tf_change, lowband: lb_y,
@@ -662,8 +657,8 @@ priv fn celt_quant_all_bands(mut c: CeltDecoder, mut f: CeltFrame, mut r: RangeD
         celt_band_track_lowband(mut f, mut frame, i)
         let (effective, x_cm, y_cm) = celt_band_fold_masks(f, frame, i)
         celt_band_dual_merge(mut f, mut frame, i)
-        let n_local = m * (celt_bands[i + 1] - celt_bands[i])
-        let n_start = m * celt_bands[i]
+        let n_local = m * (CELT_BANDS[i + 1] - CELT_BANDS[i])
+        let n_start = m * CELT_BANDS[i]
         let tf_change = f.tf_res[i]
         let piece = CeltBandPiece {
             band: i, x_idx: n_start, y_idx: frame_n + n_start,
@@ -687,7 +682,7 @@ priv fn celt_anti_collapse(mut c: CeltDecoder, mut f: CeltFrame, seed_in: u64) {
     let lm = f.lm
     let stream_channels = f.stream_channels
     for i in f.start..f.end {
-        let n0 = celt_bands[i + 1] - celt_bands[i]
+        let n0 = CELT_BANDS[i + 1] - CELT_BANDS[i]
         let depth = (1 + f.pulses[i]) / ((n0 << lm).to_i64())
         let thresh = 0.5 * std.f32.exp2(-0.125 * depth.to_f32())
         let sqrt_1 = 1.0 / std.f32.sqrt((n0 << lm).to_f32())
@@ -705,7 +700,7 @@ priv fn celt_anti_collapse(mut c: CeltDecoder, mut f: CeltFrame, seed_in: u64) {
             if lm == 3 { r *= 1.41421356 }
             r = if thresh < r { thresh } else { r }
             r = r * sqrt_1
-            let x_base = ch * f.samples + (celt_bands[i] << lm)
+            let x_base = ch * f.samples + (CELT_BANDS[i] << lm)
             let mask = f.collapse_masks[i * stream_channels + ch]
             let renormalize = false
             for k in 0..(1u64 << lm) {

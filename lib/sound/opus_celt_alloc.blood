@@ -2,9 +2,46 @@
 /// exactly, because the decoder reads the symbols those decisions imply.
 namespace sound
 
+/// Either direction of the range coder for the three choices allocation makes: keep a band, the
+/// intensity band and dual stereo. The encoder writes the choice it made where the decoder reads one.
+priv trait CeltAllocCoder {
+    fn alloc_keep(mut c: Self) -> bool
+    fn alloc_intensity(mut c: Self, start: u64, count: u64, value: i64) -> i64
+    fn alloc_dual_stereo(mut c: Self, value: bool) -> bool
+}
+
+impl CeltAllocCoder for RangeDecoder {
+    fn alloc_keep(mut r: RangeDecoder) -> bool { r.bit(1) }
+
+    fn alloc_intensity(mut r: RangeDecoder, start: u64, count: u64, _value: i64) -> i64 {
+        start.to_i64() + r.uniform(count).to_i64()
+    }
+
+    fn alloc_dual_stereo(mut r: RangeDecoder, _value: bool) -> bool { r.bit(1) }
+}
+
+impl CeltAllocCoder for RangeEncoder {
+    fn alloc_keep(mut e: RangeEncoder) -> bool {
+        e.bit(true, 1)
+        true
+    }
+
+    fn alloc_intensity(mut e: RangeEncoder, start: u64, count: u64, value: i64) -> i64 {
+        let last = start.to_i64() + count.to_i64() - 1
+        let v = std.num.clamp<i64>(value, start.to_i64(), last)
+        e.uniform((v - start.to_i64()).to_u64(), count)
+        v
+    }
+
+    fn alloc_dual_stereo(mut e: RangeEncoder, value: bool) -> bool {
+        e.bit(value, 1)
+        value
+    }
+}
+
 /// Chooses shape bits (`pulses`), fine energy bits (`ebits`) and final priorities, and returns the
 /// number of coded bands. `intensity`, `dual_stereo` and `balance` are outputs too.
-priv fn celt_compute_allocation(mut r: RangeDecoder, start: u64, end: u64, offsets: [i64],
+priv fn celt_compute_allocation<C: CeltAllocCoder>(mut r: C, start: u64, end: u64, offsets: [i64],
         cap: [i64], alloc_trim: i64, c_count: u64, lm: u64, total_in: i64,
         mut intensity: i64, mut dual_stereo: bool, mut balance: i64,
         mut pulses: [i64], mut ebits: [i64], mut fine_priority: [i64]) -> u64 {
@@ -18,7 +55,7 @@ priv fn celt_compute_allocation(mut r: RangeDecoder, start: u64, end: u64, offse
     let intensity_rsv: i64 = 0
     let dual_stereo_rsv: i64 = 0
     if c_count == 2 {
-        intensity_rsv = celt_log2_frac_table[end - start]
+        intensity_rsv = CELT_LOG2_FRAC_TABLE[end - start]
         if intensity_rsv > total {
             intensity_rsv = 0
         } else {
@@ -32,7 +69,7 @@ priv fn celt_compute_allocation(mut r: RangeDecoder, start: u64, end: u64, offse
     let thresh: [i64; 21] = [0; 21]
     let trim_offset: [i64; 21] = [0; 21]
     for j in start..end {
-        let width = (celt_bands[j + 1] - celt_bands[j]).to_i64()
+        let width = (CELT_BANDS[j + 1] - CELT_BANDS[j]).to_i64()
         let shape = (((3 * width) << lm_i) << 3) >> 4
         thresh[j] = std.num.max<i64>(c << 3, shape)
         let tilt = c * width * (alloc_trim - 5 - lm_i) * (end - j - 1).to_i64() * (1i64 << (lm_i + 3)) >> 6
@@ -48,8 +85,8 @@ priv fn celt_compute_allocation(mut r: RangeDecoder, start: u64, end: u64, offse
         let j = end
         while j > start {
             j -= 1
-            let width = (celt_bands[j + 1] - celt_bands[j]).to_i64()
-            let alloc = celt_alloc[(mid.to_u64() * 21 + j)].to_i64()
+            let width = (CELT_BANDS[j + 1] - CELT_BANDS[j]).to_i64()
+            let alloc = CELT_ALLOC[(mid.to_u64() * 21 + j)].to_i64()
             let bitsj = ((c * width * alloc) << lm_i) >> 2
             if bitsj > 0 { bitsj = std.num.max<i64>(0, bitsj + trim_offset[j]) }
             bitsj += offsets[j]
@@ -65,13 +102,13 @@ priv fn celt_compute_allocation(mut r: RangeDecoder, start: u64, end: u64, offse
     let hi_row = lo
     lo -= 1
     for j in start..end {
-        let width = (celt_bands[j + 1] - celt_bands[j]).to_i64()
-        let alloc1 = celt_alloc[(lo.to_u64() * 21 + j)].to_i64()
+        let width = (CELT_BANDS[j + 1] - CELT_BANDS[j]).to_i64()
+        let alloc1 = CELT_ALLOC[(lo.to_u64() * 21 + j)].to_i64()
         let bits1j = ((c * width * alloc1) << lm_i) >> 2
         let bits2j = if hi_row >= 11 {
             cap[j]
         } else {
-            let alloc2 = celt_alloc[(hi_row.to_u64() * 21 + j)].to_i64()
+            let alloc2 = CELT_ALLOC[(hi_row.to_u64() * 21 + j)].to_i64()
             ((c * width * alloc2) << lm_i) >> 2
         }
         if bits1j > 0 { bits1j = std.num.max<i64>(0, bits1j + trim_offset[j]) }
@@ -125,22 +162,22 @@ priv fn celt_compute_allocation(mut r: RangeDecoder, start: u64, end: u64, offse
             total += skip_rsv
             break
         }
-        let span = (celt_bands[coded_bands] - celt_bands[start]).to_i64()
+        let span = (CELT_BANDS[coded_bands] - CELT_BANDS[start]).to_i64()
         let left = total - psum
         let percoeff = left / span
         left -= span * percoeff
-        let rem = std.num.max<i64>(left - (celt_bands[jb] - celt_bands[start]).to_i64(), 0)
-        let band_width = (celt_bands[coded_bands] - celt_bands[jb]).to_i64()
+        let rem = std.num.max<i64>(left - (CELT_BANDS[jb] - CELT_BANDS[start]).to_i64(), 0)
+        let band_width = (CELT_BANDS[coded_bands] - CELT_BANDS[jb]).to_i64()
         let band_bits = pulses[jb] + percoeff * band_width + rem
         let gate = std.num.max<i64>(thresh[jb], alloc_floor + 8)
         if band_bits >= gate {
-            if r.bit(1) { break }
+            if r.alloc_keep() { break }
             psum += 8
             band_bits -= 8
         }
         psum -= pulses[jb] + intensity_rsv
         if intensity_rsv > 0 {
-            intensity_rsv = celt_log2_frac_table[jb - start]
+            intensity_rsv = CELT_LOG2_FRAC_TABLE[jb - start]
         }
         psum += intensity_rsv
         if band_bits >= alloc_floor {
@@ -153,8 +190,7 @@ priv fn celt_compute_allocation(mut r: RangeDecoder, start: u64, end: u64, offse
     }
     if intensity_rsv > 0 {
         let count = coded_bands + 1 - start
-        let v = r.uniform(count)
-        intensity = start.to_i64() + v.to_i64()
+        intensity = r.alloc_intensity(start, count, intensity)
     } else {
         intensity = 0
     }
@@ -163,27 +199,27 @@ priv fn celt_compute_allocation(mut r: RangeDecoder, start: u64, end: u64, offse
         dual_stereo_rsv = 0
     }
     if dual_stereo_rsv > 0 {
-        dual_stereo = r.bit(1)
+        dual_stereo = r.alloc_dual_stereo(dual_stereo)
     } else {
         dual_stereo = false
     }
-    let span = (celt_bands[coded_bands] - celt_bands[start]).to_i64()
+    let span = (CELT_BANDS[coded_bands] - CELT_BANDS[start]).to_i64()
     let left = total - psum
     let percoeff = left / span
     left -= span * percoeff
     for jj in start..coded_bands {
-        let width = (celt_bands[jj + 1] - celt_bands[jj]).to_i64()
+        let width = (CELT_BANDS[jj + 1] - CELT_BANDS[jj]).to_i64()
         pulses[jj] += percoeff * width
     }
     for jj in start..coded_bands {
-        let width = (celt_bands[jj + 1] - celt_bands[jj]).to_i64()
+        let width = (CELT_BANDS[jj + 1] - CELT_BANDS[jj]).to_i64()
         let tmp = std.num.min<i64>(left, width)
         pulses[jj] += tmp
         left -= tmp
     }
     let bal: i64 = 0
     for jj in start..coded_bands {
-        let n0 = (celt_bands[jj + 1] - celt_bands[jj]).to_i64()
+        let n0 = (CELT_BANDS[jj + 1] - CELT_BANDS[jj]).to_i64()
         let n = n0 << lm_i
         pulses[jj] += bal
         let excess: i64 = 0
@@ -192,7 +228,7 @@ priv fn celt_compute_allocation(mut r: RangeDecoder, start: u64, end: u64, offse
             pulses[jj] -= excess
             let extra = if c_count == 2 && n > 2 && !dual_stereo && jj.to_i64() < intensity { 1 } else { 0 }
             let den = c * n + extra
-            let nclogn = den * (celt_log_n[jj] + log_m)
+            let nclogn = den * (CELT_LOG_N[jj] + log_m)
             let offset = (nclogn >> 1) - den * 21
             if n == 2 { offset += (den << 3) >> 2 }
             if pulses[jj] + offset < (den * 2) << 3 {

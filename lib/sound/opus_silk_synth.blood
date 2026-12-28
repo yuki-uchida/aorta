@@ -139,17 +139,17 @@ priv fn silk_core_excitation(mut ch: SilkChannel, pulses: [i32; 320]) {
     for i in 0..ch.frame_length {
         let at = i.to_u64()
         seed = silk_rand(seed)
-        let mut_level = silk_lshift(pulses[at], 14)
-        if mut_level > 0 {
-            mut_level -= 1280
-        } else if mut_level < 0 {
-            mut_level += 1280
+        let level = silk_lshift(pulses[at], 14)
+        if level > 0 {
+            level -= 1280
+        } else if level < 0 {
+            level += 1280
         }
-        mut_level += silk_lshift(offset_q10, 4)
+        level += silk_lshift(offset_q10, 4)
         if seed < 0 {
-            mut_level = -mut_level
+            level = -level
         }
-        ch.exc_q14[at] = mut_level
+        ch.exc_q14[at] = level
         seed = seed + pulses[at]
     }
 }
@@ -239,20 +239,20 @@ priv fn silk_core_voice_subframe(mut ch: SilkChannel, ctrl: SilkDecControl, mut 
     let k = s.k
     let subfr = ch.subfr_length
     let b_base = k * 5
-    let mut_pred_lag_idx = s.ltp_buf - s.lag + 2
+    let pred_lag_idx = s.ltp_buf - s.lag + 2
     for i in 0..subfr {
-        let pred0 = s.ltp_q15[mut_pred_lag_idx.to_u64()]
-        let pred1 = s.ltp_q15[(mut_pred_lag_idx - 1).to_u64()]
-        let pred2 = s.ltp_q15[(mut_pred_lag_idx - 2).to_u64()]
-        let pred3 = s.ltp_q15[(mut_pred_lag_idx - 3).to_u64()]
-        let pred4 = s.ltp_q15[(mut_pred_lag_idx - 4).to_u64()]
+        let pred0 = s.ltp_q15[pred_lag_idx.to_u64()]
+        let pred1 = s.ltp_q15[(pred_lag_idx - 1).to_u64()]
+        let pred2 = s.ltp_q15[(pred_lag_idx - 2).to_u64()]
+        let pred3 = s.ltp_q15[(pred_lag_idx - 3).to_u64()]
+        let pred4 = s.ltp_q15[(pred_lag_idx - 4).to_u64()]
         let ltp_pred0: i32 = 2
         let ltp_pred1 = silk_smlawb(ltp_pred0, pred0, ctrl.ltp_coef_q14[(b_base).to_u64()])
         let ltp_pred2 = silk_smlawb(ltp_pred1, pred1, ctrl.ltp_coef_q14[(b_base + 1).to_u64()])
         let ltp_pred3 = silk_smlawb(ltp_pred2, pred2, ctrl.ltp_coef_q14[(b_base + 2).to_u64()])
         let ltp_pred4 = silk_smlawb(ltp_pred3, pred3, ctrl.ltp_coef_q14[(b_base + 3).to_u64()])
         let ltp_pred = silk_smlawb(ltp_pred4, pred4, ctrl.ltp_coef_q14[(b_base + 4).to_u64()])
-        mut_pred_lag_idx += 1
+        pred_lag_idx += 1
         let exc_at = (k * subfr + i).to_u64()
         let pres = ch.exc_q14[exc_at] + silk_lshift(ltp_pred, 1)
         s.res_q14[i.to_u64()] = pres
@@ -268,18 +268,18 @@ priv fn silk_core_lpc_subframe(mut ch: SilkChannel, mut s: SilkCoreState, mut xq
     let subfr = ch.subfr_length
     for i in 0..subfr {
         let ui = i.to_u64()
-        let mut_lpc_pred = silk_rshift(ch.lpc_order, 1)
+        let lpc_pred = silk_rshift(ch.lpc_order, 1)
         for j in 0..ch.lpc_order {
             let uj = j.to_u64()
             let historic = s.lpc[(16 + i - j - 1).to_u64()]
-            mut_lpc_pred = silk_smlawb(mut_lpc_pred, historic, s.a_q12[uj])
+            lpc_pred = silk_smlawb(lpc_pred, historic, s.a_q12[uj])
         }
         let pres = if s.signal_type == SILK_TYPE_VOICED {
             s.res_q14[ui]
         } else {
             ch.exc_q14[(k * subfr + i).to_u64()]
         }
-        let state = pres + silk_lshift(mut_lpc_pred, 4)
+        let state = pres + silk_lshift(lpc_pred, 4)
         s.lpc[(16 + i).to_u64()] = state
         let scaled = silk_smulww(state, s.gain_q10)
         xq[(k * subfr + i).to_u64()] = silk_sat16(silk_rshift_round(scaled, 8))

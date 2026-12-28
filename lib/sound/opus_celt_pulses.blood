@@ -271,8 +271,9 @@ priv fn celt_exp_rotation1(mut x: [f32], base: u64, len: u64, stride: u64, c: f3
     }
 }
 
-/// Rotates a pulse vector to spread its energy (RFC 6716, section 4.3.4.3).
-priv fn celt_exp_rotation(mut x: [f32], base: u64, len: u64, stride: u64, k: u64, spread: u64) {
+/// Rotates a pulse vector to spread its energy (RFC 6716, section 4.3.4.3), or a band `back` to the one that
+/// pulses fit.
+priv fn celt_exp_rotation(mut x: [f32], base: u64, len: u64, back: bool, stride: u64, k: u64, spread: u64) {
     if 2 * k >= len || spread == 0 { return }
     let factor = CELT_SPREAD_FACTOR[spread - 1].to_u64()
     let lenf = len.to_f32()
@@ -290,8 +291,13 @@ priv fn celt_exp_rotation(mut x: [f32], base: u64, len: u64, stride: u64, k: u64
     let part = len / stride
     for i in 0..stride {
         let at = base + i * part
-        if stride2 > 0 { celt_exp_rotation1(mut x, at, part, stride2, s, c) }
-        celt_exp_rotation1(mut x, at, part, 1, c, s)
+        if back {
+            celt_exp_rotation1(mut x, at, part, 1, c, -s)
+            if stride2 > 0 { celt_exp_rotation1(mut x, at, part, stride2, s, -c) }
+        } else {
+            if stride2 > 0 { celt_exp_rotation1(mut x, at, part, stride2, s, c) }
+            celt_exp_rotation1(mut x, at, part, 1, c, s)
+        }
     }
 }
 
@@ -315,7 +321,7 @@ priv fn celt_alg_unquant(mut f: CeltFrame, mut r: RangeDecoder, p: CeltBandPiece
     }
     let g = if ryy > 0.0 { p.gain / std.f32.sqrt(ryy) } else { 0.0 }
     for i in 0..p.n { f.x_buf[p.x_idx + i] = g * iy[i].to_f32() }
-    celt_exp_rotation(mut f.x_buf, p.x_idx, p.n, p.blocks, k, spread)
+    celt_exp_rotation(mut f.x_buf, p.x_idx, p.n, false, p.blocks, k, spread)
     if p.blocks <= 1 { return 1 }
     let n0 = p.n / p.blocks
     let mask: u64 = 0

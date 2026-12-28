@@ -108,7 +108,7 @@ priv fn celt_pitch_downsample(mut c: CeltDecoder, mut w: CeltConcealWork, len: u
         }
     }
     let ac: [f32; 5] = [0.0; 5]
-    celt_autocorr(w.pitch_buf, mut ac, c.window, 0, 4, half)
+    celt_autocorr(w.pitch_buf, mut ac, c.tables.window, 0, 4, half)
     ac[0] *= 1.0001
     for i in 1..=4u64 {
         let t = 0.008 * i.to_f32()
@@ -116,10 +116,10 @@ priv fn celt_pitch_downsample(mut c: CeltDecoder, mut w: CeltConcealWork, len: u
     }
     let lpc: [f32; 4] = [0.0; 4]
     celt_lpc(mut lpc, 0, ac, 4)
-    let mut_tmp: f32 = 1.0
+    let tmp: f32 = 1.0
     for i in 0..4 {
-        mut_tmp *= 0.9
-        lpc[i] *= mut_tmp
+        tmp *= 0.9
+        lpc[i] *= tmp
     }
     let mem4: [f32; 4] = [0.0; 4]
     celt_fir(mut w.pitch_buf, lpc, 0, half, 4, mut mem4)
@@ -132,33 +132,33 @@ priv fn celt_pitch_downsample(mut c: CeltDecoder, mut w: CeltConcealWork, len: u
 priv fn celt_best_pitch(xcorr: [f32], y: [f32], len: u64, max_pitch: u64) -> (u64, u64) {
     let syy: f32 = 1.0
     for j in 0..len { syy += y[j] * y[j] }
-    let mut_best_num0: f32 = -1.0
-    let mut_best_num1: f32 = -1.0
-    let mut_best_den0: f32 = 0.0
-    let mut_best_den1: f32 = 0.0
-    let mut_best_pitch0: u64 = 0
-    let mut_best_pitch1: u64 = 1
+    let best_num0: f32 = -1.0
+    let best_num1: f32 = -1.0
+    let best_den0: f32 = 0.0
+    let best_den1: f32 = 0.0
+    let best_pitch0: u64 = 0
+    let best_pitch1: u64 = 1
     for i in 0..max_pitch {
         let xc = xcorr[i]
         if xc > 0.0 {
             let num = xc * xc
-            if num * mut_best_den1 > mut_best_num1 * syy {
-                if num * mut_best_den0 > mut_best_num0 * syy {
-                    mut_best_num1 = mut_best_num0
-                    mut_best_den1 = mut_best_den0
-                    mut_best_pitch1 = mut_best_pitch0
-                    mut_best_num0 = num
-                    mut_best_den0 = syy
-                    mut_best_pitch0 = i
+            if num * best_den1 > best_num1 * syy {
+                if num * best_den0 > best_num0 * syy {
+                    best_num1 = best_num0
+                    best_den1 = best_den0
+                    best_pitch1 = best_pitch0
+                    best_num0 = num
+                    best_den0 = syy
+                    best_pitch0 = i
                 } else {
-                    mut_best_num1 = num
-                    mut_best_den1 = syy
-                    mut_best_pitch1 = i
+                    best_num1 = num
+                    best_den1 = syy
+                    best_pitch1 = i
                 }
             }
         }
     }
-    (mut_best_pitch0, mut_best_pitch1)
+    (best_pitch0, best_pitch1)
 }
 
 /// Searches the low-passed history for the pitch period in 8 to 48 kHz samples.
@@ -177,34 +177,34 @@ priv fn celt_pitch_search(w: CeltConcealWork, len: u64, max_pitch: u64) -> u64 {
         xcorr[i] = std.num.max<f32>(-1.0, sum)
     }
     let (b0, b1) = celt_best_pitch(xcorr, y_lp4, len >> 2, max_pitch >> 2)
-    let mut_best_pitch0 = b0
-    let mut_best_pitch1 = b1
+    let best_pitch0 = b0
+    let best_pitch1 = b1
 
     for i in 0..(max_pitch >> 1) {
         xcorr[i] = 0.0
-        let d0 = if i > 2 * mut_best_pitch0 { i - 2 * mut_best_pitch0 } else { 2 * mut_best_pitch0 - i }
-        let d1 = if i > 2 * mut_best_pitch1 { i - 2 * mut_best_pitch1 } else { 2 * mut_best_pitch1 - i }
+        let d0 = if i > 2 * best_pitch0 { i - 2 * best_pitch0 } else { 2 * best_pitch0 - i }
+        let d1 = if i > 2 * best_pitch1 { i - 2 * best_pitch1 } else { 2 * best_pitch1 - i }
         if d0 > 2 && d1 > 2 { continue }
         let sum: f32 = 0.0
         for j in 0..(len >> 1) { sum += w.pitch_buf[offset + j] * w.pitch_buf[i + j] }
         xcorr[i] = std.num.max<f32>(-1.0, sum)
     }
     let (p0, _) = celt_best_pitch(xcorr, w.pitch_buf, len >> 1, max_pitch >> 1)
-    mut_best_pitch0 = p0
+    best_pitch0 = p0
 
-    let mut_offset: i64 = 0
-    if mut_best_pitch0 > 0 && mut_best_pitch0 < (max_pitch >> 1) - 1 {
-        let i = mut_best_pitch0
+    let nudge: i64 = 0
+    if best_pitch0 > 0 && best_pitch0 < (max_pitch >> 1) - 1 {
+        let i = best_pitch0
         let a = xcorr[i - 1]
         let b = xcorr[i]
         let c_next = xcorr[i + 1]
         if c_next - a > 0.7 * (b - a) {
-            mut_offset = 1
+            nudge = 1
         } else if a - c_next > 0.7 * (b - c_next) {
-            mut_offset = -1
+            nudge = -1
         }
     }
-    (2 * mut_best_pitch0).to_i64().wrapping_sub(mut_offset).to_u64()
+    (2 * best_pitch0).to_i64().wrapping_sub(nudge).to_u64()
 }
 
 /// Applies the comb filter of the overlap buffer to `e_buf` with opposite gain, in the pitch PLC.
@@ -214,7 +214,7 @@ priv fn celt_comb_filter_prefilter(mut c: CeltDecoder, mut w: CeltConcealWork, b
         for i in 0..CELT_OVERLAP { w.e_buf[i] = c.decode_mem[base_abs + i] }
         return
     }
-    let mut_t = if t < 15 { 15 } else { t }
+    let period = if t < 15 { 15 } else { t }
     let g10 = -gain * CELT_TAP_GAINS[tapset * 3]
     let g11 = -gain * CELT_TAP_GAINS[tapset * 3 + 1]
     let g12 = -gain * CELT_TAP_GAINS[tapset * 3 + 2]
@@ -222,11 +222,11 @@ priv fn celt_comb_filter_prefilter(mut c: CeltDecoder, mut w: CeltConcealWork, b
     for i in 0..CELT_OVERLAP {
         let ii = base + i.to_i64()
         w.e_buf[i] = c.decode_mem[ii.to_u64()] +
-            g10 * c.decode_mem[(ii - mut_t).to_u64()] +
-            g11 * c.decode_mem[(ii - mut_t - 1).to_u64()] +
-            g11 * c.decode_mem[(ii - mut_t + 1).to_u64()] +
-            g12 * c.decode_mem[(ii - mut_t - 2).to_u64()] +
-            g12 * c.decode_mem[(ii - mut_t + 2).to_u64()]
+            g10 * c.decode_mem[(ii - period).to_u64()] +
+            g11 * c.decode_mem[(ii - period - 1).to_u64()] +
+            g11 * c.decode_mem[(ii - period + 1).to_u64()] +
+            g12 * c.decode_mem[(ii - period - 2).to_u64()] +
+            g12 * c.decode_mem[(ii - period + 2).to_u64()]
     }
 }
 
@@ -234,7 +234,7 @@ priv fn celt_comb_filter_prefilter(mut c: CeltDecoder, mut w: CeltConcealWork, b
 priv fn celt_conceal_channel_lpc(mut c: CeltDecoder, ch: u64, exc: [f32]) {
     if c.loss_count != 0 { return }
     let ac: [f32; 25] = [0.0; 25]
-    celt_autocorr(exc, mut ac, c.window, CELT_OVERLAP, CELT_LPC_ORDER, CELT_MAX_PERIOD)
+    celt_autocorr(exc, mut ac, c.tables.window, CELT_OVERLAP, CELT_LPC_ORDER, CELT_MAX_PERIOD)
     ac[0] *= 1.0001
     for i in 1..=CELT_LPC_ORDER {
         let t = 0.008 * i.to_f32()
@@ -272,10 +272,10 @@ priv fn celt_conceal_pitch_splice(mut c: CeltDecoder, mut w: CeltConcealWork, sa
         c.decode_mem[out_mem + i] = c.decode_mem[out_mem + samples + i]
     }
     for i in 0..(CELT_OVERLAP >> 1) {
-        let tmp = c.window[i] * w.e_buf[samples + CELT_OVERLAP - 1 - i]
-            + c.window[CELT_OVERLAP - i - 1] * w.e_buf[samples + i]
-        c.decode_mem[overlap_abs + i] = c.window[CELT_OVERLAP - i - 1] * tmp
-        c.decode_mem[overlap_abs + CELT_OVERLAP - i - 1] = c.window[i] * tmp
+        let tmp = c.tables.window[i] * w.e_buf[samples + CELT_OVERLAP - 1 - i]
+            + c.tables.window[CELT_OVERLAP - i - 1] * w.e_buf[samples + i]
+        c.decode_mem[overlap_abs + i] = c.tables.window[CELT_OVERLAP - i - 1] * tmp
+        c.decode_mem[overlap_abs + CELT_OVERLAP - i - 1] = c.tables.window[i] * tmp
     }
     let out_syn = out_mem + CELT_MAX_PERIOD - samples
     for i in 0..samples { c.decode_mem[out_syn + i] = w.e_buf[i] }
@@ -297,18 +297,18 @@ priv fn celt_conceal_pitch_channel(mut c: CeltDecoder, mut w: CeltConcealWork, s
         mem[i] = c.decode_mem[out_mem + CELT_MAX_PERIOD - 1 - i]
     }
     celt_fir(mut exc, c.lpc, ch * CELT_LPC_ORDER, CELT_MAX_PERIOD, CELT_LPC_ORDER, mut mem)
-    let decay = celt_conceal_pitch_decay(exc, pitch)
-    let count = samples + 2 * CELT_OVERLAP
-    let mut_offset = (CELT_MAX_PERIOD - pitch).to_i64()
-    let mut_decay = decay
+    let step = celt_conceal_pitch_decay(exc, pitch)
+    let count = samples + CELT_OVERLAP
+    let offset = (CELT_MAX_PERIOD - pitch).to_i64()
+    let decay = step
     let s1: f32 = 0.0
     for i in 0..count {
-        if mut_offset + i.to_i64() >= CELT_MAX_PERIOD.to_i64() {
-            mut_offset -= pitch.to_i64()
-            mut_decay *= mut_decay
+        if offset + i.to_i64() >= CELT_MAX_PERIOD.to_i64() {
+            offset -= pitch.to_i64()
+            decay *= step
         }
-        let at = (mut_offset + i.to_i64()).to_u64()
-        w.e_buf[i] = mut_decay * exc[at]
+        let at = (offset + i.to_i64()).to_u64()
+        w.e_buf[i] = decay * exc[at]
         let tmp = c.decode_mem[out_mem + at]
         s1 += tmp * tmp
     }
@@ -334,19 +334,16 @@ priv fn celt_conceal_pitch_channel(mut c: CeltDecoder, mut w: CeltConcealWork, s
 /// Repeats the last pitch period through the LPC filter, fading it over the lost frames.
 priv fn celt_conceal_pitch(mut c: CeltDecoder, samples: u64, mut out: Vec<f32>) {
     let w = CeltConcealWork.new()
-    let mut_pitch = if c.loss_count == 0 {
+    if c.loss_count == 0 {
         celt_pitch_downsample(mut c, mut w, CELT_DECODE_BUFFER)
         let found = celt_pitch_search(w, CELT_DECODE_BUFFER - CELT_PLC_OFFSET,
             CELT_PLC_OFFSET - CELT_PLC_MIN_PITCH)
-        let pitch = CELT_PLC_OFFSET - found
-        c.last_pitch_index = pitch
-        pitch
-    } else {
-        c.last_pitch_index
+        c.last_pitch_index = CELT_PLC_OFFSET - found
     }
+    let pitch = c.last_pitch_index
     let fade: f32 = if c.loss_count == 0 { 1.0 } else { CELT_CONCEAL_GAIN_DECAY }
     for ch in 0..c.channels {
-        celt_conceal_pitch_channel(mut c, mut w, samples, ch, mut_pitch, fade)
+        celt_conceal_pitch_channel(mut c, mut w, samples, ch, pitch, fade)
     }
     celt_deemphasis(mut c, samples, c.channels, mut out)
     c.loss_count += 1
@@ -369,36 +366,36 @@ priv fn celt_conceal_noise(mut c: CeltDecoder, samples: u64, mut out: Vec<f32>) 
     }
     let lm = f.lm
     let m = 1u64 << lm
-    let mut_seed = c.rng
+    let seed = c.rng
     for ch in 0..channels {
         let ch_off = ch * samples
-        for i in 0..(m * celt_bands[start]) { f.x_buf[ch_off + i] = 0.0 }
+        for i in 0..(m * CELT_BANDS[start]) { f.x_buf[ch_off + i] = 0.0 }
         for i in start..21 {
-            let boffs = ch_off + m * celt_bands[i]
-            let blen = m * (celt_bands[i + 1] - celt_bands[i])
+            let boffs = ch_off + m * CELT_BANDS[i]
+            let blen = m * (CELT_BANDS[i + 1] - CELT_BANDS[i])
             for j in 0..blen {
-                mut_seed = celt_lcg_rand(mut_seed)
-                let s32 = if mut_seed >= 0x8000_0000 { mut_seed.to_i64() - 0x1_0000_0000 } else { mut_seed.to_i64() }
+                seed = celt_lcg_rand(seed)
+                let s32 = if seed >= 0x8000_0000 { seed.to_i64() - 0x1_0000_0000 } else { seed.to_i64() }
                 f.x_buf[boffs + j] = (s32 >> 20).to_f32()
             }
             celt_renormalise_vector(mut f.x_buf, boffs, blen, 1.0)
         }
-        for i in (m * celt_bands[end])..samples { f.x_buf[ch_off + i] = 0.0 }
+        for i in (m * CELT_BANDS[end])..samples { f.x_buf[ch_off + i] = 0.0 }
     }
-    c.rng = mut_seed
+    c.rng = seed
     for ch in 0..channels {
         let ch_off = ch * samples
         for i in 0..end {
             let g = f.band_e[i + ch * 21]
-            for j in (m * celt_bands[i])..(m * celt_bands[i + 1]) {
+            for j in (m * CELT_BANDS[i])..(m * CELT_BANDS[i + 1]) {
                 f.freq[ch_off + j] = f.x_buf[ch_off + j] * g
             }
         }
-        for j in (m * celt_bands[end])..samples { f.freq[ch_off + j] = 0.0 }
+        for j in (m * CELT_BANDS[end])..samples { f.freq[ch_off + j] = 0.0 }
     }
     for ch in 0..channels {
         for j in 0..CELT_OVERLAP { f.imdct_x[j] = 0.0 }
-        celt_mdct_backward(mut c, mut f, ch * samples, 0, 3 - lm, 1)
+        celt_mdct_backward(c, mut f, ch * samples, 0, 3 - lm, 1)
         let ch_mem = ch * CELT_CHANNEL_MEM
         let out_syn = ch_mem + (CELT_DECODE_BUFFER - samples)
         let overlap_abs = ch_mem + CELT_DECODE_BUFFER

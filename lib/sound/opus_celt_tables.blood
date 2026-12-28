@@ -2,19 +2,19 @@
 namespace sound
 
 /// The first MDCT bin of each band in 2.5 ms units, and the end of band 20.
-priv const celt_bands: [u64; 22] = [
+priv const CELT_BANDS: [u64; 22] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24,
     28, 34, 40, 48, 60, 78, 100,
 ]
 
 /// log2 of each band width in 1/8 bit units.
-priv const celt_log_n: [i64; 21] = [
+priv const CELT_LOG_N: [i64; 21] = [
     0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 8, 8, 16, 16, 16,
     21, 21, 24, 29, 34, 36,
 ]
 
 /// Static allocation vectors, rows are quality 0 to 10, columns bands 0 to 20 (RFC 6716, Table 57).
-priv const celt_alloc: [u8; 231] = [
+priv const CELT_ALLOC: [u8; 231] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 90, 80, 75, 69, 63, 56, 49, 40, 34,
     29, 20, 18, 10, 0, 0, 0, 0, 0, 0, 0, 0, 110, 100, 90,
@@ -192,7 +192,7 @@ priv const CELT_SPREAD_FACTOR: [i64; 3] = [
 ]
 
 /// Bits in 1/8 bit units to code the intensity band index when there are n bands.
-priv const celt_log2_frac_table: [i64; 24] = [
+priv const CELT_LOG2_FRAC_TABLE: [i64; 24] = [
     0, 8, 13, 16, 19, 21, 23, 24, 26, 27, 28, 29, 30, 31, 32,
     32, 33, 34, 34, 35, 36, 36, 37, 37,
 ]

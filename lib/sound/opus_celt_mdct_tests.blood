@@ -14,7 +14,7 @@ test "the inverse FFT matches the direct transform for every CELT size" {
             f.mdct_f2[2 * i] = real
             f.mdct_f2[2 * i + 1] = imag
         }
-        celt_ifft(mut c, mut f, shift)
+        celt_ifft(c.tables, f.mdct_f2, mut f.mdct_f, shift)
         for k in 0..n {
             let er: f64 = 0.0
             let ei: f64 = 0.0
@@ -40,7 +40,7 @@ test "inverse MDCT matches a direct evaluation" {
         let v = (((i * 37 + 11) % 29).to_i64() - 14).to_f32() / 10.0
         f.freq[i] = v
     }
-    celt_mdct_backward(mut c, mut f, 0, 0, 0, 1)
+    celt_mdct_backward(c, mut f, 0, 0, 0, 1)
     let expect: [f32; 10] = [0.0000388, -0.0012731, 0.0009606, -0.0061466, 0.0030492,
         -0.0132104, 0.0061480, -0.0207477, 0.0099668, -0.0267020]
     for i in 0..10 { assert std.f32.abs(f.imdct_x[i] - expect[i]) < 0.0001 }
@@ -51,16 +51,16 @@ test "inverse MDCT matches a direct evaluation" {
 
 test "FFT bit-reversal tables match the RFC reference" {
     let c = CeltDecoder.new(1)
-    assert c.bitrev[0] == 0
-    assert c.bitrev[1] == 15
-    assert c.bitrev[2] == 30
-    assert c.bitrev[3] == 45
-    assert c.bitrev[4] == 5
-    assert c.bitrev[60] == 0
-    assert c.bitrev[61] == 30
-    assert c.bitrev[62] == 60
-    assert c.bitrev[180] == 0
-    assert c.bitrev[181] == 60
-    assert c.bitrev[420] == 0
-    assert c.bitrev[421] == 120
+    assert c.tables.bitrev[0] == 0
+    assert c.tables.bitrev[1] == 15
+    assert c.tables.bitrev[2] == 30
+    assert c.tables.bitrev[3] == 45
+    assert c.tables.bitrev[4] == 5
+    assert c.tables.bitrev[60] == 0
+    assert c.tables.bitrev[61] == 30
+    assert c.tables.bitrev[62] == 60
+    assert c.tables.bitrev[180] == 0
+    assert c.tables.bitrev[181] == 60
+    assert c.tables.bitrev[420] == 0
+    assert c.tables.bitrev[421] == 120
 }

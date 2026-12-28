@@ -31,7 +31,7 @@ priv fn celt_comb_filter(mut c: CeltDecoder, base_abs: u64, k: CeltCombFilter) {
         let ii = base + i.to_i64()
         let sum = xi
         if k.use_window && i < overlap {
-            let w = c.window[i]
+            let w = c.tables.window[i]
             let f = w * w
             let fade_old = 1.0 - f
             let t0i = ii - k.t0

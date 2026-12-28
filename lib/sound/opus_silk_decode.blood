@@ -395,17 +395,13 @@ priv fn silk_step_read_lbrr(mut s: SilkDecoder, mut r: RangeDecoder, channels_in
 /// Reads the stereo predictor or mid-only flag and resets the side channel after a mid-only frame.
 priv fn silk_step_stereo(mut s: SilkDecoder, mut r: RangeDecoder, channels_internal: i32,
         lost: bool) -> (i32, i32, bool) {
-    let mut_pred0: i32 = 0
-    let mut_pred1: i32 = 0
+    let pred: (i32, i32) = (0, 0)
     let decode_only = if channels_internal == 2 {
         if lost {
-            mut_pred0 = s.stereo.pred_prev_q13[0]
-            mut_pred1 = s.stereo.pred_prev_q13[1]
+            pred = (s.stereo.pred_prev_q13[0], s.stereo.pred_prev_q13[1])
             false
         } else {
-            let (pred0, pred1) = silk_stereo_decode_pred(mut r)
-            mut_pred0 = pred0
-            mut_pred1 = pred1
+            pred = silk_stereo_decode_pred(mut r)
             if !s.ch[1].vad_flags[s.ch[0].n_frames_decoded.to_u64()] {
                 silk_stereo_decode_mid_only(mut r)
             } else {
@@ -423,7 +419,7 @@ priv fn silk_step_stereo(mut s: SilkDecoder, mut r: RangeDecoder, channels_inter
         s.ch[1].prev_signal_type = SILK_TYPE_NO_VOICE
         s.ch[1].first_frame_after_reset = true
     }
-    (mut_pred0, mut_pred1, decode_only)
+    (pred.0, pred.1, decode_only)
 }
 
 /// Turns the two SILK channels of one frame into 48 kHz samples and appends them to `out`.

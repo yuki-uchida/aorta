@@ -54,21 +54,21 @@ priv fn silk_nlsf_vq_weights_laroia(mut weights_qw: [i32; 16], nlsf: [i32; 16], 
     let tmp1 = std.num.max<i32>(nlsf[0], 1)
     let first = (1 << 17) / tmp1
     let tmp2 = std.num.max<i32>(nlsf[1] - nlsf[0], 1)
-    let mut_second = (1 << 17) / tmp2
-    weights_qw[0] = std.num.min<i32>(first + mut_second, 32767)
+    let second = (1 << 17) / tmp2
+    weights_qw[0] = std.num.min<i32>(first + second, 32767)
     let k = 1
     while k < d - 1 {
         let uk = k.to_u64()
         let a = (1 << 17) / std.num.max<i32>(nlsf[(k + 1).to_u64()] - nlsf[uk], 1)
-        weights_qw[uk] = std.num.min<i32>(a + mut_second, 32767)
+        weights_qw[uk] = std.num.min<i32>(a + second, 32767)
         let b = (1 << 17) / std.num.max<i32>(nlsf[(k + 2).to_u64()] - nlsf[(k + 1).to_u64()], 1)
-        mut_second = b
+        second = b
         weights_qw[(k + 1).to_u64()] = std.num.min<i32>(a + b, 32767)
         k += 2
     }
     let last_gap = std.num.max<i32>(32768 - nlsf[(d - 1).to_u64()], 1)
     let last = (1 << 17) / last_gap
-    weights_qw[(d - 1).to_u64()] = std.num.min<i32>(last + mut_second, 32767)
+    weights_qw[(d - 1).to_u64()] = std.num.min<i32>(last + second, 32767)
 }
 
 /// Sorts the first `l` NLSF values in increasing order.
