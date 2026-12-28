@@ -1382,12 +1382,14 @@ assert.equal(await page.evaluate('navigator.language'), 'en-US');
 // 8. Chrome WebRTC voice conversation with a fake microphone and fake AI.
 // ---------------------------------------------------------------------------
 
-/** Runs in the page: leaves only TCP in the answers of the server, as if the network blocked UDP. */
+/** Runs in the page: neither side hears of a UDP address of the other, as if the network blocked UDP. */
 function dropUdp() {
-  const set = RTCPeerConnection.prototype.setRemoteDescription;
-  RTCPeerConnection.prototype.setRemoteDescription = function only({ type, sdp }) {
-    return set.call(this, { type, sdp: sdp.replaceAll(/a=candidate:\S+ \d+ udp .*\r\n/gi, '') });
-  };
+  const page = RTCPeerConnection.prototype;
+  const withoutUdp = ({ type, sdp }) => ({ type, sdp: sdp.replaceAll(/a=candidate:\S+ \d+ udp .*\r\n/gi, '') });
+  const set = page.setRemoteDescription;
+  page.setRemoteDescription = function only(answer) { return set.call(this, withoutUdp(answer)); };
+  const local = Object.getOwnPropertyDescriptor(page, 'localDescription').get;
+  Object.defineProperty(page, 'localDescription', { get() { const offer = local.call(this); return offer && withoutUdp(offer); } });
 }
 
 /** Runs in the page: how much audio has come in, and by which way. */
