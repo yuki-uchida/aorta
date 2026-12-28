@@ -325,7 +325,7 @@ priv fn parse_error_en(url: str) -> str {
 }
 
 test "fetch reasons in English have no Japanese character" {
-    for url in ["https://127.0.0.1/v1", "ftp://127.0.0.1/v1", "http://example.com/v1", "http:///v1", "http://127.0.0.1:0/x", "http://127.0.0.1:/x", "http://[::1/x", "http://[not-ip]:80/x", "http://127.0.0.1:80/x#frag", "http://127.0.0.1:80/v1\r\nX-Other: 1"] {
+    for url in ["https://127.0.0.1/v1", "ftp://127.0.0.1/v1", "http://example.com/v1", "http:///v1", "http://127.0.0.1:0/x", "http://127.0.0.1:/x", "http://127.0.0.1:x/", "http://::1/x", "http://[::1/x", "http://[::1]x/", "http://[not-ip]:80/x", "http://127.0.0.1:80/x#frag", "http://127.0.0.1:80/v1\r\nX-Other: 1"] {
         let why = parse_error_en(url)
         assert !why.is_empty()
         assert !has_japanese(why)
@@ -352,4 +352,21 @@ test "fetch reasons in English have no Japanese character" {
     f3.receive(0, std.bytes.of_str(response), mut events3)
     assert failed_reason(events3).contains("redirects")
     assert !has_japanese(failed_reason(events3))
+    let answers: Vec<(str, Limits, str)> = [
+        ("NOT HTTP\r\n\r\n", Limits {}, "The response is not valid HTTP."),
+        ("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc", Limits {}, "The response ended early."),
+        (response_with_body("0123456789"), Limits { max_body: 4 }, "The response is too large."),
+    ]
+    for (response, limits, why) in answers {
+        let f4 = new_fetch("GET", "http://127.0.0.1:9000/x", [], b"", limits, 0, .En)?
+        let events4: Vec<Fetched> = []
+        f4.receive(0, std.bytes.of_str(response), mut events4)
+        f4.closed(0, mut events4)
+        assert failed_reason(events4).starts_with(why)
+        assert !has_japanese(failed_reason(events4))
+    }
+    let late = new_fetch("GET", "http://127.0.0.1:9000/x", [], b"", Limits { idle_ns: 50 }, 0, .En)?
+    let events5: Vec<Fetched> = []
+    late.tick(50, mut events5)
+    assert failed_reason(events5) == "The response stopped."
 }

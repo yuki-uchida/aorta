@@ -233,11 +233,7 @@ priv fn Session.start(
             s.put_conv(move c)
             return
         },
-        .Over => {
-            let text = studio.in_language(s.language, "The conversation has already started.", "会話はすでに始まっています。")
-            out.push(.Tell { json: write_error(text, "") })
-            return
-        },
+        .Over => return,
     }
     let runner = studio.Runner.new(flow, inputs, s.language) catch {
         studio.NotRunnable { problems } => {
@@ -496,12 +492,10 @@ priv fn Conversation.apply_action(mut c: Conversation, now: u64, action: voice.A
         .Flush { .. } => {},
         .Finished { complete, .. } => c.feed_runner(now, .Said { complete }, mut out),
         .GaveUp { why, .. } => {
-            let text = if why == "timeout" {
-                studio.in_language(c.language, "The reply timed out.", "返答が時間切れになりました。")
-            } else {
-                studio.in_language(c.language, "The reply could not be made.", "返答を作れませんでした。")
+            // `fail_reply` has told the page about every other reason.
+            if why == "timeout" {
+                c.report_error(studio.in_language(c.language, "The reply timed out.", "返答が時間切れになりました。"), mut out)
             }
-            c.report_error(text, mut out)
             c.feed_runner(now, .Failed, mut out)
         },
         .Silence => c.feed_runner(now, .Silence, mut out),

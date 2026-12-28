@@ -314,6 +314,21 @@ test "every HTTP error and problem message follows Accept-Language" {
     assert has_japanese(body_text(answer(handle(with_lang(no_session, "ja"), PORT))))
     assert !has_japanese(body_text(answer(handle(with_lang(no_session, "en"), PORT))))
 
+    let session = web.Header { name: "x-session", value: "abc" }
+    let evil = web.Header { name: "origin", value: "http://evil.example" }
+    let too_big: Vec<u8> = Vec.filled<u8>(studio.MAX_JSON_BYTES + 1, ' ')
+    let refused: Vec<(web.Request, str)> = [
+        (make("POST", "/api/offer", "localhost:8080", [session.clone()], b""), "The offer is empty."),
+        (make("POST", "/api/offer", "localhost:8080", [session], [0xffu8]), "The offer is not UTF-8 text."),
+        (make("PUT", "/api/flows/x", "localhost:8080", [], too_big), "The flow file is over 4 MiB."),
+        (make("PUT", "/api/flows/x", "localhost:8080", [], [0xffu8]), "The body is not UTF-8 text."),
+        (make("PUT", "/api/flows/x", "localhost:8080", [evil], GOOD_FLOW), "Another page can't do this."),
+    ]
+    for (request, why) in refused {
+        assert body_text(answer(handle(with_lang(request, "en"), PORT))).contains(why)
+        assert has_japanese(body_text(answer(handle(with_lang(request, "ja"), PORT))))
+    }
+
     let missing_host = make("GET", "/api/flows", "", [], b"")
     let en_missing = body_text(answer(handle(with_lang(missing_host, "en"), PORT)))
     assert !has_japanese(en_missing)
