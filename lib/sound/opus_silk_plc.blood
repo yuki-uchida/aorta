@@ -90,9 +90,45 @@ priv fn silk_plc_update(mut ch: SilkChannel, ctrl: SilkDecControl) {
     ch.plc.nb_subfr = ch.nb_subfr
 }
 
-/// Builds a concealed frame from the previous LTP and LPC filters (RFC 6716, section 4.4.2).
+/// Working state of one concealed SILK frame.
+priv struct SilkPlcWork {
+    priv prev_gain_q10: [i32; 2],
+    priv harm_gain: i32,
+    priv rand_base: u64,
+    priv rand_scale: i32,
+    priv rand_gain: i32,
+    priv a_q12: [i32; 16],
+    priv seed: i32,
+    priv lag: i32,
+    priv ltp_q14: [i32; 640],
+    priv ltp: [i32; 320],
+    priv ltp_buf: i32,
+}
+
+/// The random gain and scale of the first lost frame.
 @overflow(wrap)
-priv fn silk_plc_conceal(mut ch: SilkChannel, mut ctrl: SilkDecControl, mut frame: [i32; 320]) {
+priv fn silk_plc_first_loss(ch: SilkChannel, scale_in: i32, gain_in: i32) -> (i32, i32) {
+    let scale = 1 << 14
+    let gain = gain_in
+    if ch.prev_signal_type == silk_type_voiced {
+        for i in 0..5 {
+            scale -= ch.plc.ltp_coef_q14[i]
+        }
+        let capped = std.num.max<i32>(3277, scale)
+        (silk_i16(silk_rshift(silk_smulbb(capped, ch.plc.prev_ltp_scale_q14), 14)), gain)
+    } else {
+        let inv_gain = silk_lpc_inverse_pred_gain(ch.plc.prev_lpc_q12, ch.lpc_order)
+        let low = silk_rshift(1 << 30, 8)
+        let high = silk_rshift(1 << 30, 3)
+        let down = std.num.max<i32>(low, std.num.min<i32>(high, inv_gain))
+        let down_scale = silk_lshift(down, 3)
+        (1 << 14, silk_rshift(silk_smulwb(down_scale, gain), 14))
+    }
+}
+
+/// Collects the excitation and LPC gains from the last good frame.
+@overflow(wrap)
+priv fn silk_plc_prepare(mut ch: SilkChannel) -> SilkPlcWork {
     let prev_gain_q10: [i32; 2] = [
         silk_rshift(ch.plc.prev_gain_q16[0], 6),
         silk_rshift(ch.plc.prev_gain_q16[1], 6),
@@ -119,69 +155,69 @@ priv fn silk_plc_conceal(mut ch: SilkChannel, mut ctrl: SilkDecControl, mut fram
     } else {
         std.num.max<i32>(0, ch.plc.nb_subfr * subfr_len - 128).to_u64()
     }
-
-    let mut_rand_scale = ch.plc.rand_scale_q14
+    let mut_scale = ch.plc.rand_scale_q14
     let loss_index = std.num.min<i32>(1, ch.loss_cnt)
     let harm_gain = silk_plc_harm_att_q15[loss_index.to_u64()]
-    let rand_gain_base = if ch.prev_signal_type == silk_type_voiced {
+    let mut_gain = if ch.prev_signal_type == silk_type_voiced {
         silk_plc_rand_att_v_q15[loss_index.to_u64()]
     } else {
         silk_plc_rand_att_uv_q15[loss_index.to_u64()]
     }
-    let mut_rand_gain = rand_gain_base
     silk_bwexpander(mut ch.plc.prev_lpc_q12, ch.lpc_order, silk_bwe_coef_q16)
     let a_q12: [i32; 16] = [0; 16]
     for i in 0..ch.lpc_order {
         a_q12[i.to_u64()] = ch.plc.prev_lpc_q12[i.to_u64()]
     }
+    let mut_rand_scale = mut_scale
+    let mut_rand_gain = mut_gain
     if ch.loss_cnt == 0 {
-        mut_rand_scale = 1 << 14
-        if ch.prev_signal_type == silk_type_voiced {
-            for i in 0..5 {
-                mut_rand_scale -= ch.plc.ltp_coef_q14[i]
-            }
-            mut_rand_scale = std.num.max<i32>(3277, mut_rand_scale)
-            mut_rand_scale = silk_i16(silk_rshift(silk_smulbb(mut_rand_scale, ch.plc.prev_ltp_scale_q14), 14))
-        } else {
-            let inv_gain = silk_lpc_inverse_pred_gain(ch.plc.prev_lpc_q12, ch.lpc_order)
-            let low = silk_rshift(1 << 30, 8)
-            let high = silk_rshift(1 << 30, 3)
-            let down = std.num.max<i32>(low, std.num.min<i32>(high, inv_gain))
-            let down_scale = silk_lshift(down, 3)
-            mut_rand_gain = silk_rshift(silk_smulwb(down_scale, mut_rand_gain), 14)
-        }
+        let (scale, gain) = silk_plc_first_loss(ch, mut_rand_scale, mut_rand_gain)
+        mut_rand_scale = scale
+        mut_rand_gain = gain
     }
+    let seed = ch.plc.rand_seed
+    let lag = silk_rshift_round(ch.plc.pitch_l_q8, 8)
+    let ltp_q14: [i32; 640] = [0; 640]
+    let ltp: [i32; 320] = [0; 320]
+    let ltp_buf = ch.ltp_mem_length
+    SilkPlcWork {
+        prev_gain_q10, harm_gain, rand_base, rand_scale: mut_rand_scale, rand_gain: mut_rand_gain,
+        a_q12, seed, lag, ltp_q14, ltp, ltp_buf,
+    }
+}
 
-    let mut_seed = ch.plc.rand_seed
-    let mut_lag = silk_rshift_round(ch.plc.pitch_l_q8, 8)
-    let s_ltp_q14: [i32; 640] = [0; 640]
-    let s_ltp: [i32; 320] = [0; 320]
-    let mut_s_ltp_buf = ch.ltp_mem_length
-    let idx_raw = ch.ltp_mem_length - mut_lag - ch.lpc_order - 2
+/// Filters the channel history into the LTP working buffer.
+@overflow(wrap)
+priv fn silk_plc_fill_history(mut ch: SilkChannel, mut w: SilkPlcWork) {
+    let idx_raw = ch.ltp_mem_length - w.lag - ch.lpc_order - 2
     let idx = if idx_raw < 0 { 0 } else { idx_raw }
     silk_lpc_analysis_filter(
-        mut s_ltp,
+        mut w.ltp,
         idx.to_u64(),
         ch.out_buf,
         idx.to_u64(),
-        a_q12,
+        w.a_q12,
         ch.ltp_mem_length - idx,
         ch.lpc_order,
     )
     let inv_gain = std.num.min<i32>(silk_inverse32_varq(ch.plc.prev_gain_q16[1], 46), std.i32.MAX >> 1)
     for i in (idx + ch.lpc_order)..ch.ltp_mem_length {
         let ui = i.to_u64()
-        s_ltp_q14[ui] = silk_smulwb(inv_gain, s_ltp[ui])
+        w.ltp_q14[ui] = silk_smulwb(inv_gain, w.ltp[ui])
     }
+}
 
+/// Repeats the pitch period through the LTP filter for every subframe.
+@overflow(wrap)
+priv fn silk_plc_pitch_loop(mut ch: SilkChannel, mut w: SilkPlcWork) {
     for k in 0..ch.nb_subfr {
-        let mut_pred_idx = mut_s_ltp_buf - mut_lag + 2
+        let mut_pred_idx = w.ltp_buf - w.lag + 2
         for i in 0..ch.subfr_length {
-            let p0 = s_ltp_q14[mut_pred_idx.to_u64()]
-            let p1 = s_ltp_q14[(mut_pred_idx - 1).to_u64()]
-            let p2 = s_ltp_q14[(mut_pred_idx - 2).to_u64()]
-            let p3 = s_ltp_q14[(mut_pred_idx - 3).to_u64()]
-            let p4 = s_ltp_q14[(mut_pred_idx - 4).to_u64()]
+            let p0 = w.ltp_q14[mut_pred_idx.to_u64()]
+            let p1 = w.ltp_q14[(mut_pred_idx - 1).to_u64()]
+            let p2 = w.ltp_q14[(mut_pred_idx - 2).to_u64()]
+            let p3 = w.ltp_q14[(mut_pred_idx - 3).to_u64()]
+            let p4 = w.ltp_q14[(mut_pred_idx - 4).to_u64()]
             let ltp0: i32 = 2
             let ltp1 = silk_smlawb(ltp0, p0, ch.plc.ltp_coef_q14[0])
             let ltp2 = silk_smlawb(ltp1, p1, ch.plc.ltp_coef_q14[1])
@@ -189,47 +225,60 @@ priv fn silk_plc_conceal(mut ch: SilkChannel, mut ctrl: SilkDecControl, mut fram
             let ltp4 = silk_smlawb(ltp3, p3, ch.plc.ltp_coef_q14[3])
             let ltp_pred = silk_smlawb(ltp4, p4, ch.plc.ltp_coef_q14[4])
             mut_pred_idx += 1
-            mut_seed = silk_rand(mut_seed)
-            let rand_index = (silk_rshift(mut_seed, 25) & 127).to_u64()
-            let sample = silk_smlawb(ltp_pred, ch.exc_q14[rand_base + rand_index], mut_rand_scale)
-            s_ltp_q14[mut_s_ltp_buf.to_u64()] = silk_lshift(sample, 2)
-            mut_s_ltp_buf += 1
+            w.seed = silk_rand(w.seed)
+            let rand_index = (silk_rshift(w.seed, 25) & 127).to_u64()
+            let sample = silk_smlawb(ltp_pred, ch.exc_q14[w.rand_base + rand_index], w.rand_scale)
+            w.ltp_q14[w.ltp_buf.to_u64()] = silk_lshift(sample, 2)
+            w.ltp_buf += 1
         }
         for j in 0..5 {
-            ch.plc.ltp_coef_q14[j] = silk_i16(silk_rshift(silk_smulbb(harm_gain, ch.plc.ltp_coef_q14[j]), 15))
+            ch.plc.ltp_coef_q14[j] = silk_i16(silk_rshift(silk_smulbb(w.harm_gain, ch.plc.ltp_coef_q14[j]), 15))
         }
-        mut_rand_scale = silk_i16(silk_rshift(silk_smulbb(mut_rand_scale, mut_rand_gain), 15))
+        w.rand_scale = silk_i16(silk_rshift(silk_smulbb(w.rand_scale, w.rand_gain), 15))
         ch.plc.pitch_l_q8 = silk_smlawb(ch.plc.pitch_l_q8, ch.plc.pitch_l_q8, 655)
         let cap = silk_lshift(18 * ch.fs_khz, 8)
         if ch.plc.pitch_l_q8 > cap { ch.plc.pitch_l_q8 = cap }
-        mut_lag = silk_rshift_round(ch.plc.pitch_l_q8, 8)
-        if mut_lag < 1 { mut_lag = 1 }
+        w.lag = silk_rshift_round(ch.plc.pitch_l_q8, 8)
+        if w.lag < 1 { w.lag = 1 }
     }
+}
 
+/// Filters the repeated pitch through the LPC synthesis filter into `frame`.
+@overflow(wrap)
+priv fn silk_plc_lpc_synthesis(mut ch: SilkChannel, mut ctrl: SilkDecControl, mut w: SilkPlcWork,
+        mut frame: [i32; 320]) {
     let base = ch.ltp_mem_length - 16
     for i in 0..16 {
-        s_ltp_q14[base.to_u64() + i] = ch.s_lpc_q14_buf[i]
+        w.ltp_q14[base.to_u64() + i] = ch.s_lpc_q14_buf[i]
     }
     for i in 0..ch.frame_length {
         let mut_lpc_pred = silk_rshift(ch.lpc_order, 1)
         for j in 0..ch.lpc_order {
-            let hist = s_ltp_q14[(base + 16 + i - j - 1).to_u64()]
-            mut_lpc_pred = silk_smlawb(mut_lpc_pred, hist, a_q12[j.to_u64()])
+            let hist = w.ltp_q14[(base + 16 + i - j - 1).to_u64()]
+            mut_lpc_pred = silk_smlawb(mut_lpc_pred, hist, w.a_q12[j.to_u64()])
         }
         let at = (base + 16 + i).to_u64()
-        let state = s_ltp_q14[at] + silk_lshift(mut_lpc_pred, 4)
-        s_ltp_q14[at] = state
-        let scaled = silk_rshift_round(silk_smulww(state, prev_gain_q10[1]), 8)
+        let state = w.ltp_q14[at] + silk_lshift(mut_lpc_pred, 4)
+        w.ltp_q14[at] = state
+        let scaled = silk_rshift_round(silk_smulww(state, w.prev_gain_q10[1]), 8)
         frame[i.to_u64()] = silk_sat16(silk_sat16(scaled))
     }
     for i in 0..16 {
-        ch.s_lpc_q14_buf[i] = s_ltp_q14[(base + ch.frame_length + i.to_i32()).to_u64()]
+        ch.s_lpc_q14_buf[i] = w.ltp_q14[(base + ch.frame_length + i.to_i32()).to_u64()]
     }
-    ch.plc.rand_seed = mut_seed
-    ch.plc.rand_scale_q14 = mut_rand_scale
+    ch.plc.rand_seed = w.seed
+    ch.plc.rand_scale_q14 = w.rand_scale
     for i in 0..4 {
-        ctrl.pitch_l[i] = mut_lag
+        ctrl.pitch_l[i] = w.lag
     }
+}
+
+/// Builds a concealed frame from the previous LTP and LPC filters (RFC 6716, section 4.4.2).
+priv fn silk_plc_conceal(mut ch: SilkChannel, mut ctrl: SilkDecControl, mut frame: [i32; 320]) {
+    let w = silk_plc_prepare(mut ch)
+    silk_plc_fill_history(mut ch, mut w)
+    silk_plc_pitch_loop(mut ch, mut w)
+    silk_plc_lpc_synthesis(mut ch, mut ctrl, mut w, mut frame)
 }
 
 /// Fades a good frame in from the energy of the concealed frame before it (RFC 6716, 4.4.3).

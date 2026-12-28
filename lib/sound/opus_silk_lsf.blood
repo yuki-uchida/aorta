@@ -174,11 +174,9 @@ priv fn silk_nlsf2a_find_poly(mut out: [i32; 9], c_lsf: [i32; 16], base: u64, dd
     }
 }
 
-/// Converts normalized LSFs into the Q12 LPC coefficients of the whitening filter
-/// (RFC 6716, section 4.2.7.5.6 and 4.2.7.5.7).
+/// Turns normalized line spectral frequencies into cosines in Q12.
 @overflow(wrap)
-priv fn silk_nlsf2a(mut a_q12: [i32; 16], nlsf: [i32; 16], d: i32) {
-    let cos_lsf: [i32; 16] = [0; 16]
+priv fn silk_nlsf2a_cos(mut cos_lsf: [i32; 16], nlsf: [i32; 16], d: i32) {
     for k in 0..d {
         let uk = k.to_u64()
         let value = std.num.clamp(nlsf[uk], 0, 32767)
@@ -193,6 +191,50 @@ priv fn silk_nlsf2a(mut a_q12: [i32; 16], nlsf: [i32; 16], d: i32) {
         }
         cos_lsf[placed.to_u64()] = silk_rshift_round(silk_lshift(cos_val, 8) + delta * f_frac, 4)
     }
+}
+
+/// Rounds the widened LPC coefficients back to Q12.
+@overflow(wrap)
+priv fn silk_nlsf2a_round(mut a32: [i32; 16], mut a_q12: [i32; 16], d: i32, iteration: i32) {
+    if iteration == 10 {
+        for k in 0..d {
+            let uk = k.to_u64()
+            a_q12[uk] = silk_sat16(silk_rshift_round(a32[uk], 5))
+            a32[uk] = silk_lshift(a_q12[uk], 5)
+        }
+    } else {
+        for k in 0..d {
+            let uk = k.to_u64()
+            a_q12[uk] = silk_i16(silk_rshift_round(a32[uk], 5))
+        }
+    }
+}
+
+/// Chirps the LPC filter until its prediction gain is stable.
+@overflow(wrap)
+priv fn silk_nlsf2a_stabilise(mut a32: [i32; 16], mut a_q12: [i32; 16], d: i32) {
+    let stabilization: i32 = 0
+    while stabilization < 16 {
+        if silk_lpc_inverse_pred_gain(a_q12, d) < silk_min_inv_pred_gain_q30 {
+            let chirp = 65536 - silk_lshift(2, stabilization)
+            silk_bwexpander_32(mut a32, d, chirp)
+            for k in 0..d {
+                let uk = k.to_u64()
+                a_q12[uk] = silk_i16(silk_rshift_round(a32[uk], 5))
+            }
+            stabilization += 1
+        } else {
+            break
+        }
+    }
+}
+
+/// Converts normalized LSFs into the Q12 LPC coefficients of the whitening filter
+/// (RFC 6716, section 4.2.7.5.6 and 4.2.7.5.7).
+@overflow(wrap)
+priv fn silk_nlsf2a(mut a_q12: [i32; 16], nlsf: [i32; 16], d: i32) {
+    let cos_lsf: [i32; 16] = [0; 16]
+    silk_nlsf2a_cos(mut cos_lsf, nlsf, d)
     let dd = d >> 1
     let p: [i32; 9] = [0; 9]
     let q: [i32; 9] = [0; 9]
@@ -231,32 +273,8 @@ priv fn silk_nlsf2a(mut a_q12: [i32; 16], nlsf: [i32; 16], d: i32) {
             break
         }
     }
-    if iteration == 10 {
-        for k in 0..d {
-            let uk = k.to_u64()
-            a_q12[uk] = silk_sat16(silk_rshift_round(a32[uk], 5))
-            a32[uk] = silk_lshift(a_q12[uk], 5)
-        }
-    } else {
-        for k in 0..d {
-            let uk = k.to_u64()
-            a_q12[uk] = silk_i16(silk_rshift_round(a32[uk], 5))
-        }
-    }
-    let stabilization: i32 = 0
-    while stabilization < 16 {
-        if silk_lpc_inverse_pred_gain(a_q12, d) < silk_min_inv_pred_gain_q30 {
-            let chirp = 65536 - silk_lshift(2, stabilization)
-            silk_bwexpander_32(mut a32, d, chirp)
-            for k in 0..d {
-                let uk = k.to_u64()
-                a_q12[uk] = silk_i16(silk_rshift_round(a32[uk], 5))
-            }
-            stabilization += 1
-        } else {
-            break
-        }
-    }
+    silk_nlsf2a_round(mut a32, mut a_q12, d, iteration)
+    silk_nlsf2a_stabilise(mut a32, mut a_q12, d)
 }
 
 /// Decodes one NLSF vector from its indices and stabilizes it (RFC 6716, section 4.2.7.5).
