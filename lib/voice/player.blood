@@ -174,7 +174,8 @@ priv fn Player.start(mut p: Player, reply: u64) {
 priv fn Player.reset(mut p: Player) {
     p.active = false
     p.reply = 0
-    p.buffer.clear()
+    // A long reply can take a megabyte, which clearing would keep.
+    p.buffer = std.VecDeque.new()
     p.pending.clear()
     p.released = 0
     p.reported = 0

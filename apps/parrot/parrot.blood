@@ -67,8 +67,7 @@ priv fn Parrot.process(mut p: Parrot, now: u64, mut actions: Vec<voice.Action>, 
         at += 1
         match action {
             .Transcribe { reply } => {
-                let recording = p.talk.recording(reply).to_vec()
-                p.keep(reply, move recording)
+                p.keep(reply, p.talk.take_recording(reply))
                 p.talk.handle(now, .Transcript { reply, text: WORD.clone() }, mut actions)
             },
             .UserSaid { .. } => {

@@ -45,7 +45,7 @@ test "a whole exchange runs from synthetic voice to paced frames and Finished" {
     let now = tt_feed_voice(mut talk, 0, audio, mut heard_actions)
     assert heard_actions == [voice.Action.Transcribe { reply: 1 }]
 
-    let rec = talk.recording(1)
+    let rec = talk.take_recording(1)
     assert rec.len() == 28800
     assert rec[3199] == 0.0
     let peak: f32 = 0.0
@@ -373,8 +373,8 @@ test "speech without a Transcribe is discarded" {
         }
     }
     assert !saw_transcribe
-    assert talk.recording(1).len() == 0
-    assert talk.recording(2).len() == 0
+    assert talk.take_recording(1).len() == 0
+    assert talk.take_recording(2).len() == 0
 }
 
 test "a 24 kHz synthesizer keeps its pitch and length" {

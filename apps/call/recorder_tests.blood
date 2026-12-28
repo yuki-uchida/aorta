@@ -12,7 +12,7 @@ test "Recorder keeps the last 300 ms before speech and then the utterance" {
     r.start()
     r.push(rec_ramp(1000, 100))
     r.finish(1)
-    let got = r.recording(1)
+    let got = r.take(1)
     assert got.len() == 400
     assert got[0] == 200.0
     assert got[299] == 499.0
@@ -24,9 +24,9 @@ test "Recorder keeps the beginning and drops samples after 60 seconds" {
     let r = Recorder.new(100)
     r.push(rec_ramp(0, 30))
     r.start()
-    r.push(rec_ramp(0, 7000))
+    for i in 0..70 { r.push(rec_ramp(i * 100, 100)) }
     r.finish(2)
-    let got = r.recording(2)
+    let got = r.take(2)
     assert got.len() == 6000
     assert got[0] == 0.0
     assert got[29] == 29.0
@@ -34,19 +34,20 @@ test "Recorder keeps the beginning and drops samples after 60 seconds" {
     assert got[5999] == 5969.0
 }
 
-test "Recorder keeps at most four finished recordings and drops the oldest" {
+test "Recorder keeps at most four finished recordings and drops the oldest, and hands each over once" {
     let r = Recorder.new(100)
     for reply in 1..=5 {
         r.start()
         r.push([reply.to_f32() * 10.0])
         r.finish(reply)
     }
-    assert r.recording(1).len() == 0
-    assert r.recording(2)[r.recording(2).len() - 1] == 20.0
-    assert r.recording(3)[r.recording(3).len() - 1] == 30.0
-    assert r.recording(4)[r.recording(4).len() - 1] == 40.0
-    assert r.recording(5)[r.recording(5).len() - 1] == 50.0
-    assert r.recording(99).len() == 0
+    assert r.take(1).is_empty()
+    for reply in 2..=5 {
+        let got = r.take(reply)
+        assert got[got.len() - 1] == reply.to_f32() * 10.0
+        assert r.take(reply).is_empty()
+    }
+    assert r.take(99).is_empty()
 }
 
 test "Recorder discards an utterance that is not kept" {
@@ -55,7 +56,7 @@ test "Recorder discards an utterance that is not kept" {
     r.push(rec_ramp(0, 10))
     r.discard()
     r.finish(7)
-    assert r.recording(7).len() == 0
+    assert r.take(7).len() == 0
 }
 
 test "Recorder goes on with its utterance when it is started again" {
@@ -65,5 +66,47 @@ test "Recorder goes on with its utterance when it is started again" {
     r.push(rec_ramp(100, 50))
     r.start()
     r.finish(1)
-    assert r.recording(1).len() == 80
+    assert r.take(1).len() == 80
+}
+
+test "Recorder begins an utterance that follows soon with the end of the last one" {
+    let r = Recorder.new(100)
+    r.start()
+    r.push(rec_ramp(0, 50))
+    r.finish(1)
+    r.push(rec_ramp(100, 10))
+    r.start()
+    r.push(rec_ramp(200, 1))
+    r.finish(2)
+    let got = r.take(2)
+    assert got.len() == 31
+    assert got[0] == 30.0
+    assert got[19] == 49.0
+    assert got[20] == 100.0
+    assert got[30] == 200.0
+}
+
+test "Recorder does not begin an utterance with what came long before it" {
+    let r = Recorder.new(100)
+    r.start()
+    r.push(rec_ramp(0, 7000))
+    r.finish(1)
+    r.push(rec_ramp(8000, 5))
+    r.start()
+    r.finish(2)
+    assert r.take(2) == rec_ramp(8000, 5)
+}
+
+test "Recorder keeps the same last 300 ms however the audio is cut" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let r = Recorder.new(100)
+    let at: u64 = 0
+    while at < 200 {
+        let n = rng.next() % 75
+        r.push(rec_ramp(at, n))
+        at += n
+    }
+    r.start()
+    r.finish(1)
+    assert r.take(1) == rec_ramp(at - 30, 30)
 }

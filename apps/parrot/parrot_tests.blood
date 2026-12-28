@@ -48,7 +48,7 @@ priv fn prt_recording_len(audio: [f32]) -> u64 {
         }
     }
     assert found
-    talk.recording(1).len()
+    talk.take_recording(1).len()
 }
 
 priv fn prt_play_whole(mut p: Parrot, audio: [f32]) -> (Vec<Vec<f32>>, bool) {

@@ -1,6 +1,7 @@
-/// Rolling recorder of speech utterances with pre-roll and bounded kept replies.
+/// Records what a speaker says, from a moment before each utterance to its end.
 namespace call
 
+/// How much of what came before an utterance belongs to it.
 pub const PRE_ROLL_MS: u64 = 300
 pub const MAX_RECORD_MS: u64 = 60_000
 pub const MAX_KEPT: u64 = 4
@@ -11,84 +12,69 @@ priv struct Finished {
     priv samples: Vec<f32>,
 }
 
-/// Keeps the last 300 ms before speech, then one utterance, and stores finished ones by reply.
+/// Records one utterance at a time, and keeps the finished ones until they are taken.
 pub struct Recorder {
-    priv sample_rate: u64,
-    priv pre_roll_len: u64,
+    priv pre_roll: u64,
     priv max_samples: u64,
-    priv ring: Vec<f32>,
-    priv ring_pos: u64,
-    priv ring_filled: u64,
-    priv current: Vec<f32>,
+    /// The utterance while there is one, else what came last.
+    priv heard: Vec<f32>,
     priv recording: bool,
     priv finished: Vec<Finished>,
-    priv empty: Vec<f32>,
 }
 
 /// A recorder for `sample_rate` Hz mono samples.
 pub fn Recorder.new(sample_rate: u64) -> Recorder requires sample_rate >= 50 && sample_rate <= 1_000_000_000 {
-    let pre_roll_len = sample_rate * PRE_ROLL_MS / 1000
     Recorder {
-        sample_rate,
-        pre_roll_len,
-        max_samples: sample_rate * 60,
-        ring: Vec.filled(pre_roll_len, 0.0),
-        ring_pos: 0,
-        ring_filled: 0,
-        current: [],
+        pre_roll: sample_rate * PRE_ROLL_MS / 1000,
+        max_samples: sample_rate * MAX_RECORD_MS / 1000,
+        heard: [],
         recording: false,
         finished: [],
-        empty: [],
     }
 }
 
-/// Feeds audio to the pre-roll and, while recording, appends to the current utterance.
+/// Goes on with the audio. An utterance longer than a minute loses its end.
 pub fn Recorder.push(mut r: Recorder, samples: [f32]) {
-    for sample in samples {
-        r.ring[r.ring_pos] = sample
-        r.ring_pos += 1
-        if r.ring_pos >= r.pre_roll_len { r.ring_pos = 0 }
-        if r.ring_filled < r.pre_roll_len { r.ring_filled += 1 }
-        if r.recording && r.current.len() < r.max_samples {
-            r.current.push(sample)
-        }
-    }
+    if !r.recording && r.heard.len() >= 2 * r.pre_roll { r.keep_pre_roll() }
+    let room = if r.recording { r.max_samples - r.heard.len() } else { samples.len() }
+    for sample in samples[..std.num.min(room, samples.len())] { r.heard.push(sample) }
+}
+
+priv fn Recorder.keep_pre_roll(mut r: Recorder) {
+    r.heard.drop_front(r.heard.len().saturating_sub(r.pre_roll))
 }
 
 /// Starts an utterance with the last 300 ms before it. Does nothing while one is being recorded.
 pub fn Recorder.start(mut r: Recorder) {
     if r.recording { return }
     r.recording = true
-    r.current.clear()
-    let count = r.ring_filled
-    let start = if r.ring_pos >= count { r.ring_pos - count } else { r.ring_pos + r.pre_roll_len - count }
-    for i in 0..count {
-        let idx = (start + i) % r.pre_roll_len
-        r.current.push(r.ring[idx])
-    }
+    r.keep_pre_roll()
 }
 
-/// Stops the utterance and keeps it under `reply`, dropping the oldest kept one beyond four.
+/// Ends the utterance, which may begin the next one if that comes soon.
+priv fn Recorder.stop(mut r: Recorder) -> Vec<f32> {
+    r.recording = false
+    let end = r.heard.len()
+    let last = if end < r.max_samples { std.slice.to_vec(r.heard[end.saturating_sub(r.pre_roll)..]) } else { [] }
+    std.mem.replace<Vec<f32>>(mut r.heard, move last)
+}
+
+/// Ends the utterance and keeps it under `reply`, dropping the oldest kept one beyond four.
 pub fn Recorder.finish(mut r: Recorder, reply: u64) {
     if !r.recording { return }
-    r.recording = false
-    let samples = std.mem.replace<Vec<f32>>(mut r.current, Vec.new())
+    let samples = r.stop()
     if r.finished.len() >= MAX_KEPT { r.finished.drop_front(1) }
     r.finished.push(Finished { reply, samples })
 }
 
-/// Stops the utterance without keeping it.
+/// Ends the utterance without keeping it.
 pub fn Recorder.discard(mut r: Recorder) {
-    r.recording = false
-    r.current.clear()
+    let _ = r.stop()
 }
 
-/// The finished samples for `reply`, or an empty slice if none are kept.
-pub fn Recorder.recording(r: Recorder, reply: u64) -> [f32] {
-    for i in 0..r.finished.len() {
-        if r.finished[i].reply == reply {
-            return r.finished[i].samples.view_of()
-        }
-    }
-    r.empty.view_of()
+/// Hands over the finished utterance for `reply`. It is empty if none is kept.
+pub fn Recorder.take(mut r: Recorder, reply: u64) -> Vec<f32> {
+    let at = r.finished.find_index(|f| f.reply == reply) ?? return []
+    let .Some(found) = r.finished.try_remove(at) else { return [] }
+    found.samples
 }

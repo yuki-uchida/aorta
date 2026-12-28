@@ -527,7 +527,7 @@ priv fn Conversation.start_transcribe(mut c: Conversation, now: u64, reply: u64,
     } else {
         .Some(c.settings.language.clone())
     }
-    let req = transcribe_request(effective_stt(c.settings), c.settings.stt_model, language, c.talk.recording(reply))
+    let req = transcribe_request(effective_stt(c.settings), c.settings.stt_model, language, c.talk.take_recording(reply))
     let job = Job.Transcribe { reply, bytes: 0, reader: TranscriptionReader.new() }
     if !c.fetch_service(move job, move req, mut out) {
         c.fail_transcribe(now, reply, fetch_limit_err(c.language), mut out)

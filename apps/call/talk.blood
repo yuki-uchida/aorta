@@ -100,9 +100,9 @@ pub fn Talk.stop_sound(mut t: Talk, now: u64, mut out: Vec<voice.Action>) {
     t.report_played(now, mut out)
 }
 
-/// The finished recording for `reply`, including its pre-roll, or an empty slice.
-pub fn Talk.recording(t: Talk, reply: u64) -> [f32] {
-    t.recorder.recording(reply)
+/// Hands over what was said before the agent asked for the transcript of `reply`. The second time it is empty.
+pub fn Talk.take_recording(mut t: Talk, reply: u64) -> Vec<f32> {
+    t.recorder.take(reply)
 }
 
 /// Resamples synthesized audio to 16 kHz and queues it for `reply` if the agent still wants it.
