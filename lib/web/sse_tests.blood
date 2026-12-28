@@ -1,0 +1,213 @@
+namespace web
+
+priv fn sse_random_bytes(mut rng: std.rand.Rng, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push(rng.next().to_u8()) }
+    out
+}
+
+priv fn sse_too_big(bytes: [u8], max_event: u64) -> bool {
+    let r = SseReader.new(max_event)
+    let events: Vec<SseEvent> = []
+    let _ = r.receive(bytes, mut events) catch { EventTooBig { .. } => return true }
+    false
+}
+
+priv fn sse_read_all(bytes: [u8], max_event: u64) -> Vec<SseEvent> {
+    let r = SseReader.new(max_event)
+    let events: Vec<SseEvent> = []
+    let failed = false
+    let _ = r.receive(bytes, mut events) catch { EventTooBig { .. } => { failed = true } }
+    assert !failed
+    events
+}
+
+priv fn sse_test_event(mut out: std.bytes.Bytes, event: str, data: str) {
+    if event.len() > 0 { out.push_str("event: $event\n") }
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < data.len() {
+        let b = data.byte(at)
+        if b == '\n' || b == '\r' {
+            out.push_str("data: ")
+            out.push_str_range(data, start, at - start)
+            out.push_str("\n")
+            if b == '\r' && at + 1 < data.len() && data.byte(at + 1) == '\n' { at += 1 }
+            at += 1
+            start = at
+        } else {
+            at += 1
+        }
+    }
+    out.push_str("data: ")
+    out.push_str_range(data, start, data.len() - start)
+    out.push_str("\n\n")
+}
+
+test "SSE line endings CR, LF and CRLF dispatch fields, even cut between chunks" {
+    let r = SseReader.new(1024)
+    let events: Vec<SseEvent> = []
+    r.receive(std.bytes.of_str("data: a\r"), mut events)?
+    assert events == []
+    r.receive(std.bytes.of_str("\ndata: b\r\ndata: c\n\r\n"), mut events)?
+    assert events == [SseEvent { event: "message", data: "a\nb\nc" }]
+    r.receive(std.bytes.of_str("data: d\r\r"), mut events)?
+    assert events == [
+        SseEvent { event: "message", data: "a\nb\nc" },
+        SseEvent { event: "message", data: "d" },
+    ]
+}
+
+test "SSE data lines join with a line feed and comments are ignored" {
+    let wire = "event: update\ndata: one\ndata: two\n: a comment\n:id: ignored\ndata:three\ndata:  two spaces\n\n"
+    assert sse_read_all(std.bytes.of_str(wire), 1024) == [
+        SseEvent { event: "update", data: "one\ntwo\nthree\n two spaces" },
+    ]
+    assert sse_read_all(std.bytes.of_str("data:\n\n"), 1024) == [SseEvent { event: "message", data: "" }]
+    assert sse_read_all(std.bytes.of_str("data: hello\n\n"), 1024) == [SseEvent { event: "message", data: "hello" }]
+    assert sse_read_all(std.bytes.of_str("data : hello\n\n"), 1024) == []
+}
+
+test "SSE drops one leading byte order mark even split across chunks" {
+    let r = SseReader.new(1024)
+    let events: Vec<SseEvent> = []
+    let a = std.bytes.Bytes.new()
+    a.push_byte(0xef)
+    r.receive(a, mut events)?
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0xbb)
+    r.receive(b, mut events)?
+    let c = std.bytes.Bytes.new()
+    c.push_byte(0xbf)
+    c.push_str("data: ok\n\n")
+    r.receive(c, mut events)?
+    assert events == [SseEvent { event: "message", data: "ok" }]
+    let after = SseReader.new(1024)
+    let ev2: Vec<SseEvent> = []
+    let d = std.bytes.Bytes.new()
+    d.push_str("data: ")
+    d.push_bytes(b"\xef\xbb\xbf")
+    d.push_str("x\n\n")
+    after.receive(d, mut ev2)?
+    assert ev2 == [SseEvent { event: "message", data: "\u{feff}x" }]
+}
+
+test "SSE drops events without data and unfinished last events" {
+    let r = SseReader.new(1024)
+    let events: Vec<SseEvent> = []
+    r.receive(std.bytes.of_str("event: ping\n\ndata: y\n\n"), mut events)?
+    assert events == [SseEvent { event: "message", data: "y" }]
+    let r2 = SseReader.new(1024)
+    let ev2: Vec<SseEvent> = []
+    r2.receive(std.bytes.of_str("data: unfinished"), mut ev2)?
+    assert ev2 == []
+    r2.receive(std.bytes.of_str("\n"), mut ev2)?
+    assert ev2 == []
+    r2.receive(std.bytes.of_str("\n"), mut ev2)?
+    assert ev2 == [SseEvent { event: "message", data: "unfinished" }]
+    let r3 = SseReader.new(1024)
+    let ev3: Vec<SseEvent> = []
+    r3.receive(std.bytes.of_str("event: ping"), mut ev3)?
+    r3.receive(std.bytes.of_str("\n\n"), mut ev3)?
+    assert ev3 == []
+}
+
+test "SSE replaces invalid UTF-8 and keeps a scalar cut across chunks" {
+    let bad = std.bytes.of_str("data: a")
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(bad)
+    b.push_byte(0xff)
+    b.push_str("b\n\n")
+    assert sse_read_all(b, 1024) == [SseEvent { event: "message", data: "a\u{fffd}b" }]
+
+    let r = SseReader.new(1024)
+    let events: Vec<SseEvent> = []
+    let first = std.bytes.Bytes.new()
+    first.push_str("data: ")
+    first.push_byte(0xc3)
+    r.receive(first, mut events)?
+    assert events == []
+    let second = std.bytes.Bytes.new()
+    second.push_byte(0xa9)
+    second.push_str("\n\n")
+    r.receive(second, mut events)?
+    assert events == [SseEvent { event: "message", data: "\u{e9}" }]
+}
+
+test "SSE event size limit counts joined data" {
+    assert sse_read_all(std.bytes.of_str("data: 12345\n\n"), 5) == [SseEvent { event: "message", data: "12345" }]
+    assert sse_too_big(std.bytes.of_str("data: 123456\n\n"), 5)
+    assert sse_too_big(std.bytes.of_str("data: 123\ndata: 456\n\n"), 5)
+    assert !sse_too_big(std.bytes.of_str("data: 12\ndata: 34\n\n"), 5)
+    let many = std.bytes.Bytes.new()
+    for _ in 0..5 { many.push_str("data:\n") }
+    many.push_str("\n")
+    assert !sse_too_big(many, 5)
+    let too_many = std.bytes.Bytes.new()
+    for _ in 0..7 { too_many.push_str("data:\n") }
+    too_many.push_str("\n")
+    assert sse_too_big(too_many, 5)
+    let r = SseReader.new(5)
+    let events: Vec<SseEvent> = []
+    let _ = r.receive(std.bytes.of_str("data: 123456\n\n"), mut events) catch { EventTooBig { .. } => { assert events == [] } }
+    assert events == []
+}
+
+test "an SSE stream cut anywhere gives the same events" (seed: u64) {
+    let rng = std.rand.seeded(seed + 31)
+    let lower: u8 = 'a'
+    for _ in 0..10 {
+        let wire = std.bytes.Bytes.new()
+        for _ in 0..(1 + rng.next() % 4) {
+            let event_name = if rng.next() % 2 == 0 { "message" } else { "update" }
+            let data_bytes = std.bytes.Bytes.new()
+            for _ in 0..(1 + rng.next() % 5) {
+                data_bytes.push_byte(lower + (rng.next() % 26).to_u8())
+                if rng.next() % 3 == 0 { data_bytes.push_byte('\n') }
+            }
+            let data = data_bytes.to_str()?
+            sse_test_event(mut wire, event_name, data)
+        }
+        let bytes = wire.view_of().to_vec()
+        let whole = SseReader.new(4096)
+        let want: Vec<SseEvent> = []
+        whole.receive(bytes, mut want)?
+        for _ in 0..6 {
+            let r = SseReader.new(4096)
+            let got: Vec<SseEvent> = []
+            let at: u64 = 0
+            while at < bytes.len() {
+                let step = std.num.min(1 + (rng.next() % 8), bytes.len() - at)
+                r.receive(bytes[at..at + step], mut got)?
+                at += step
+            }
+            assert got == want
+        }
+    }
+}
+
+test "arbitrary bytes never trap the SSE reader" (seed: u64) {
+    let rng = std.rand.seeded(seed + 57)
+    for _ in 0..80 {
+        let n = rng.next() % 80
+        let data = sse_random_bytes(mut rng, n)
+        let r = SseReader.new(64)
+        let events: Vec<SseEvent> = []
+        let failed = false
+        let _ = r.receive(data, mut events) catch { EventTooBig { .. } => { failed = true } }
+        let _ = failed
+    }
+    assert true
+}
+
+test "review: a 1 MB event line arrives in linear memory" {
+    let r = SseReader.new(2_000_000)
+    let events: Vec<SseEvent> = []
+    let before = std.perf.heap_bytes()
+    let line: [u8; 1000] = ['a'; 1000]
+    r.receive(b"data: ", mut events)?
+    for _ in 0..1000 { r.receive(line, mut events)? }
+    r.receive(b"\n\n", mut events)?
+    let used = std.perf.heap_bytes() - before
+    assert events.len() == 1 && used < 20_000_000
+}

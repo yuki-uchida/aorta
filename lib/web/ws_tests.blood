@@ -1,0 +1,607 @@
+namespace web
+
+priv fn ws_raw_masked(first: u8, payload: [u8], mask: [u8; 4]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(first)
+    let len = payload.len()
+    if len < 126 {
+        out.push_byte(0x80 | len.to_u8())
+    } else if len <= 0xffff {
+        out.push_byte(0x80 | 126)
+        out.push_u16_be(len.to_u16())
+    } else {
+        out.push_byte(0x80 | 127)
+        out.push_u64_be(len)
+    }
+    out.push_bytes(mask)
+    for i in 0..len { out.push_byte(payload[i] ^ mask[i & 3]) }
+    out.into_vec()
+}
+
+priv fn ws_masked_frame(fin: bool, opcode: u8, payload: [u8], mask: [u8; 4]) -> Vec<u8> {
+    let first: u8 = (if fin { 0x80 } else { 0 }) | opcode
+    ws_raw_masked(first, payload, mask)
+}
+
+priv fn ws_plain_frame(fin: bool, opcode: u8, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte((if fin { 0x80 } else { 0 }) | opcode)
+    let len = payload.len()
+    if len < 126 {
+        out.push_byte(len.to_u8())
+    } else if len <= 0xffff {
+        out.push_byte(126)
+        out.push_u16_be(len.to_u16())
+    } else {
+        out.push_byte(127)
+        out.push_u64_be(len)
+    }
+    out.push_bytes(payload)
+    out.into_vec()
+}
+
+priv fn ws_pair(seed: [u8; 32], max_message: u64) -> (Ws, Ws) fails { BadHeader, BadRequest, BadResponse } {
+    let nonce: [u8; 16] = b"the sample nonce"
+    let connect = WsConnect.new(nonce, seed, max_message)
+    let request_bytes = std.bytes.Bytes.new()
+    connect.write_request(mut request_bytes, "example.com", "/chat", [Header { name: "Origin", value: "http://example.com" }])?
+    let request_reader = RequestReader.new(4096, 0)
+    let maybe = request_reader.receive(request_bytes.view_of())?
+    let .Some(request) = maybe else { fail BadRequest { status: 0 } }
+    let response_bytes = std.bytes.Bytes.new()
+    let server = accept_ws(request, max_message, mut response_bytes)?
+    let response_reader = ResponseReader.new(4096)
+    let events: Vec<ResponseEvent> = []
+    response_reader.receive(response_bytes.view_of(), mut events)?
+    let client = connect.accept(events[0])?
+    (server, client)
+}
+
+priv fn ws_closed_code(events: Vec<WsEvent>) -> u16 {
+    for e in events {
+        match e {
+            .Closed { code } => return code,
+            _ => {},
+        }
+    }
+    0
+}
+
+priv fn ws_server_failure(wire: [u8], max_message: u64) -> u16 {
+    let ws = Ws.new(max_message)
+    let out = std.bytes.Bytes.new()
+    let events: Vec<WsEvent> = []
+    ws.receive(wire, mut out, mut events)
+    let code = ws_closed_code(events)
+    if code == 0 { return 0 }
+    if out.len() < 4 || out.view_of()[0] != 0x88 || out.view_of()[1] != 2 { return 0xffff }
+    let sent = std.bytes.load_u16_be(out.view_of(), 2)
+    if sent != code { return 0xffff }
+    code
+}
+
+priv fn ws_accept_refused(connect: WsConnect, head: ResponseEvent) -> bool {
+    let _ = connect.accept(head) catch { BadResponse { .. } => return true }
+    false
+}
+
+priv fn ws_random_bytes(mut rng: std.rand.Rng, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push(rng.next().to_u8()) }
+    out
+}
+
+priv fn ws_test_mask(seed: [u8; 32], counter: u64) -> [u8; 4] {
+    let ctr = [0u8; 8]
+    std.bytes.store_u64_be_slice(mut ctr, 0, counter)
+    let tag = std.crypto.hmac_sha256(seed, ctr)
+    [tag[0], tag[1], tag[2], tag[3]]
+}
+
+test "the RFC 6455 section 1.3 accept key and upgrade handshake" {
+    let nonce: [u8; 16] = b"the sample nonce"
+    let seed: [u8; 32] = [7; 32]
+    let connect = WsConnect.new(nonce, seed, 1024)
+    let req = std.bytes.Bytes.new()
+    connect.write_request(mut req, "example.com", "/chat", [Header { name: "Origin", value: "http://example.com" }])?
+    let request_text = req.to_str()?
+    assert request_text.starts_with("GET /chat HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n")
+    assert request_text.contains("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n")
+    assert request_text.contains("Sec-WebSocket-Version: 13\r\n")
+    assert request_text.contains("Origin: http://example.com\r\n")
+    assert request_text.ends_with("\r\n\r\n")
+
+    let rr = RequestReader.new(4096, 0)
+    let parsed = rr.receive(req)?
+    let .Some(request) = parsed else { assert false; return }
+    assert request.method == "GET"
+    assert request.target == "/chat"
+    assert request.header("host") == .Some("example.com")
+    assert request.header("sec-websocket-key") == .Some("dGhlIHNhbXBsZSBub25jZQ==")
+    assert request.lists("connection", "upgrade")
+    assert request.lists("upgrade", "websocket")
+
+    let response = std.bytes.Bytes.new()
+    let server = accept_ws(request, 1024, mut response)?
+    assert server.is_open()
+    assert response.to_str()? == "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+    let r = ResponseReader.new(4096)
+    let events: Vec<ResponseEvent> = []
+    r.receive(response, mut events)?
+    assert head_status(events) == 101
+    let client = connect.accept(events[0])?
+    assert client.is_open()
+}
+
+test "WsConnect accepts only a valid 101 answer" {
+    let nonce: [u8; 16] = b"the sample nonce"
+    let seed: [u8; 32] = [7; 32]
+    let connect = WsConnect.new(nonce, seed, 1024)
+    let accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    let good: Vec<Header> = [
+        Header { name: "Upgrade", value: "websocket" },
+        Header { name: "Connection", value: "keep-alive, Upgrade" },
+        Header { name: "Sec-WebSocket-Accept", value: accept.clone() },
+    ]
+    let ws = connect.accept(ResponseEvent.Head { status: 101, headers: good.clone() })?
+    assert ws.is_open()
+    assert ws_accept_refused(connect, ResponseEvent.Head { status: 200, headers: good.clone() })
+    assert ws_accept_refused(connect, ResponseEvent.Head { status: 101, headers: [Header { name: "Connection", value: "Upgrade" }, Header { name: "Sec-WebSocket-Accept", value: accept.clone() }] })
+    assert ws_accept_refused(connect, ResponseEvent.Head { status: 101, headers: [Header { name: "Upgrade", value: "h2c" }, Header { name: "Connection", value: "Upgrade" }, Header { name: "Sec-WebSocket-Accept", value: accept.clone() }] })
+    assert ws_accept_refused(connect, ResponseEvent.Head { status: 101, headers: [Header { name: "Upgrade", value: "websocket" }, Header { name: "Connection", value: "close" }, Header { name: "Sec-WebSocket-Accept", value: accept.clone() }] })
+    assert ws_accept_refused(connect, ResponseEvent.Head { status: 101, headers: [Header { name: "Upgrade", value: "websocket" }, Header { name: "Connection", value: "Upgrade" }, Header { name: "Sec-WebSocket-Accept", value: "wrong" }] })
+    assert ws_accept_refused(connect, ResponseEvent.Head { status: 101, headers: [Header { name: "Upgrade", value: "websocket" }, Header { name: "Connection", value: "Upgrade" }, Header { name: "Sec-WebSocket-Accept", value: accept.clone() }, Header { name: "Sec-WebSocket-Accept", value: accept.clone() }] })
+    assert ws_accept_refused(connect, ResponseEvent.Head { status: 101, headers: [Header { name: "Upgrade", value: "websocket" }, Header { name: "Connection", value: "Upgrade" }, Header { name: "Sec-WebSocket-Accept", value: accept.clone() }, Header { name: "Sec-WebSocket-Extensions", value: "permessage-deflate" }] })
+    assert ws_accept_refused(connect, ResponseEvent.Head { status: 101, headers: [Header { name: "Upgrade", value: "websocket" }, Header { name: "Connection", value: "Upgrade" }] })
+    assert ws_accept_refused(connect, ResponseEvent.Body(std.bytes.of_str("x")))
+    assert ws_accept_refused(connect, ResponseEvent.End)
+}
+
+test "RFC 6455 section 5.7 frame examples are read and written" {
+    let server = Ws.new(1024)
+    let out = std.bytes.Bytes.new()
+    let events: Vec<WsEvent> = []
+    server.receive(b"\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58", mut out, mut events)
+    assert events == [WsEvent.Text("Hello")]
+    assert out.len() == 0
+
+    let outgoing = std.bytes.Bytes.new()
+    server.send_text("Hello", mut outgoing)
+    assert std.bytes.eq(outgoing, b"\x81\x05Hello")
+
+    let seed: [u8; 32] = [7; 32]
+    let (_, client) = ws_pair(seed, 1024)?
+    let cout = std.bytes.Bytes.new()
+    let cevents: Vec<WsEvent> = []
+    client.receive(b"\x81\x05Hello", mut cout, mut cevents)
+    assert cevents == [WsEvent.Text("Hello")]
+
+    let (_, client2) = ws_pair(seed, 1024)?
+    let cout2 = std.bytes.Bytes.new()
+    let cevents2: Vec<WsEvent> = []
+    client2.receive(b"\x01\x03Hel", mut cout2, mut cevents2)
+    assert cevents2 == []
+    client2.receive(b"\x80\x02lo", mut cout2, mut cevents2)
+    assert cevents2 == [WsEvent.Text("Hello")]
+
+    let ping_reply = std.bytes.Bytes.new()
+    let ping_events: Vec<WsEvent> = []
+    let server2 = Ws.new(1024)
+    server2.receive(b"\x89\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58", mut ping_reply, mut ping_events)
+    assert ping_events == []
+    assert std.bytes.eq(ping_reply, b"\x8a\x05Hello")
+}
+
+test "a ping between fragments is answered without disturbing the message" {
+    let server = Ws.new(1024)
+    let wire = std.bytes.Bytes.new()
+    wire.push_bytes(ws_masked_frame(false, 0x1, b"Hel", [1, 2, 3, 4]))
+    wire.push_bytes(ws_masked_frame(true, 0x9, b"p!", [5, 6, 7, 8]))
+    wire.push_bytes(ws_masked_frame(true, 0x0, b"lo", [9, 10, 11, 12]))
+    let out = std.bytes.Bytes.new()
+    let events: Vec<WsEvent> = []
+    server.receive(wire, mut out, mut events)
+    assert events == [WsEvent.Text("Hello")]
+    assert std.bytes.eq(out, b"\x8a\x02p!")
+
+    let seed: [u8; 32] = [7; 32]
+    let (server2, client) = ws_pair(seed, 1024)?
+    let wire2 = std.bytes.Bytes.new()
+    wire2.push_bytes(ws_plain_frame(false, 0x1, b"Hel"))
+    wire2.push_bytes(ws_plain_frame(true, 0x9, b"p!"))
+    wire2.push_bytes(ws_plain_frame(true, 0x0, b"lo"))
+    let c_out = std.bytes.Bytes.new()
+    let c_events: Vec<WsEvent> = []
+    client.receive(wire2, mut c_out, mut c_events)
+    assert c_events == [WsEvent.Text("Hello")]
+    assert c_out.len() == 8
+    assert (c_out.view_of()[1] & 0x80) != 0
+    let s_out = std.bytes.Bytes.new()
+    let s_events: Vec<WsEvent> = []
+    server2.receive(c_out, mut s_out, mut s_events)
+    assert s_events == []
+    assert server2.is_open()
+}
+
+test "bad first frame bytes and bad control frames close with 1002" {
+    let mask: [u8; 4] = [1, 2, 3, 4]
+    assert ws_server_failure(ws_plain_frame(true, 0x1, b"hi"), 1024) == 1002
+    assert ws_server_failure(ws_raw_masked(0xc1, b"hi", mask), 1024) == 1002
+    assert ws_server_failure(ws_raw_masked(0xa1, b"hi", mask), 1024) == 1002
+    assert ws_server_failure(ws_raw_masked(0x91, b"hi", mask), 1024) == 1002
+    assert ws_server_failure(ws_masked_frame(true, 0x3, b"", mask), 1024) == 1002
+    assert ws_server_failure(ws_masked_frame(true, 0xb, b"", mask), 1024) == 1002
+    let long = std.bytes.Bytes.new()
+    long.push_byte(0x89)
+    long.push_byte(0xfe)
+    assert ws_server_failure(long, 1024) == 1002
+    let split_control = std.bytes.Bytes.new()
+    split_control.push_byte(0x09)
+    split_control.push_byte(0x80)
+    assert ws_server_failure(split_control, 1024) == 1002
+}
+
+test "fragmentation violations close with 1002" {
+    let mask1: [u8; 4] = [1, 2, 3, 4]
+    let mask2: [u8; 4] = [5, 6, 7, 8]
+    assert ws_server_failure(ws_masked_frame(true, 0x0, b"x", mask1), 1024) == 1002
+    let wire = std.bytes.Bytes.new()
+    wire.push_bytes(ws_masked_frame(false, 0x1, b"a", mask1))
+    wire.push_bytes(ws_masked_frame(true, 0x1, b"b", mask2))
+    assert ws_server_failure(wire, 1024) == 1002
+    let wire2 = std.bytes.Bytes.new()
+    wire2.push_bytes(ws_masked_frame(false, 0x1, b"a", mask1))
+    wire2.push_bytes(ws_masked_frame(true, 0x2, b"b", mask2))
+    assert ws_server_failure(wire2, 1024) == 1002
+}
+
+test "length encodings must use the shortest form" {
+    let short126 = std.bytes.Bytes.new()
+    short126.push_byte(0x81)
+    short126.push_byte(0xfe)
+    short126.push_byte(0x00)
+    short126.push_byte(0x01)
+    assert ws_server_failure(short126, 1024) == 1002
+
+    let short127 = std.bytes.Bytes.new()
+    short127.push_byte(0x81)
+    short127.push_byte(0xff)
+    short127.push_bytes(b"\x00\x00\x00\x00\x00\x00\xff\xff")
+    assert ws_server_failure(short127, 1024) == 1002
+
+    let top_bit = std.bytes.Bytes.new()
+    top_bit.push_byte(0x81)
+    top_bit.push_byte(0xff)
+    top_bit.push_bytes(b"\x80\x00\x00\x00\x00\x00\x00\x00")
+    assert ws_server_failure(top_bit, 1024) == 1002
+}
+
+test "bad close payloads close with 1002 or 1007" {
+    let mask: [u8; 4] = [1, 2, 3, 4]
+    for code in [999u16, 1004, 1005, 1006, 1015, 2999] {
+        let payload: [u8; 2] = [(code >> 8).to_u8(), (code & 0xff).to_u8()]
+        assert ws_server_failure(ws_masked_frame(true, 0x8, payload, mask), 1024) == 1002
+    }
+    assert ws_server_failure(ws_masked_frame(true, 0x8, b"\x05", mask), 1024) == 1002
+    assert ws_server_failure(ws_masked_frame(true, 0x8, b"\x03\xe8\xff", mask), 1024) == 1007
+    let out = std.bytes.Bytes.new()
+    let events: Vec<WsEvent> = []
+    let ws = Ws.new(1024)
+    ws.receive(ws_masked_frame(true, 0x8, b"", mask), mut out, mut events)
+    assert events == [WsEvent.Closed { code: 1005 }]
+    assert std.bytes.eq(out, b"\x88\x00")
+}
+
+test "invalid UTF-8 messages close with 1007" {
+    let mask: [u8; 4] = [1, 2, 3, 4]
+    assert ws_server_failure(ws_masked_frame(true, 0x1, b"\xff\xfe", mask), 1024) == 1007
+    let wire = std.bytes.Bytes.new()
+    wire.push_bytes(ws_masked_frame(false, 0x1, b"ok", mask))
+    wire.push_bytes(ws_masked_frame(true, 0x0, b"\xff", mask))
+    assert ws_server_failure(wire, 1024) == 1007
+}
+
+test "a message over the limit is refused before its payload arrives" {
+    let mask: [u8; 4] = [1, 2, 3, 4]
+    let header = std.bytes.Bytes.new()
+    header.push_byte(0x81)
+    header.push_byte(0x80 | 6)
+    header.push_bytes(mask)
+    let ws = Ws.new(5)
+    let out = std.bytes.Bytes.new()
+    let events: Vec<WsEvent> = []
+    ws.receive(header, mut out, mut events)
+    assert events == [WsEvent.Closed { code: 1009 }]
+    assert std.bytes.eq(out, b"\x88\x02\x03\xf1")
+    assert !ws.is_open()
+
+    let ws2 = Ws.new(5)
+    let out2 = std.bytes.Bytes.new()
+    let events2: Vec<WsEvent> = []
+    ws2.receive(ws_masked_frame(false, 0x2, b"12345", mask), mut out2, mut events2)
+    assert events2 == []
+    let cont_header = std.bytes.Bytes.new()
+    cont_header.push_byte(0x80)
+    cont_header.push_byte(0x80 | 1)
+    cont_header.push_bytes(mask)
+    ws2.receive(cont_header, mut out2, mut events2)
+    assert events2 == [WsEvent.Closed { code: 1009 }]
+    assert std.bytes.eq(out2, b"\x88\x02\x03\xf1")
+}
+
+test "the client refuses masked frames and the server refuses unmasked ones" {
+    let seed: [u8; 32] = [7; 32]
+    let (server, client) = ws_pair(seed, 1024)?
+    let s_out = std.bytes.Bytes.new()
+    let s_events: Vec<WsEvent> = []
+    server.receive(ws_plain_frame(true, 0x1, b"hi"), mut s_out, mut s_events)
+    assert ws_closed_code(s_events) == 1002
+    assert std.bytes.eq(s_out, b"\x88\x02\x03\xea")
+
+    let c_out = std.bytes.Bytes.new()
+    let c_events: Vec<WsEvent> = []
+    client.receive(ws_masked_frame(true, 0x1, b"hi", [1, 2, 3, 4]), mut c_out, mut c_events)
+    assert ws_closed_code(c_events) == 1002
+    assert (c_out.view_of()[1] & 0x80) != 0
+}
+
+test "both closing orders report the peer's code" {
+    let seed: [u8; 32] = [7; 32]
+    let (server, client) = ws_pair(seed, 1024)?
+    let s_close = std.bytes.Bytes.new()
+    server.close(1000, mut s_close)
+    assert !server.is_open()
+    assert std.bytes.eq(s_close, b"\x88\x02\x03\xe8")
+    let c_out = std.bytes.Bytes.new()
+    let c_events: Vec<WsEvent> = []
+    client.receive(s_close, mut c_out, mut c_events)
+    assert c_events == [WsEvent.Closed { code: 1000 }]
+    assert !client.is_open()
+    assert (c_out.view_of()[1] & 0x80) != 0
+    assert c_out.len() == 8
+    let s_out = std.bytes.Bytes.new()
+    let s_events: Vec<WsEvent> = []
+    server.receive(c_out, mut s_out, mut s_events)
+    assert s_events == [WsEvent.Closed { code: 1000 }]
+    assert s_out.len() == 0
+
+    let (server2, client2) = ws_pair(seed, 1024)?
+    let c_close = std.bytes.Bytes.new()
+    client2.close(1001, mut c_close)
+    assert !client2.is_open()
+    assert (c_close.view_of()[1] & 0x80) != 0
+    let s_reply = std.bytes.Bytes.new()
+    let s_events2: Vec<WsEvent> = []
+    server2.receive(c_close, mut s_reply, mut s_events2)
+    assert s_events2 == [WsEvent.Closed { code: 1001 }]
+    assert !server2.is_open()
+    assert std.bytes.eq(s_reply, b"\x88\x02\x03\xe9")
+    let c_tail = std.bytes.Bytes.new()
+    let c_events2: Vec<WsEvent> = []
+    client2.receive(s_reply, mut c_tail, mut c_events2)
+    assert c_events2 == [WsEvent.Closed { code: 1001 }]
+    assert c_tail.len() == 0
+}
+
+test "all frame length forms round-trip on both ends" {
+    let seed: [u8; 32] = [7; 32]
+    let (server, client) = ws_pair(seed, 70000)?
+    for n in [0u64, 1, 125, 126, 256, 300, 65535, 65536] {
+        let payload: Vec<u8> = []
+        for i in 0..n { payload.push((i % 251).to_u8()) }
+        let to_client = std.bytes.Bytes.new()
+        server.send_binary(payload, mut to_client)
+        assert (to_client.view_of()[1] & 0x80) == 0
+        let c_out = std.bytes.Bytes.new()
+        let c_events: Vec<WsEvent> = []
+        client.receive(to_client, mut c_out, mut c_events)
+        assert c_events == [WsEvent.Binary(payload.clone())]
+
+        let to_server = std.bytes.Bytes.new()
+        client.send_binary(payload, mut to_server)
+        assert (to_server.view_of()[1] & 0x80) != 0
+        let s_out = std.bytes.Bytes.new()
+        let s_events: Vec<WsEvent> = []
+        server.receive(to_server, mut s_out, mut s_events)
+        assert s_events == [WsEvent.Binary(payload)]
+    }
+}
+
+test "splitting a WebSocket stream at every byte gives the same events" {
+    let mask: [u8; 4] = [1, 2, 3, 4]
+    let wire = std.bytes.Bytes.new()
+    wire.push_bytes(ws_masked_frame(false, 0x1, b"Hel", mask))
+    wire.push_bytes(ws_masked_frame(true, 0x9, b"ping", mask))
+    wire.push_bytes(ws_masked_frame(true, 0x0, b"lo", mask))
+    let whole = Ws.new(1024)
+    let whole_out = std.bytes.Bytes.new()
+    let whole_events: Vec<WsEvent> = []
+    whole.receive(wire, mut whole_out, mut whole_events)
+    let bytes = wire.view_of().to_vec()
+    for cut in 0..=bytes.len() {
+        let ws = Ws.new(1024)
+        let out = std.bytes.Bytes.new()
+        let events: Vec<WsEvent> = []
+        ws.receive(bytes[0..cut], mut out, mut events)
+        ws.receive(bytes[cut..bytes.len()], mut out, mut events)
+        assert events == whole_events
+        assert std.bytes.eq(out, whole_out)
+    }
+}
+
+test "the client derives a fresh mask for each frame from its seed and counter" {
+    let seed: [u8; 32] = [7; 32]
+    let (server, client) = ws_pair(seed, 1024)?
+    let mask0 = ws_test_mask(seed, 0)
+    let mask1 = ws_test_mask(seed, 1)
+    let out1 = std.bytes.Bytes.new()
+    client.send_binary(b"a", mut out1)
+    assert std.bytes.eq(out1, ws_masked_frame(true, 0x2, b"a", mask0))
+    let out2 = std.bytes.Bytes.new()
+    client.send_binary(b"b", mut out2)
+    assert std.bytes.eq(out2, ws_masked_frame(true, 0x2, b"b", mask1))
+    let s_out = std.bytes.Bytes.new()
+    let s_events: Vec<WsEvent> = []
+    server.receive(out1, mut s_out, mut s_events)
+    server.receive(out2, mut s_out, mut s_events)
+    assert s_events == [WsEvent.Binary(std.bytes.of_str("a")), WsEvent.Binary(std.bytes.of_str("b"))]
+}
+
+test "a control frame and a client frame need no heap allocation beyond the output buffer" {
+    let ws = Ws.new(1024)
+    let out = std.bytes.Bytes.with_capacity(256)
+    let events: Vec<WsEvent> = []
+    let ping = b"\x89\x80\x01\x02\x03\x04"
+    ws.receive(ping, mut out, mut events)
+    let before = std.perf.heap_allocs()
+    ws.receive(ping, mut out, mut events)
+    assert std.perf.heap_allocs() == before
+
+    let seed: [u8; 32] = [7; 32]
+    let (_, client) = ws_pair(seed, 1024)?
+    let c_out = std.bytes.Bytes.with_capacity(256)
+    let before_send = std.perf.heap_allocs()
+    client.send_binary(b"audio", mut c_out)
+    assert std.perf.heap_allocs() == before_send
+}
+
+test "random fragmented messages cut into random chunks come back the same" (seed: u64) {
+    let rng = std.rand.seeded(seed + 41)
+    let lower: u8 = 'a'
+    for _ in 0..8 {
+        let ws = Ws.new(4096)
+        let wire = std.bytes.Bytes.new()
+        let expected: Vec<WsEvent> = []
+        for _ in 0..3 {
+            if rng.next() % 2 == 0 {
+                let msg = ws_random_bytes(mut rng, rng.next() % 180)
+                expected.push(WsEvent.Binary(msg.clone()))
+                ws_append_fragments(mut rng, mut wire, 0x2, msg)
+            } else {
+                let bytes = std.bytes.Bytes.new()
+                for _ in 0..(rng.next() % 180) { bytes.push_byte(lower + (rng.next() % 26).to_u8()) }
+                let text = bytes.to_str()?
+                expected.push(WsEvent.Text(text.clone()))
+                ws_append_fragments(mut rng, mut wire, 0x1, text)
+            }
+        }
+        let out = std.bytes.Bytes.new()
+        let events: Vec<WsEvent> = []
+        let bytes = wire.view_of().to_vec()
+        let at: u64 = 0
+        while at < bytes.len() {
+            let step = std.num.min(1 + (rng.next() % 13), bytes.len() - at)
+            ws.receive(bytes[at..at + step], mut out, mut events)
+            at += step
+        }
+        assert events == expected
+    }
+}
+
+priv fn ws_append_fragments(mut rng: std.rand.Rng, mut wire: std.bytes.Bytes, opcode: u8, payload: [u8]) {
+    let parts = 1 + (rng.next() % 4)
+    let at: u64 = 0
+    for p in 0..parts {
+        let left = payload.len() - at
+        let take = if p + 1 == parts { left } else if left == 0 { 0 } else { rng.next() % (left + 1) }
+        let mask = [rng.next().to_u8(), rng.next().to_u8(), rng.next().to_u8(), rng.next().to_u8()]
+        let first_opcode = if p == 0 { opcode } else { 0x0 }
+        let fin = p + 1 == parts
+        wire.push_bytes(ws_masked_frame(fin, first_opcode, payload[at..at + take], mask))
+        at += take
+    }
+}
+
+test "random client and server messages pass both ways through random chunks" (seed: u64) {
+    let rng = std.rand.seeded(seed + 67)
+    let mask_seed: [u8; 32] = [7; 32]
+    let (server, client) = ws_pair(mask_seed, 2048)?
+    let lower: u8 = 'a'
+    for trial in 0..8 {
+        if trial % 2 == 0 {
+            let msg = ws_random_bytes(mut rng, rng.next() % 200)
+            let to_client = std.bytes.Bytes.new()
+            server.send_binary(msg, mut to_client)
+            let c_out = std.bytes.Bytes.new()
+            let c_events: Vec<WsEvent> = []
+            ws_feed_chunks(mut rng, mut client, to_client, mut c_out, mut c_events)
+            assert c_events == [WsEvent.Binary(msg.clone())]
+
+            let reply = ws_random_bytes(mut rng, rng.next() % 200)
+            let to_server = std.bytes.Bytes.new()
+            client.send_binary(reply, mut to_server)
+            assert (to_server.view_of()[1] & 0x80) != 0
+            let s_out = std.bytes.Bytes.new()
+            let s_events: Vec<WsEvent> = []
+            ws_feed_chunks(mut rng, mut server, to_server, mut s_out, mut s_events)
+            assert s_events == [WsEvent.Binary(reply)]
+        } else {
+            let bytes = std.bytes.Bytes.new()
+            for _ in 0..(rng.next() % 200) { bytes.push_byte(lower + (rng.next() % 26).to_u8()) }
+            let text = bytes.to_str()?
+            let to_client = std.bytes.Bytes.new()
+            server.send_text(text, mut to_client)
+            let c_out = std.bytes.Bytes.new()
+            let c_events: Vec<WsEvent> = []
+            ws_feed_chunks(mut rng, mut client, to_client, mut c_out, mut c_events)
+            assert c_events == [WsEvent.Text(text.clone())]
+
+            let reply_bytes = std.bytes.Bytes.new()
+            for _ in 0..(rng.next() % 200) { reply_bytes.push_byte(lower + (rng.next() % 26).to_u8()) }
+            let reply = reply_bytes.to_str()?
+            let to_server = std.bytes.Bytes.new()
+            client.send_text(reply, mut to_server)
+            assert (to_server.view_of()[1] & 0x80) != 0
+            let s_out = std.bytes.Bytes.new()
+            let s_events: Vec<WsEvent> = []
+            ws_feed_chunks(mut rng, mut server, to_server, mut s_out, mut s_events)
+            assert s_events == [WsEvent.Text(reply)]
+        }
+    }
+}
+
+priv fn ws_feed_chunks(mut rng: std.rand.Rng, mut ws: Ws, wire: std.bytes.Bytes, mut out: std.bytes.Bytes, mut events: Vec<WsEvent>) {
+    let bytes = wire.view_of().to_vec()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let step = std.num.min(1 + (rng.next() % 17), bytes.len() - at)
+        ws.receive(bytes[at..at + step], mut out, mut events)
+        at += step
+    }
+}
+
+test "arbitrary bytes never trap either WebSocket end" (seed: u64) {
+    let rng = std.rand.seeded(seed + 83)
+    for _ in 0..60 {
+        let data = ws_random_bytes(mut rng, rng.next() % 80)
+        let ws = Ws.new(48)
+        let out = std.bytes.Bytes.new()
+        let events: Vec<WsEvent> = []
+        ws.receive(data, mut out, mut events)
+    }
+    let mask_seed: [u8; 32] = [7; 32]
+    for _ in 0..10 {
+        let (_, client) = ws_pair(mask_seed, 48)?
+        let data = ws_random_bytes(mut rng, rng.next() % 80)
+        let out = std.bytes.Bytes.new()
+        let events: Vec<WsEvent> = []
+        client.receive(data, mut out, mut events)
+    }
+    assert true
+}
+
+test "review: a subprotocol the client never asked for is refused" {
+    let connect = WsConnect.new([1; 16], [2; 32], 1024)
+    let key = std.enc.base64_str([1u8; 16], std.enc.Base64.Standard)
+    let accept = accept_key(key) ?? ""
+    let refused = try {
+        let _ = connect.accept(ResponseEvent.Head { status: 101, headers: [
+            Header { name: "upgrade", value: "websocket" },
+            Header { name: "connection", value: "Upgrade" },
+            Header { name: "sec-websocket-accept", value: accept },
+            Header { name: "sec-websocket-protocol", value: "surprise" },
+        ] })?
+        false
+    } catch { BadResponse { .. } => true }
+    assert refused
+}

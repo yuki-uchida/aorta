@@ -1,0 +1,138 @@
+/// Reads and writes Server-Sent Events streams, without a socket.
+namespace web
+
+/// One dispatched event. `event` is `"message"` when the stream named no type.
+@derive(Eq, Show)
+pub struct SseEvent {
+    pub event: str,
+    pub data: str,
+}
+
+/// An event's data grew over `max_event` bytes, or a line grew past the reader's line limit.
+@derive(Copy, Eq, Show)
+pub struct EventTooBig {}
+
+@derive(Copy, Eq)
+priv enum BomState {
+    Start,
+    SawEf,
+    SawEfBb,
+    Running,
+}
+
+/// Collects bytes until a blank line dispatches an event (WHATWG HTML event stream rules).
+pub struct SseReader {
+    priv max_event: u64,
+    priv max_line: u64,
+    priv line: std.bytes.Bytes,
+    priv data: str,
+    priv event: str,
+    priv has_data: bool,
+    priv skip_lf: bool,
+    priv bom: BomState,
+}
+
+/// `max_event` limits the bytes of one event's data; long field lines also stay bounded.
+pub fn SseReader.new(max_event: u64) -> SseReader {
+    SseReader {
+        max_event,
+        max_line: max_event.saturating_add(1024),
+        line: std.bytes.Bytes.new(),
+        data: "",
+        event: "",
+        has_data: false,
+        skip_lf: false,
+        bom: .Start,
+    }
+}
+
+/// Adds received bytes, cut anywhere, and appends the events they complete. Invalid UTF-8 is
+/// replaced with U+FFFD; a leading byte order mark is dropped.
+pub fn SseReader.receive(mut r: SseReader, bytes: [u8], mut events: Vec<SseEvent>) fails { EventTooBig } {
+    for b in bytes {
+        match r.bom {
+            .Start => {
+                if b == 0xef {
+                    r.bom = .SawEf
+                } else {
+                    r.bom = .Running
+                    r.take_byte(b, mut events)?
+                }
+            },
+            .SawEf => {
+                if b == 0xbb {
+                    r.bom = .SawEfBb
+                } else {
+                    r.bom = .Running
+                    r.take_byte(0xef, mut events)?
+                    r.take_byte(b, mut events)?
+                }
+            },
+            .SawEfBb => {
+                r.bom = .Running
+                if b != 0xbf {
+                    r.take_byte(0xef, mut events)?
+                    r.take_byte(0xbb, mut events)?
+                    r.take_byte(b, mut events)?
+                }
+            },
+            .Running => r.take_byte(b, mut events)?,
+        }
+    }
+}
+
+priv fn SseReader.take_byte(mut r: SseReader, b: u8, mut events: Vec<SseEvent>) fails { EventTooBig } {
+    if r.skip_lf {
+        r.skip_lf = false
+        if b == '\n' { return }
+    }
+    if b == '\n' {
+        r.finish_line(mut events)?
+    } else if b == '\r' {
+        r.finish_line(mut events)?
+        r.skip_lf = true
+    } else {
+        if r.line.len() >= r.max_line { fail EventTooBig {} }
+        r.line.push_byte(b)
+    }
+}
+
+priv fn SseReader.finish_line(mut r: SseReader, mut events: Vec<SseEvent>) fails { EventTooBig } {
+    let raw = r.line.view_of().to_vec()
+    r.line.clear()
+    if raw.len() == 0 {
+        r.dispatch(mut events)
+        return
+    }
+    if raw[0] == ':' { return }
+    let colon = std.bytes.find_byte(raw, 0, raw.len(), ':')
+    let field_bytes = raw[0..colon]
+    let value_start = if colon < raw.len() && colon + 1 < raw.len() && raw[colon + 1] == ' ' { colon + 2 } else { colon + 1 }
+    let value_bytes = if colon < raw.len() { raw[value_start..raw.len()] } else { raw[raw.len()..raw.len()] }
+    let field = std.text.from_utf8_lossy(field_bytes)
+    let value = std.text.from_utf8_lossy(value_bytes)
+    if field == "data" {
+        let used = r.data.len()
+        let sep: u64 = if r.has_data { 1 } else { 0 }
+        if used > r.max_event { fail EventTooBig {} }
+        let remaining = r.max_event - used
+        if sep > remaining || value.len() > remaining - sep { fail EventTooBig {} }
+        if sep > 0 { r.data.push("\n") }
+        r.data.push(value)
+        r.has_data = true
+    } else if field == "event" {
+        r.event = value
+    }
+}
+
+priv fn SseReader.dispatch(mut r: SseReader, mut events: Vec<SseEvent>) {
+    if !r.has_data {
+        r.event = ""
+        return
+    }
+    let name = if r.event.len() == 0 { "message" } else { r.event.clone() }
+    events.push(SseEvent { event: name, data: r.data.clone() })
+    r.data = ""
+    r.event = ""
+    r.has_data = false
+}

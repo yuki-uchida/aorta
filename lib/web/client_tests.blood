@@ -1,0 +1,263 @@
+namespace web
+
+priv fn bad_receive(bytes: [u8], max_head: u64) -> bool {
+    let r = ResponseReader.new(max_head)
+    let events: Vec<ResponseEvent> = []
+    let _ = r.receive(bytes, mut events) catch { BadResponse { .. } => return true }
+    false
+}
+
+priv fn bad_finish(bytes: [u8], max_head: u64) -> bool {
+    let r = ResponseReader.new(max_head)
+    let events: Vec<ResponseEvent> = []
+    let _ = r.receive(bytes, mut events) catch { BadResponse { .. } => return true }
+    let _ = r.finish(mut events) catch { BadResponse { .. } => return true }
+    false
+}
+
+priv fn try_receive(mut r: ResponseReader, bytes: [u8], mut events: Vec<ResponseEvent>) -> bool {
+    r.receive(bytes, mut events) catch { BadResponse { .. } => return false }
+    true
+}
+
+priv fn body_of(events: Vec<ResponseEvent>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for e in events {
+        match e {
+            .Body(piece) => out.push_bytes(piece),
+            _ => {},
+        }
+    }
+    out
+}
+
+priv fn head_status(events: Vec<ResponseEvent>) -> u16 {
+    for e in events {
+        match e {
+            .Head { status, .. } => return status,
+            _ => {},
+        }
+    }
+    0
+}
+
+priv fn end_count(events: Vec<ResponseEvent>) -> u64 {
+    let n: u64 = 0
+    for e in events {
+        if e is .End { n += 1 }
+    }
+    n
+}
+
+priv fn client_random_bytes(mut rng: std.rand.Rng, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push(rng.next().to_u8()) }
+    out
+}
+
+priv fn written(method: str, target: str, headers: [Header], body: [u8]) -> str fails { BadHeader, std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    write_request(mut out, method, "example.com", target, headers, body)?
+    out.into_str()?
+}
+
+test "write_request writes a valid request and Content-Length when needed" {
+    let accept = [Header { name: "accept", value: "*/*" }]
+    assert written("GET", "/a?b=1", accept, b"")? == "GET /a?b=1 HTTP/1.1\r\nHost: example.com\r\naccept: */*\r\n\r\n"
+    assert written("POST", "/echo", [], b"")? == "POST /echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 0\r\n\r\n"
+    assert written("DELETE", "/d", [], b"z")? == "DELETE /d HTTP/1.1\r\nHost: example.com\r\nContent-Length: 1\r\n\r\nz"
+}
+
+/// What `write_request` refused, or an empty text if it wrote the request.
+priv fn refused_name(method: str, host: str, target: str, header: Header) -> str {
+    let out = std.bytes.Bytes.new()
+    write_request(mut out, method, host, target, [header.clone()], b"") catch {
+        BadHeader { name } => {
+            assert out.len() == 0
+            return name
+        },
+    }
+    ""
+}
+
+test "write_request refuses bad input before writing anything" {
+    let good = Header { name: "accept", value: "*/*" }
+    assert refused_name("GET", "h", "/", good) == ""
+    assert refused_name("G@T", "h", "/", good) == "method"
+    assert refused_name("GET", "", "/", good) == "host"
+    assert refused_name("GET", "h\r\nX: y", "/", good) == "host"
+    assert refused_name("GET", "h", "/a b", good) == "target"
+    assert refused_name("GET", "h", "/", Header { name: "X-Bad", value: "a\r\nb" }) == "X-Bad"
+    assert refused_name("GET", "h", "/", Header { name: "bad name", value: "x" }) == "bad name"
+}
+
+test "write_request refuses headers that would change where the request ends" {
+    for name in ["Host", "content-length", "Transfer-Encoding"] {
+        assert refused_name("POST", "h", "/", Header { name: name.clone(), value: "5" }) == name
+    }
+}
+
+test "a Content-Length response reports head, body pieces and end" {
+    let r = ResponseReader.new(1024)
+    let events: Vec<ResponseEvent> = []
+    r.receive(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-A: 1\r\n\r\nHe"), mut events)?
+    assert events == [
+        ResponseEvent.Head { status: 200, headers: [Header { name: "content-length", value: "5" }, Header { name: "x-a", value: "1" }] },
+        ResponseEvent.Body(std.bytes.of_str("He")),
+    ]
+    r.receive(std.bytes.of_str("lloNEXT"), mut events)?
+    assert events.len() == 4
+    assert head_status(events) == 200
+    assert body_of(events) == std.bytes.of_str("Hello")
+    assert end_count(events) == 1
+    assert r.into_rest().to_str()? == "NEXT"
+}
+
+test "204, 304 and 101 have no body and extra bytes stay in the rest" {
+    let r = ResponseReader.new(1024)
+    let events: Vec<ResponseEvent> = []
+    r.receive(std.bytes.of_str("HTTP/1.1 204 No Content\r\nContent-Length: 9\r\n\r\nBODY"), mut events)?
+    assert head_status(events) == 204
+    assert body_of(events) == []
+    assert end_count(events) == 1
+    assert r.into_rest().to_str()? == "BODY"
+
+    let r2 = ResponseReader.new(1024)
+    let ev2: Vec<ResponseEvent> = []
+    r2.receive(std.bytes.of_str("HTTP/1.1 304 Not Modified\r\n\r\n"), mut ev2)?
+    assert head_status(ev2) == 304
+    assert end_count(ev2) == 1
+
+    let r3 = ResponseReader.new(1024)
+    let ev3: Vec<ResponseEvent> = []
+    r3.receive(std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\nFRAME"), mut ev3)?
+    assert head_status(ev3) == 101
+    assert end_count(ev3) == 1
+    assert r3.into_rest().to_str()? == "FRAME"
+}
+
+test "informational 1xx heads are skipped" {
+    let r = ResponseReader.new(1024)
+    let events: Vec<ResponseEvent> = []
+    r.receive(std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"), mut events)?
+    assert events.len() == 3
+    assert head_status(events) == 200
+    assert body_of(events) == std.bytes.of_str("ok")
+    assert end_count(events) == 1
+}
+
+test "chunked bodies skip extensions and trailers and work cut at any byte" {
+    let wire = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4;foo=bar\r\nWiki\r\n5;ext=1\r\npedia\r\n0\r\nX-Trailer: yes\r\nAnother: 2\r\n\r\n"
+    let bytes = std.bytes.of_str(wire)
+    let r = ResponseReader.new(1024)
+    let events: Vec<ResponseEvent> = []
+    for i in 0..bytes.len() {
+        r.receive(bytes[i..i + 1], mut events)?
+    }
+    assert head_status(events) == 200
+    assert body_of(events) == std.bytes.of_str("Wikipedia")
+    assert end_count(events) == 1
+}
+
+test "a close-delimited body ends only at finish" {
+    let r = ResponseReader.new(1024)
+    let events: Vec<ResponseEvent> = []
+    r.receive(std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\nabc"), mut events)?
+    assert head_status(events) == 200
+    assert body_of(events) == std.bytes.of_str("abc")
+    assert end_count(events) == 0
+    r.receive(std.bytes.of_str("de"), mut events)?
+    assert body_of(events) == std.bytes.of_str("abcde")
+    r.finish(mut events)?
+    assert end_count(events) == 1
+    let events2: Vec<ResponseEvent> = []
+    r.finish(mut events2)?
+    assert end_count(events2) == 0
+}
+
+test "a connection that ends early is an error" {
+    assert bad_finish(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe"), 1024)
+    assert bad_finish(std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWi"), 1024)
+    assert bad_finish(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"), 1024)
+    assert bad_finish(std.bytes.of_str("HTTP/1.1 200 OK\r\n"), 1024)
+    assert bad_finish(std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\n"), 1024)
+    assert bad_receive(std.bytes.of_str("HTTP/1.1 200 OK\nBad\r\n\r\n"), 1024)
+    assert bad_receive(std.bytes.of_str("HTTP/1.1 20 OK\r\n\r\n"), 1024)
+    assert bad_receive(std.bytes.of_str("HTTP/1.1 099 Bad\r\n\r\n"), 1024)
+    assert bad_receive(std.bytes.of_str("HTTP/2.0 200 OK\r\n\r\n"), 1024)
+    assert bad_receive(std.bytes.of_str("HTTP/1.1 200 OK\r\nBad: x\x01y\r\n\r\n"), 1024)
+    assert bad_receive(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n"), 1024)
+    assert bad_receive(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx"), 1024)
+    assert bad_receive(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\nx"), 1024)
+    assert bad_receive(std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\nx"), 1024)
+    assert bad_receive(std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"), 1024)
+    assert bad_receive(std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\rX"), 1024)
+    assert bad_finish(std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\nX-A: 1\r\n"), 1024)
+}
+
+test "response head, chunk-size and trailer limits are enforced" {
+    let head = "HTTP/1.1 200 OK\r\nX-A: 12\r\n\r\n"
+    assert bad_receive(std.bytes.of_str(head), head.len() - 1)
+    let r = ResponseReader.new(std.bytes.of_str(head).len())
+    let events: Vec<ResponseEvent> = []
+    r.receive(std.bytes.of_str(head), mut events)?
+    assert head_status(events) == 200
+    assert bad_receive(std.bytes.of_str("HTTP/1.1 200 OK\r\nX-A: 1234567890\r\n"), 10)
+    let chunk_long = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\nx\r\n0\r\n\r\n"
+    assert bad_receive(std.bytes.of_str(chunk_long), 40)
+    let trailer_long = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\nX-A: 12345678901234567890\r\n\r\n"
+    assert bad_receive(std.bytes.of_str(trailer_long), 30)
+    let huge = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFFF\r\n"
+    assert bad_receive(std.bytes.of_str(huge), 1024)
+}
+
+test "a response cut anywhere gives the same head, body and end" (seed: u64) {
+    let wire = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-A: b\r\n\r\n3;e=1\r\nabc\r\n2\r\nde\r\n0\r\nT: v\r\n\r\n"
+    let bytes = std.bytes.of_str(wire)
+    let rng = std.rand.seeded(seed + 7)
+    let whole = ResponseReader.new(1024)
+    let all_events: Vec<ResponseEvent> = []
+    whole.receive(bytes, mut all_events)?
+    let want_body = body_of(all_events)
+    let want_end = end_count(all_events)
+    let want_status = head_status(all_events)
+    for _ in 0..8 {
+        let r = ResponseReader.new(1024)
+        let events: Vec<ResponseEvent> = []
+        let at: u64 = 0
+        while at < bytes.len() {
+            let step = std.num.min(1 + (rng.next() % 9), bytes.len() - at)
+            r.receive(bytes[at..at + step], mut events)?
+            at += step
+        }
+        assert head_status(events) == want_status
+        assert body_of(events) == want_body
+        assert end_count(events) == want_end
+    }
+}
+
+test "arbitrary bytes never trap the response reader" (seed: u64) {
+    let rng = std.rand.seeded(seed + 13)
+    for _ in 0..80 {
+        let n = rng.next() % 96
+        let data = client_random_bytes(mut rng, n)
+        let r = ResponseReader.new(64)
+        let events: Vec<ResponseEvent> = []
+        let ok = try_receive(mut r, data, mut events)
+        let failed = false
+        let _ = r.finish(mut events) catch { BadResponse { .. } => { failed = true } }
+        let _ = ok
+        let _ = failed
+    }
+    assert true
+}
+
+test "review: timing of one 64 KiB read of one-byte chunks" {
+    let wire = std.bytes.Bytes.new()
+    for _ in 0..10_900 { wire.push_str("1\r\na\r\n") }
+    let r = ResponseReader.new(4096)
+    let events: Vec<ResponseEvent> = []
+    r.receive(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", mut events)?
+    r.receive(wire, mut events)?
+    assert events.len() == 10_901
+}

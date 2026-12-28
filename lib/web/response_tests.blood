@@ -1,0 +1,39 @@
+namespace web
+
+priv fn response_refused(status: u16, headers: [Header]) -> bool {
+    let out = std.bytes.Bytes.new()
+    respond(mut out, status, headers, b"x") catch {
+        BadHeader { .. } => {
+            assert out.len() == 0
+            return true
+        },
+    }
+    false
+}
+
+test "respond writes a complete response with Content-Length and close" {
+    let out = std.bytes.Bytes.new()
+    respond(mut out, 200, [Header { name: "X-A", value: "1" }], b"hi")?
+    assert out.to_str()? == "HTTP/1.1 200 OK\r\nX-A: 1\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"
+    let empty = std.bytes.Bytes.new()
+    respond(mut empty, 404, [], b"")?
+    assert empty.to_str()? == "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+}
+
+test "respond refuses bad headers before writing anything" {
+    assert response_refused(200, [Header { name: "X-Bad", value: "a\r\nb" }])
+    assert response_refused(200, [Header { name: "bad name", value: "x" }])
+    assert response_refused(400, [Header { name: "Ok", value: "a" }, Header { name: "Bad", value: "a\nb" }])
+}
+
+test "refuse writes an empty response and the upgrade headers for 426" {
+    let out = std.bytes.Bytes.new()
+    refuse(mut out, 400)
+    assert out.to_str()? == "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    let upgrade = std.bytes.Bytes.new()
+    refuse(mut upgrade, 426)
+    assert upgrade.to_str()? == "HTTP/1.1 426 Upgrade Required\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    let not_impl = std.bytes.Bytes.new()
+    refuse(mut not_impl, 501)
+    assert not_impl.to_str()? == "HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+}

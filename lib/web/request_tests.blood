@@ -1,0 +1,228 @@
+namespace web
+
+priv fn refusal(bytes: [u8], max_head: u64, max_body: u64) -> u16 {
+    let r = RequestReader.new(max_head, max_body)
+    let _ = r.receive(bytes) catch { BadRequest { status } => return status }
+    0
+}
+
+priv fn read(mut r: RequestReader, bytes: [u8]) -> Option<Request> {
+    r.receive(bytes) catch { BadRequest { .. } => .None }
+}
+
+priv fn random_bytes(mut rng: std.rand.Rng, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push(rng.next().to_u8()) }
+    out
+}
+
+test "a real Chrome WebSocket upgrade request is read" {
+    let s = "GET /chat?room=1 HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive, Upgrade\r\nPragma: no-cache\r\nCache-Control: no-cache\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\r\nUpgrade: websocket\r\nOrigin: https://example.com\r\nSec-WebSocket-Version: 13\r\nAccept-Encoding: gzip, deflate, br\r\nAccept-Language: en-US,en;q=0.9\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n\r\n"
+    let r = RequestReader.new(4096, 4096)
+    let .Some(req) = read(mut r, std.bytes.of_str(s)) else { assert false; return }
+    assert req.method == "GET"
+    assert req.target == "/chat?room=1"
+    assert req.path() == "/chat"
+    assert req.body == []
+    assert req.header("host") == .Some("example.com")
+    assert req.header("sec-websocket-key") == .Some("dGhlIHNhbXBsZSBub25jZQ==")
+    assert req.header("missing") is .None
+    assert req.lists("connection", "upgrade")
+    assert req.lists("upgrade", "websocket")
+    assert req.lists("accept-encoding", "br")
+    assert !req.lists("accept-encoding", "zstd")
+    assert req.is_same_origin()
+}
+
+test "ambiguous or broken request heads get their refusal status" {
+    let ok = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+    assert refusal(std.bytes.of_str(ok), 1024, 1024) == 0
+    assert refusal(std.bytes.of_str("GET / HTTP/1.1\r\n\r\n"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("GET / HTTP/1.1\r\nHost: a\r\n folded\r\n\r\n"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("GET / HTTP/1.1\r\nHost : a\r\n\r\n"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("GET / HTTP/1.1\r\nHost: a\nX: b\r\n\r\n"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("GET / HTTP/1.0\r\nHost: a\r\n\r\n"), 1024, 1024) == 505
+    assert refusal(std.bytes.of_str("GET / HTTP/2.0\r\nHost: a\r\n\r\n"), 1024, 1024) == 505
+    assert refusal(std.bytes.of_str("GET / HTTP/1.1 extra\r\nHost: a\r\n\r\n"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("G@T / HTTP/1.1\r\nHost: a\r\n\r\n"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("GET relative HTTP/1.1\r\nHost: a\r\n\r\n"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("GET /a b HTTP/1.1\r\nHost: a\r\n\r\n"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("GET / HTTP/1.1\r\nBad: a\x01b\r\nHost: a\r\n\r\n"), 1024, 1024) == 400
+}
+
+test "the head limit counts the whole head and refuses before the terminator" {
+    let s = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+    let bytes = std.bytes.of_str(s)
+    assert bytes.len() == 27
+    let exact = RequestReader.new(bytes.len(), 0)
+    assert read(mut exact, bytes) is .Some(_)
+    assert refusal(bytes, bytes.len() - 1, 0) == 431
+    let partial = std.bytes.of_str("GET / HTTP/1.1\r\nHost: a")
+    assert refusal(partial, 8, 0) == 431
+    let waiting = RequestReader.new(8, 0)
+    let result: Option<Request> = waiting.receive(partial) catch { BadRequest { status } => { assert status == 431; .None } }
+    assert result is .None
+}
+
+test "a request arriving one byte at a time is read" {
+    let s = "POST /echo HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\nhello"
+    let bytes = std.bytes.of_str(s)
+    let r = RequestReader.new(1024, 1024)
+    let found: u64 = 0
+    for i in 0..bytes.len() {
+        let got = r.receive(bytes[i..i + 1])?
+        if got is .Some(req) {
+            assert i + 1 == bytes.len()
+            assert req.method == "POST"
+            assert req.body == std.bytes.of_str("hello")
+            found += 1
+        } else {
+            assert i + 1 < bytes.len()
+        }
+    }
+    assert found == 1
+}
+
+test "content length bodies are read and everything after them is kept" {
+    let s = "PUT /x?y=1 HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nhelloEXTRA"
+    let bytes = std.bytes.of_str(s)
+    let r = RequestReader.new(1024, 5)
+    let .Some(req) = read(mut r, bytes) else { assert false; return }
+    assert req.method == "PUT"
+    assert req.body == std.bytes.of_str("hello")
+    let rest = r.into_rest()
+    assert rest.to_str()? == "EXTRA"
+
+    let r2 = RequestReader.new(1024, 1024)
+    let head = std.bytes.of_str("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\n")
+    assert (r2.receive(head) catch { BadRequest { .. } => .None }) is .None
+    let more = std.bytes.of_str("ab")
+    assert (r2.receive(more) catch { BadRequest { .. } => .None }) is .None
+    let last = std.bytes.of_str("cREST")
+    let .Some(req2) = read(mut r2, last) else { assert false; return }
+    assert req2.body == std.bytes.of_str("abc")
+    assert r2.into_rest().to_str()? == "REST"
+}
+
+test "content length refusals: digits, one value, and the body limit" {
+    let base = "POST / HTTP/1.1\r\nHost: h\r\n"
+    let end = "\r\n\r\n"
+    assert refusal(std.bytes.of_str("${base}Content-Length: -1${end}"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("${base}Content-Length: 1x${end}"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("${base}Content-Length: ${end}"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("${base}Content-Length: 2\r\nContent-Length: 2${end}"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("${base}Content-Length: 2\r\nContent-Length: 3${end}02ab"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("${base}Content-Length: 11${end}"), 1024, 10) == 413
+    assert refusal(std.bytes.of_str("${base}Content-Length: 99999999999999999999999999${end}"), 1024, 10) == 413
+    assert refusal(std.bytes.of_str("${base}Transfer-Encoding: chunked${end}"), 1024, 1024) == 501
+    assert refusal(std.bytes.of_str("${base}Transfer-Encoding: identity${end}"), 1024, 1024) == 501
+    assert refusal(std.bytes.of_str("${base}Transfer-Encoding: chunked\r\nContent-Length: 0${end}"), 1024, 1024) == 400
+    assert refusal(std.bytes.of_str("${base}Content-Length: 0\r\nTransfer-Encoding: chunked${end}"), 1024, 1024) == 400
+    let ok = RequestReader.new(1024, 0)
+    let .Some(req) = read(mut ok, std.bytes.of_str("${base}Content-Length: 000${end}")) else { assert false; return }
+    assert req.body == []
+}
+
+test "Expect 100-continue is ignored and the body still arrives" {
+    let r = RequestReader.new(1024, 1024)
+    let head = std.bytes.of_str("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n")
+    assert (r.receive(head) catch { BadRequest { .. } => .None }) is .None
+    let .Some(req) = read(mut r, std.bytes.of_str("ok")) else { assert false; return }
+    assert req.body == std.bytes.of_str("ok")
+    assert req.header("expect") == .Some("100-continue")
+}
+
+test "lists is case-insensitive on both the value and the token" {
+    let s = "GET / HTTP/1.1\r\nHost: h\r\nConnection: keep-alive, Upgrade\r\nConnection: close\r\nX-A: Foo , BAR\r\n\r\n"
+    let r = RequestReader.new(1024, 0)
+    let .Some(req) = read(mut r, std.bytes.of_str(s)) else { assert false; return }
+    assert req.lists("connection", "upgrade")
+    assert !req.lists("x-a", "UPGRADE")
+    assert req.lists("x-a", "Bar")
+    assert req.lists("x-a", "foo")
+    assert !req.lists("x-a", "baz")
+    assert req.header("connection") is .None
+}
+
+test "same origin compares Origin with Host" {
+    let prefix = "GET / HTTP/1.1\r\nHost: Example.com:8080\r\n"
+    let r = RequestReader.new(1024, 0)
+    let .Some(no_origin) = read(mut r, std.bytes.of_str("${prefix}\r\n")) else { assert false; return }
+    assert no_origin.is_same_origin()
+    let .Some(same) = read(mut r, std.bytes.of_str("${prefix}Origin: http://example.com:8080\r\n\r\n")) else { assert false; return }
+    assert same.is_same_origin()
+    let .Some(secure) = read(mut r, std.bytes.of_str("${prefix}Origin: HTTPS://EXAMPLE.COM:8080\r\n\r\n")) else { assert false; return }
+    assert secure.is_same_origin()
+    let .Some(other) = read(mut r, std.bytes.of_str("${prefix}Origin: http://evil.example\r\n\r\n")) else { assert false; return }
+    assert !other.is_same_origin()
+    let .Some(wrong_scheme) = read(mut r, std.bytes.of_str("${prefix}Origin: ws://example.com:8080\r\n\r\n")) else { assert false; return }
+    assert !wrong_scheme.is_same_origin()
+    let .Some(twice) = read(mut r, std.bytes.of_str("${prefix}Origin: http://example.com:8080\r\nOrigin: http://example.com:8080\r\n\r\n")) else { assert false; return }
+    assert !twice.is_same_origin()
+}
+
+test "a request cut anywhere gives the same request" (seed: u64) {
+    let rng = std.rand.seeded(seed + 1)
+    let lower: u8 = 'a'
+    for _ in 0..12 {
+        let target_len = rng.next() % 20
+        let head = std.bytes.Bytes.new()
+        head.push_str("POST /p")
+        for _ in 0..target_len { head.push_byte(lower + (rng.next() % 26).to_u8()) }
+        head.push_str(" HTTP/1.1\r\nHost: h\r\nX-Rand: ")
+        for _ in 0..(rng.next() % 30) {
+            head.push_byte(lower + (rng.next() % 26).to_u8())
+        }
+        head.push_str("\r\n")
+        let body_len = rng.next() % 24
+        head.push_str("Content-Length: ${body_len}\r\n\r\n")
+        head.push_bytes(random_bytes(mut rng, body_len))
+        let all = head.view_of().to_vec()
+        let whole = RequestReader.new(4096, 4096)
+        let .Some(want) = read(mut whole, all) else { assert false; return }
+        let reader = RequestReader.new(4096, 4096)
+        let got: Option<Request> = .None
+        let at: u64 = 0
+        while at < all.len() {
+            let step = std.num.min(1 + (rng.next() % 7), all.len() - at)
+            let next = reader.receive(all[at..at + step])?
+            if next is .Some(r) {
+                assert at + step == all.len()
+                got = .Some(r)
+            }
+            at += step
+        }
+        let .Some(actual) = got else { assert false; return }
+        assert actual == want
+    }
+}
+
+test "arbitrary bytes never trap the request reader" (seed: u64) {
+    let rng = std.rand.seeded(seed + 99)
+    for _ in 0..80 {
+        let n = rng.next() % 96
+        let data = random_bytes(mut rng, n)
+        let r = RequestReader.new(64, 64)
+        let _ = read(mut r, data)
+        let r2 = RequestReader.new(64, 64)
+        let m = if n == 0 { 0 } else { std.num.min(n, 1 + (rng.next() % n)) }
+        let _ = read(mut r2, data[0..m])
+    }
+    assert true
+}
+
+priv fn rv_body_bytes(n: u64) -> u64 fails { BadRequest } {
+    let r = RequestReader.new(1024, 10_000_000)
+    let _ = r.receive(std.bytes.of_str("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: ${n * 100}\r\n\r\n"))?
+    let piece: [u8; 100] = [7; 100]
+    let before = std.perf.heap_bytes()
+    for _ in 0..n { let _ = r.receive(piece)? }
+    std.perf.heap_bytes() - before
+}
+
+test "review: a body in small pieces costs linear memory" {
+    let small = rv_body_bytes(500)?
+    let large = rv_body_bytes(2_000)?
+    assert large < small * 6
+}

@@ -1,0 +1,49 @@
+/// Writes HTTP/1.1 responses, each of which ends its connection.
+namespace web
+
+/// A header that would break the response apart, such as a value with a line break in it.
+@derive(Eq, Show)
+pub struct BadHeader {
+    pub name: str,
+}
+
+/// Appends a whole response with `body`. It announces `Connection: close`, so close the connection
+/// once it is sent. Nothing is written if a header is refused.
+pub fn respond(mut out: std.bytes.Bytes, status: u16, headers: [Header], body: [u8]) fails { BadHeader } {
+    for h in headers {
+        if !is_token(std.bytes.of_str(h.name)) || !is_field_value(std.bytes.of_str(h.value)) {
+            fail BadHeader { name: h.name.clone() }
+        }
+    }
+    out.push_str("HTTP/1.1 $status ${reason(status)}\r\n")
+    for h in headers { out.push_str("${h.name}: ${h.value}\r\n") }
+    out.push_str("Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+    out.push_bytes(body)
+}
+
+/// Appends the answer to a request that can't be served, with an empty body.
+pub fn refuse(mut out: std.bytes.Bytes, status: u16) {
+    out.push_str("HTTP/1.1 $status ${reason(status)}\r\n")
+    if status == 426 { out.push_str("Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n") }
+    out.push_str("Content-Length: 0\r\nConnection: close\r\n\r\n")
+}
+
+/// The text after a status code. Clients ignore it, so an unknown code gets none.
+priv fn reason(status: u16) -> str {
+    match status {
+        101 => "Switching Protocols",
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        413 => "Content Too Large",
+        426 => "Upgrade Required",
+        501 => "Not Implemented",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        505 => "HTTP Version Not Supported",
+        _ => "",
+    }
+}

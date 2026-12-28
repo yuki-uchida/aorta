@@ -1,0 +1,362 @@
+/// Writes HTTP/1.1 requests and reads responses (RFC 9112), without a socket.
+namespace web
+
+/// A response that does not follow HTTP/1.1 framing, or a connection that ends too early.
+@derive(Copy, Eq, Show)
+pub struct BadResponse {}
+
+/// Appends one request; `method` must not be `"HEAD"`, which is not supported. `Host` and
+/// `Content-Length` are written here, so `headers` may not hold them, nor `Transfer-Encoding`: a
+/// second one would let the server read the request in another way. Nothing is written if an input
+/// is refused.
+pub fn write_request(
+    mut out: std.bytes.Bytes,
+    method: str,
+    host: str,
+    target: str,
+    headers: [Header],
+    body: [u8],
+) fails { BadHeader } requires method != "HEAD" {
+    if !is_token_text(method) { fail BadHeader { name: "method" } }
+    if !is_visible_text(host) { fail BadHeader { name: "host" } }
+    if !is_visible_text(target) { fail BadHeader { name: "target" } }
+    for h in headers {
+        if !is_token_text(h.name) || is_framing(h.name) || !is_field_value(std.bytes.of_str(h.value)) {
+            fail BadHeader { name: h.name.clone() }
+        }
+    }
+    out.push_str("$method $target HTTP/1.1\r\nHost: $host\r\n")
+    for h in headers { out.push_str("${h.name}: ${h.value}\r\n") }
+    if body.len() > 0 || method == "POST" || method == "PUT" {
+        out.push_str("Content-Length: ${body.len()}\r\n")
+    }
+    out.push_str("\r\n")
+    out.push_bytes(body)
+}
+
+priv fn is_token_text(s: str) -> bool {
+    is_token(std.bytes.of_str(s))
+}
+
+/// Whether a header of this name decides where the request ends or which site it is for.
+priv fn is_framing(name: str) -> bool {
+    std.text.eq_ignore_ascii_case(name, "host")
+        || std.text.eq_ignore_ascii_case(name, "content-length")
+        || std.text.eq_ignore_ascii_case(name, "transfer-encoding")
+}
+
+/// Printable ASCII without spaces, and at least one character.
+priv fn is_visible_text(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x21 || b > 0x7e { return false }
+    }
+    true
+}
+
+/// What a response reader reports, in order.
+@derive(Eq, Show)
+pub enum ResponseEvent {
+    Head { status: u16, headers: Vec<Header> },
+    /// A piece of the response body, as it arrives.
+    Body(Vec<u8>),
+    /// The response is complete.
+    End,
+}
+
+@derive(Copy, Eq)
+priv enum ResponseState {
+    Head,
+    Length { remaining: u64 },
+    ChunkSize,
+    ChunkData { remaining: u64 },
+    ChunkEnd,
+    Trailers { total: u64 },
+    UntilClose,
+    Done,
+}
+
+@derive(Copy, Eq)
+priv enum Framing {
+    Length(u64),
+    Chunked,
+    Close,
+}
+
+/// Reads one HTTP/1.1 response head and body, one received chunk at a time.
+///
+/// Informational 1xx responses other than 101 are skipped. 101, 204 and 304 have no body. A body
+/// continues until the end of the connection when neither `Content-Length` nor `chunked` is sent.
+pub struct ResponseReader {
+    priv max_head: u64,
+    priv rx: std.bytes.Bytes,
+    /// No blank line starts before this offset.
+    priv scanned: u64,
+    priv state: ResponseState,
+}
+
+/// `max_head` limits the head, each chunk-size line and the trailers together.
+pub fn ResponseReader.new(max_head: u64) -> ResponseReader {
+    ResponseReader { max_head, rx: std.bytes.Bytes.new(), scanned: 0, state: .Head }
+}
+
+/// Adds received bytes and appends every event they complete.
+pub fn ResponseReader.receive(mut r: ResponseReader, bytes: [u8], mut events: Vec<ResponseEvent>) fails { BadResponse } {
+    if r.state is .Done { return }
+    r.rx.push_bytes(bytes)
+    r.step(mut events)?
+}
+
+/// End of the connection. A close-delimited body ends here; any other unfinished response fails.
+pub fn ResponseReader.finish(mut r: ResponseReader, mut events: Vec<ResponseEvent>) fails { BadResponse } {
+    match r.state {
+        .UntilClose => {
+            events.push(.End)
+            r.state = .Done
+        },
+        .Done => {},
+        _ => fail BadResponse {},
+    }
+}
+
+/// Bytes received after the response. After a 101 these are the first WebSocket bytes.
+pub fn ResponseReader.into_rest(move r: ResponseReader) -> std.bytes.Bytes {
+    let ResponseReader { rx, .. } = move r
+    move rx
+}
+
+priv fn ResponseReader.is_done(r: ResponseReader) -> bool { r.state is .Done }
+
+priv fn ResponseReader.step(mut r: ResponseReader, mut events: Vec<ResponseEvent>) fails { BadResponse } {
+    while !r.is_done() {
+        match r.state {
+            .Head => if !r.step_head(mut events)? { return },
+            .Length { remaining } => {
+                if remaining == 0 {
+                    events.push(.End)
+                    r.state = .Done
+                } else if r.rx.len() == 0 {
+                    return
+                } else {
+                    let take = std.num.min(remaining, r.rx.len())
+                    let piece = r.rx.view_of()[0..take].to_vec()
+                    r.rx.consume(take)
+                    events.push(.Body(piece))
+                    if take == remaining {
+                        events.push(.End)
+                        r.state = .Done
+                    } else {
+                        r.state = .Length { remaining: remaining - take }
+                    }
+                }
+            },
+            .ChunkSize => if !r.step_chunk_size()? { return },
+            .ChunkData { remaining } => {
+                if remaining == 0 {
+                    r.state = .ChunkEnd
+                } else if r.rx.len() == 0 {
+                    return
+                } else {
+                    let take = std.num.min(remaining, r.rx.len())
+                    let piece = r.rx.view_of()[0..take].to_vec()
+                    r.rx.consume(take)
+                    events.push(.Body(piece))
+                    if take == remaining {
+                        r.state = .ChunkEnd
+                    } else {
+                        r.state = .ChunkData { remaining: remaining - take }
+                    }
+                }
+            },
+            .ChunkEnd => {
+                if r.rx.len() < 2 { return }
+                if r.rx.view_of()[0] != '\r' || r.rx.view_of()[1] != '\n' { fail BadResponse {} }
+                r.rx.consume(2)
+                r.state = .ChunkSize
+            },
+            .Trailers { .. } => if !r.step_trailers(mut events)? { return },
+            .UntilClose => {
+                if r.rx.len() == 0 { return }
+                let piece = r.rx.view_of().to_vec()
+                r.rx.consume(piece.len())
+                events.push(.Body(piece))
+                return
+            },
+            .Done => return,
+        }
+    }
+}
+
+priv fn ResponseReader.step_head(mut r: ResponseReader, mut events: Vec<ResponseEvent>) -> bool fails { BadResponse } {
+    let len = r.rx.len()
+    let blank = std.bytes.find(r.rx.view_of(), r.scanned, len, b"\r\n\r\n")
+    if blank == len {
+        if len > r.max_head { fail BadResponse {} }
+        r.scanned = len.saturating_sub(3)
+        return false
+    }
+    if r.max_head < 4 || blank > r.max_head - 4 { fail BadResponse {} }
+    let parsed = parse_response_head(r.rx.view_of()[0..blank + 2])?
+    r.rx.consume(blank + 4)
+    r.scanned = 0
+    let ParsedHead { status, headers } = parsed
+    if status >= 100 && status < 200 && status != 101 {
+        return true
+    }
+    if status == 101 || status == 204 || status == 304 {
+        events.push(.Head { status, headers })
+        events.push(.End)
+        r.state = .Done
+        return true
+    }
+    let framing = body_framing(headers)?
+    events.push(.Head { status, headers })
+    match framing {
+        .Length(length) => {
+            if length == 0 {
+                events.push(.End)
+                r.state = .Done
+            } else {
+                r.state = .Length { remaining: length }
+            }
+        },
+        .Chunked => r.state = .ChunkSize,
+        .Close => r.state = .UntilClose,
+    }
+    true
+}
+
+priv fn ResponseReader.step_chunk_size(mut r: ResponseReader) -> bool fails { BadResponse } {
+    let len = r.rx.len()
+    let end = std.bytes.find(r.rx.view_of(), 0, len, b"\r\n")
+    if end == len {
+        if len > r.max_head { fail BadResponse {} }
+        return false
+    }
+    if r.max_head < 2 || end > r.max_head - 2 { fail BadResponse {} }
+    let size = parse_chunk_size(r.rx.view_of()[0..end])?
+    r.rx.consume(end + 2)
+    if size == 0 {
+        r.state = .Trailers { total: 0 }
+    } else {
+        r.state = .ChunkData { remaining: size }
+    }
+    true
+}
+
+priv fn ResponseReader.step_trailers(mut r: ResponseReader, mut events: Vec<ResponseEvent>) -> bool fails { BadResponse } {
+    let total = match r.state {
+        .Trailers { total } => total,
+        _ => 0,
+    }
+    let len = r.rx.len()
+    let end = std.bytes.find(r.rx.view_of(), 0, len, b"\r\n")
+    if end == len {
+        if len > r.max_head || total > r.max_head - len { fail BadResponse {} }
+        return false
+    }
+    if r.max_head < 2 || end > r.max_head - 2 { fail BadResponse {} }
+    let line_bytes = end + 2
+    if total > r.max_head - 2 || line_bytes > r.max_head - total { fail BadResponse {} }
+    r.rx.consume(line_bytes)
+    if end == 0 {
+        events.push(.End)
+        r.state = .Done
+        return true
+    }
+    r.state = .Trailers { total: total + line_bytes }
+    true
+}
+
+@derive(Eq, Show)
+priv struct ParsedHead {
+    status: u16,
+    headers: Vec<Header>,
+}
+
+priv fn parse_response_head(head: [u8]) -> ParsedHead fails { BadResponse } {
+    let end = std.bytes.find(head, 0, head.len(), b"\r\n")
+    let status = parse_status_line(head[0..end])?
+    let headers: Vec<Header> = []
+    let at = end + 2
+    while at < head.len() {
+        end = std.bytes.find(head, at, head.len(), b"\r\n")
+        let header = parse_header(head[at..end]) catch { BadRequest { .. } => fail BadResponse {} }
+        headers.push(header)
+        at = end + 2
+    }
+    ParsedHead { status, headers }
+}
+
+priv fn parse_status_line(line: [u8]) -> u16 fails { BadResponse } {
+    let sp = std.bytes.find_byte(line, 0, line.len(), ' ')
+    if sp == line.len() { fail BadResponse {} }
+    let version = line[0..sp]
+    if !std.bytes.eq(version, b"HTTP/1.1") && !std.bytes.eq(version, b"HTTP/1.0") { fail BadResponse {} }
+    let at = sp + 1
+    if line.len() < at + 3 { fail BadResponse {} }
+    for i in at..at + 3 {
+        if line[i] < '0' || line[i] > '9' { fail BadResponse {} }
+    }
+    if line.len() > at + 3 && line[at + 3] != ' ' { fail BadResponse {} }
+    if line.len() > at + 4 && !is_field_value(line[at + 4..line.len()]) { fail BadResponse {} }
+    let status = (line[at] - '0').to_u16() * 100 + (line[at + 1] - '0').to_u16() * 10 + (line[at + 2] - '0').to_u16()
+    if status < 100 { fail BadResponse {} }
+    status
+}
+
+priv fn body_framing(headers: [Header]) -> Framing fails { BadResponse } {
+    let length: u64 = 0
+    let seen_length = false
+    let seen_transfer = false
+    for h in headers {
+        if h.name == "content-length" {
+            if seen_length || seen_transfer { fail BadResponse {} }
+            length = parse_decimal(h.value)?
+            seen_length = true
+        } else if h.name == "transfer-encoding" {
+            if seen_length || seen_transfer { fail BadResponse {} }
+            seen_transfer = true
+            if !std.text.eq_ignore_ascii_case(h.value.trim(), "chunked") { fail BadResponse {} }
+        }
+    }
+    if seen_transfer { return .Chunked }
+    if seen_length { return .Length(length) }
+    .Close
+}
+
+priv fn parse_decimal(value: str) -> u64 fails { BadResponse } {
+    match scan_decimal(value) {
+        .Value(n) => n,
+        .Malformed => fail BadResponse {},
+        .Overflow => fail BadResponse {},
+    }
+}
+
+priv fn parse_chunk_size(line: [u8]) -> u64 fails { BadResponse } {
+    let semicolon = std.bytes.find_byte(line, 0, line.len(), ';')
+    let part = std.bytes.trim_ascii(line[0..semicolon])
+    if part.len() == 0 { fail BadResponse {} }
+    let size: u64 = 0
+    let over = false
+    for b in part {
+        let digit = hex_digit(b) ?? fail BadResponse {}
+        if !over {
+            if size > (std.u64.MAX - digit) / 16 {
+                over = true
+            } else {
+                size = size * 16 + digit
+            }
+        }
+    }
+    if over { fail BadResponse {} }
+    size
+}
+
+priv fn hex_digit(b: u8) -> Option<u64> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u64()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a' + 10).to_u64()) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 'A' + 10).to_u64()) }
+    .None
+}
