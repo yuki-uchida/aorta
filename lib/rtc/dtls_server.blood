@@ -1,14 +1,6 @@
 /// The server side of a DTLS 1.2 handshake (RFC 6347), without sockets, clock or randomness.
 namespace rtc
 
-/// What changed in a call to `receive` or `tick`.
-@derive(Copy, Eq, Show)
-pub enum DtlsProgress {
-    Nothing,
-    Connected,
-    Closed { failed: bool },
-}
-
 /// A DTLS 1.2 server handshake for one peer.
 pub struct DtlsServer {
     priv peer_fingerprint: [u8; 32],
@@ -25,20 +17,13 @@ pub struct DtlsServer {
     priv client_random: [u8; 32],
     priv server_random: [u8; 32],
     priv next_seq: u16,
-    priv early: Vec<Record>,
-    priv early_bytes: u64,
+    priv early: EarlyRecords,
     priv group: EcdheGroup,
     priv private: EcdhePrivateKey,
     priv peer_public: [u8; 65],
     priv master: [u8; 48],
     priv client_keys: RecordKeys,
     priv server_keys: RecordKeys,
-}
-
-@derive(Copy)
-priv struct Resend {
-    at: u64,
-    interval: u64,
 }
 
 @derive(Copy, Eq)
@@ -56,11 +41,6 @@ priv enum State {
     Closed,
 }
 
-priv const RETRY_START: u64 = 500_000_000
-priv const RETRY_MAX: u64 = 4_000_000_000
-priv const TIMEOUT_NS: u64 = 30_000_000_000
-priv const MAX_EARLY_RECORDS: u64 = 8
-priv const MAX_EARLY_BYTES: u64 = 8192
 priv const COOKIE_LEN: u64 = 32
 
 /// Creates a server that will only accept `peer_fingerprint` (the SHA-256 of the peer's DER
@@ -73,7 +53,7 @@ pub fn DtlsServer.new(peer_fingerprint: [u8; 32], entropy: [u8; 32], now: u64) -
         reassembler: Reassembler.new(), flight: Flight.new(), record_seq: 0,
         resend: .None, state: .Hello, transcript: Transcript.new(),
         client_random: [0u8; 32], server_random: [0u8; 32], next_seq: 0,
-        early: [], early_bytes: 0, group: .X25519,
+        early: dtls_early_new(), group: .X25519,
         private: ecdhe_key_generate(.X25519, [0u8; 32]), peer_public: [0u8; 65],
         master: [0u8; 48], client_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]),
         server_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]),
@@ -131,16 +111,6 @@ priv fn dtls_finish(mut s: DtlsServer, failed: bool) -> DtlsProgress {
     .Closed { failed }
 }
 
-priv fn dtls_derive(entropy: [u8; 32], label: str, mut out: [u8]) {
-    let prk: [u8; 32] = [0u8; 32]
-    defer std.mem.volatile_zero(mut prk)
-    std.crypto.hkdf_sha256_extract_into(b"", entropy, mut prk)
-    let info = std.bytes.of_str(label)
-    std.crypto.hkdf_sha256_expand_into(prk, info.view_of(), mut out) catch {
-        std.crypto.HkdfError.OutputTooLong => std.mem.volatile_zero(mut out),
-    }
-}
-
 priv fn dtls_cookie(cookie_key: [u8; 32], from: Addr, ch: ClientHello) -> [u8; 32] {
     let data: Vec<u8> = []
     data.push_byte(if from.is_v6 { 1u8 } else { 0u8 })
@@ -172,23 +142,6 @@ priv fn dtls_accepts(ch: ClientHello) -> bool {
         && ch.compression_methods.contains(0u8)
 }
 
-priv fn dtls_write_flight(f: Flight, epoch: u16, first_record_seq: u64, mut out: Vec<Vec<u8>>) -> Option<u64> {
-    let next = f.write(epoch, first_record_seq, mut out) catch {
-        SealError.SequenceExhausted => return .None,
-        SealError.Crypto => return .None,
-    }
-    .Some(next)
-}
-
-priv fn dtls_open_quiet(mut keys: RecordKeys, record: Record) -> Option<Vec<u8>> {
-    let plain = keys.open(record) catch {
-        OpenError.Epoch => return .None,
-        OpenError.Replay => return .None,
-        OpenError.Auth => return .None,
-    }
-    .Some(plain)
-}
-
 priv fn dtls_state_hello(state: State) -> bool { match state { .Hello => true, _ => false } }
 priv fn dtls_state_closed(state: State) -> bool { match state { .Closed => true, _ => false } }
 priv fn dtls_connected(state: State) -> bool { match state { .Connected { .. } => true, _ => false } }
@@ -206,24 +159,15 @@ priv fn dtls_hvr(mut s: DtlsServer, cookie: [u8; 32], mut out: Vec<Vec<u8>>) {
 priv fn dtls_resend(mut s: DtlsServer, now: u64, mut out: Vec<Vec<u8>>) {
     let next = dtls_write_flight(s.flight, 0, s.record_seq, mut out) ?? s.record_seq
     s.record_seq = next
-    let interval = match s.resend {
-        .Some(r) => if r.interval >= RETRY_MAX / 2 { RETRY_MAX } else { r.interval * 2 },
-        .None => RETRY_START,
+    s.resend = match s.resend {
+        .Some(r) => .Some(dtls_retry_next(now, r)),
+        .None => .Some(dtls_retry_start(now)),
     }
-    s.resend = .Some(Resend { at: now.saturating_add(interval), interval })
 }
 
 priv fn dtls_resend_final(mut s: DtlsServer, mut out: Vec<Vec<u8>>) {
     let .Connected { server_finished, .. } = s.state else { return }
-    let wire = s.server_keys.seal(CONTENT_HANDSHAKE, server_finished.view_of()) catch {
-        SealError.SequenceExhausted => Vec.new<u8>(),
-        SealError.Crypto => Vec.new<u8>(),
-    }
-    if wire.len() > 0 {
-        out.push(plain_record(CONTENT_CHANGE_CIPHER_SPEC, 0, s.record_seq, change_cipher_spec()))
-        s.record_seq += 1
-        out.push(wire)
-    }
+    s.record_seq = dtls_seal_finished(mut s.server_keys, s.record_seq, server_finished.view_of(), mut out) ?? s.record_seq
 }
 
 priv fn dtls_build_flight(
@@ -273,9 +217,8 @@ priv fn dtls_build_flight(
     s.next_seq = seq.wrapping_add(1)
     s.peer_public = [0u8; 65]
     s.master = [0u8; 48]
-    s.early = []
-    s.early_bytes = 0
-    s.resend = .Some(Resend { at: now.saturating_add(RETRY_START), interval: RETRY_START })
+    s.early = dtls_early_new()
+    s.resend = .Some(dtls_retry_start(now))
     s.state = .Handshake { phase: .Certificate }
     std.mem.volatile_zero(mut s.entropy)
     std.mem.volatile_zero(mut s.cookie_key)
@@ -339,15 +282,13 @@ priv fn dtls_step_certificate_verify(
         fail Alert { code: ALERT_DECRYPT_ERROR }
     }
     s.transcript.add(message)
-    let kb = key_block(s.master, s.client_random, s.server_random)
-    s.client_keys = RecordKeys.new(1, KeyBlock.client_key(kb), KeyBlock.client_iv(kb))
-    s.server_keys = RecordKeys.new(1, KeyBlock.server_key(kb), KeyBlock.server_iv(kb))
-    KeyBlock.wipe(mut kb)
+    let (client_keys, server_keys) = dtls_record_keys(s.master, s.client_random, s.server_random)
+    s.client_keys = client_keys
+    s.server_keys = server_keys
     // Only Finished is left, and it has to come encrypted. Forget what came in the clear.
     queue.clear()
     s.reassembler = Reassembler.starting_at(message.message_seq.wrapping_add(1))
-    let early = std.mem.replace<Vec<Record>>(mut s.early, [])
-    s.early_bytes = 0
+    let early = dtls_early_take(mut s.early)
     for rec in move early {
         let plain = dtls_open_quiet(mut s.client_keys, rec)
         let .Some(bytes) = plain else { continue }
@@ -374,15 +315,7 @@ priv fn dtls_step_finished(
     let server_finished = encode_handshake(FINISHED, s.next_seq, finished(server_vd).view_of())
     let srtp = export_srtp_keys(s.master, s.client_random, s.server_random)
     std.mem.volatile_zero(mut s.master)
-    let wire = s.server_keys.seal(CONTENT_HANDSHAKE, server_finished.view_of()) catch {
-        SealError.SequenceExhausted => Vec.new<u8>(),
-        SealError.Crypto => Vec.new<u8>(),
-    }
-    if wire.len() > 0 {
-        out.push(plain_record(CONTENT_CHANGE_CIPHER_SPEC, 0, s.record_seq, change_cipher_spec()))
-        s.record_seq += 1
-        out.push(wire)
-    }
+    s.record_seq = dtls_seal_finished(mut s.server_keys, s.record_seq, server_finished.view_of(), mut out) ?? s.record_seq
     s.state = .Connected { server_finished, srtp }
     s.flight = Flight.new()
     s.resend = .None
@@ -421,16 +354,6 @@ priv fn dtls_feed_messages(
     progress
 }
 
-/// Keeps an encrypted handshake record that overtook the messages its key depends on.
-priv fn dtls_buffer_early(mut s: DtlsServer, move record: Record) {
-    if record.kind != CONTENT_HANDSHAKE { return }
-    let size = record.body.len()
-    if s.early.len() < MAX_EARLY_RECORDS && s.early_bytes + size <= MAX_EARLY_BYTES {
-        s.early.push(record)
-        s.early_bytes += size
-    }
-}
-
 /// Until a ClientHello returns our cookie. What follows a ClientHello that we answered is dropped:
 /// the client cannot have more to say before it has our answer, and a datagram full of them would
 /// make us send more than came in.
@@ -451,12 +374,16 @@ priv fn dtls_record_in_hello(
 priv fn dtls_record_in_handshake(
     mut s: DtlsServer, move record: Record, mut out: Vec<Vec<u8>>,
 ) -> DtlsProgress fails { Alert } {
+    if record.epoch == 0 && record.kind == CONTENT_ALERT && record.body.len() >= 2 {
+        if record.body[0] == ALERT_LEVEL_FATAL { return dtls_finish(mut s, true) }
+        return .Nothing
+    }
     let queue = std.VecDeque.new<Message>()
     if dtls_phase(s.state) != .Finished {
         if record.epoch == 0 && record.kind == CONTENT_HANDSHAKE {
             return dtls_feed_messages(mut s, record.body.view_of(), mut out, mut queue)?
         }
-        if record.epoch == 1 { dtls_buffer_early(mut s, move record) }
+        if record.epoch == 1 { dtls_early_push(mut s.early, move record) }
         return .Nothing
     }
     let Some(plain) = dtls_open_quiet(mut s.client_keys, record) else { return .Nothing }

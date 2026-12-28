@@ -5,6 +5,46 @@ priv fn fail_write(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(b.view_of())?
 }
 
+priv fn run_client(fp: [u8; 32], port: u16) -> u8 needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    let identity = rtc.Identity.new([9u8; 32], 1_798_000_000u64)
+    let client = rtc.DtlsClient.new(fp, [8u8; 32], std.perf.now_ns())
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.localhost(0u16))?
+    defer std.sys.Net.close_quiet(move fd)
+    let remote = std.sys.SocketAddr.localhost(port)
+    let rx = std.bytes.Bytes.new()
+    let out: Vec<Vec<u8>> = []
+    let _ = client.tick(std.perf.now_ns(), mut out)
+    for dg in out { let _ = std.sys.Net.send_to(fd, remote, dg.view_of())? }
+    out.clear()
+    let done: bool = false
+    while !done {
+        rx.clear()
+        let info = std.sys.Net.recv_from(fd, mut rx, 65535u64)?
+        let _ = info
+        let now = std.perf.now_ns()
+        let progress = client.receive(now, identity, rx.view_of(), mut out)
+        for dg in out { let _ = std.sys.Net.send_to(fd, remote, dg.view_of())? }
+        out.clear()
+        match progress {
+            .Connected => {
+                let keys_opt = client.srtp_keys()
+                let .Some(keys) = keys_opt else { return 2u8 }
+                let line: str = "SRTP="
+                line.push(std.enc.hex_str(keys.client_key()))
+                line.push(std.enc.hex_str(keys.server_key()))
+                line.push(std.enc.hex_str(keys.client_salt()))
+                line.push(std.enc.hex_str(keys.server_salt()))
+                line.push("\n")
+                fail_write(line)?
+                done = true
+            },
+            .Closed { .. } => { fail_write("CLOSED\n")?; return 1u8 },
+            .Nothing => {},
+        }
+    }
+    0u8
+}
+
 pub fn main() -> u8 needs { std.sys.Net, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let args = std.os.args()
     if args.len() < 2 { return 2u8 }
@@ -14,6 +54,15 @@ pub fn main() -> u8 needs { std.sys.Net, std.sys.Stdio, std.sys.Env } fails { st
     let _ = std.slice.copy_bytes(mut fp, fp_vec.view_of())
     let port = std.num.parse_u64(args[1])?
     if port > 65535u64 { return 2u8 }
+    let mode = if args.len() >= 3 { args[2] } else { "server" }
+    if mode == "cert" {
+        let cert_identity = rtc.Identity.new([9u8; 32], 1_798_000_000u64)
+        fail_write("CERT=")?
+        fail_write(std.enc.hex_str(rtc.Identity.certificate(cert_identity)))?
+        fail_write("\n")?
+        return 0u8
+    }
+    if mode == "client" { return run_client(fp, port.to_u16())? }
     let identity = rtc.Identity.new([9u8; 32], 1_798_000_000u64)
     let server = rtc.DtlsServer.new(fp, [7u8; 32], std.perf.now_ns())
     let fd = std.sys.bind_udp(std.sys.SocketAddr.localhost(port.to_u16()))?

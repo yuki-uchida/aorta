@@ -1,5 +1,65 @@
-/// Shared ECDHE key handling for the DTLS 1.2 handshake.
+/// Shared DTLS 1.2 handshake helpers: ECDHE keys, retransmission timing, early records, key
+/// installation and final-flight sealing used by both the server and the client.
 namespace rtc
+
+/// What changed in a call to `receive` or `tick`.
+@derive(Copy, Eq, Show)
+pub enum DtlsProgress {
+    Nothing,
+    Connected,
+    Closed { failed: bool },
+}
+
+priv const RETRY_START: u64 = 500_000_000
+priv const RETRY_MAX: u64 = 4_000_000_000
+priv const TIMEOUT_NS: u64 = 30_000_000_000
+priv const MAX_EARLY_RECORDS: u64 = 8
+priv const MAX_EARLY_BYTES: u64 = 8192
+
+@derive(Copy)
+priv struct Resend {
+    at: u64,
+    interval: u64,
+}
+
+/// Starts the 500 ms retransmission timer for a new flight.
+priv fn dtls_retry_start(now: u64) -> Resend {
+    Resend { at: now.saturating_add(RETRY_START), interval: RETRY_START }
+}
+
+/// Schedules the next retransmission after the one at `r`, doubling up to 4 s.
+priv fn dtls_retry_next(now: u64, r: Resend) -> Resend {
+    let interval = if r.interval >= RETRY_MAX / 2u64 { RETRY_MAX } else { r.interval * 2u64 }
+    Resend { at: now.saturating_add(interval), interval }
+}
+
+/// Encrypted handshake records that arrived before the key they need was installed.
+priv struct EarlyRecords {
+    priv records: Vec<Record>,
+    priv bytes: u64,
+}
+
+/// An empty early-record buffer.
+priv fn dtls_early_new() -> EarlyRecords {
+    EarlyRecords { records: [], bytes: 0 }
+}
+
+/// Keeps an epoch-1 handshake record if the bounded buffer has room for it.
+priv fn dtls_early_push(mut e: EarlyRecords, move record: Record) {
+    if record.kind != CONTENT_HANDSHAKE { return }
+    let size = record.body.len()
+    if e.records.len() < MAX_EARLY_RECORDS && e.bytes + size <= MAX_EARLY_BYTES {
+        e.records.push(record)
+        e.bytes += size
+    }
+}
+
+/// Removes and returns every kept record, resetting the byte count.
+priv fn dtls_early_take(mut e: EarlyRecords) -> Vec<Record> {
+    let out = std.mem.replace<Vec<Record>>(mut e.records, [])
+    e.bytes = 0
+    out
+}
 
 /// An ephemeral ECDHE private key, tagged with its group.
 priv struct EcdhePrivateKey {
@@ -59,4 +119,66 @@ priv fn ecdhe_key_agree(key: EcdhePrivateKey, peer: EcdhePublicKey) -> Option<[u
 priv fn ecdhe_key_wipe(mut key: EcdhePrivateKey) {
     std.mem.volatile_zero(mut key.x25519)
     std.mem.volatile_zero(mut key.p256_scalar)
+}
+
+/// Derives 32 bytes into `out` from `entropy` and a label with HKDF-SHA256.
+priv fn dtls_derive(entropy: [u8; 32], label: str, mut out: [u8]) {
+    let prk: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut prk)
+    std.crypto.hkdf_sha256_extract_into(b"", entropy, mut prk)
+    let info = std.bytes.of_str(label)
+    std.crypto.hkdf_sha256_expand_into(prk, info.view_of(), mut out) catch {
+        std.crypto.HkdfError.OutputTooLong => std.mem.volatile_zero(mut out),
+    }
+}
+
+/// Writes a flight's records and returns the next record sequence number, or `.None` before any
+/// record sequence number would wrap.
+priv fn dtls_write_flight(f: Flight, epoch: u16, first_record_seq: u64, mut out: Vec<Vec<u8>>) -> Option<u64> {
+    let next = f.write(epoch, first_record_seq, mut out) catch {
+        SealError.SequenceExhausted => return .None,
+        SealError.Crypto => return .None,
+    }
+    .Some(next)
+}
+
+/// Opens a record with `keys`, returning `.None` for an epoch, replay or authentication failure.
+priv fn dtls_open_quiet(mut keys: RecordKeys, record: Record) -> Option<Vec<u8>> {
+    let plain = keys.open(record) catch {
+        OpenError.Epoch => return .None,
+        OpenError.Replay => return .None,
+        OpenError.Auth => return .None,
+    }
+    .Some(plain)
+}
+
+/// Derives the epoch-1 AES-128-GCM write keys of both directions from `master`.
+priv fn dtls_record_keys(
+    master: [u8],
+    client_random: [u8; 32],
+    server_random: [u8; 32],
+) -> (RecordKeys, RecordKeys) {
+    let kb = key_block(master, client_random, server_random)
+    let client_keys = RecordKeys.new(1, KeyBlock.client_key(kb), KeyBlock.client_iv(kb))
+    let server_keys = RecordKeys.new(1, KeyBlock.server_key(kb), KeyBlock.server_iv(kb))
+    KeyBlock.wipe(mut kb)
+    (client_keys, server_keys)
+}
+
+/// Emits ChangeCipherSpec at epoch-0 sequence `record_seq` and `handshake_bytes` sealed in epoch 1
+/// with `keys`; returns the next epoch-0 record sequence, or `.None` when sealing fails.
+priv fn dtls_seal_finished(
+    mut keys: RecordKeys,
+    record_seq: u64,
+    handshake_bytes: [u8],
+    mut out: Vec<Vec<u8>>,
+) -> Option<u64> {
+    let wire = keys.seal(CONTENT_HANDSHAKE, handshake_bytes) catch {
+        SealError.SequenceExhausted => return .None,
+        SealError.Crypto => return .None,
+    }
+    if wire.len() == 0u64 { return .Some(record_seq) }
+    out.push(plain_record(CONTENT_CHANGE_CIPHER_SPEC, 0, record_seq, change_cipher_spec()))
+    out.push(wire)
+    .Some(record_seq + 1u64)
 }

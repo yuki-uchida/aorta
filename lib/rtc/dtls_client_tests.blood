@@ -1,0 +1,958 @@
+namespace rtc
+
+priv const CT_SIDE_CLIENT: u8 = 0
+priv const CT_SIDE_SERVER: u8 = 1
+priv const CT_SIDE_NONE: u8 = 2
+priv const CT_CLOSE_NONE: u8 = 0
+priv const CT_CLOSE_CLIENT: u8 = 1
+priv const CT_CLOSE_SERVER: u8 = 2
+
+priv fn client_test_addr() -> Addr {
+    let ip: [u8; 16] = [0u8; 16]
+    ip[0] = 127u8
+    ip[3] = 1u8
+    Addr { is_v6: false, ip, port: 50000 }
+}
+
+priv fn client_test_same(a: [u8], b: [u8]) -> bool {
+    a.len() == b.len() && std.crypto.ct_eq(a, b)
+}
+
+@derive(Copy)
+priv struct DeliveryRule {
+    duplicate: bool = false,
+    reverse: bool = false,
+    drop_side: u8 = CT_SIDE_NONE,
+    drop_emission: u64 = 0,
+    drop_index: u64 = 0,
+    mutate_side: u8 = CT_SIDE_NONE,
+    mutate_emission: u64 = 0,
+    mutate_index: u64 = 0,
+    mutate_offset: u64 = 0,
+    mutate_xor: u8 = 0,
+    close_side: u8 = CT_CLOSE_NONE,
+}
+
+priv struct HandshakeOutcome {
+    connected: bool,
+    keys_equal: bool,
+    closed_clean: bool,
+    srtp_cleared: bool,
+    client_ever_connected: bool,
+    server_ever_connected: bool,
+    client_emissions: Vec<u64>,
+    server_emissions: Vec<u64>,
+    client_lengths: Vec<Vec<u64>>,
+    server_lengths: Vec<Vec<u64>>,
+}
+
+priv fn client_test_lengths(out: [Vec<u8>]) -> Vec<u64> {
+    let lens: Vec<u64> = []
+    for i in 0..out.len() { lens.push(out[i].len()) }
+    lens
+}
+
+priv fn client_test_pack(out: Vec<Vec<u8>>, side: u8, emission: u64, rule: DeliveryRule) -> Vec<Vec<u8>> {
+    let result: Vec<Vec<u8>> = []
+    let n = out.len()
+    for k in 0..n {
+        let idx = if rule.reverse { n - 1u64 - k } else { k }
+        let dg = out[idx].clone()
+        if rule.mutate_side == side && rule.mutate_emission == emission && rule.mutate_index == idx
+            && rule.mutate_offset < dg.len() {
+            dg[rule.mutate_offset] = dg[rule.mutate_offset] ^ rule.mutate_xor
+        }
+        if rule.drop_side == side && rule.drop_emission == emission && rule.drop_index == idx {
+            continue
+        }
+        if rule.duplicate { result.push(dg.clone()) }
+        result.push(dg)
+    }
+    result
+}
+
+priv fn client_test_run(p256_only: bool, rule: DeliveryRule) -> HandshakeOutcome {
+    let client_identity = Identity.new([1u8; 32], 1_700_000_000u64)
+    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
+    let server_fp = std.crypto.sha256(Identity.certificate(server_identity))
+    let client_fp = std.crypto.sha256(Identity.certificate(client_identity))
+    let client = DtlsClient.new(server_fp, [3u8; 32], 0)
+    if p256_only {
+        let only: Vec<u16> = [CURVE_P256]
+        client.groups = only
+    }
+    let server = DtlsServer.new(client_fp, [2u8; 32], 0)
+    let addr = client_test_addr()
+    let to_client = std.VecDeque.new<Vec<u8>>()
+    let to_server = std.VecDeque.new<Vec<u8>>()
+    let client_emissions: Vec<u64> = []
+    let server_emissions: Vec<u64> = []
+    let client_lengths: Vec<Vec<u64>> = []
+    let server_lengths: Vec<Vec<u64>> = []
+    let client_emit: u64 = 0
+    let server_emit: u64 = 0
+    let client_progress: DtlsProgress = .Nothing
+    let server_progress: DtlsProgress = .Nothing
+    let client_ever_connected: bool = false
+    let server_ever_connected: bool = false
+    let handshake_done: bool = false
+    let keys_equal: bool = false
+    let close_sent: bool = false
+    let closed_clean: bool = false
+    let now: u64 = 0
+    let steps: u64 = 0
+    while steps < 2000u64 {
+        if close_sent {
+            if client_progress is .Closed {
+                closed_clean = client_progress == DtlsProgress.Closed { failed: false }
+                break
+            }
+            if server_progress is .Closed {
+                closed_clean = server_progress == DtlsProgress.Closed { failed: false }
+                break
+            }
+        }
+        if !close_sent && (client_progress is .Closed || server_progress is .Closed) { break }
+        if !handshake_done && client_progress is .Connected && server_progress is .Connected {
+            handshake_done = true
+            let ck_opt = client.srtp_keys()
+            let sk_opt = server.srtp_keys()
+            match ck_opt {
+                .Some(ck) => {
+                    match sk_opt {
+                        .Some(sk) => {
+                            keys_equal = client_test_same(ck.client_key(), sk.client_key())
+                                && client_test_same(ck.server_key(), sk.server_key())
+                                && client_test_same(ck.client_salt(), sk.client_salt())
+                                && client_test_same(ck.server_salt(), sk.server_salt())
+                        },
+                        .None => {},
+                    }
+                },
+                .None => {},
+            }
+            if rule.close_side == CT_CLOSE_NONE { break }
+            if rule.close_side == CT_CLOSE_CLIENT {
+                let close_out: Vec<Vec<u8>> = []
+                client.close(mut close_out)
+                for dg in move close_out { to_server.push_back(dg) }
+                close_sent = true
+            } else {
+                let close_out: Vec<Vec<u8>> = []
+                server.close(mut close_out)
+                for dg in move close_out { to_client.push_back(dg) }
+                close_sent = true
+            }
+        }
+        if handshake_done && !close_sent { break }
+        let acted: bool = false
+        if !acted && to_client.len() > 0u64 {
+            let opt = to_client.pop_front()
+            let .Some(dg) = opt else { break }
+            let out: Vec<Vec<u8>> = []
+            let p = client.receive(now, client_identity, dg.view_of(), mut out)
+            if p != DtlsProgress.Nothing { client_progress = p }
+            if p == DtlsProgress.Connected { client_ever_connected = true }
+            if out.len() > 0u64 {
+                let em = client_emit
+                client_emit += 1
+                client_emissions.push(out.len())
+                client_lengths.push(client_test_lengths(out.view_of()))
+                let packed = client_test_pack(out, CT_SIDE_CLIENT, em, rule)
+                for d in move packed { to_server.push_back(d) }
+            }
+            acted = true
+        }
+        if !acted && to_server.len() > 0u64 {
+            let opt = to_server.pop_front()
+            let .Some(dg) = opt else { break }
+            let out: Vec<Vec<u8>> = []
+            let p = server.receive(now, server_identity, addr, dg.view_of(), mut out)
+            if p != DtlsProgress.Nothing { server_progress = p }
+            if p == DtlsProgress.Connected { server_ever_connected = true }
+            if out.len() > 0u64 {
+                let em = server_emit
+                server_emit += 1
+                server_emissions.push(out.len())
+                server_lengths.push(client_test_lengths(out.view_of()))
+                let packed = client_test_pack(out, CT_SIDE_SERVER, em, rule)
+                for d in move packed { to_client.push_back(d) }
+            }
+            acted = true
+        }
+        if !acted {
+            let cd = client.deadline()
+            let sd = server.deadline()
+            let next_opt: Option<u64> = match cd {
+                .Some(c) => match sd {
+                    .Some(s) => .Some(std.num.min<u64>(c, s)),
+                    .None => .Some(c),
+                },
+                .None => match sd {
+                    .Some(s) => .Some(s),
+                    .None => .None,
+                },
+            }
+            let .Some(next) = next_opt else { break }
+            now = next
+            let cd2 = client.deadline()
+            if cd2 is .Some(dc) {
+                if dc <= now {
+                    let out: Vec<Vec<u8>> = []
+                    let p = client.tick(now, mut out)
+                    if p != DtlsProgress.Nothing { client_progress = p }
+                    if p == DtlsProgress.Connected { client_ever_connected = true }
+                    if out.len() > 0u64 {
+                        let em = client_emit
+                        client_emit += 1
+                        client_emissions.push(out.len())
+                        client_lengths.push(client_test_lengths(out.view_of()))
+                        let packed = client_test_pack(out, CT_SIDE_CLIENT, em, rule)
+                        for d in move packed { to_server.push_back(d) }
+                        acted = true
+                    }
+                }
+            }
+            let sd2 = server.deadline()
+            if sd2 is .Some(ds) {
+                if ds <= now {
+                    let out: Vec<Vec<u8>> = []
+                    let p = server.tick(now, mut out)
+                    if p != DtlsProgress.Nothing { server_progress = p }
+                    if p == DtlsProgress.Connected { server_ever_connected = true }
+                    if out.len() > 0u64 {
+                        let em = server_emit
+                        server_emit += 1
+                        server_emissions.push(out.len())
+                        server_lengths.push(client_test_lengths(out.view_of()))
+                        let packed = client_test_pack(out, CT_SIDE_SERVER, em, rule)
+                        for d in move packed { to_client.push_back(d) }
+                        acted = true
+                    }
+                }
+            }
+            if !acted { break }
+        }
+        steps += 1
+    }
+    let srtp_cleared: bool = close_sent && (client.srtp_keys() is .None) && (server.srtp_keys() is .None)
+    HandshakeOutcome {
+        connected: handshake_done, keys_equal, closed_clean, srtp_cleared,
+        client_ever_connected, server_ever_connected,
+        client_emissions, server_emissions, client_lengths, server_lengths,
+    }
+}
+
+priv struct ClientStage {
+    client: DtlsClient,
+    server: DtlsServer,
+    client_identity: Identity,
+    server_identity: Identity,
+    addr: Addr,
+    server_flight: Vec<Message>,
+}
+
+priv fn client_test_stage_with(
+    move client_identity: Identity, move server_identity: Identity, wrong_fp: bool, p256_only: bool,
+) -> ClientStage {
+    let fp_ok = std.crypto.sha256(Identity.certificate(server_identity))
+    let fp = if wrong_fp { [0xffu8; 32] } else { fp_ok }
+    let client = DtlsClient.new(fp, [3u8; 32], 0)
+    if p256_only {
+        let only: Vec<u16> = [CURVE_P256]
+        client.groups = only
+    }
+    let client_fp = std.crypto.sha256(Identity.certificate(client_identity))
+    let server = DtlsServer.new(client_fp, [2u8; 32], 0)
+    let addr = client_test_addr()
+    let c_out: Vec<Vec<u8>> = []
+    let _ = client.tick(0, mut c_out)
+    let s_out0: Vec<Vec<u8>> = []
+    for dg in move c_out {
+        let _ = server.receive(0, server_identity, addr, dg.view_of(), mut s_out0)
+    }
+    let c_out1: Vec<Vec<u8>> = []
+    for dg in move s_out0 {
+        let _ = client.receive(0, client_identity, dg.view_of(), mut c_out1)
+    }
+    let s_out1: Vec<Vec<u8>> = []
+    for dg in move c_out1 {
+        let _ = server.receive(0, server_identity, addr, dg.view_of(), mut s_out1)
+    }
+    let r = Reassembler.starting_at(1)
+    let server_flight: Vec<Message> = []
+    for dg in move s_out1 {
+        let records = split_records(dg.view_of(), false)
+        for rec in records {
+            if rec.epoch == 0 && rec.kind == CONTENT_HANDSHAKE {
+                let _ = r.feed(rec.body.view_of(), mut server_flight)
+            }
+        }
+    }
+    ClientStage { client, server, client_identity, server_identity, addr, server_flight }
+}
+
+priv fn client_test_stage(wrong_fp: bool, p256_only: bool) -> ClientStage {
+    let client_identity = Identity.new([1u8; 32], 1_700_000_000u64)
+    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
+    client_test_stage_with(move client_identity, move server_identity, wrong_fp, p256_only)
+}
+
+priv fn client_test_copy_flight(msgs: [Message]) -> Vec<Message> {
+    let out: Vec<Message> = []
+    for i in 0..msgs.len() {
+        let seq = msgs[i].message_seq
+        let kind = msgs[i].kind
+        let body = msgs[i].body.clone()
+        out.push(Message { message_seq: seq, kind, body })
+    }
+    out
+}
+
+priv fn client_test_write_flight(msgs: Vec<Message>) -> Vec<Vec<u8>> fails { SealError } {
+    let flight = Flight.starting_at(msgs[0].message_seq)
+    for m in msgs {
+        let _ = flight.push(m.kind, m.body.clone())
+    }
+    let out: Vec<Vec<u8>> = []
+    let _ = flight.write(0, 0, mut out)?
+    out
+}
+
+priv fn client_test_feed(mut c: DtlsClient, identity: Identity, dgs: Vec<Vec<u8>>) -> (DtlsProgress, Vec<Vec<u8>>) {
+    let out: Vec<Vec<u8>> = []
+    let progress: DtlsProgress = .Nothing
+    for dg in dgs {
+        let p = c.receive(0, identity, dg.view_of(), mut out)
+        if p != DtlsProgress.Nothing { progress = p }
+    }
+    (progress, out)
+}
+
+priv fn client_test_alert_code(datagrams: Vec<Vec<u8>>) -> u8 {
+    for dg in datagrams {
+        let records = split_records(dg.view_of(), false)
+        for rec in records {
+            if rec.kind == CONTENT_ALERT && rec.epoch == 0 && rec.body.len() >= 2u64 {
+                return rec.body[1]
+            }
+        }
+    }
+    255u8
+}
+
+priv fn client_test_alert_count(datagrams: Vec<Vec<u8>>) -> u64 {
+    let count: u64 = 0
+    for dg in datagrams {
+        let records = split_records(dg.view_of(), false)
+        for rec in records {
+            if rec.kind == CONTENT_ALERT && rec.epoch == 0 && rec.body.len() >= 2u64 { count += 1 }
+        }
+    }
+    count
+}
+
+priv fn client_test_expect_failure(progress: DtlsProgress, out: Vec<Vec<u8>>, code: u8) {
+    assert progress == DtlsProgress.Closed { failed: true }
+    assert client_test_alert_code(out) == code
+    assert client_test_alert_count(out) == 1u64
+}
+
+priv struct ScriptedResult {
+    connected: bool,
+    keys_equal: bool,
+    server_flight_datagrams: u64,
+    server_flight_seqs: Vec<u16>,
+}
+
+/// A scripted server that skips HelloVerifyRequest: its whole flight is message_seq 0 to 4 in one
+/// datagram. Its random and ServerHello extensions are chosen by the test.
+priv fn client_test_scripted_server(
+    server_identity: Identity, client_identity: Identity,
+    server_random: [u8; 32], include_reneg: bool, group: EcdheGroup,
+) -> ScriptedResult fails { Alert, SealError } {
+    let server_fp = std.crypto.sha256(Identity.certificate(server_identity))
+    let client_fp = std.crypto.sha256(Identity.certificate(client_identity))
+    let client = DtlsClient.new(server_fp, [3u8; 32], 0)
+    let ch_dgs: Vec<Vec<u8>> = []
+    let _ = client.tick(0, mut ch_dgs)
+    let ch_reasm = Reassembler.new()
+    let ch_msgs: Vec<Message> = []
+    for dg in ch_dgs {
+        let records = split_records(dg.view_of(), true)
+        for rec in records {
+            if rec.epoch == 0 && rec.kind == CONTENT_HANDSHAKE {
+                let _ = ch_reasm.feed(rec.body.view_of(), mut ch_msgs)
+            }
+        }
+    }
+    assert ch_msgs.len() == 1 && ch_msgs[0].kind == CLIENT_HELLO && ch_msgs[0].message_seq == 0
+    let ch0_body = ch_msgs[0].body
+    let ch_info = read_client_hello(ch0_body.view_of())?
+    let client_random = ch_info.random
+    let seed: [u8; 32] = [0x44u8; 32]
+    let server_private = ecdhe_key_generate(group, seed)
+    let server_public = ecdhe_key_public(server_private)
+    let t = Transcript.new()
+    t.add(Message { message_seq: 0, kind: CLIENT_HELLO, body: ch0_body.clone() })
+    let flight = Flight.new()
+    let exts = ServerHelloExtensions {
+        extended_master_secret: true, use_srtp: true,
+        renegotiation_info: include_reneg, ec_point_formats: true,
+    }
+    let sh_body = server_hello(server_random, b"", exts)
+    let sh_seq = flight.push(SERVER_HELLO, move sh_body.clone())
+    t.add(Message { message_seq: sh_seq, kind: SERVER_HELLO, body: sh_body })
+    let cert_body = certificate(Identity.certificate(server_identity))
+    let cert_seq = flight.push(CERTIFICATE, move cert_body.clone())
+    t.add(Message { message_seq: cert_seq, kind: CERTIFICATE, body: cert_body })
+    let signed = server_key_exchange_signed_data(client_random, server_random, server_public)
+    let sig = Identity.sign(server_identity, std.crypto.sha256(signed.view_of()))
+    let ske_body = server_key_exchange(server_public, sig.view_of())
+    let ske_seq = flight.push(SERVER_KEY_EXCHANGE, move ske_body.clone())
+    t.add(Message { message_seq: ske_seq, kind: SERVER_KEY_EXCHANGE, body: ske_body })
+    let req_body = certificate_request()
+    let req_seq = flight.push(CERTIFICATE_REQUEST, move req_body.clone())
+    t.add(Message { message_seq: req_seq, kind: CERTIFICATE_REQUEST, body: req_body })
+    let done_body: Vec<u8> = []
+    let done_seq = flight.push(SERVER_HELLO_DONE, move done_body.clone())
+    t.add(Message { message_seq: done_seq, kind: SERVER_HELLO_DONE, body: done_body })
+    let server_flight_seqs: Vec<u16> = [sh_seq, cert_seq, ske_seq, req_seq, done_seq]
+    let server_dgs: Vec<Vec<u8>> = []
+    let _ = flight.write(0, 0, mut server_dgs)?
+    let server_flight_datagrams = server_dgs.len()
+    let (p1, client_out) = client_test_feed(mut client, client_identity, server_dgs)
+    assert p1 == DtlsProgress.Nothing
+
+    let client_reasm = Reassembler.starting_at(1)
+    let client_msgs: Vec<Message> = []
+    let finished_opt: Option<Record> = .None
+    for dg in move client_out {
+        let records = split_records(dg.view_of(), false)
+        for rec in move records {
+            if rec.epoch == 0 && rec.kind == CONTENT_HANDSHAKE {
+                let _ = client_reasm.feed(rec.body.view_of(), mut client_msgs)
+            } else if rec.epoch == 1 && rec.kind == CONTENT_HANDSHAKE {
+                finished_opt = .Some(rec)
+            }
+        }
+    }
+    assert client_msgs.len() == 3
+    assert client_msgs[0].kind == CERTIFICATE && client_msgs[0].message_seq == 1
+    let cert = read_certificate(client_msgs[0].body.view_of())?
+    let got_fp = std.crypto.sha256(cert.der.view_of())
+    assert client_test_same(got_fp, client_fp)
+    let client_public = certificate_key(cert.der.view_of()) ?? [0u8; 65]
+    t.add(Message { message_seq: 1, kind: CERTIFICATE, body: client_msgs[0].body.clone() })
+    assert client_msgs[1].kind == CLIENT_KEY_EXCHANGE && client_msgs[1].message_seq == 2
+    let cke = read_client_key_exchange(client_msgs[1].body.view_of(), group)?
+    assert EcdhePublicKey.group(cke.public_key) == group
+    let shared = ecdhe_key_agree(server_private, cke.public_key) ?? [0u8; 32]
+    t.add(Message { message_seq: 2, kind: CLIENT_KEY_EXCHANGE, body: client_msgs[1].body.clone() })
+    let master: [u8; 48] = [0u8; 48]
+    extended_master_secret(shared, t.hash(), mut master)
+    assert client_msgs[2].kind == CERTIFICATE_VERIFY && client_msgs[2].message_seq == 3
+    let cv = read_certificate_verify(client_msgs[2].body.view_of())?
+    assert p256_verify(client_public, t.hash(), cv.signature.view_of())
+    t.add(Message { message_seq: 3, kind: CERTIFICATE_VERIFY, body: client_msgs[2].body.clone() })
+    let (client_keys, server_keys) = dtls_record_keys(master, client_random, server_random)
+    let .Some(finished_rec) = finished_opt else { assert false; return ScriptedResult { connected: false, keys_equal: false, server_flight_datagrams, server_flight_seqs } }
+    let plain_opt = dtls_open_quiet(mut client_keys, finished_rec)
+    let .Some(plain_fin) = plain_opt else { assert false; return ScriptedResult { connected: false, keys_equal: false, server_flight_datagrams, server_flight_seqs } }
+    let fin_reasm = Reassembler.starting_at(4)
+    let fin_msgs: Vec<Message> = []
+    let _ = fin_reasm.feed(plain_fin.view_of(), mut fin_msgs)
+    assert fin_msgs.len() == 1 && fin_msgs[0].kind == FINISHED && fin_msgs[0].message_seq == 4
+    let fin = read_finished(fin_msgs[0].body.view_of())?
+    let expected_vd: [u8; 12] = [0u8; 12]
+    finished_verify_data(master, false, t.hash(), mut expected_vd)
+    assert std.crypto.ct_eq(expected_vd, fin.verify_data)
+    t.add(Message { message_seq: 4, kind: FINISHED, body: fin_msgs[0].body.clone() })
+    let server_vd: [u8; 12] = [0u8; 12]
+    finished_verify_data(master, true, t.hash(), mut server_vd)
+    let server_fin = encode_handshake(FINISHED, 5, finished(server_vd).view_of())
+    let final_wire = server_keys.seal(CONTENT_HANDSHAKE, server_fin.view_of()) catch {
+        SealError.SequenceExhausted => Vec.new<u8>(),
+        SealError.Crypto => Vec.new<u8>(),
+    }
+    assert final_wire.len() > 0u64
+    let ccs = plain_record(CONTENT_CHANGE_CIPHER_SPEC, 0, 0, change_cipher_spec())
+    let (p2, _) = client_test_feed(mut client, client_identity, [ccs, final_wire])
+    let keys_equal: bool = false
+    let ck_opt = client.srtp_keys()
+    match ck_opt {
+        .Some(ck) => {
+            let want = export_srtp_keys(master, client_random, server_random)
+            keys_equal = client_test_same(ck.client_key(), want.client_key())
+                && client_test_same(ck.server_key(), want.server_key())
+                && client_test_same(ck.client_salt(), want.client_salt())
+                && client_test_same(ck.server_salt(), want.server_salt())
+        },
+        .None => {},
+    }
+    ecdhe_key_wipe(mut server_private)
+    ScriptedResult {
+        connected: p2 == DtlsProgress.Connected, keys_equal, server_flight_datagrams,
+        server_flight_seqs,
+    }
+}
+
+priv fn client_test_plaintext_alert(level: u8, code: u8) -> Vec<u8> {
+    plain_record(CONTENT_ALERT, 0, 0, alert(level, Alert { code }))
+}
+
+/// A client driven into one of six states: 0 Start, 1 first ClientHello sent, 2 waiting for the
+/// server flight after its cookie, 3 waiting for the server Finished, 4 connected, 5 closed.
+priv fn client_test_make_state(phase: u8, client_identity: Identity, server_identity: Identity) -> DtlsClient {
+    let server_fp = std.crypto.sha256(Identity.certificate(server_identity))
+    let client_fp = std.crypto.sha256(Identity.certificate(client_identity))
+    let client = DtlsClient.new(server_fp, [3u8; 32], 0)
+    if phase == 0u8 { return client }
+    let ch_out: Vec<Vec<u8>> = []
+    let _ = client.tick(0, mut ch_out)
+    if phase == 1u8 { return client }
+    if phase == 5u8 {
+        let fatal = client_test_plaintext_alert(ALERT_LEVEL_FATAL, ALERT_HANDSHAKE_FAILURE)
+        let out: Vec<Vec<u8>> = []
+        let p = client.receive(0, client_identity, fatal.view_of(), mut out)
+        assert p == DtlsProgress.Closed { failed: true }
+        return client
+    }
+    let server = DtlsServer.new(client_fp, [2u8; 32], 0)
+    let addr = client_test_addr()
+    let s_out0: Vec<Vec<u8>> = []
+    for dg in move ch_out {
+        let _ = server.receive(0, server_identity, addr, dg.view_of(), mut s_out0)
+    }
+    let c_out1: Vec<Vec<u8>> = []
+    for dg in move s_out0 {
+        let _ = client.receive(0, client_identity, dg.view_of(), mut c_out1)
+    }
+    let s_out1: Vec<Vec<u8>> = []
+    for dg in move c_out1 {
+        let _ = server.receive(0, server_identity, addr, dg.view_of(), mut s_out1)
+    }
+    if phase == 2u8 { return client }
+    let c_flight: Vec<Vec<u8>> = []
+    for dg in move s_out1 {
+        let _ = client.receive(0, client_identity, dg.view_of(), mut c_flight)
+    }
+    if phase == 3u8 { return client }
+    let s_final: Vec<Vec<u8>> = []
+    let sp: DtlsProgress = .Nothing
+    for dg in move c_flight {
+        let p = server.receive(0, server_identity, addr, dg.view_of(), mut s_final)
+        if p != DtlsProgress.Nothing { sp = p }
+    }
+    assert sp == DtlsProgress.Connected
+    let out: Vec<Vec<u8>> = []
+    let cp: DtlsProgress = .Nothing
+    for dg in move s_final {
+        let p = client.receive(0, client_identity, dg.view_of(), mut out)
+        if p != DtlsProgress.Nothing { cp = p }
+    }
+    assert cp == DtlsProgress.Connected
+    client
+}
+
+test "a server datagram changed at any one byte never connects the client with keys the server does not have" {
+    let baseline = client_test_run(false, DeliveryRule {})
+    assert baseline.connected && baseline.keys_equal
+    let emission_count = baseline.server_lengths.len()
+    for emission in 0..emission_count {
+        let lens = baseline.server_lengths[emission].clone()
+        for idx in 0..lens.len() {
+            let len = lens[idx]
+            for off in 0..len {
+                if emission + 1u64 == emission_count || off % 32u64 == 0u64 {
+                    let r = client_test_run(false, DeliveryRule {
+                        mutate_side: CT_SIDE_SERVER, mutate_emission: emission,
+                        mutate_index: idx, mutate_offset: off, mutate_xor: 1u8,
+                    })
+                    assert !r.client_ever_connected || (r.server_ever_connected && r.keys_equal)
+                }
+            }
+        }
+    }
+}
+
+test "random datagrams in every client state never trap or connect" (seed: u64) {
+    let client_identity = Identity.new([1u8; 32], 1_700_000_000u64)
+    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
+    let state: u64 = seed + 0x9e3779b97f4a7c15u64
+    let handled: u64 = 0
+    for trial in 0..48u64 {
+        let phase = (trial % 6u64).to_u8()
+        let client = client_test_make_state(phase, client_identity, server_identity)
+        state = state ^ (state << 13u64)
+        state = state ^ (state >> 7u64)
+        state = state ^ (state << 17u64)
+        let len = (state >> 32u64) % 250u64
+        let bytes = [0u8; 250]
+        for j in 0..len {
+            state = state ^ (state << 13u64)
+            state = state ^ (state >> 7u64)
+            state = state ^ (state << 17u64)
+            bytes[j] = (state >> 24u64).to_u8()
+        }
+        let out: Vec<Vec<u8>> = []
+        let p = client.receive(0, client_identity, bytes[0..len], mut out)
+        if phase == 4u8 {
+            assert p == DtlsProgress.Nothing
+            assert client.srtp_keys() is .Some(_)
+        } else {
+            assert p != DtlsProgress.Connected
+            assert client.srtp_keys() is .None
+        }
+        let tick_out: Vec<Vec<u8>> = []
+        let tp = client.tick(1_000_000_000u64, mut tick_out)
+        assert tp != DtlsProgress.Connected
+        handled += 1u64
+    }
+    assert handled == 48u64
+}
+
+test "cut bytes in every client state never trap" {
+    let client_identity = Identity.new([1u8; 32], 1_700_000_000u64)
+    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
+    let cookie: [u8; 32] = [0xaau8; 32]
+    let hvr_body = hello_verify_request(cookie)
+    let hvr_msg = encode_handshake(HELLO_VERIFY_REQUEST, 0, hvr_body.view_of())
+    let hvr_dg = plain_record(CONTENT_HANDSHAKE, 0, 0, hvr_msg.view_of())
+    let base_stage = client_test_stage(false, false)
+    let flight_dgs = client_test_write_flight(client_test_copy_flight(base_stage.server_flight.view_of()))?
+    let cut_src = if flight_dgs.len() > 0u64 { flight_dgs[0].clone() } else { hvr_dg.clone() }
+    let n = cut_src.len()
+    for phase in 0..6u8 {
+        let cuts: [u64; 4] = [0u64, if n > 1u64 { 1u64 } else { 0u64 }, n / 2u64, if n > 0u64 { n - 1u64 } else { 0u64 }]
+        for cut in cuts {
+            let client = client_test_make_state(phase, client_identity, server_identity)
+            let out: Vec<Vec<u8>> = []
+            let _ = client.receive(0, client_identity, cut_src[0..cut], mut out)
+        }
+        let hcuts: [u64; 4] = [0u64, 1u64, hvr_dg.len() / 2u64, hvr_dg.len() - 1u64]
+        for cut in hcuts {
+            let client = client_test_make_state(phase, client_identity, server_identity)
+            let out: Vec<Vec<u8>> = []
+            let _ = client.receive(0, client_identity, hvr_dg[0..cut], mut out)
+        }
+    }
+}
+
+test "the client and server complete a handshake with both groups, equal SRTP keys and close_notify both ways" {
+    let base = DeliveryRule {}
+    for p256 in [false, true] {
+        let outcome = client_test_run(p256, base)
+        assert outcome.connected && outcome.keys_equal
+        let client_close = client_test_run(p256, DeliveryRule { close_side: CT_CLOSE_CLIENT })
+        assert client_close.connected && client_close.keys_equal
+        assert client_close.closed_clean && client_close.srtp_cleared
+        let server_close = client_test_run(p256, DeliveryRule { close_side: CT_CLOSE_SERVER })
+        assert server_close.connected && server_close.keys_equal
+        assert server_close.closed_clean && server_close.srtp_cleared
+    }
+}
+
+priv fn client_test_drop_each(p256: bool, side: u8, counts: Vec<u64>) {
+    for em in 0..counts.len() {
+        for idx in 0..counts[em] {
+            let r = client_test_run(p256, DeliveryRule {
+                drop_side: side, drop_emission: em, drop_index: idx,
+            })
+            assert r.connected && r.keys_equal
+        }
+    }
+}
+
+test "doubled, reversed and every single lost datagram still complete the handshake for both groups" {
+    let base = DeliveryRule {}
+    for p256 in [false, true] {
+        let doubled = client_test_run(p256, DeliveryRule { duplicate: true })
+        assert doubled.connected && doubled.keys_equal
+        let reversed = client_test_run(p256, DeliveryRule { reverse: true })
+        assert reversed.connected && reversed.keys_equal
+        let baseline = client_test_run(p256, base)
+        assert baseline.connected && baseline.keys_equal
+        let client_counts = baseline.client_emissions.clone()
+        let server_counts = baseline.server_emissions.clone()
+        client_test_drop_each(p256, CT_SIDE_CLIENT, client_counts)
+        client_test_drop_each(p256, CT_SIDE_SERVER, server_counts)
+    }
+}
+
+test "a wrong server fingerprint fails with bad_certificate" {
+    let st = client_test_stage(true, false)
+    let dgs = client_test_write_flight(client_test_copy_flight(st.server_flight.view_of()))?
+    let (progress, out) = client_test_feed(mut st.client, st.client_identity, dgs)
+    client_test_expect_failure(progress, out, ALERT_BAD_CERTIFICATE)
+}
+
+test "a bad ServerKeyExchange signature fails with decrypt_error" {
+    let st = client_test_stage(false, false)
+    let msgs = client_test_copy_flight(st.server_flight.view_of())
+    let last = msgs[2].body.len() - 1u64
+    msgs[2].body[last] = msgs[2].body[last] ^ 1u8
+    let dgs = client_test_write_flight(msgs)?
+    let (progress, out) = client_test_feed(mut st.client, st.client_identity, dgs)
+    client_test_expect_failure(progress, out, ALERT_DECRYPT_ERROR)
+}
+
+test "a ServerHello without extended_master_secret or use_srtp fails with handshake_failure" {
+    let st = client_test_stage(false, false)
+    let msgs = client_test_copy_flight(st.server_flight.view_of())
+    let sh = read_server_hello(msgs[0].body.view_of())?
+    msgs[0].body = server_hello(sh.random, sh.session_id.view_of(), ServerHelloExtensions {
+        extended_master_secret: false, use_srtp: true, renegotiation_info: true,
+        ec_point_formats: true,
+    })
+    let dgs = client_test_write_flight(msgs)?
+    let (progress, out) = client_test_feed(mut st.client, st.client_identity, dgs)
+    client_test_expect_failure(progress, out, ALERT_HANDSHAKE_FAILURE)
+
+    let st2 = client_test_stage(false, false)
+    let msgs2 = client_test_copy_flight(st2.server_flight.view_of())
+    let sh2 = read_server_hello(msgs2[0].body.view_of())?
+    msgs2[0].body = server_hello(sh2.random, sh2.session_id.view_of(), ServerHelloExtensions {
+        extended_master_secret: true, use_srtp: false, renegotiation_info: true,
+        ec_point_formats: true,
+    })
+    let dgs2 = client_test_write_flight(msgs2)?
+    let (progress2, out2) = client_test_feed(mut st2.client, st2.client_identity, dgs2)
+    client_test_expect_failure(progress2, out2, ALERT_HANDSHAKE_FAILURE)
+}
+
+test "a ServerHello picking a cipher or extension we did not offer fails with the right alert" {
+    let st = client_test_stage(false, false)
+    let msgs = client_test_copy_flight(st.server_flight.view_of())
+    let body = msgs[0].body.clone()
+    body[35] = 0x00u8
+    body[36] = 0x3cu8
+    msgs[0].body = body
+    let dgs = client_test_write_flight(msgs)?
+    let (progress, out) = client_test_feed(mut st.client, st.client_identity, dgs)
+    client_test_expect_failure(progress, out, ALERT_ILLEGAL_PARAMETER)
+
+    let st2 = client_test_stage(false, false)
+    let msgs2 = client_test_copy_flight(st2.server_flight.view_of())
+    let body2 = msgs2[0].body.clone()
+    let old_ext = std.bytes.load_u16_be(body2.view_of(), 38).to_u64()
+    let new_body: Vec<u8> = []
+    for i in 0..38u64 { new_body.push(body2[i]) }
+    new_body.push_u16_be((old_ext + 4u64).to_u16())
+    for i in 0..old_ext { new_body.push(body2[40u64 + i]) }
+    new_body.push_u16_be(0x1234u16)
+    new_body.push_u16_be(0u16)
+    msgs2[0].body = new_body
+    let dgs2 = client_test_write_flight(msgs2)?
+    let (progress2, out2) = client_test_feed(mut st2.client, st2.client_identity, dgs2)
+    client_test_expect_failure(progress2, out2, ALERT_UNSUPPORTED_EXTENSION)
+}
+
+test "a server flight without CertificateRequest fails with handshake_failure" {
+    let st = client_test_stage(false, false)
+    let all = client_test_copy_flight(st.server_flight.view_of())
+    let msgs: Vec<Message> = []
+    for i in 0..3u64 {
+        msgs.push(Message { message_seq: all[i].message_seq, kind: all[i].kind, body: all[i].body.clone() })
+    }
+    msgs.push(Message { message_seq: 4, kind: SERVER_HELLO_DONE, body: [] })
+    let dgs = client_test_write_flight(msgs)?
+    let (progress, out) = client_test_feed(mut st.client, st.client_identity, dgs)
+    client_test_expect_failure(progress, out, ALERT_HANDSHAKE_FAILURE)
+}
+
+test "a server that skips HelloVerifyRequest and sends its whole flight in one datagram with message_seq 0 to 4 works for both groups" {
+    let client_identity = Identity.new([1u8; 32], 1_700_000_000u64)
+    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
+    let random: [u8; 32] = [0x55u8; 32]
+    for group in [EcdheGroup.X25519, EcdheGroup.P256] {
+        let r = client_test_scripted_server(server_identity, client_identity, random, true, group)?
+        assert r.connected && r.keys_equal
+        assert r.server_flight_datagrams == 1u64
+        assert r.server_flight_seqs.len() == 5u64
+        for i in 0..5u64 { assert r.server_flight_seqs[i] == i.to_u16() }
+    }
+}
+
+test "a ServerHello random ending in the TLS 1.3 downgrade mark is accepted" {
+    let client_identity = Identity.new([1u8; 32], 1_700_000_000u64)
+    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
+    let random: [u8; 32] = [0x22u8; 32]
+    let mark = b"DOWNGRD\x01"
+    for i in 0..8u64 { random[24u64 + i] = mark[i] }
+    let r = client_test_scripted_server(server_identity, client_identity, random, true, EcdheGroup.X25519)?
+    assert r.connected && r.keys_equal
+}
+
+test "a ServerHello without renegotiation_info is accepted, but a non-empty one is refused" {
+    let client_identity = Identity.new([1u8; 32], 1_700_000_000u64)
+    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
+    let random: [u8; 32] = [0x33u8; 32]
+    let r = client_test_scripted_server(server_identity, client_identity, random, false, EcdheGroup.X25519)?
+    assert r.connected && r.keys_equal
+
+    let st = client_test_stage(false, false)
+    let msgs = client_test_copy_flight(st.server_flight.view_of())
+    let sh = read_server_hello(msgs[0].body.view_of())?
+    let base = server_hello(sh.random, sh.session_id.view_of(), ServerHelloExtensions {
+        extended_master_secret: true, use_srtp: true, renegotiation_info: true,
+        ec_point_formats: true,
+    })
+    let old_ext = std.bytes.load_u16_be(base.view_of(), 38).to_u64()
+    let new_body: Vec<u8> = []
+    for i in 0..38u64 { new_body.push(base[i]) }
+    new_body.push_u16_be((old_ext + 2u64).to_u16())
+    for i in 0..old_ext - 5u64 { new_body.push(base[40u64 + i]) }
+    new_body.push_u16_be(EXT_RENEGOTIATION_INFO)
+    new_body.push_u16_be(3u16)
+    new_body.push_byte(2u8)
+    new_body.push_byte(0xaau8)
+    new_body.push_byte(0xbbu8)
+    msgs[0].body = new_body
+    let dgs = client_test_write_flight(msgs)?
+    let (progress, out) = client_test_feed(mut st.client, st.client_identity, dgs)
+    client_test_expect_failure(progress, out, ALERT_ILLEGAL_PARAMETER)
+}
+
+test "a plaintext warning alert during the handshake is ignored and a fatal one closes the client and server" {
+    let st = client_test_stage(false, false)
+    let warning = client_test_plaintext_alert(ALERT_LEVEL_WARNING, ALERT_HANDSHAKE_FAILURE)
+    let out_w: Vec<Vec<u8>> = []
+    let pw = st.client.receive(0, st.client_identity, warning.view_of(), mut out_w)
+    assert pw == DtlsProgress.Nothing && out_w.len() == 0u64
+    assert st.client.deadline() is .Some(_)
+    let fatal = client_test_plaintext_alert(ALERT_LEVEL_FATAL, ALERT_HANDSHAKE_FAILURE)
+    let out_f: Vec<Vec<u8>> = []
+    let pf = st.client.receive(0, st.client_identity, fatal.view_of(), mut out_f)
+    assert pf == DtlsProgress.Closed { failed: true } && out_f.len() == 0u64
+    assert st.client.deadline() is .None
+
+    let st2 = client_test_stage(false, false)
+    let warning2 = client_test_plaintext_alert(ALERT_LEVEL_WARNING, ALERT_HANDSHAKE_FAILURE)
+    let out_sw: Vec<Vec<u8>> = []
+    let sw = st2.server.receive(0, st2.server_identity, st2.addr, warning2.view_of(), mut out_sw)
+    assert sw == DtlsProgress.Nothing && out_sw.len() == 0u64
+    assert st2.server.deadline() is .Some(_)
+    let fatal2 = client_test_plaintext_alert(ALERT_LEVEL_FATAL, ALERT_HANDSHAKE_FAILURE)
+    let out_sf: Vec<Vec<u8>> = []
+    let sf = st2.server.receive(0, st2.server_identity, st2.addr, fatal2.view_of(), mut out_sf)
+    assert sf == DtlsProgress.Closed { failed: true } && out_sf.len() == 0u64
+    assert st2.server.deadline() is .None
+
+    let st3 = client_test_stage(false, false)
+    let dgs = client_test_write_flight(client_test_copy_flight(st3.server_flight.view_of()))?
+    let (p3, _) = client_test_feed(mut st3.client, st3.client_identity, dgs)
+    assert p3 == DtlsProgress.Nothing
+    let out_late: Vec<Vec<u8>> = []
+    let p_late = st3.client.receive(0, st3.client_identity, fatal.view_of(), mut out_late)
+    assert p_late == DtlsProgress.Closed { failed: true } && out_late.len() == 0u64
+}
+
+test "a HelloVerifyRequest and its record may both use version 0xfeff" {
+    let client_identity = Identity.new([1u8; 32], 1_700_000_000u64)
+    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
+    let server_fp = std.crypto.sha256(Identity.certificate(server_identity))
+    let client = DtlsClient.new(server_fp, [3u8; 32], 0)
+    let first: Vec<Vec<u8>> = []
+    let _ = client.tick(0, mut first)
+    assert first.len() > 0u64
+    let cookie: [u8; 32] = [0xaau8; 32]
+    let hvr_body = hello_verify_request(cookie)
+    let hvr_msg = encode_handshake(HELLO_VERIFY_REQUEST, 0, hvr_body.view_of())
+    let wire: Vec<u8> = []
+    wire.push_byte(CONTENT_HANDSHAKE)
+    wire.push_u16_be(VERSION_DTLS10)
+    wire.push_u16_be(0u16)
+    wire.push_u16_be(0u16)
+    wire.push_u32_be(0u32)
+    wire.push_u16_be(hvr_msg.len().to_u16())
+    wire.push_bytes(hvr_msg.view_of())
+    let out: Vec<Vec<u8>> = []
+    let p = client.receive(0, client_identity, wire.view_of(), mut out)
+    assert p == DtlsProgress.Nothing
+    assert out.len() > 0u64
+    assert client_test_alert_code(out) == 255u8
+}
+
+test "the client deadline sends the first ClientHello, retransmits with doubling and times out after 30 seconds" {
+    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
+    let server_fp = std.crypto.sha256(Identity.certificate(server_identity))
+    let client = DtlsClient.new(server_fp, [3u8; 32], 100u64)
+    assert client.deadline() is .Some(100u64)
+    let out: Vec<Vec<u8>> = []
+    let p = client.tick(100u64, mut out)
+    assert p == DtlsProgress.Nothing && out.len() == 1u64
+    let d1 = client.deadline() ?? 0u64
+    assert d1 == 100u64 + 500_000_000u64
+    let out1: Vec<Vec<u8>> = []
+    assert client.tick(d1, mut out1) == DtlsProgress.Nothing && out1.len() == 1u64
+    let d2 = client.deadline() ?? 0u64
+    assert d2 == d1 + 1_000_000_000u64
+    let out2: Vec<Vec<u8>> = []
+    assert client.tick(d2, mut out2) == DtlsProgress.Nothing && out2.len() == 1u64
+    let d3 = client.deadline() ?? 0u64
+    assert d3 == d2 + 2_000_000_000u64
+    let out3: Vec<Vec<u8>> = []
+    assert client.tick(d3, mut out3) == DtlsProgress.Nothing && out3.len() == 1u64
+    let d4 = client.deadline() ?? 0u64
+    assert d4 == d3 + 4_000_000_000u64
+    let out4: Vec<Vec<u8>> = []
+    assert client.tick(d4, mut out4) == DtlsProgress.Nothing && out4.len() == 1u64
+    let d5 = client.deadline() ?? 0u64
+    assert d5 == d4 + 4_000_000_000u64
+    let out_exp: Vec<Vec<u8>> = []
+    let pe = client.tick(100u64 + 30_000_000_000u64, mut out_exp)
+    assert pe == DtlsProgress.Closed { failed: true }
+    assert client.deadline() is .None
+    let again: Vec<Vec<u8>> = []
+    assert client.tick(100u64 + 31_000_000_000u64, mut again) == DtlsProgress.Nothing
+    assert again.len() == 0u64
+}
+
+test "a fatal plaintext alert before the cookie is ignored by the server" {
+    let client_identity = Identity.new([1u8; 32], 1_700_000_000u64)
+    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
+    let fp = std.crypto.sha256(Identity.certificate(client_identity))
+    let server = DtlsServer.new(fp, [2u8; 32], 0)
+    let addr = client_test_addr()
+    let fatal = client_test_plaintext_alert(ALERT_LEVEL_FATAL, ALERT_HANDSHAKE_FAILURE)
+    let out: Vec<Vec<u8>> = []
+    let p = server.receive(0, server_identity, addr, fatal.view_of(), mut out)
+    assert p == DtlsProgress.Nothing && out.len() == 0u64
+    let server_fp = std.crypto.sha256(Identity.certificate(server_identity))
+    let client = DtlsClient.new(server_fp, [3u8; 32], 0)
+    let ch_out: Vec<Vec<u8>> = []
+    let _ = client.tick(0, mut ch_out)
+    let hvr_out: Vec<Vec<u8>> = []
+    for dg in ch_out {
+        let _ = server.receive(1, server_identity, addr, dg.view_of(), mut hvr_out)
+    }
+    assert hvr_out.len() > 0u64
+}
+
+test "a wrong server Finished fails with decrypt_error" {
+    let st = client_test_stage(false, false)
+    let dgs = client_test_write_flight(client_test_copy_flight(st.server_flight.view_of()))?
+    let (progress, client_flight) = client_test_feed(mut st.client, st.client_identity, dgs)
+    assert progress == DtlsProgress.Nothing
+    let server_final: Vec<Vec<u8>> = []
+    let server_progress: DtlsProgress = .Nothing
+    for dg in move client_flight {
+        let p = st.server.receive(0, st.server_identity, st.addr, dg.view_of(), mut server_final)
+        if p != DtlsProgress.Nothing { server_progress = p }
+    }
+    assert server_progress == DtlsProgress.Connected
+    let wrong_vd: [u8; 12] = [0xaau8; 12]
+    let wrong_msg = encode_handshake(FINISHED, 6, finished(wrong_vd).view_of())
+    let wrong_wire = st.server.server_keys.seal(CONTENT_HANDSHAKE, wrong_msg.view_of()) catch {
+        SealError.SequenceExhausted => Vec.new<u8>(),
+        SealError.Crypto => Vec.new<u8>(),
+    }
+    assert wrong_wire.len() > 0u64
+    let ccs = plain_record(CONTENT_CHANGE_CIPHER_SPEC, 0, 0, change_cipher_spec())
+    let out: Vec<Vec<u8>> = []
+    let p1 = st.client.receive(0, st.client_identity, ccs.view_of(), mut out)
+    assert p1 == DtlsProgress.Nothing
+    let p2 = st.client.receive(0, st.client_identity, wrong_wire.view_of(), mut out)
+    client_test_expect_failure(p2, out, ALERT_DECRYPT_ERROR)
+}
