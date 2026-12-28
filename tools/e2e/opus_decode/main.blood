@@ -1,0 +1,44 @@
+/// `opus_decode BIT PCM CHANNELS`: decodes a test vector to 16-bit samples. A vector is a list of
+/// packets, each after its length and the encoder's final range. Says for each kind of packet how many
+/// there were and after how many the decoder's range was a different one.
+namespace opus_decode
+
+priv struct Count {
+    priv kind: str,
+    priv packets: u64,
+    priv wrong: u64,
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow, sound.BadOpus } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let bits = std.sys.Fs.read(args[0])?
+        let decoder = sound.OpusDecoder.new(std.num.parse_u64(args[2])?)
+        let samples: Vec<f32> = []
+        let counts: Vec<Count> = []
+        let at: u64 = 0
+        while at < bits.len() {
+            let len = std.bytes.load_u32_be(bits, at).to_u64()
+            let range = std.bytes.load_u32_be(bits, at + 4).to_u64()
+            let packet = bits[at + 8..at + 8 + len]
+            at += 8 + len
+            decoder.decode(packet, mut samples)?
+            count_packet(mut counts, sound.OpusPacket.read(packet)?.kind, decoder.last_range() != range)
+        }
+        let pcm = std.bytes.Bytes.new()
+        sound.encode_pcm16(samples, mut pcm)
+        std.sys.Fs.write(args[1], pcm.into_vec())?
+        for c in counts { std.sys.Stdio.write_out("${c.kind} packets=${c.packets} wrong_range=${c.wrong}\n")? }
+    }
+    0
+}
+
+priv fn count_packet(mut counts: Vec<Count>, k: sound.OpusKind, wrong: bool) {
+    let kind = "${k.mode} ${k.band} ${if k.stereo { "stereo" } else { "mono" }} ${k.samples / 48}ms"
+    let i = counts.find_index(|c| c.kind == kind) ?? {
+        counts.push(Count { kind: kind.clone(), packets: 0, wrong: 0 })
+        counts.len() - 1
+    }
+    counts[i].packets += 1
+    if wrong { counts[i].wrong += 1 }
+}

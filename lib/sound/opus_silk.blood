@@ -1,0 +1,20 @@
+/// The SILK layer of Opus: speech up to 8 kHz (RFC 6716, section 4.2).
+namespace sound
+
+pub struct SilkDecoder {
+    priv channels: u64,
+}
+
+/// A decoder that writes 1 or 2 channels at 48 kHz.
+pub fn SilkDecoder.new(channels: u64) -> SilkDecoder requires channels == 1 || channels == 2 { SilkDecoder { channels } }
+
+/// Decodes the SILK part of one frame. Appends `kind.samples` samples per channel, interleaved.
+pub fn SilkDecoder.decode(mut s: SilkDecoder, mut r: RangeDecoder, kind: OpusKind, mut out: Vec<f32>)
+    requires kind.mode != .Celt {
+    for _ in 0..kind.samples * s.channels { out.push(0.0) }
+}
+
+/// Appends what probably was in a frame that is lost.
+pub fn SilkDecoder.conceal(mut s: SilkDecoder, samples: u64, mut out: Vec<f32>) {
+    for _ in 0..samples * s.channels { out.push(0.0) }
+}

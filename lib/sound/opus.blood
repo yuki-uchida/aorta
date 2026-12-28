@@ -1,0 +1,37 @@
+/// The Opus audio codec (RFC 6716, corrected by RFC 8251).
+namespace sound
+
+/// Decodes the packets of one stream into 48 kHz samples.
+pub struct OpusDecoder {
+    priv channels: u64,
+    priv silk: SilkDecoder,
+    priv celt: CeltDecoder,
+    /// The size of the range at the end of the last frame.
+    priv last_range: u64,
+}
+
+/// A decoder that writes 1 or 2 channels, whatever the stream has.
+pub fn OpusDecoder.new(channels: u64) -> OpusDecoder requires channels == 1 || channels == 2 {
+    OpusDecoder { channels, silk: SilkDecoder.new(channels), celt: CeltDecoder.new(channels), last_range: 0 }
+}
+
+/// Appends the audio of one packet: 2.5 to 120 ms at 48 kHz, two channels interleaved.
+pub fn OpusDecoder.decode(mut d: OpusDecoder, packet: [u8], mut out: Vec<f32>) fails { BadOpus } {
+    let p = OpusPacket.read(packet)?
+    for frame in p.frames { d.decode_frame(p.kind, frame, mut out) }
+}
+
+priv fn OpusDecoder.decode_frame(mut d: OpusDecoder, kind: OpusKind, frame: [u8], mut out: Vec<f32>) {
+    let r = RangeDecoder.new(frame)
+    let low: Vec<f32> = []
+    let high: Vec<f32> = []
+    if kind.mode != .Celt { d.silk.decode(mut r, kind, mut low) }
+    if kind.mode != .Silk { d.celt.decode(mut r, kind, mut high) }
+    d.last_range = r.range()
+    for i in 0..kind.samples * d.channels {
+        out.push((if kind.mode == .Celt { 0.0 } else { low[i] }) + (if kind.mode == .Silk { 0.0 } else { high[i] }))
+    }
+}
+
+/// The size of the range after the last packet, which is the encoder's if every symbol was read right.
+pub fn OpusDecoder.last_range(d: OpusDecoder) -> u64 { d.last_range }

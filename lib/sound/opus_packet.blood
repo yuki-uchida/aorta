@@ -1,0 +1,131 @@
+/// Opus packets (RFC 6716, section 3): the first byte says how the audio is coded, and the rest holds
+/// 1 to 48 frames.
+namespace sound
+
+priv const MAX_FRAME_BYTES: u64 = 1275
+/// 120 ms at 48 kHz.
+priv const MAX_PACKET_SAMPLES: u64 = 5760
+
+@derive(Copy, Eq, Show)
+pub enum OpusMode { Silk, Hybrid, Celt }
+
+/// How far up the audio goes: 4, 6, 8, 12 and 20 kHz.
+@derive(Copy, Eq, Show)
+pub enum OpusBand { Narrow, Medium, Wide, SuperWide, Full }
+
+/// What all frames of a packet have in common.
+@derive(Copy, Eq, Show)
+pub struct OpusKind {
+    pub mode: OpusMode,
+    pub band: OpusBand,
+    pub stereo: bool,
+    /// Samples of one frame and channel at 48 kHz.
+    pub samples: u64,
+}
+
+@derive(Eq, Show)
+pub struct OpusPacket {
+    pub kind: OpusKind,
+    /// The frames. An empty one stands for a frame that was lost or not sent.
+    pub frames: Vec<Vec<u8>>,
+}
+
+/// Bytes that are not an Opus packet.
+@derive(Copy, Eq, Show)
+pub struct BadOpus {}
+
+/// Splits a packet into its frames.
+pub fn OpusPacket.read(packet: [u8]) -> OpusPacket fails { BadOpus } {
+    if packet.len == 0 { fail BadOpus {} }
+    let config = (packet[0] >> 3).to_u64()
+    let (mode, band): (OpusMode, OpusBand) = match config / 4 {
+        0 => (.Silk, .Narrow),
+        1 => (.Silk, .Medium),
+        2 => (.Silk, .Wide),
+        3 => (.Hybrid, if config < 14 { .SuperWide } else { .Full }),
+        4 => (.Celt, .Narrow),
+        5 => (.Celt, .Wide),
+        6 => (.Celt, .SuperWide),
+        _ => (.Celt, .Full),
+    }
+    let samples: u64 = match mode {
+        .Silk => [480u64, 960, 1920, 2880][config % 4],
+        .Hybrid => [480u64, 960][config % 2],
+        .Celt => [120u64, 240, 480, 960][config % 4],
+    }
+    let body = packet[1..packet.len]
+    let frames = match packet[0] & 3 {
+        0 => cut_frames(body, [body.len])?,
+        1 => {
+            if body.len % 2 != 0 { fail BadOpus {} }
+            cut_frames(body, [body.len / 2, body.len / 2])?
+        },
+        2 => {
+            let at: u64 = 0
+            let first = read_frame_length(body, mut at)?
+            let rest = body[at..body.len]
+            if first > rest.len { fail BadOpus {} }
+            cut_frames(rest, [first, rest.len - first])?
+        },
+        _ => read_many_frames(body, MAX_PACKET_SAMPLES / samples)?,
+    }
+    OpusPacket { kind: OpusKind { mode, band, stereo: packet[0] & 4 != 0, samples }, frames }
+}
+
+/// A packet that says how many frames it has (RFC 6716, section 3.2.5).
+priv fn read_many_frames(body: [u8], most: u64) -> Vec<Vec<u8>> fails { BadOpus } {
+    if body.len == 0 { fail BadOpus {} }
+    let count = (body[0] & 63).to_u64()
+    if count == 0 || count > most { fail BadOpus {} }
+    let at: u64 = 1
+    let end = body.len
+    if body[0] & 64 != 0 {
+        let more = true
+        while more {
+            if at >= end { fail BadOpus {} }
+            let n = body[at].to_u64()
+            at += 1
+            more = n == 255
+            let padding = if more { 254 } else { n }
+            if padding > end - at { fail BadOpus {} }
+            end -= padding
+        }
+    }
+    let lengths: Vec<u64> = []
+    if body[0] & 128 != 0 {
+        let sum: u64 = 0
+        for _ in 1..count {
+            let length = read_frame_length(body[0..end], mut at)?
+            sum += length
+            lengths.push(length)
+        }
+        if sum > end - at { fail BadOpus {} }
+        lengths.push(end - at - sum)
+    } else {
+        if (end - at) % count != 0 { fail BadOpus {} }
+        for _ in 0..count { lengths.push((end - at) / count) }
+    }
+    cut_frames(body[at..end], lengths)?
+}
+
+/// A length of one or two bytes (RFC 6716, section 3.2.1).
+priv fn read_frame_length(body: [u8], mut at: u64) -> u64 fails { BadOpus } {
+    if at >= body.len { fail BadOpus {} }
+    let first = body[at].to_u64()
+    at += 1
+    if first < 252 { return first }
+    if at >= body.len { fail BadOpus {} }
+    at += 1
+    first + 4 * body[at - 1].to_u64()
+}
+
+priv fn cut_frames(body: [u8], lengths: [u64]) -> Vec<Vec<u8>> fails { BadOpus } {
+    let at: u64 = 0
+    let out: Vec<Vec<u8>> = []
+    for length in lengths {
+        if length > MAX_FRAME_BYTES { fail BadOpus {} }
+        out.push(std.slice.to_vec(body[at..at + length]))
+        at += length
+    }
+    out
+}

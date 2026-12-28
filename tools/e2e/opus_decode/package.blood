@@ -1,0 +1,7 @@
+/// Test-only: decodes the official Opus test vectors for `tools/e2e/opus_vectors.mjs`.
+Package {
+    name: "opus_decode"
+    version: "0.1.0"
+    caps: [.Fs, .Stdio, .Env]
+    deps: [Dep { name: "sound" }]
+}

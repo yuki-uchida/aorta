@@ -1,0 +1,281 @@
+/// The range coder of Opus (RFC 6716, sections 4.1 and 5.1). Symbols fill a frame from the front, and
+/// raw bits fill it from the back.
+namespace sound
+
+priv const RANGE_TOP: u64 = 1 << 31
+priv const RANGE_BOTTOM: u64 = 1 << 23
+
+/// The whole bits a coder has used when it holds `range`, rounded up.
+priv fn range_tell(bits: u64, range: u64) -> u64 { bits - bit_length(range) }
+
+/// The same in eighths of a bit (RFC 6716, section 4.1.6.2).
+priv fn range_tell_frac(bits: u64, range: u64) -> u64 {
+    let length = bit_length(range)
+    let r = range >> (length - 16)
+    for _ in 0..3 {
+        r = (r * r) >> 15
+        length = 2 * length + (r >> 16)
+        r = r >> (r >> 16)
+    }
+    bits * 8 - length
+}
+
+/// The number of bits it takes to write `n`.
+pub fn bit_length(n: u64) -> u64 { 64 - n.leading_zeros() }
+
+/// Reads one Opus frame. A damaged frame gives wrong symbols, but every symbol is in its range.
+pub struct RangeDecoder {
+    priv data: Vec<u8>,
+    priv at: u64,
+    /// The lowest bit of the byte before `at`, which belongs to the next symbol.
+    priv left_over: u64,
+    priv range: u64,
+    /// The top of the range minus the coded value, minus one.
+    priv value: u64,
+    priv bits: u64,
+    priv raw_bits: u64,
+}
+
+pub fn RangeDecoder.new(frame: [u8]) -> RangeDecoder {
+    let data: Vec<u8> = []
+    data.push_bytes(frame)
+    let first = if frame.len > 0 { frame[0].to_u64() } else { 0 }
+    let r = RangeDecoder {
+        data, at: 1, left_over: first & 1, range: 128, value: 127 - (first >> 1), bits: 9, raw_bits: 0,
+    }
+    r.normalize()
+    r
+}
+
+priv fn RangeDecoder.normalize(mut r: RangeDecoder) {
+    while r.range <= RANGE_BOTTOM {
+        let next = if r.at < r.data.len() { r.data[r.at].to_u64() } else { 0 }
+        let symbol = (r.left_over << 7) | (next >> 1)
+        r.at += 1
+        r.left_over = next & 1
+        r.value = ((r.value << 8) + (255 - symbol)) & (RANGE_TOP - 1)
+        r.range = r.range << 8
+        r.bits += 8
+    }
+}
+
+/// Where the next symbol lies among `total` equal steps. `take` has to follow with the steps of the
+/// symbol that this belongs to.
+pub fn RangeDecoder.peek(r: RangeDecoder, total: u64) -> u64 requires total > 0 && total <= 65536 {
+    total - std.num.min<u64>(r.value / (r.range / total) + 1, total)
+}
+
+/// Goes past the symbol that has the steps from `low` up to `high` of `total`.
+pub fn RangeDecoder.take(mut r: RangeDecoder, low: u64, high: u64, total: u64)
+    requires low < high && high <= total && total <= 65536 {
+    let step = r.range / total
+    let above = step * (total - high)
+    // Only a frame that `peek` was not asked about could get below zero.
+    r.value = r.value.saturating_sub(above)
+    r.range = if low > 0 { step * (high - low) } else { r.range - above }
+    r.normalize()
+}
+
+/// A bit that is true once in `1 << log` times.
+pub fn RangeDecoder.bit(mut r: RangeDecoder, log: u64) -> bool requires log > 0 && log <= 16 {
+    let total: u64 = 1 << log
+    let on = r.peek(total) == total - 1
+    if on { r.take(total - 1, total, total) } else { r.take(0, total - 1, total) }
+    on
+}
+
+/// A symbol from a table that has, for each symbol, `1 << log` minus the steps up to its end. The last
+/// entry is 0.
+pub fn RangeDecoder.symbol(mut r: RangeDecoder, table: [u8], log: u64) -> u64
+    requires table.len > 0 && table[table.len - 1] == 0 && log <= 8 {
+    let total: u64 = 1 << log
+    let step = r.peek(total)
+    let k: u64 = 0
+    while step >= total - table[k].to_u64() { k += 1 }
+    let low = if k == 0 { 0 } else { total - table[k - 1].to_u64() }
+    r.take(low, total - table[k].to_u64(), total)
+    k
+}
+
+/// One of `count` equally likely numbers from 0 on. A number that is too large, which only a damaged
+/// frame has, becomes the last one.
+pub fn RangeDecoder.uniform(mut r: RangeDecoder, count: u64) -> u64 requires count > 1 && count <= 1 << 32 {
+    let length = bit_length(count - 1)
+    if length <= 8 {
+        let n = r.peek(count)
+        r.take(n, n + 1, count)
+        return n
+    }
+    let low_bits = length - 8
+    let total = ((count - 1) >> low_bits) + 1
+    let high = r.peek(total)
+    r.take(high, high + 1, total)
+    std.num.min<u64>((high << low_bits) | r.raw(low_bits), count - 1)
+}
+
+/// The next `count` raw bits from the end of the frame, zeros once it is used up.
+pub fn RangeDecoder.raw(mut r: RangeDecoder, count: u64) -> u64 requires count <= 32 {
+    let out: u64 = 0
+    for i in 0..count {
+        let byte = (r.raw_bits + i) / 8
+        if byte >= r.data.len() { break }
+        let bit = (r.data[r.data.len() - 1 - byte].to_u64() >> ((r.raw_bits + i) % 8)) & 1
+        out |= bit << i
+    }
+    r.raw_bits += count
+    r.bits += count
+    out
+}
+
+/// Takes the last `count` bytes of the frame away. No raw bits may have been read.
+pub fn RangeDecoder.drop_end(mut r: RangeDecoder, count: u64) requires count <= r.len() {
+    r.data.truncate(r.data.len() - count)
+}
+
+/// The size of the frame in bytes.
+pub fn RangeDecoder.len(r: RangeDecoder) -> u64 { r.data.len() }
+
+/// The bits used so far, rounded up.
+pub fn RangeDecoder.tell(r: RangeDecoder) -> u64 { range_tell(r.bits, r.range) }
+
+/// The eighths of a bit used so far, rounded up.
+pub fn RangeDecoder.tell_frac(r: RangeDecoder) -> u64 { range_tell_frac(r.bits, r.range) }
+
+/// The size of the range. After the same symbols, encoder and decoder have the same one.
+pub fn RangeDecoder.range(r: RangeDecoder) -> u64 { r.range }
+
+/// Writes one Opus frame of a fixed size.
+pub struct RangeEncoder {
+    priv size: u64,
+    priv front: Vec<u8>,
+    /// Raw bits, the last byte of the frame first.
+    priv back: Vec<u8>,
+    priv raw_bits: u64,
+    priv range: u64,
+    priv low: u64,
+    /// A byte that a carry may still change, and how many bytes of 255 follow it.
+    priv held: Option<u64>,
+    priv full_bytes: u64,
+    priv bits: u64,
+}
+
+pub fn RangeEncoder.new(size: u64) -> RangeEncoder requires size > 0 && size <= 1275 {
+    RangeEncoder {
+        size, front: [], back: [], raw_bits: 0, range: RANGE_TOP, low: 0, held: .None, full_bytes: 0, bits: 33,
+    }
+}
+
+/// Buffers bytes until a carry can no longer reach them. `symbol` has 8 bits and a carry.
+priv fn RangeEncoder.carry_out(mut e: RangeEncoder, symbol: u64) {
+    if symbol == 255 { e.full_bytes += 1; return }
+    let carry = symbol >> 8
+    if e.held is .Some(byte) { e.front.push((byte + carry).to_u8()) }
+    for _ in 0..e.full_bytes { e.front.push(((255 + carry) & 255).to_u8()) }
+    e.full_bytes = 0
+    e.held = .Some(symbol & 255)
+}
+
+priv fn RangeEncoder.normalize(mut e: RangeEncoder) {
+    while e.range <= RANGE_BOTTOM {
+        e.carry_out(e.low >> 23)
+        e.low = (e.low << 8) & (RANGE_TOP - 1)
+        e.range = e.range << 8
+        e.bits += 8
+    }
+}
+
+/// Writes the symbol that has the steps from `low` up to `high` of `total`.
+pub fn RangeEncoder.put(mut e: RangeEncoder, low: u64, high: u64, total: u64)
+    requires low < high && high <= total && total <= 65536 {
+    let step = e.range / total
+    if low > 0 {
+        e.low += e.range - step * (total - low)
+        e.range = step * (high - low)
+    } else {
+        e.range -= step * (total - high)
+    }
+    e.normalize()
+}
+
+/// Writes what `RangeDecoder.bit` reads.
+pub fn RangeEncoder.bit(mut e: RangeEncoder, on: bool, log: u64) requires log > 0 && log <= 16 {
+    let total: u64 = 1 << log
+    if on { e.put(total - 1, total, total) } else { e.put(0, total - 1, total) }
+}
+
+/// Writes what `RangeDecoder.symbol` reads.
+pub fn RangeEncoder.symbol(mut e: RangeEncoder, k: u64, table: [u8], log: u64) requires k < table.len && log <= 8 {
+    let total: u64 = 1 << log
+    let low = if k == 0 { 0 } else { total - table[k - 1].to_u64() }
+    e.put(low, total - table[k].to_u64(), total)
+}
+
+/// Writes what `RangeDecoder.uniform` reads.
+pub fn RangeEncoder.uniform(mut e: RangeEncoder, n: u64, count: u64) requires n < count && count > 1 && count <= 1 << 32 {
+    let length = bit_length(count - 1)
+    if length <= 8 { e.put(n, n + 1, count); return }
+    let low_bits = length - 8
+    e.put(n >> low_bits, (n >> low_bits) + 1, ((count - 1) >> low_bits) + 1)
+    e.raw(n & ((1 << low_bits) - 1), low_bits)
+}
+
+/// Writes the lowest `count` bits of `value` as raw bits.
+pub fn RangeEncoder.raw(mut e: RangeEncoder, value: u64, count: u64) requires count <= 32 && value < 1 << count {
+    for i in 0..count {
+        let place = (e.raw_bits + i) % 8
+        if place == 0 { e.back.push(0) }
+        let last = e.back.len() - 1
+        e.back[last] = e.back[last] | (((value >> i) & 1) << place).to_u8()
+    }
+    e.raw_bits += count
+    e.bits += count
+}
+
+/// Makes the frame smaller, before `finish`.
+pub fn RangeEncoder.shrink(mut e: RangeEncoder, size: u64) requires size > 0 && size <= e.size { e.size = size }
+
+/// The bits used so far, rounded up. A frame that uses no more than its size stays whole.
+pub fn RangeEncoder.tell(e: RangeEncoder) -> u64 { range_tell(e.bits, e.range) }
+
+/// The eighths of a bit used so far, rounded up.
+pub fn RangeEncoder.tell_frac(e: RangeEncoder) -> u64 { range_tell_frac(e.bits, e.range) }
+
+/// The size of the range, to compare with the decoder's.
+pub fn RangeEncoder.range(e: RangeEncoder) -> u64 { e.range }
+
+/// Ends the frame and returns its bytes. Fails when more was written than fits.
+pub fn RangeEncoder.finish(move e: RangeEncoder) -> Vec<u8> fails { FrameTooSmall } {
+    // The fewest bits that decode right whatever follows them (RFC 6716, section 5.1.5).
+    let spare = 32 - bit_length(e.range)
+    let mask = (RANGE_TOP - 1) >> spare
+    let end = clear_bits(e.low + mask, mask)
+    if (end | mask) >= e.low + e.range {
+        spare += 1
+        mask = mask >> 1
+        end = clear_bits(e.low + mask, mask)
+    }
+    let unused: u64 = 0
+    let left = spare
+    while left > 0 {
+        e.carry_out(end >> 23)
+        end = (end << 8) & (RANGE_TOP - 1)
+        unused = 8u64.saturating_sub(left)
+        left = left.saturating_sub(8)
+    }
+    if e.held is .Some(_) || e.full_bytes > 0 { e.carry_out(0) }
+    let whole = e.raw_bits / 8
+    let rest = e.raw_bits % 8
+    // The last raw bits may share a byte with the end of the symbols, in the bits those leave free.
+    let shared = rest > 0 && e.front.len() + whole == e.size && rest <= unused
+    if !shared && e.front.len() + e.back.len() > e.size { fail FrameTooSmall {} }
+    let out = Vec.filled<u8>(e.size, 0)
+    for i in 0..e.front.len() { out[i] = e.front[i] }
+    for i in 0..e.back.len() { out[e.size - 1 - i] = out[e.size - 1 - i] | e.back[i] }
+    out
+}
+
+priv fn clear_bits(n: u64, mask: u64) -> u64 { n & ~mask }
+
+/// More was written into a frame than its size allows.
+@derive(Copy, Eq, Show)
+pub struct FrameTooSmall {}

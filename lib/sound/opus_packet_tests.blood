@@ -1,0 +1,68 @@
+namespace sound
+
+priv fn op_packet(head: [u8], body_len: u64) -> Vec<u8> {
+    let out = std.slice.to_vec(head)
+    for i in 0..body_len { out.push((i % 251).to_u8()) }
+    out
+}
+
+priv fn op_lengths(packet: [u8]) -> Vec<u64> fails { BadOpus } {
+    OpusPacket.read(packet)?.frames.map(|f| f.len())
+}
+
+priv fn op_is_bad(packet: [u8]) -> bool { (try OpusPacket.read(packet)) is .Err(_) }
+
+test "the first byte says mode, band, channels and frame length" {
+    for (config, mode, band, samples) in [
+        (1u8, OpusMode.Silk, OpusBand.Narrow, 960u64), (11u8, OpusMode.Silk, OpusBand.Wide, 2880u64),
+        (12u8, OpusMode.Hybrid, OpusBand.SuperWide, 480u64), (15u8, OpusMode.Hybrid, OpusBand.Full, 960u64),
+        (16u8, OpusMode.Celt, OpusBand.Narrow, 120u64), (31u8, OpusMode.Celt, OpusBand.Full, 960u64),
+    ] {
+        assert OpusPacket.read(op_packet([config << 3], 10))?.kind == OpusKind { mode, band, stereo: false, samples }
+        assert OpusPacket.read([(config << 3) | 4])?.kind.stereo
+    }
+}
+
+test "frames are cut as the four kinds of packet say" {
+    assert op_lengths(op_packet([0xf8], 7))? == [7]
+    assert op_lengths(op_packet([0xf9], 8))? == [4, 4]
+    assert op_lengths(op_packet([0xfa, 3], 8))? == [3, 5]
+    assert op_lengths(op_packet([0xfa, 252, 1], 300))? == [256, 44]
+    assert op_lengths(op_packet([0xfb, 3], 9))? == [3, 3, 3]
+    assert op_lengths(op_packet([0xfb, 0x83, 1, 0], 9))? == [1, 0, 8]
+    // Two bytes of padding.
+    assert op_lengths(op_packet([0xfb, 0x42, 2], 8))? == [3, 3]
+    // 255 stands for 254 bytes and one more length.
+    assert op_lengths(op_packet([0xfb, 0x41, 255, 0], 260))? == [6]
+    let frames = OpusPacket.read(op_packet([0xfa, 3], 5))?.frames
+    assert frames[0] == [0, 1, 2]
+    assert frames[1] == [3, 4]
+}
+
+test "packets that break a rule of RFC 6716, section 3.4, are refused" {
+    assert op_is_bad([])
+    assert op_is_bad(op_packet([0xf8], 1276))
+    assert op_is_bad(op_packet([0xf9], 7))
+    assert op_is_bad([0xfa])
+    assert op_is_bad([0xfa, 252])
+    assert op_is_bad(op_packet([0xfa, 9], 8))
+    assert op_is_bad([0xfb])
+    assert op_is_bad(op_packet([0xfb, 0], 8))
+    // Seven frames of 20 ms are more than 120 ms.
+    assert op_is_bad(op_packet([0xfb, 7], 7))
+    assert op_is_bad(op_packet([0xfb, 3], 8))
+    assert op_is_bad(op_packet([0xfb, 0x42, 9], 8))
+    assert op_is_bad(op_packet([0xfb, 0x83, 5, 5], 9))
+}
+
+test "random bytes never trap the packet reader" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for _ in 0..200 {
+        let bytes: Vec<u8> = []
+        for _ in 0..rng.next() % 40 { bytes.push((rng.next() >> 56).to_u8()) }
+        let packet = OpusPacket.read(bytes) catch { BadOpus {} => continue }
+        let sum: u64 = 0
+        for f in packet.frames { sum += f.len() }
+        assert sum < bytes.len() && packet.frames.len() * packet.kind.samples <= 5760
+    }
+}

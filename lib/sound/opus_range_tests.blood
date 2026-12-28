@@ -1,0 +1,72 @@
+namespace sound
+
+priv const RT_TABLE: [u8; 5] = [200, 120, 60, 1, 0]
+
+@derive(Copy)
+priv enum RtSymbol { Bit(bool, u64), Table(u64), Uniform(u64, u64), Raw(u64, u64) }
+
+/// `count` symbols of every kind, chosen by `seed`.
+priv fn rt_symbols(seed: u64, count: u64) -> Vec<RtSymbol> {
+    let rng = std.rand.seeded(seed)
+    let out: Vec<RtSymbol> = []
+    for _ in 0..count {
+        let a = rng.next()
+        let b = rng.next() >> 32
+        out.push(match a % 4 {
+            0 => .Bit(b % 3 == 0, 1 + b % 15),
+            1 => .Table(b % 5),
+            2 => { let n = 2 + (b % (1 << (1 + a / 4 % 31))); .Uniform((a >> 8) % n, n) },
+            _ => { let n = b % 26; .Raw((a >> 8) % (1 << n), n) },
+        })
+    }
+    out
+}
+
+test "what the encoder writes, the decoder reads, with the same use of bits and the same range" {
+    for seed in 0..300 {
+        let symbols = rt_symbols(seed, 1 + seed % 60)
+        let e = RangeEncoder.new(1275)
+        let marks: Vec<(u64, u64)> = []
+        for s in symbols {
+            match s {
+                .Bit(on, log) => e.bit(on, log),
+                .Table(k) => e.symbol(k, RT_TABLE, 8),
+                .Uniform(n, count) => e.uniform(n, count),
+                .Raw(value, count) => e.raw(value, count),
+            }
+            marks.push((e.tell_frac(), e.range()))
+            assert e.tell() == (e.tell_frac() + 7) / 8
+        }
+        // Everything has to fit into the bits that `tell` counts.
+        e.shrink((e.tell() + 7) / 8)
+        let frame = e.finish()?
+        let d = RangeDecoder.new(frame)
+        for i in 0..symbols.len() {
+            match symbols[i] {
+                .Bit(on, log) => { assert d.bit(log) == on },
+                .Table(k) => { assert d.symbol(RT_TABLE, 8) == k },
+                .Uniform(n, count) => { assert d.uniform(count) == n },
+                .Raw(value, count) => { assert d.raw(count) == value },
+            }
+            assert (d.tell_frac(), d.range()) == marks[i]
+        }
+    }
+}
+
+test "a frame that is too small is refused" {
+    let e = RangeEncoder.new(4)
+    e.raw(0x1ff_ffff, 25)
+    e.uniform(77, 200)
+    assert (try e.finish()) is .Err(_)
+}
+
+test "a frame that is cut or empty gives symbols in their range" {
+    for len in 0..5 {
+        let d = RangeDecoder.new(Vec.filled<u8>(len, 0xff).view_of())
+        for _ in 0..100 {
+            assert d.symbol(RT_TABLE, 8) < 5
+            assert d.uniform(1000) < 1000
+            assert d.raw(9) < 512
+        }
+    }
+}
