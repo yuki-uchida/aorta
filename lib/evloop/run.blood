@@ -1,0 +1,1027 @@
+/// The single-threaded loop that waits for sockets and hands what happens to an `App`.
+namespace evloop
+
+priv const LISTENER_TOKEN: u64 = 0
+priv const UDP_TOKEN: u64 = 1
+priv const READ_PER_TURN: u64 = 65_536
+priv const DATAGRAMS_PER_TURN: u64 = 64
+priv const MAX_DATAGRAM: u64 = 65_536
+priv const CLOSE_TIMEOUT_NS: u64 = 5_000_000_000
+/// How long a closed connection waits for the peer to end its side.
+priv const LINGER_NS: u64 = 2_000_000_000
+/// How long a connection rests when its peer has ended its side and there is no room to send. Windows
+/// reports such a peer on every wait, so the loop would spin.
+priv const REST_NS: u64 = 10_000_000
+/// How many rounds of `closed` a new connection waits for, on top of one for every slot in use so far.
+priv const ROOM_ROUNDS: u64 = 8
+priv const ACCEPT_RETRY_NS: u64 = 100_000_000
+priv const COMPACT_AT: u64 = 65_536
+priv const MAX_CONNS: u64 = 0xffff_ffff
+
+/// How the loop binds its sockets and bounds what one connection may queue.
+@derive(Eq, Show)
+pub struct Config {
+    /// TCP listener address, or none for a loop that only dials.
+    pub listen: Option<std.sys.SocketAddr> = .None,
+    /// UDP socket address, or none for a loop with no datagrams.
+    pub udp: Option<std.sys.SocketAddr> = .None,
+    /// Most connections open at once, accepted and dialed together.
+    pub max_conns: u64 = 1024,
+    /// Most unsent bytes one connection may queue before the loop drops it.
+    pub max_queued: u64 = 4_194_304,
+}
+
+@derive(Copy, Eq)
+priv enum ListenerState {
+    Absent,
+    Watching,
+    Full,
+    RetryAt { at: u64 },
+}
+
+@derive(Copy, Eq)
+priv enum ConnState {
+    Free,
+    Active,
+    Connecting,
+    /// Connecting, with a close queued for after the queued bytes are sent.
+    ConnectingClosing,
+    /// Sending what is left, then closing. `heard_end` is true once the peer has ended its side.
+    Closing { heard_end: bool },
+    /// All is sent and our side has ended. Closing while the peer's bytes lie unread would reset the
+    /// connection, and the peer could lose our last bytes.
+    Lingering,
+}
+
+@derive(Copy, Eq)
+priv enum Notice {
+    Connected(u64),
+    Closed(u64),
+}
+
+@derive(Copy, Eq)
+priv enum Flush {
+    Done,
+    Blocked,
+    Failed,
+}
+
+priv struct Conn {
+    state: ConnState = .Free,
+    conn: u64 = 0,
+    tx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    sent: u64 = 0,
+    interest: std.sys.Interest = std.sys.Interest.empty(),
+    close_at: u64 = 0,
+    /// Not watched by the poller until the loop's `rest_until`.
+    resting: bool = false,
+    read_turn: u64 = 0,
+    read_count: u64 = 0,
+}
+
+/// A loop whose sockets are bound and whose real ports are known, ready to run an `App`.
+pub linear struct Loop {
+    priv max_queued: u64,
+    priv listener: Option<std.os.Fd>,
+    priv udp: Option<std.os.Fd>,
+    priv poller: std.sys.Poller,
+    priv listener_state: ListenerState,
+    priv fds: Vec<Option<std.os.Fd>>,
+    priv conns: Vec<Conn>,
+    priv events: Vec<std.sys.PollEvent>,
+    priv pending: Vec<Notice>,
+    priv scratch: std.bytes.Bytes,
+    priv dgram: std.bytes.Bytes,
+    priv io: Io,
+    priv port: Option<u16>,
+    priv udp_port: Option<u16>,
+    priv now: u64,
+    priv turn: u64,
+    priv datagrams: u64,
+    priv deadline: Option<u64>,
+    priv close_check: Option<u64>,
+    priv rest_until: Option<u64>,
+    priv stopped: bool,
+}
+
+/// Binds the configured sockets and opens the poller.
+pub fn Loop.open(config: Config) -> Loop needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poller: std.sys.Poller = std.sys.Poll.open()?
+    let listening_pair: Result<Option<(std.os.Fd, u16)>, std.sys.IoError> = match config.listen {
+        .None => .Ok(.None),
+        .Some(addr) => try { .Ok(.Some(open_listener(addr)?)) } catch { e => .Err(e) },
+    };
+    let listener_opened: Option<(std.os.Fd, u16)> = match listening_pair {
+        .Ok(value) => value,
+        .Err(e) => {
+            close_poller_quiet(mut poller)
+            fail e
+        },
+    };
+    let (listener, port): (Option<std.os.Fd>, Option<u16>) = match move listener_opened {
+        .None => (.None, .None),
+        .Some((fd, bound)) => (.Some(move fd), .Some(bound)),
+    };
+    let listening: ListenerState = if listener is .Some(_) { .Watching } else { .Absent }
+    let dgram_pair: Result<Option<(std.os.Fd, u16)>, std.sys.IoError> = match config.udp {
+        .None => .Ok(.None),
+        .Some(addr) => try { .Ok(.Some(open_udp(addr)?)) } catch { e => .Err(e) },
+    };
+    let dgram_opened: Option<(std.os.Fd, u16)> = match dgram_pair {
+        .Ok(value) => value,
+        .Err(e) => {
+            close_listener_quiet(move listener)
+            close_poller_quiet(mut poller)
+            fail e
+        },
+    };
+    let (udp, udp_port): (Option<std.os.Fd>, Option<u16>) = match move dgram_opened {
+        .None => (.None, .None),
+        .Some((fd, bound)) => (.Some(move fd), .Some(bound)),
+    };
+    let capacity: u64 = std.num.min(config.max_conns, MAX_CONNS)
+    let l = Loop {
+        max_queued: config.max_queued,
+        listener,
+        udp,
+        poller,
+        listener_state: listening,
+        fds: Vec.new_linear<Option<std.os.Fd>>(),
+        conns: [],
+        events: Vec.with_capacity<std.sys.PollEvent>(64),
+        pending: Vec.with_capacity<Notice>(16),
+        scratch: std.bytes.Bytes.with_capacity(READ_PER_TURN),
+        dgram: std.bytes.Bytes.with_capacity(2048),
+        io: io_for_loop(0, capacity),
+        port,
+        udp_port,
+        now: 0,
+        turn: 0,
+        datagrams: 0,
+        deadline: .None,
+        close_check: .None,
+        rest_until: .None,
+        stopped: false,
+    };
+    if l.listener_state is .Watching && !watch_listener_fd(mut l) {
+        close_loop(move l)
+        fail std.sys.io(std.sys.IoKind.Other { code: std.os.EBADF }, "listener")
+    }
+    if l.udp is .Some(fd) {
+        let ok: Result<(), std.sys.IoError> = try std.sys.Poll.register_fd(
+            mut l.poller,
+            fd.borrow(),
+            std.sys.Token { raw: UDP_TOKEN },
+            std.sys.Interest.of(.Readable),
+        )
+        if ok is .Err(_) {
+            close_loop(move l)
+            fail std.sys.io(std.sys.IoKind.Other { code: std.os.EBADF }, "udp")
+        }
+    }
+    l
+}
+
+/// The TCP port the listener bound, or none when the loop has no listener.
+pub fn Loop.port(l: Loop) -> Option<u16> {
+    l.port
+}
+
+/// The UDP port the datagram socket bound, or none when the loop has no UDP socket.
+pub fn Loop.udp_port(l: Loop) -> Option<u16> {
+    l.udp_port
+}
+
+/// Closes the loop's sockets and poller without running an app.
+pub fn Loop.close(move l: Loop) needs { std.sys.Net, std.sys.Poll } {
+    close_loop(move l)
+}
+
+/// Runs `app` until it calls `Io.stop` or nothing is left to wait for.
+pub fn run<A: App>(mut app: A, config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let l = Loop.open(config)?
+    l.run(mut app)?
+}
+
+/// Runs `app` on this loop until it calls `Io.stop` or nothing is left to wait for.
+pub fn Loop.run<A: App>(move l: Loop, mut app: A) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    defer close_loop(move l)
+    while l.turn(mut app)? {}
+}
+
+/// Waits once and hands `app` all that happened. Returns false when the loop is over. Between two
+/// turns the program can do for the app what an `App` can't do itself, such as reading a file.
+pub fn Loop.turn<A: App>(mut l: Loop, mut app: A) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    if l.stopped { return false }
+    l.deadline = app.deadline()
+    refresh_now(mut l)
+    l.io.now = l.now
+    handle_timers(mut l, mut app)
+    if l.stopped { return false }
+    l.turn += 1
+    l.datagrams = 0
+    let timeout = next_timeout(l)
+    if timeout is .None && !any_watched(l) { return false }
+    let _ = std.sys.Poll.wait(mut l.poller, mut l.events, timeout)?
+    refresh_now(mut l)
+    l.io.now = l.now
+    let count = l.events.len()
+    for i in 0..count {
+        if l.stopped { return false }
+        let ev = l.events[i]
+        handle_event(mut l, mut app, ev)
+        settle(mut l, mut app)
+    }
+    if l.stopped { return false }
+    refresh_now(mut l)
+    l.io.now = l.now
+    handle_timers(mut l, mut app)
+    if l.stopped { return false }
+    refresh_now(mut l)
+    l.io.now = l.now
+    if l.deadline is .Some(due) && l.now >= due {
+        l.deadline = .None
+        app.tick(mut l.io)
+        settle(mut l, mut app)
+    }
+    !l.stopped
+}
+
+priv fn open_listener(addr: std.sys.SocketAddr) -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    let setup: Result<u16, std.sys.IoError> = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        .Ok(std.sys.Net.local_port(fd)?)
+    } catch {
+        e => .Err(e)
+    };
+    match setup {
+        .Ok(port) => (fd, port),
+        .Err(e) => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        },
+    }
+}
+
+priv fn open_udp(addr: std.sys.SocketAddr) -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.bind_udp(addr)?
+    let setup: Result<u16, std.sys.IoError> = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        .Ok(std.sys.Net.local_port(fd)?)
+    } catch {
+        e => .Err(e)
+    };
+    match setup {
+        .Ok(port) => (fd, port),
+        .Err(e) => {
+            std.sys.Net.close_quiet(move fd)
+            fail e
+        },
+    }
+}
+
+priv fn close_poller_quiet(mut poller: std.sys.Poller) needs { std.sys.Poll } {
+    let _ = std.sys.Poll.close(mut poller) ?? ()
+}
+
+priv fn close_listener_quiet(move listener: Option<std.os.Fd>) needs { std.sys.Net } {
+    if move listener is .Some(fd) {
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn close_loop(move l: Loop) needs { std.sys.Net, std.sys.Poll } {
+    let Loop { listener, udp, poller, fds, .. } = move l
+    Vec.drain_with<Option<std.os.Fd>>(move fds) { move held =>
+        if move held is .Some(fd) {
+            std.sys.Net.close_quiet(move fd)
+        }
+    }
+    close_listener_quiet(move listener)
+    close_listener_quiet(move udp)
+    close_poller_quiet(mut poller)
+}
+
+priv fn refresh_now(mut l: Loop) needs { std.sys.Clock } {
+    let t: u64 = std.sys.Clock.now()
+    if t > l.now { l.now = t }
+}
+
+priv fn watch_listener_fd(mut l: Loop) -> bool needs { std.sys.Poll } {
+    if l.listener is .Some(fd) {
+        let res: Result<(), std.sys.IoError> = try std.sys.Poll.register_fd(
+            mut l.poller,
+            fd.borrow(),
+            std.sys.Token { raw: LISTENER_TOKEN },
+            std.sys.Interest.of(.Readable),
+        )
+        match res {
+            .Ok(_) => true,
+            .Err(_) => false,
+        }
+    } else {
+        false
+    }
+}
+
+priv fn stop_watching_listener(mut l: Loop, state: ListenerState) needs { std.sys.Poll } {
+    if l.listener_state is .Watching {
+        if l.listener is .Some(fd) {
+            let _ = std.sys.Poll.deregister_fd(mut l.poller, fd.borrow()) ?? ()
+        }
+    }
+    l.listener_state = state
+}
+
+priv fn resume_listener(mut l: Loop) needs { std.sys.Poll } {
+    if l.listener_state is .Absent { return }
+    if watch_listener_fd(mut l) {
+        l.listener_state = .Watching
+    } else {
+        l.listener_state = .RetryAt { at: l.now + ACCEPT_RETRY_NS }
+    }
+}
+
+priv fn ensure_slot(mut l: Loop, slot: u64) {
+    while l.conns.len() <= slot {
+        l.conns.push(Conn {})
+        l.fds.push_linear(.None)
+    }
+}
+
+priv fn live_slot(l: Loop, conn: u64) -> Option<u64> {
+    let gen: u64 = conn >> 32
+    if gen == 0 { return .None }
+    let slot: u64 = conn & MAX_CONNS
+    if slot >= l.conns.len() { return .None }
+    if l.conns[slot].state is .Free || l.conns[slot].conn != conn { return .None }
+    .Some(slot)
+}
+
+priv fn desired_interest(c: Conn) -> std.sys.Interest {
+    if c.state is .Connecting | .ConnectingClosing | .Closing { heard_end: true } {
+        std.sys.Interest.of(.Writable)
+    } else if c.sent < c.tx.len() {
+        std.sys.Interest.of(.Readable).with(.Writable)
+    } else {
+        std.sys.Interest.of(.Readable)
+    }
+}
+
+priv fn sync_interest(mut l: Loop, slot: u64) -> bool needs { std.sys.Poll } {
+    let desired: std.sys.Interest = desired_interest(l.conns[slot])
+    if desired == l.conns[slot].interest { return true }
+    let ok: bool = if l.fds[slot] is .Some(fd) {
+        let res: Result<(), std.sys.IoError> = try std.sys.Poll.modify_fd(
+            mut l.poller,
+            fd.borrow(),
+            std.sys.Token { raw: l.conns[slot].conn },
+            desired,
+        )
+        res is .Ok(_)
+    } else {
+        false
+    };
+    if ok { l.conns[slot].interest = desired }
+    ok
+}
+
+priv fn drop_slot(mut l: Loop, slot: u64) -> u64 needs { std.sys.Net, std.sys.Poll } {
+    if slot >= l.conns.len() || l.conns[slot].state is .Free { return 0 }
+    let conn: u64 = l.conns[slot].conn
+    let held = std.mem.replace<Option<std.os.Fd>>(mut l.fds[slot], .None)
+    if move held is .Some(fd) {
+        let _ = std.sys.Poll.deregister_fd(mut l.poller, fd.borrow()) ?? ()
+        std.sys.Net.close_quiet(move fd)
+    }
+    l.conns[slot] = Conn {}
+    io_reserve_release(mut l.io, conn)
+    if l.listener_state is .Full && io_reserve_can_take(l.io) {
+        resume_listener(mut l)
+    }
+    conn
+}
+
+priv fn attach_fd(mut l: Loop, slot: u64, move fd: std.os.Fd, conn: u64, state: ConnState) -> bool needs { std.sys.Net, std.sys.Poll } {
+    ensure_slot(mut l, slot)
+    let old = std.mem.replace<Option<std.os.Fd>>(mut l.fds[slot], .Some(move fd))
+    if move old is .Some(stale) {
+        std.sys.Net.close_quiet(move stale)
+    }
+    l.conns[slot] = Conn { state, conn }
+    if watch_slot(mut l, slot) { return true }
+    drop_slot(mut l, slot)
+    false
+}
+
+priv fn watch_slot(mut l: Loop, slot: u64) -> bool needs { std.sys.Poll } {
+    let interest: std.sys.Interest = desired_interest(l.conns[slot])
+    l.conns[slot].interest = interest
+    if l.fds[slot] is .Some(held) {
+        let res: Result<(), std.sys.IoError> = try std.sys.Poll.register_fd(
+            mut l.poller,
+            held.borrow(),
+            std.sys.Token { raw: l.conns[slot].conn },
+            interest,
+        )
+        res is .Ok(_)
+    } else {
+        false
+    }
+}
+
+priv fn flush_slot(mut l: Loop, slot: u64) -> Flush needs { std.sys.Net } {
+    if slot >= l.conns.len() || l.conns[slot].state is .Free { return .Failed }
+    let outcome: Flush = if l.fds[slot] is .Some(fd) {
+        loop {
+            let at: u64 = l.conns[slot].sent
+            if at >= l.conns[slot].tx.len() { break .Done }
+            match (try std.sys.Net.send_from(fd, l.conns[slot].tx, at)) {
+                .Ok(n) => {
+                    if n == 0 { break .Failed }
+                    l.conns[slot].sent += n
+                    if is_closing(l.conns[slot]) { close_within(mut l, slot, CLOSE_TIMEOUT_NS) }
+                },
+                .Err(e) => {
+                    if e.kind is std.sys.IoKind.WouldBlock { break .Blocked }
+                    if e.is_interrupted() { continue }
+                    break .Failed
+                },
+            }
+        }
+    } else {
+        .Failed
+    };
+    if outcome is .Done {
+        l.conns[slot].tx.clear()
+        l.conns[slot].sent = 0
+    } else if outcome is .Blocked && l.conns[slot].sent >= COMPACT_AT {
+        let at: u64 = l.conns[slot].sent
+        l.conns[slot].tx.consume(at)
+        l.conns[slot].sent = 0
+    }
+    outcome
+}
+
+priv fn drop_with_notice(mut l: Loop, slot: u64) needs { std.sys.Net, std.sys.Poll } {
+    let gone: u64 = drop_slot(mut l, slot)
+    if gone != 0 { l.pending.push(.Closed(gone)) }
+}
+
+priv fn after_flush(mut l: Loop, slot: u64, outcome: Flush) needs { std.sys.Net, std.sys.Poll } {
+    if outcome is .Failed {
+        drop_with_notice(mut l, slot)
+        return
+    }
+    if outcome is .Done && (l.conns[slot].state is .Closing { heard_end }) {
+        end_our_side(mut l, slot, heard_end)
+        return
+    }
+    if !sync_interest(mut l, slot) {
+        drop_with_notice(mut l, slot)
+    }
+}
+
+priv fn is_closing(c: Conn) -> bool {
+    c.state is .ConnectingClosing | .Closing { .. } | .Lingering
+}
+
+priv fn close_within(mut l: Loop, slot: u64, after: u64) {
+    let due: u64 = l.now + after
+    l.conns[slot].close_at = due
+    l.close_check = earliest(l.close_check, due)
+}
+
+priv fn end_our_side(mut l: Loop, slot: u64, heard_end: bool) needs { std.sys.Net, std.sys.Poll } {
+    let waits: bool = if !heard_end && (l.fds[slot] is .Some(fd)) {
+        (try std.sys.Net.shutdown_write(fd)) is .Ok(_)
+    } else {
+        false
+    };
+    if waits {
+        l.conns[slot].state = .Lingering
+        close_within(mut l, slot, LINGER_NS)
+    }
+    if !waits || !sync_interest(mut l, slot) {
+        drop_with_notice(mut l, slot)
+    } else if l.listener_state is .Full {
+        resume_listener(mut l)
+    }
+}
+
+/// The connection that has lingered longest. It is the first to go when a new one needs its place.
+priv fn longest_lingering(l: Loop) -> Option<u64> {
+    let oldest: Option<u64> = .None
+    for slot in 0..l.conns.len() {
+        if !(l.conns[slot].state is .Lingering) { continue }
+        if oldest is .Some(best) && l.conns[best].close_at <= l.conns[slot].close_at { continue }
+        oldest = .Some(slot)
+    }
+    oldest
+}
+
+priv fn rest(mut l: Loop, slot: u64) needs { std.sys.Poll } {
+    if l.fds[slot] is .Some(fd) {
+        let _ = std.sys.Poll.deregister_fd(mut l.poller, fd.borrow()) ?? ()
+    }
+    l.conns[slot].resting = true
+    l.rest_until = earliest(l.rest_until, l.now + REST_NS)
+}
+
+priv fn watch_rested(mut l: Loop) needs { std.sys.Net, std.sys.Poll } {
+    l.rest_until = .None
+    for slot in 0..l.conns.len() {
+        if !l.conns[slot].resting { continue }
+        l.conns[slot].resting = false
+        if !watch_slot(mut l, slot) { drop_with_notice(mut l, slot) }
+    }
+}
+
+/// Throws away what the peer of a closing connection still sends.
+priv fn discard_input(mut l: Loop, slot: u64) needs { std.sys.Net, std.sys.Poll } {
+    let taken: u64 = 0
+    while taken < READ_PER_TURN {
+        l.scratch.clear()
+        let got: Result<u64, std.sys.IoError> = if l.fds[slot] is .Some(fd) {
+            try std.sys.Net.recv_upto(fd, mut l.scratch, READ_PER_TURN - taken)
+        } else {
+            return
+        };
+        match got {
+            .Ok(0) => {
+                if l.conns[slot].state is .Closing { .. } {
+                    l.conns[slot].state = .Closing { heard_end: true }
+                    if sync_interest(mut l, slot) { return }
+                }
+                drop_with_notice(mut l, slot)
+                return
+            },
+            .Ok(n) => taken += n,
+            .Err(e) => {
+                if e.kind is std.sys.IoKind.WouldBlock { return }
+                if e.is_interrupted() { continue }
+                drop_with_notice(mut l, slot)
+                return
+            },
+        }
+    }
+}
+
+priv fn request_send(mut l: Loop, conn: u64, move bytes: Vec<u8>) needs { std.sys.Net, std.sys.Poll } {
+    let total: u64 = bytes.len()
+    if total == 0 { return }
+    let .Some(slot0) = live_slot(l, conn) else { return }
+    if is_closing(l.conns[slot0]) { return }
+    if l.conns[slot0].state is .Active && l.conns[slot0].sent < l.conns[slot0].tx.len() {
+        let outcome = flush_slot(mut l, slot0)
+        if outcome is .Failed {
+            drop_with_notice(mut l, slot0)
+            return
+        }
+    }
+    let .Some(slot) = live_slot(l, conn) else { return }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.from_vec(move bytes)
+    if l.conns[slot].state is .Active && l.conns[slot].sent == l.conns[slot].tx.len() {
+        let sent_now: Result<u64, std.sys.IoError> = if l.fds[slot] is .Some(fd) {
+            loop {
+                match (try std.sys.Net.send_from(fd, buf, 0)) {
+                    .Ok(n) => break .Ok(n),
+                    .Err(e) => if e.is_interrupted() { continue } else { break .Err(e) },
+                }
+            }
+        } else {
+            .Err(std.sys.io(std.sys.IoKind.Invalid, ""))
+        };
+        match sent_now {
+            .Ok(n) => {
+                if n == 0 || n < total {
+                    if n == 0 {
+                        drop_with_notice(mut l, slot)
+                        return
+                    }
+                    l.conns[slot].tx = move buf
+                    l.conns[slot].sent = n
+                    if total - n > l.max_queued {
+                        drop_with_notice(mut l, slot)
+                        return
+                    }
+                }
+            },
+            .Err(e) => {
+                if e.kind is std.sys.IoKind.WouldBlock {
+                    if total > l.max_queued {
+                        drop_with_notice(mut l, slot)
+                        return
+                    }
+                    l.conns[slot].tx = move buf
+                    l.conns[slot].sent = 0
+                } else {
+                    drop_with_notice(mut l, slot)
+                    return
+                }
+            },
+        }
+    } else {
+        let sent: u64 = l.conns[slot].sent
+        if sent > 0 {
+            l.conns[slot].tx.consume(sent)
+            l.conns[slot].sent = 0
+        }
+        let unsent: u64 = l.conns[slot].tx.len()
+        if total > l.max_queued || unsent > l.max_queued - total {
+            drop_with_notice(mut l, slot)
+            return
+        }
+        l.conns[slot].tx.push_bytes(buf.view_of())
+    }
+    if !sync_interest(mut l, slot) {
+        drop_with_notice(mut l, slot)
+    }
+}
+
+priv fn begin_close(mut l: Loop, slot: u64, heard_end: bool) needs { std.sys.Net, std.sys.Poll } {
+    l.conns[slot].state = .Closing { heard_end }
+    close_within(mut l, slot, CLOSE_TIMEOUT_NS)
+    let outcome = flush_slot(mut l, slot)
+    after_flush(mut l, slot, outcome)
+}
+
+priv fn request_close(mut l: Loop, conn: u64) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(slot) = live_slot(l, conn) else { return }
+    if is_closing(l.conns[slot]) { return }
+    if l.conns[slot].state is .Connecting {
+        l.conns[slot].state = .ConnectingClosing
+        close_within(mut l, slot, CLOSE_TIMEOUT_NS)
+        if !sync_interest(mut l, slot) { drop_with_notice(mut l, slot) }
+        return
+    }
+    begin_close(mut l, slot, false)
+}
+
+priv fn request_abort(mut l: Loop, conn: u64) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(slot) = live_slot(l, conn) else { return }
+    drop_with_notice(mut l, slot)
+}
+
+priv fn request_connect(mut l: Loop, conn: u64, addr: std.sys.SocketAddr) needs { std.sys.Net, std.sys.Poll } {
+    let gen: u64 = conn >> 32
+    if gen == 0 {
+        l.pending.push(.Closed(conn))
+        return
+    }
+    let slot: u64 = conn & MAX_CONNS
+    let started: Result<std.os.TcpConnectStart, std.sys.IoError> = try std.sys.Net.connect_start(addr)
+    match move started {
+        .Ok(s) => match move s {
+            .Connected { fd } => {
+                if attach_fd(mut l, slot, move fd, conn, .Active) {
+                    l.pending.push(.Connected(conn))
+                } else {
+                    l.pending.push(.Closed(conn))
+                }
+            },
+            .InProgress { fd } => {
+                if attach_fd(mut l, slot, move fd, conn, .Connecting) {
+                    // The connect finishes when the socket turns writable.
+                } else {
+                    l.pending.push(.Closed(conn))
+                }
+            },
+        },
+        .Err(_) => {
+            io_reserve_release(mut l.io, conn)
+            l.pending.push(.Closed(conn))
+        },
+    }
+}
+
+priv fn request_send_to(mut l: Loop, addr: std.sys.SocketAddr, bytes: Vec<u8>) needs { std.sys.Net } {
+    if l.udp is .Some(fd) {
+        let _ = std.sys.Net.send_to(fd, addr, bytes.view_of()) ?? 0
+    }
+}
+
+priv fn handle_request(mut l: Loop, move req: Request) needs { std.sys.Net, std.sys.Poll } {
+    match move req {
+        .Send { conn, bytes } => request_send(mut l, conn, move bytes),
+        .Close { conn } => request_close(mut l, conn),
+        .Abort { conn } => request_abort(mut l, conn),
+        .Connect { conn, addr } => request_connect(mut l, conn, addr),
+        .SendTo { addr, bytes } => request_send_to(mut l, addr, bytes),
+        .Stop => l.stopped = true,
+    }
+}
+
+priv fn deliver_notice<A: App>(mut l: Loop, mut app: A, notice: Notice) needs { std.sys.Clock } {
+    match notice {
+        .Connected(conn) => {
+            if live_slot(l, conn) is .Some(slot) && !is_closing(l.conns[slot]) {
+                refresh_now(mut l)
+                l.io.now = l.now
+                app.connected(conn, mut l.io)
+                l.deadline = app.deadline()
+            }
+        },
+        .Closed(conn) => {
+            if conn != 0 {
+                refresh_now(mut l)
+                l.io.now = l.now
+                app.closed(conn, mut l.io)
+                l.deadline = app.deadline()
+            }
+        },
+    }
+}
+
+priv fn settle<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let notices: u64 = l.pending.len()
+    let delivered: u64 = 0u64
+    while !l.stopped {
+        if io_request_count(l.io) > 0 {
+            let next = io_next_request(mut l.io)
+            let .Some(req) = next else { break }
+            handle_request(mut l, move req)
+            continue
+        }
+        if delivered >= notices || l.pending.len() == 0 { break }
+        let item = l.pending.try_remove(0)
+        let .Some(notice) = item else { break }
+        deliver_notice(mut l, mut app, notice)
+        delivered += 1u64
+    }
+}
+
+priv fn handle_event<A: App>(mut l: Loop, mut app: A, ev: std.sys.PollEvent) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let token: u64 = ev.token.raw
+    if token == LISTENER_TOKEN {
+        if ev.readable || ev.error {
+            handle_accept(mut l, mut app)
+        }
+        return
+    }
+    if token == UDP_TOKEN {
+        if ev.readable || ev.error {
+            handle_udp(mut l, mut app)
+        }
+        return
+    }
+    let gen: u64 = token >> 32
+    if gen == 0 { return }
+    let slot: u64 = token & MAX_CONNS
+    if slot >= l.conns.len() { return }
+    if l.conns[slot].state is .Free || l.conns[slot].conn != token { return }
+    handle_conn(mut l, mut app, slot, token, ev)
+}
+
+/// Frees a place for a new connection if a lingering one holds it, and first tells the app about every
+/// connection that is gone. The app may dial from `closed` and take the place, so this goes on until
+/// one is left over. When every dial ends at once this has a limit, and past it `accepted` may come before
+/// a `closed`. Returns false when there is no place.
+priv fn make_room<A: App>(mut l: Loop, mut app: A) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    for _ in 0..l.conns.len() + ROOM_ROUNDS {
+        if l.stopped { return false }
+        if !io_reserve_can_take(l.io) {
+            if longest_lingering(l) is .Some(slot) { drop_with_notice(mut l, slot) }
+        }
+        if l.pending.is_empty() { return io_reserve_can_take(l.io) }
+        settle(mut l, mut app)
+    }
+    !l.stopped && io_reserve_can_take(l.io)
+}
+
+priv fn handle_accept<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if !(l.listener_state is .Watching) { return }
+    loop {
+        if l.stopped { return }
+        if !io_reserve_can_take(l.io) && longest_lingering(l) is .None {
+            stop_watching_listener(mut l, .Full)
+            return
+        }
+        let accepted: Result<std.os.Fd, std.sys.IoError> = if l.listener is .Some(fd) {
+            try std.sys.Net.accept_nonblocking(fd)
+        } else {
+            return
+        };
+        match accepted {
+            .Ok(fd) => {
+                if !make_room(mut l, mut app) {
+                    std.sys.Net.close_quiet(move fd)
+                    if !io_reserve_can_take(l.io) { stop_watching_listener(mut l, .Full) }
+                    return
+                }
+                let conn: u64 = io_reserve_take(mut l.io)
+                let slot: u64 = conn & MAX_CONNS
+                if !attach_fd(mut l, slot, move fd, conn, .Active) {
+                    l.pending.push(.Closed(conn))
+                    settle(mut l, mut app)
+                    continue
+                }
+                refresh_now(mut l)
+                l.io.now = l.now
+                app.accepted(conn, mut l.io)
+                l.deadline = app.deadline()
+                settle(mut l, mut app)
+            },
+            .Err(e) => {
+                if e.kind is std.sys.IoKind.WouldBlock { return }
+                if e.is_interrupted() { continue }
+                if (e.kind is std.sys.IoKind.Other { code }) && (code == std.os.EMFILE || code == std.os.ENFILE) {
+                    stop_watching_listener(mut l, .RetryAt { at: l.now + ACCEPT_RETRY_NS })
+                    return
+                }
+                return
+            },
+        }
+    }
+}
+
+priv fn handle_udp<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    while l.datagrams < DATAGRAMS_PER_TURN {
+        if l.stopped { return }
+        l.dgram.clear()
+        let got: Result<std.sys.DatagramInfo, std.sys.IoError> = if l.udp is .Some(fd) {
+            try std.sys.Net.recv_from(fd, mut l.dgram, MAX_DATAGRAM)
+        } else {
+            return
+        };
+        match got {
+            .Ok(info) => {
+                l.datagrams += 1
+                refresh_now(mut l)
+                l.io.now = l.now
+                app.datagram(info.addr, l.dgram.view_of(), mut l.io)
+                l.deadline = app.deadline()
+                settle(mut l, mut app)
+            },
+            .Err(e) => {
+                if e.kind is std.sys.IoKind.WouldBlock { return }
+                if e.is_interrupted() { continue }
+                return
+            },
+        }
+    }
+}
+
+priv fn handle_conn<A: App>(mut l: Loop, mut app: A, slot: u64, conn: u64, ev: std.sys.PollEvent) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if l.conns[slot].state is .Connecting || l.conns[slot].state is .ConnectingClosing {
+        if ev.readable || ev.writable || ev.error || ev.hangup {
+            let done: Result<(), std.sys.IoError> = if l.fds[slot] is .Some(fd) {
+                try std.sys.Net.connect_finish(fd)
+            } else {
+                .Ok(())
+            };
+            match done {
+                .Err(_) => drop_with_notice(mut l, slot),
+                .Ok(_) => {
+                    let closing: bool = l.conns[slot].state is .ConnectingClosing
+                    l.conns[slot].state = if closing { .Closing { heard_end: false } } else { .Active }
+                    let outcome = flush_slot(mut l, slot)
+                    after_flush(mut l, slot, outcome)
+                    if !closing && (live_slot(l, conn) is .Some(_)) { l.pending.push(.Connected(conn)) }
+                },
+            }
+            settle(mut l, mut app)
+        }
+        return
+    }
+    if ev.error {
+        drop_with_notice(mut l, slot)
+        return
+    }
+    if ev.writable && l.conns[slot].sent < l.conns[slot].tx.len() {
+        let outcome = flush_slot(mut l, slot)
+        after_flush(mut l, slot, outcome)
+        if slot >= l.conns.len() || l.conns[slot].state is .Free || l.conns[slot].conn != conn { return }
+    }
+    if !(ev.readable || ev.hangup) { return }
+    if l.conns[slot].state is .Closing { heard_end: false } | .Lingering {
+        discard_input(mut l, slot)
+        return
+    }
+    if !(l.conns[slot].state is .Active) {
+        if ev.hangup { rest(mut l, slot) }
+        return
+    }
+    if l.conns[slot].read_turn != l.turn {
+        l.conns[slot].read_turn = l.turn
+        l.conns[slot].read_count = 0
+    }
+    while l.conns[slot].read_count < READ_PER_TURN {
+        if l.stopped { return }
+        let want: u64 = READ_PER_TURN - l.conns[slot].read_count
+        l.scratch.clear()
+        let got: Result<u64, std.sys.IoError> = if l.fds[slot] is .Some(fd) {
+            try std.sys.Net.recv_upto(fd, mut l.scratch, want)
+        } else {
+            return
+        };
+        match got {
+            .Ok(0) => {
+                begin_close(mut l, slot, true)
+                return
+            },
+            .Ok(n) => {
+                l.conns[slot].read_count += n
+                refresh_now(mut l)
+                l.io.now = l.now
+                app.received(conn, l.scratch.view_of(), mut l.io)
+                l.deadline = app.deadline()
+                settle(mut l, mut app)
+                if slot >= l.conns.len() || l.conns[slot].conn != conn || !(l.conns[slot].state is .Active) {
+                    return
+                }
+            },
+            .Err(e) => {
+                if e.kind is std.sys.IoKind.WouldBlock { return }
+                if e.is_interrupted() { continue }
+                drop_with_notice(mut l, slot)
+                return
+            },
+        }
+    }
+}
+
+priv fn earliest(a: Option<u64>, b: u64) -> Option<u64> {
+    match a {
+        .None => .Some(b),
+        .Some(x) => .Some(if b < x { b } else { x }),
+    }
+}
+
+priv fn next_timeout(l: Loop) -> Option<u64> {
+    if l.pending.len() > 0 { return .Some(0) }
+    let wake: Option<u64> = .None
+    match l.deadline {
+        .Some(due) => wake = earliest(wake, due),
+        .None => {},
+    };
+    match l.close_check {
+        .Some(due) => wake = earliest(wake, due),
+        .None => {},
+    };
+    match l.rest_until {
+        .Some(due) => wake = earliest(wake, due),
+        .None => {},
+    };
+    match l.listener_state {
+        .RetryAt { at } => wake = earliest(wake, at),
+        _ => {},
+    };
+    match wake {
+        .None => .None,
+        .Some(t) => .Some(if t > l.now { t - l.now } else { 0 }),
+    }
+}
+
+priv fn any_watched(l: Loop) -> bool {
+    if l.listener_state is .Watching { return true }
+    if l.udp is .Some(_) { return true }
+    for slot in 0..l.conns.len() {
+        if !(l.conns[slot].state is .Free) { return true }
+    }
+    false
+}
+
+priv fn handle_timers<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let state: ListenerState = l.listener_state
+    match state {
+        .RetryAt { at } => {
+            if l.now >= at {
+                if io_reserve_can_take(l.io) {
+                    if watch_listener_fd(mut l) {
+                        l.listener_state = .Watching
+                    } else {
+                        l.listener_state = .RetryAt { at: l.now + ACCEPT_RETRY_NS }
+                    }
+                } else {
+                    l.listener_state = .Full
+                }
+            }
+        },
+        _ => {},
+    };
+    if l.rest_until is .Some(due) && l.now >= due { watch_rested(mut l) }
+    let check: Option<u64> = l.close_check
+    match check {
+        .Some(due) => {
+            if l.now >= due {
+                let earliest_due: Option<u64> = .None
+                let n: u64 = l.conns.len()
+                for slot in 0..n {
+                    if is_closing(l.conns[slot]) {
+                        let at: u64 = l.conns[slot].close_at
+                        if at <= l.now {
+                            drop_with_notice(mut l, slot)
+                        } else {
+                            earliest_due = earliest(earliest_due, at)
+                        }
+                    }
+                }
+                l.close_check = earliest_due
+            }
+        },
+        .None => {},
+    };
+    settle(mut l, mut app)
+}

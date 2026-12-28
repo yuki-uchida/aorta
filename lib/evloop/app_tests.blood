@@ -1,0 +1,73 @@
+namespace evloop
+
+@derive(Copy)
+priv struct Echo {
+    seen: u64,
+}
+
+impl App for Echo {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+        a.seen = conn
+        io.send(conn, b"hi")
+    }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {
+        if bytes.len() == 0 { io.close(conn) } else { io.send(conn, bytes) }
+    }
+    fn deadline(a: Self) -> Option<u64> {
+        if a.seen == 0 { .None } else { .Some(a.seen) }
+    }
+    fn tick(mut a: Self, mut io: Io) {
+        io.abort(a.seen)
+    }
+}
+
+test "Io.new takes time from its argument and starts with no requests" {
+    let io = Io.for_test(1_000)
+    assert io.now == 1_000
+    assert io.take_requests() == []
+}
+
+test "requests stay in the order the app made them" {
+    let io = Io.for_test(42)
+    io.send(1, b"ab")
+    io.close(2)
+    io.abort(3)
+    let conn = io.connect(std.sys.SocketAddr.localhost(9))
+    io.send_to(std.sys.SocketAddr.localhost(10), b"x")
+    io.stop()
+    assert conn == (1u64 << 32)
+    assert io.take_requests() == [
+        Request.Send { conn: 1, bytes: [97, 98] },
+        Request.Close { conn: 2 },
+        Request.Abort { conn: 3 },
+        Request.Connect { conn, addr: std.sys.SocketAddr.localhost(9) },
+        Request.SendTo { addr: std.sys.SocketAddr.localhost(10), bytes: [120] },
+        Request.Stop,
+    ]
+    assert io.take_requests() == []
+}
+
+test "connect hands out a new generation for every slot" {
+    let io = Io.for_test(0)
+    let a = io.connect(std.sys.SocketAddr.localhost(1))
+    let b = io.connect(std.sys.SocketAddr.localhost(1))
+    assert a == (1u64 << 32) | 0
+    assert b == (1u64 << 32) | 1
+    let reqs = io.take_requests()
+    assert reqs.len() == 2
+}
+
+test "an app can be driven with Io alone" {
+    let app = Echo { seen: 0 }
+    let io = Io.for_test(100)
+    app.accepted((1u64 << 32) | 7, mut io)
+    assert app.seen == (1u64 << 32) | 7
+    assert io.take_requests() == [Request.Send { conn: app.seen, bytes: [104, 105] }]
+    app.received(app.seen, b"echo", mut io)
+    assert io.take_requests() == [Request.Send { conn: app.seen, bytes: [101, 99, 104, 111] }]
+    app.received(app.seen, b"", mut io)
+    assert io.take_requests() == [Request.Close { conn: app.seen }]
+    assert app.deadline() == .Some(app.seen)
+    app.tick(mut io)
+    assert io.take_requests() == [Request.Abort { conn: app.seen }]
+}

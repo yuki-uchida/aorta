@@ -1,0 +1,7 @@
+/// `evloop`: waits for sockets and timers on one thread and hands them to an `App`.
+Package {
+    name: "evloop"
+    version: "0.1.0"
+    caps: [.Clock, .Net]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

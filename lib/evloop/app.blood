@@ -1,0 +1,167 @@
+/// What a program implements to run on the loop, and how it asks the loop to do things.
+///
+/// An `App` never touches a socket. It gets what happened and puts its requests into `Io`, which is
+/// plain data, so a test can drive an `App` without a network.
+namespace evloop
+
+/// A connection number contains a generation, so it is never used for two connections. Requests
+/// for a connection that is already closed are ignored.
+pub trait App {
+    /// A client connected to the listener. The app has heard `closed` for every connection that is gone,
+    /// unless it dials in `closed` again and again and every dial ends at once.
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {}
+    /// The connection asked for with `Io.connect` is ready. If it fails, `closed` comes instead.
+    fn connected(mut a: Self, conn: u64, mut io: Io) {}
+    /// Bytes arrived on the connection.
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {}
+    /// The connection is gone, whoever closed it. Comes exactly once per connection.
+    fn closed(mut a: Self, conn: u64, mut io: Io) {}
+    /// A datagram arrived on the UDP socket.
+    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: Io) {}
+    /// When to call `tick`, in the time of `Io.now`. Asked again after every call.
+    fn deadline(a: Self) -> Option<u64> { .None }
+    /// The deadline `deadline` gave has passed.
+    fn tick(mut a: Self, mut io: Io) {}
+}
+
+/// One request an `App` made through `Io`, in the order it was made.
+@derive(Eq, Show)
+pub enum Request {
+    /// Send `bytes` on `conn`.
+    Send { conn: u64, bytes: Vec<u8> },
+    /// Flush what is queued on `conn`, then close it.
+    Close { conn: u64 },
+    /// Close `conn` at once.
+    Abort { conn: u64 },
+    /// Start connecting on `conn`, the number `Io.connect` returned.
+    Connect { conn: u64, addr: std.sys.SocketAddr },
+    /// Send `bytes` as one datagram, dropped when the socket is full.
+    SendTo { addr: std.sys.SocketAddr, bytes: Vec<u8> },
+    /// End the loop after the requests before this one.
+    Stop,
+}
+
+/// The time, and what the app wants done. The loop carries it out when the call returns.
+pub struct Io {
+    /// Nanoseconds since some fixed moment. Never goes back.
+    pub now: u64,
+    priv requests: Vec<Request>,
+    priv reserve: Reserve,
+}
+
+/// An `Io` for tests, starting at `now`, whose connections use a fresh table.
+pub fn Io.for_test(now: u64) -> Io {
+    Io.for_loop(now, std.u32.MAX_U64)
+}
+
+/// Queues `bytes` for `conn`.
+pub fn Io.send(mut io: Io, conn: u64, bytes: [u8]) {
+    let owned: Vec<u8> = Vec.with_capacity<u8>(bytes.len())
+    owned.push_bytes(bytes)
+    io.requests.push(.Send { conn, bytes: move owned })
+}
+
+/// Queues a close of `conn` after what is already queued has gone out.
+pub fn Io.close(mut io: Io, conn: u64) {
+    io.requests.push(.Close { conn })
+}
+
+/// Queues an immediate close of `conn`.
+pub fn Io.abort(mut io: Io, conn: u64) {
+    io.requests.push(.Abort { conn })
+}
+
+/// Reserves a new connection number and queues connecting it to `addr`.
+pub fn Io.connect(mut io: Io, addr: std.sys.SocketAddr) -> u64 {
+    let conn: u64 = io_reserve_take(mut io)
+    io.requests.push(.Connect { conn, addr })
+    conn
+}
+
+/// Queues `bytes` as one datagram to `addr`.
+pub fn Io.send_to(mut io: Io, addr: std.sys.SocketAddr, bytes: [u8]) {
+    let owned: Vec<u8> = Vec.with_capacity<u8>(bytes.len())
+    owned.push_bytes(bytes)
+    io.requests.push(.SendTo { addr, bytes: move owned })
+}
+
+/// Asks the loop to end.
+pub fn Io.stop(mut io: Io) {
+    io.requests.push(.Stop)
+}
+
+/// Moves the requests queued so far, in order, out of `io` and leaves it empty.
+pub fn Io.take_requests(mut io: Io) -> Vec<Request> {
+    let out: Vec<Request> = []
+    while io.requests.len() > 0 {
+        let .Some(req) = io.requests.try_remove(0) else { break }
+        out.push(move req)
+    }
+    out
+}
+
+/// Which connection numbers a loop may still hand out. Free entries carry the generation to use
+/// next; rejected numbers have generation zero and no slot.
+priv struct Reserve {
+    free: Vec<u64>,
+    next_slot: u64,
+    capacity: u64,
+    rejected: u64,
+}
+
+priv fn Reserve.new(capacity: u64) -> Reserve {
+    Reserve { free: [], next_slot: 0, capacity, rejected: 0 }
+}
+
+priv fn Reserve.can_take(r: Reserve) -> bool {
+    r.free.len() > 0 || r.next_slot < r.capacity
+}
+
+priv fn Reserve.take(mut r: Reserve) -> u64 {
+    if r.free.len() > 0 {
+        return r.free.pop() ?? 0
+    }
+    if r.next_slot < r.capacity {
+        let conn: u64 = (1u64 << 32) | r.next_slot
+        r.next_slot += 1
+        return conn
+    }
+    r.rejected += 1
+    r.rejected
+}
+
+priv fn Reserve.release(mut r: Reserve, conn: u64) {
+    let gen: u64 = conn >> 32
+    if gen == 0 || gen >= std.u32.MAX_U64 { return }
+    let slot: u64 = conn & std.u32.MAX_U64
+    r.free.push(((gen + 1) << 32) | slot)
+}
+
+priv fn Io.for_loop(now: u64, capacity: u64) -> Io {
+    Io { now, requests: [], reserve: Reserve.new(capacity) }
+}
+
+priv fn io_for_loop(now: u64, capacity: u64) -> Io {
+    Io.for_loop(now, capacity)
+}
+
+priv fn io_reserve_can_take(io: Io) -> bool {
+    io.reserve.can_take()
+}
+
+priv fn io_reserve_take(mut io: Io) -> u64 {
+    io.reserve.take()
+}
+
+priv fn io_reserve_release(mut io: Io, conn: u64) {
+    io.reserve.release(conn)
+}
+
+priv fn io_next_request(mut io: Io) -> Option<Request> {
+    io.requests.try_remove(0)
+}
+
+priv fn io_request_count(io: Io) -> u64 {
+    io.requests.len()
+}
+

@@ -1,0 +1,1160 @@
+namespace evloop
+
+priv const MS: u64 = 1_000_000
+
+@derive(Copy)
+priv struct StopOnTick {
+    fired: bool = false,
+}
+
+impl App for StopOnTick {
+    fn deadline(a: Self) -> Option<u64> {
+        if a.fired { .None } else { .Some(0) }
+    }
+    fn tick(mut a: Self, mut io: Io) {
+        a.fired = true
+        io.stop()
+    }
+}
+
+@derive(Copy)
+priv struct TickAt {
+    due: u64,
+    fired: bool = false,
+}
+
+impl App for TickAt {
+    fn deadline(a: Self) -> Option<u64> {
+        if a.fired { .None } else { .Some(a.due) }
+    }
+    fn tick(mut a: Self, mut io: Io) {
+        assert io.now >= a.due
+        a.fired = true
+        io.stop()
+    }
+}
+
+@derive(Copy)
+priv struct ClosedDial {
+    target: std.sys.SocketAddr,
+    conn: u64 = 0,
+    closed: u64 = 0,
+}
+
+impl App for ClosedDial {
+    fn connected(mut a: Self, conn: u64, mut io: Io) {
+        assert false
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        assert conn == a.conn
+        a.closed += 1
+        assert a.closed == 1
+        io.stop()
+    }
+    fn deadline(a: Self) -> Option<u64> {
+        if a.conn == 0 { .Some(0) } else { .None }
+    }
+    fn tick(mut a: Self, mut io: Io) {
+        if a.conn == 0 { a.conn = io.connect(a.target) }
+    }
+}
+
+@timeout(ms: 1900)
+test "stop() ends run" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config {})?
+        let app = StopOnTick {}
+        l.run(mut app)?
+    }
+}
+
+@timeout(ms: 1900)
+test "a tick fires at its deadline, not before" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let start = std.sys.Clock.now()
+        let due = start + 150 * MS
+        let l = Loop.open(Config {})?
+        let app = TickAt { due }
+        l.run(mut app)?;
+        assert std.sys.Clock.now() >= due
+        assert std.sys.Clock.now() - start < 1500 * MS
+    }
+}
+
+@timeout(ms: 1900)
+test "connecting to a port with nothing listening gives closed, not connected" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config {})?
+        let app = ClosedDial { target: std.sys.SocketAddr.localhost(0) }
+        l.run(mut app)?
+    }
+}
+
+@derive(Copy)
+priv struct UdpEcho {
+    expect_from: std.sys.SocketAddr,
+    done: bool = false,
+}
+
+impl App for UdpEcho {
+    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: Io) {
+        assert from == a.expect_from
+        assert bytes.eq(b"hello")
+        a.done = true
+        io.send_to(from, bytes)
+        io.stop()
+    }
+}
+
+@timeout(ms: 1900)
+test "UDP echo sends the datagram back to its sender" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let client: std.os.Fd = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move client)
+        let l = Loop.open(Config { udp: .Some(std.sys.SocketAddr.localhost(0)) })?
+        let port: u16 = match l.udp_port() {
+            .Some(value) => value,
+            .None => { assert false; 0 },
+        }
+        assert port > 0
+        let client_port: u16 = std.sys.Net.local_port(client) ?? 0
+        let sent: Result<u64, std.sys.IoError> = try std.sys.Net.send_to(client, std.sys.SocketAddr.localhost(port), b"hello")
+        match sent {
+            .Ok(_) => {},
+            .Err(e) => {
+                Loop.close(move l)
+                fail e
+            },
+        }
+        let app = UdpEcho { expect_from: std.sys.SocketAddr.localhost(client_port) }
+        l.run(mut app)?
+        let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+        let info = std.sys.Net.recv_from(client, mut rx, 64)?
+        assert rx.view_of().eq(b"hello")
+        assert info.addr == std.sys.SocketAddr.localhost(port)
+    }
+}
+
+@derive(Copy)
+priv struct HoldTwo {
+    delivered: u64 = 0,
+    first_conn: u64 = 0,
+    ticked: bool = false,
+    due: u64 = 0,
+}
+
+impl App for HoldTwo {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+        a.delivered += 1
+        if a.delivered == 1 { a.first_conn = conn }
+        if a.delivered == 2 { a.due = io.now + 60 * MS }
+        if a.delivered == 3 {
+            assert a.ticked
+            assert conn != a.first_conn
+            io.stop()
+        }
+    }
+    fn deadline(a: Self) -> Option<u64> {
+        if a.delivered == 2 && !a.ticked { .Some(a.due) } else { .None }
+    }
+    fn tick(mut a: Self, mut io: Io) {
+        if !a.ticked {
+            assert a.delivered == 2
+            a.ticked = true
+            io.abort(a.first_conn)
+        }
+    }
+}
+
+@timeout(ms: 1900)
+test "max_conns stops accepting until a slot frees" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)), max_conns: 2 })?
+        let port: u16 = match l.port() {
+            .Some(value) => value,
+            .None => { assert false; 0 },
+        }
+        let r1: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
+        let c1 = match r1 {
+            .Ok(fd) => fd,
+            .Err(e) => { Loop.close(move l); fail e },
+        }
+        defer std.sys.Net.close_quiet(move c1)
+        let r2: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
+        let c2 = match r2 {
+            .Ok(fd) => fd,
+            .Err(e) => { Loop.close(move l); fail e },
+        }
+        defer std.sys.Net.close_quiet(move c2)
+        let r3: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
+        let c3 = match r3 {
+            .Ok(fd) => fd,
+            .Err(e) => { Loop.close(move l); fail e },
+        }
+        defer std.sys.Net.close_quiet(move c3)
+        let app = HoldTwo {}
+        l.run(mut app)?
+    }
+}
+
+priv struct EchoPair {
+    target: std.sys.SocketAddr,
+    expected: Vec<u8>,
+    dialed: u64 = 0,
+    client: u64 = 0,
+    received: u64 = 0,
+    seed: u64 = 0x2545_F491_4F6C_DD1D,
+    started: bool = false,
+    pieces: u64 = 0,
+}
+
+impl App for EchoPair {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {}
+    fn connected(mut a: Self, conn: u64, mut io: Io) {
+        assert conn == a.dialed
+        a.client = conn
+        let total: u64 = a.expected.len()
+        let at: u64 = 0
+        while at < total {
+            a.seed = a.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let want: u64 = 1 + ((a.seed >> 33) % 4096)
+            let len: u64 = std.num.min(want, total - at)
+            io.send(conn, a.expected.view_of()[at..at + len])
+            a.pieces += 1
+            at += len
+        }
+    }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {
+        if conn == a.client {
+            let end: u64 = a.received + bytes.len()
+            assert end <= a.expected.len()
+            assert bytes.eq(a.expected.view_of()[a.received..end])
+            a.received = end
+            if end == a.expected.len() {
+                assert a.pieces > 100
+                io.stop()
+            }
+        } else {
+            assert a.client != 0
+            io.send(conn, bytes)
+        }
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        assert false
+    }
+    fn deadline(a: Self) -> Option<u64> {
+        if a.started { .None } else { .Some(0) }
+    }
+    fn tick(mut a: Self, mut io: Io) {
+        if !a.started {
+            a.started = true
+            a.dialed = io.connect(a.target)
+        }
+    }
+}
+
+priv fn echo_payload() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(1024 * 1024)
+    for i in 0..(1024 * 1024) {
+        out.push_byte(((i * 31 + 7) & 255).to_u8())
+    }
+    out
+}
+
+@timeout(ms: 1900)
+test "a client app echoes 1 MiB in random pieces through the loop" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+        let port: u16 = match l.port() {
+            .Some(value) => value,
+            .None => { assert false; 0 },
+        }
+        let app = EchoPair { target: std.sys.SocketAddr.localhost(port), expected: echo_payload() }
+        l.run(mut app)?
+    }
+}
+
+priv struct CloseReply {
+    target: std.sys.SocketAddr,
+    reply: Vec<u8>,
+    dialed: u64 = 0,
+    client: u64 = 0,
+    server: u64 = 0,
+    received: u64 = 0,
+    client_closed: u64 = 0,
+    server_closed: u64 = 0,
+    started: bool = false,
+}
+
+impl App for CloseReply {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+        a.server = conn
+        io.send(conn, a.reply.view_of())
+        io.close(conn)
+    }
+    fn connected(mut a: Self, conn: u64, mut io: Io) {
+        assert conn == a.dialed
+        a.client = conn
+    }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {
+        assert conn == a.client
+        let end: u64 = a.received + bytes.len()
+        assert end <= a.reply.len()
+        assert bytes.eq(a.reply.view_of()[a.received..end])
+        a.received = end
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        if conn == a.client {
+            assert a.received == a.reply.len()
+            a.client_closed += 1
+            assert a.client_closed == 1
+        } else if conn == a.server {
+            a.server_closed += 1
+            assert a.server_closed == 1
+        } else {
+            assert false
+        }
+        if a.client_closed == 1 && a.server_closed == 1 { io.stop() }
+    }
+    fn deadline(a: Self) -> Option<u64> {
+        if a.started { .None } else { .Some(0) }
+    }
+    fn tick(mut a: Self, mut io: Io) {
+        if !a.started {
+            a.started = true
+            a.dialed = io.connect(a.target)
+        }
+    }
+}
+
+priv fn close_payload() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(3 * 1024 * 1024)
+    for i in 0..(3 * 1024 * 1024) {
+        out.push_byte(((i * 13 + 5) & 255).to_u8())
+    }
+    out
+}
+
+@timeout(ms: 1900)
+test "close flushes a large reply before the end" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+        let port: u16 = match l.port() {
+            .Some(value) => value,
+            .None => { assert false; 0 },
+        }
+        let app = CloseReply { target: std.sys.SocketAddr.localhost(port), reply: close_payload() }
+        l.run(mut app)?
+    }
+}
+
+priv struct Flood {
+    blob: Vec<u8>,
+    conn: u64 = 0,
+    chunks: u64 = 0,
+    closed_count: u64 = 0,
+    due: u64 = 0,
+    checked: bool = false,
+}
+
+impl App for Flood {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+        a.conn = conn
+        a.due = io.now
+        io.send(conn, a.blob.view_of())
+    }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {
+        assert false
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        assert conn == a.conn
+        a.conn = 0
+        a.closed_count += 1
+        a.due = io.now + 30 * MS
+    }
+    fn deadline(a: Self) -> Option<u64> {
+        if !a.checked && (a.closed_count > 0 || a.conn != 0) { .Some(a.due) } else { .None }
+    }
+    fn tick(mut a: Self, mut io: Io) {
+        if a.closed_count > 0 {
+            if !a.checked {
+                a.checked = true
+                assert a.closed_count == 1
+                io.stop()
+            }
+            return
+        }
+        if a.conn != 0 {
+            a.chunks += 1
+            assert a.chunks <= 256
+            io.send(a.conn, a.blob.view_of())
+            a.due = io.now
+        }
+    }
+}
+
+@timeout(ms: 1900)
+test "a peer that never reads is dropped at max_queued and hears closed once" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let blob: Vec<u8> = Vec.with_capacity<u8>(1024 * 1024)
+        blob.push_byte(1)
+        for i in 1..(1024 * 1024) {
+            blob.push_byte(0)
+        }
+        let l = Loop.open(Config {
+            listen: .Some(std.sys.SocketAddr.localhost(0)),
+            max_queued: 64 * 1024,
+        })?
+        let port: u16 = match l.port() {
+            .Some(value) => value,
+            .None => { assert false; 0 },
+        }
+        let connected: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
+        let client = match connected {
+            .Ok(fd) => fd,
+            .Err(e) => { Loop.close(move l); fail e },
+        }
+        defer std.sys.Net.close_quiet(move client)
+        let app = Flood { blob }
+        l.run(mut app)?
+    }
+}
+
+priv struct ManyClients {
+    target: std.sys.SocketAddr,
+    opened: u64 = 0,
+    active_clients: u64 = 0,
+    closed_total: u64 = 0,
+    started: bool = false,
+    seen: Set<u64>,
+    closed_seen: Set<u64>,
+    client_conns: Set<u64>,
+}
+
+priv fn open_more(mut a: ManyClients, mut io: Io) {
+    while a.opened < 200 && a.active_clients < 16 {
+        let _ = io.connect(a.target)
+        a.opened += 1
+        a.active_clients += 1
+    }
+}
+
+impl App for ManyClients {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+        assert a.seen.insert(conn)
+    }
+    fn connected(mut a: Self, conn: u64, mut io: Io) {
+        assert a.seen.insert(conn)
+        assert a.client_conns.insert(conn)
+        io.send(conn, b"ping")
+    }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {
+        if a.client_conns.contains(conn) {
+            assert bytes.eq(b"ping")
+            io.close(conn)
+        } else {
+            io.send(conn, bytes)
+        }
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        assert !a.closed_seen.contains(conn)
+        assert a.closed_seen.insert(conn)
+        a.closed_total += 1
+        if a.client_conns.remove(conn) {
+            a.active_clients -= 1
+            open_more(mut a, mut io)
+        }
+        if a.opened == 200 && a.closed_total == 400 {
+            assert a.seen.len() == 400
+            assert a.closed_seen.len() == 400
+            io.stop()
+        }
+    }
+    fn deadline(a: Self) -> Option<u64> {
+        if a.started { .None } else { .Some(0) }
+    }
+    fn tick(mut a: Self, mut io: Io) {
+        if !a.started {
+            a.started = true
+            open_more(mut a, mut io)
+        }
+    }
+}
+
+@timeout(ms: 1900)
+test "200 connections open and close without reusing a number" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+        let port: u16 = match l.port() {
+            .Some(value) => value,
+            .None => { assert false; 0 },
+        }
+        let app = ManyClients {
+            target: std.sys.SocketAddr.localhost(port),
+            seen: Set.new<u64>(),
+            closed_seen: Set.new<u64>(),
+            client_conns: Set.new<u64>(),
+        }
+        l.run(mut app)?
+    }
+}
+
+@derive(Copy)
+priv struct BusyTick {
+    target: std.sys.SocketAddr,
+    dialed: u64 = 0,
+    client: u64 = 0,
+    started: bool = false,
+    ticks: u64 = 0,
+}
+
+impl App for BusyTick {
+    fn connected(mut a: Self, conn: u64, mut io: Io) {
+        assert conn == a.dialed
+        a.client = conn
+        io.send(conn, b"ping")
+    }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {
+        if conn == a.client {
+            assert bytes.eq(b"ping")
+            io.stop()
+        } else {
+            io.send(conn, bytes)
+        }
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        assert false
+    }
+    fn deadline(a: Self) -> Option<u64> {
+        .Some(0)
+    }
+    fn tick(mut a: Self, mut io: Io) {
+        a.ticks += 1
+        assert a.ticks < 1_000_000
+        if !a.started {
+            a.started = true
+            a.dialed = io.connect(a.target)
+        }
+    }
+}
+
+@timeout(ms: 1900)
+test "a deadline already past still serves the sockets" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+        let port: u16 = match l.port() {
+            .Some(value) => value,
+            .None => { assert false; 0 },
+        }
+        let app = BusyTick { target: std.sys.SocketAddr.localhost(port) }
+        l.run(mut app)?
+    }
+}
+
+@derive(Copy)
+priv struct AbortCall {
+    target: std.sys.SocketAddr,
+    dialed: u64 = 0,
+    inside: bool = false,
+    closed_count: u64 = 0,
+    started: bool = false,
+}
+
+impl App for AbortCall {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+        a.inside = true
+        io.abort(conn)
+        io.send(conn, b"late")
+        a.inside = false
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        assert !a.inside
+        a.closed_count += 1
+        assert a.closed_count == 1
+        io.stop()
+    }
+    fn deadline(a: Self) -> Option<u64> {
+        if a.started { .None } else { .Some(0) }
+    }
+    fn tick(mut a: Self, mut io: Io) {
+        if !a.started {
+            a.started = true
+            a.dialed = io.connect(a.target)
+        }
+    }
+}
+
+@timeout(ms: 1900)
+test "abort closes after the call returns and reports closed once" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+        let port: u16 = match l.port() {
+            .Some(value) => value,
+            .None => { assert false; 0 },
+        }
+        let app = AbortCall { target: std.sys.SocketAddr.localhost(port) }
+        l.run(mut app)?
+    }
+}
+
+priv struct Orders {
+    wanted: Vec<str> = [],
+    answer: Option<str> = .None,
+}
+
+impl App for Orders {
+    fn deadline(a: Self) -> Option<u64> { if a.answer is .Some(_) { .Some(0) } else { .None } }
+    fn tick(mut a: Self, mut io: Io) {
+        assert a.answer == Option.Some("menu read")
+        io.stop()
+    }
+}
+
+@timeout(ms: 1900)
+test "between two turns a program does what the app ordered, and the app goes on at once" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+        defer Loop.close(move l)
+        let app = Orders { wanted: ["menu"] }
+        let turns: u64 = 0
+        loop {
+            for name in std.mem.replace<Vec<str>>(mut app.wanted, []) { app.answer = .Some("$name read") }
+            if !l.turn(mut app)? { break }
+            turns += 1
+        }
+        assert turns == 0
+    }
+}
+priv struct SlowReply {
+    reply: Vec<u8>,
+    conn: u64 = 0,
+    closed_count: u64 = 0,
+}
+
+impl App for SlowReply {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+        a.conn = conn
+        io.send(conn, a.reply.view_of())
+        io.close(conn)
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) { a.closed_count += 1 }
+}
+
+/// A link that takes 64 KiB each time the loop finds the socket writable.
+priv layer SlowLink: std.sys.Net needs { std.sys.Net } {
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        if from > 0 { fail std.sys.io(std.sys.IoKind.WouldBlock, "") }
+        let part = std.bytes.Bytes.new()
+        part.push_bytes(tx.view_of()[0..std.num.min(tx.len(), 65_536)])
+        std.sys.Net.send_from(fd, part, 0)?
+    }
+    ..
+}
+
+@timeout(ms: 10000)
+test "review: close keeps sending while a slow peer still reads" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        provide { SlowLink } {
+            let total: u64 = 1_048_576
+            let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+            defer close_loop(move l)
+            let port: u16 = l.port() ?? 0
+            let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+            defer std.sys.Net.close_quiet(move client)
+            std.sys.Net.set_nonblocking(client, true)?
+            let app = SlowReply { reply: Vec.filled<u8>(total, 7) }
+            refresh_now(mut l)
+            let rx = std.bytes.Bytes.new()
+            let got: u64 = 0
+            // In each round one second passes and the peer reads all that has arrived.
+            for _ in 0..60 {
+                l.turn += 1
+                let _ = std.sys.Poll.wait(mut l.poller, mut l.events, .Some(5_000_000))?
+                for i in 0..l.events.len() {
+                    let ev = l.events[i]
+                    handle_event(mut l, mut app, ev)
+                    settle(mut l, mut app)
+                }
+                loop {
+                    rx.clear()
+                    let n = std.sys.Net.recv_upto(client, mut rx, 262_144) ?? 0
+                    if n == 0 { break }
+                    got += n
+                }
+                if got == total { break }
+                l.now += 1_000_000_000
+                handle_timers(mut l, mut app)
+            }
+            assert got == total
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Redial {
+    target: std.sys.SocketAddr,
+    dials: u64 = 0,
+    due: u64 = 0,
+}
+
+impl App for Redial {
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        a.dials += 1
+        assert a.dials < 5_000
+        let _ = io.connect(a.target)
+    }
+    fn deadline(a: Self) -> Option<u64> { .Some(a.due) }
+    fn tick(mut a: Self, mut io: Io) {
+        if a.due == 0 {
+            a.due = io.now + 1_000_000
+            let _ = io.connect(a.target)
+        } else {
+            io.stop()
+        }
+    }
+}
+
+@timeout(ms: 10000)
+test "review: an app that redials a refused address still gets its tick" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config {})?
+        let app = Redial { target: std.sys.SocketAddr.localhost(0) }
+        l.run(mut app)?
+    }
+}
+
+@derive(Copy)
+priv struct FireAndClose {
+    target: std.sys.SocketAddr,
+    dialed: u64 = 0,
+    heard: u64 = 0,
+    closed_count: u64 = 0,
+    due: u64 = 0,
+}
+
+impl App for FireAndClose {
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) { a.heard += bytes.len() }
+    fn closed(mut a: Self, conn: u64, mut io: Io) { a.closed_count += 1 }
+    fn deadline(a: Self) -> Option<u64> { .Some(a.due) }
+    fn tick(mut a: Self, mut io: Io) {
+        if a.dialed == 0 {
+            a.dialed = io.connect(a.target)
+            io.send(a.dialed, b"bye")
+            io.close(a.dialed)
+            a.due = io.now + 300_000_000
+        } else {
+            io.stop()
+        }
+    }
+}
+
+@timeout(ms: 10000)
+test "review: close right after connect and send still delivers the bytes" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+        let port: u16 = l.port() ?? 0
+        let app = FireAndClose { target: std.sys.SocketAddr.localhost(port) }
+        l.run(mut app)?
+        assert app.heard == 3
+    }
+}
+
+priv struct HalfCloseReply {
+    reply: Vec<u8>,
+    server: u64 = 0,
+    sent: bool = false,
+    closed_count: u64 = 0,
+}
+
+impl App for HalfCloseReply {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) { a.server = conn }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {
+        if !a.sent {
+            a.sent = true
+            io.send(conn, a.reply.view_of())
+        }
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        assert conn == a.server
+        a.closed_count += 1
+        io.stop()
+    }
+}
+
+@timeout(ms: 10000)
+test "a half-closed peer still receives the queued reply and one closed notice" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        provide { SlowLink } {
+            let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+            defer Loop.close(move l)
+            let port: u16 = l.port() ?? 0
+            let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+            defer std.sys.Net.close_quiet(move client)
+            let _ = std.sys.Net.send(client, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")?
+            std.sys.Net.shutdown_write(client)?
+            std.sys.Net.set_nonblocking(client, true)?
+            let total: u64 = 2_097_152
+            let app = HalfCloseReply { reply: Vec.filled<u8>(total, 5) }
+            let rx = std.bytes.Bytes.new()
+            let got: u64 = 0
+            let turns: u64 = 0
+            refresh_now(mut l)
+            loop {
+                let alive = l.turn(mut app)?
+                loop {
+                    rx.clear()
+                    let n = std.sys.Net.recv_upto(client, mut rx, 65_536) ?? 0
+                    if n == 0 { break }
+                    got += n
+                }
+                if !alive { break }
+                turns += 1
+                if turns > 5_000 { break }
+            }
+            assert got == total
+            assert app.closed_count == 1
+        }
+    }
+}
+
+/// Refuses whatever it hears: one short answer, then close.
+@derive(Copy)
+priv struct Refusal {
+    answered: bool = false,
+    closed_count: u64 = 0,
+}
+
+impl App for Refusal {
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {
+        assert !a.answered
+        a.answered = true
+        io.send(conn, b"413 too large")
+        io.close(conn)
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) { a.closed_count += 1 }
+}
+
+@timeout(ms: 10000)
+test "a peer that is refused while it still sends reads the whole answer" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+        defer Loop.close(move l)
+        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.port() ?? 0), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        std.sys.Net.set_nonblocking(client, true)?
+        let app = Refusal {}
+        let body = std.bytes.Bytes.from_vec(Vec.filled<u8>(4_194_304, 9))
+        let sent: u64 = 0
+        while sent < body.len() {
+            match (try std.sys.Net.send_from(client, body, sent)) {
+                .Ok(n) => sent += n,
+                .Err(e) => {
+                    assert e.kind is std.sys.IoKind.WouldBlock
+                    let _ = l.turn(mut app)?
+                },
+            }
+        }
+        let answer = std.bytes.Bytes.new()
+        loop {
+            match (try std.sys.Net.recv_upto(client, mut answer, 1024)) {
+                .Ok(0) => break,
+                .Ok(_) => {},
+                .Err(e) => {
+                    assert e.kind is std.sys.IoKind.WouldBlock
+                    let _ = l.turn(mut app)?
+                },
+            }
+        }
+        assert answer.view_of() == b"413 too large"
+        assert app.closed_count == 0
+        std.sys.Net.shutdown_write(client)?
+        while app.closed_count == 0 { let _ = l.turn(mut app)? }
+        assert app.closed_count == 1
+    }
+}
+
+@timeout(ms: 10000)
+test "a peer that never ends its side loses the connection after a while" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+        defer Loop.close(move l)
+        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.port() ?? 0), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        let _ = std.sys.Net.send(client, b"hello")?
+        let app = Refusal {}
+        while !app.answered { let _ = l.turn(mut app)? }
+        l.now += LINGER_NS - 1_000_000_000
+        handle_timers(mut l, mut app)
+        assert app.closed_count == 0
+        l.now += 1_000_000_000
+        handle_timers(mut l, mut app)
+        assert app.closed_count == 1
+    }
+}
+
+@timeout(ms: 10000)
+test "a peer that has ended its side and reads slowly does not keep the loop busy" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        provide { SlowLink } {
+            let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+            defer Loop.close(move l)
+            let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.port() ?? 0), .None)?
+            defer std.sys.Net.close_quiet(move client)
+            let _ = std.sys.Net.send(client, b"hello")?
+            let app = HalfCloseReply { reply: Vec.filled<u8>(1_000_000, 5) }
+            while !app.sent { let _ = l.turn(mut app)? }
+            std.sys.Net.shutdown_write(client)?
+            while !(l.conns[0].state is .Closing { heard_end: true }) { let _ = l.turn(mut app)? }
+
+            let no_room = std.sys.PollEvent {
+                token: std.sys.Token { raw: l.conns[0].conn },
+                readable: true,
+                writable: false,
+                error: false,
+                hangup: true,
+            }
+            handle_event(mut l, mut app, no_room)
+            let _ = std.sys.Poll.wait(mut l.poller, mut l.events, .Some(0))?
+            assert l.events.len() == 0
+            assert app.closed_count == 0
+            let left = l.conns[0].tx.len() - l.conns[0].sent
+            l.now += REST_NS
+            handle_timers(mut l, mut app)
+            let _ = std.sys.Poll.wait(mut l.poller, mut l.events, .Some(1_000_000_000))?
+            for i in 0..l.events.len() { handle_event(mut l, mut app, l.events[i]) }
+            assert l.conns[0].tx.len() - l.conns[0].sent < left
+        }
+    }
+}
+
+/// Closes whoever connects, and closes its own connection right after dialing.
+@derive(Copy)
+priv struct Closer {
+    accepted_count: u64 = 0,
+    connected_count: u64 = 0,
+    closed_count: u64 = 0,
+    most_at_once: u64 = 0,
+}
+
+impl App for Closer {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+        a.accepted_count += 1
+        let open = a.accepted_count - a.closed_count
+        if open > a.most_at_once { a.most_at_once = open }
+        io.close(conn)
+    }
+    fn connected(mut a: Self, conn: u64, mut io: Io) { a.connected_count += 1 }
+    fn closed(mut a: Self, conn: u64, mut io: Io) { a.closed_count += 1 }
+}
+
+@timeout(ms: 10000)
+test "peers that don't end their side after a close don't keep others out" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)), max_conns: 2 })?
+        defer Loop.close(move l)
+        let addr = std.sys.SocketAddr.localhost(l.port() ?? 0)
+        let app = Closer {}
+        let started = l.now
+        let a: std.os.Fd = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move a)
+        let b: std.os.Fd = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move b)
+        while app.accepted_count < 2 { let _ = l.turn(mut app)? }
+        assert app.closed_count == 0
+        started = l.now
+        let c: std.os.Fd = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move c)
+        while app.accepted_count < 3 { let _ = l.turn(mut app)? }
+        assert l.now - started < LINGER_NS / 2
+        assert app.most_at_once == 2
+    }
+}
+
+/// A link on which every connect is done at once, as some systems do for a local address.
+priv layer InstantLink: std.sys.Net needs { std.sys.Net } {
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        let fd: std.os.Fd = std.sys.Net.connect(addr, .None)?
+        match (try std.sys.Net.set_nonblocking(fd, true)) {
+            .Ok(_) => .Connected { fd },
+            .Err(e) => {
+                std.sys.Net.close_quiet(move fd)
+                fail e
+            },
+        }
+    }
+    ..
+}
+
+@timeout(ms: 10000)
+test "an app does not hear that a connection it has closed is connected" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        provide { InstantLink } {
+            let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+            defer Loop.close(move l)
+            let app = Closer {}
+            let dialed = l.io.connect(std.sys.SocketAddr.localhost(l.port() ?? 0))
+            l.io.close(dialed)
+            settle(mut l, mut app)
+            settle(mut l, mut app)
+            while app.closed_count < 2 { let _ = l.turn(mut app)? }
+            assert app.connected_count == 0
+        }
+    }
+}
+
+/// Closes whoever connects. When the first of them is gone it dials `target` and aborts `victim`.
+priv struct Redialer {
+    target: std.sys.SocketAddr,
+    victim: u64 = 0,
+    keep: bool = false,
+    accepted_count: u64 = 0,
+    connected_count: u64 = 0,
+    closed_count: u64 = 0,
+    most_at_once: u64 = 0,
+    first: u64 = 0,
+}
+
+priv fn Redialer.count(mut a: Redialer) {
+    let open = a.accepted_count + a.connected_count - a.closed_count
+    if open > a.most_at_once { a.most_at_once = open }
+}
+
+impl App for Redialer {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+        a.accepted_count += 1
+        a.count()
+        if a.accepted_count == 1 { a.first = conn } else if a.accepted_count == 2 && a.keep { a.victim = conn }
+        if a.accepted_count == 1 || !a.keep { io.close(conn) }
+    }
+    fn connected(mut a: Self, conn: u64, mut io: Io) {
+        a.connected_count += 1
+        a.count()
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        a.closed_count += 1
+        if conn != a.first { return }
+        let _ = io.connect(a.target)
+        if a.victim != 0 { io.abort(a.victim) }
+    }
+}
+
+/// Two peers fill the loop, then a third one comes. Returns the app once the third is accepted.
+priv fn redial_when_full(keep: bool) -> Redialer needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let sink = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move sink)
+    let target = std.sys.SocketAddr.localhost(std.sys.Net.local_port(sink)?)
+    let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)), max_conns: 2 })?
+    defer Loop.close(move l)
+    let addr = std.sys.SocketAddr.localhost(l.port() ?? 0)
+    let app = Redialer { target, keep }
+    let a: std.os.Fd = std.sys.Net.connect(addr, .None)?
+    defer std.sys.Net.close_quiet(move a)
+    let b: std.os.Fd = std.sys.Net.connect(addr, .None)?
+    defer std.sys.Net.close_quiet(move b)
+    while app.accepted_count < 2 { let _ = l.turn(mut app)? }
+    let started = l.now
+    let c: std.os.Fd = std.sys.Net.connect(addr, .None)?
+    defer std.sys.Net.close_quiet(move c)
+    while app.accepted_count < 3 && l.now - started < LINGER_NS / 2 { let _ = l.turn(mut app)? }
+    app
+}
+
+@timeout(ms: 10000)
+test "an app that dials when a connection is gone does not shut out the peer that comes next" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let app = redial_when_full(false)?
+        assert app.accepted_count == 3
+        assert app.closed_count == 2
+    }
+}
+
+@timeout(ms: 10000)
+test "an app hears of every connection that is gone before the next one is accepted" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        provide { InstantLink } {
+            let app = redial_when_full(true)?
+            assert app.accepted_count == 3
+            assert app.connected_count == 1
+            assert app.most_at_once == 2
+        }
+    }
+}
+
+/// Closes its first peer, and when that is gone dials and gives up at once.
+@derive(Copy)
+priv struct GivesUp {
+    first: u64 = 0,
+    dialed: u64 = 0,
+    dialed_is_gone: bool = false,
+    accepted_count: u64 = 0,
+    told_in_time: bool = false,
+}
+
+impl App for GivesUp {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+        a.accepted_count += 1
+        a.told_in_time = a.dialed_is_gone
+        if a.accepted_count > 1 { return }
+        a.first = conn
+        io.close(conn)
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        if conn == a.dialed { a.dialed_is_gone = true }
+        if conn != a.first { return }
+        a.dialed = io.connect(std.sys.SocketAddr.localhost(0))
+        io.abort(a.dialed)
+    }
+}
+
+@timeout(ms: 10000)
+test "an app hears that a connection it gave up in closed is gone before the next one is accepted" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)), max_conns: 1 })?
+        defer Loop.close(move l)
+        let addr = std.sys.SocketAddr.localhost(l.port() ?? 0)
+        let app = GivesUp {}
+        let a: std.os.Fd = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move a)
+        while app.accepted_count < 1 { let _ = l.turn(mut app)? }
+        let started = l.now
+        let b: std.os.Fd = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move b)
+        while app.accepted_count < 2 && l.now - started < LINGER_NS / 2 { let _ = l.turn(mut app)? }
+        assert app.accepted_count == 2
+        assert app.told_in_time
+    }
+}
+
+/// Dials and gives up at once whenever a connection is gone, without end.
+@derive(Copy)
+priv struct NeverStopsDialing {
+    accepted_count: u64 = 0,
+}
+
+impl App for NeverStopsDialing {
+    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+        a.accepted_count += 1
+        io.abort(conn)
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        io.abort(io.connect(std.sys.SocketAddr.localhost(0)))
+    }
+}
+
+@timeout(ms: 10000)
+test "an app that dials and gives up without end does not keep new peers out while there is room" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)), max_conns: 100 })?
+        defer Loop.close(move l)
+        let addr = std.sys.SocketAddr.localhost(l.port() ?? 0)
+        let app = NeverStopsDialing {}
+        let a: std.os.Fd = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move a)
+        while app.accepted_count < 1 { let _ = l.turn(mut app)? }
+        let started = l.now
+        let b: std.os.Fd = std.sys.Net.connect(addr, .None)?
+        defer std.sys.Net.close_quiet(move b)
+        while app.accepted_count < 2 && l.now - started < LINGER_NS / 2 { let _ = l.turn(mut app)? }
+        assert app.accepted_count == 2
+    }
+}
