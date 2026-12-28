@@ -1,7 +1,7 @@
 /// A TURN client allocating a UDP relay (RFC 8656) over UDP or TCP.
 ///
 /// The caller feeds whole server messages to `Turn.receive` and sends the packets that
-/// `Turn.tick`, `Turn.send` and `Turn.close` append to `out`. Time is nanoseconds and
+/// `Turn.tick` and `Turn.send` append to `out`. Time is nanoseconds and
 /// randomness comes in through the constructor. No socket or clock is involved.
 namespace rtc
 
@@ -81,7 +81,7 @@ priv enum ChannelState { Unbound, Binding, Bound, Denied }
 @derive(Copy, Eq, Show)
 priv enum RequestKind {
     Allocate,
-    Refresh { closing: bool },
+    Refresh,
     Permission { peer: Addr },
     ChannelBind { peer: Addr, channel: u16 },
 }
@@ -215,16 +215,10 @@ priv fn turn_push_attr_text(mut out: std.bytes.Bytes, kind: u16, text: str) {
     for _ in b.len..padded { out.push_byte(0) }
 }
 
-priv fn turn_push_attr_u32(mut out: std.bytes.Bytes, kind: u16, value: u32) {
-    out.push_u16_be(kind)
-    out.push_u16_be(4)
-    out.push_u32_be(value)
-}
-
 priv fn turn_request_type(kind: RequestKind) -> u16 {
     match kind {
         .Allocate => TURN_TYPE_ALLOCATE_REQUEST,
-        .Refresh { .. } => TURN_TYPE_REFRESH_REQUEST,
+        .Refresh => TURN_TYPE_REFRESH_REQUEST,
         .Permission { .. } => TURN_TYPE_PERMISSION_REQUEST,
         .ChannelBind { .. } => TURN_TYPE_CHANNEL_REQUEST,
     }
@@ -233,7 +227,7 @@ priv fn turn_request_type(kind: RequestKind) -> u16 {
 priv fn turn_success_type(kind: RequestKind) -> u16 {
     match kind {
         .Allocate => TURN_TYPE_ALLOCATE_SUCCESS,
-        .Refresh { .. } => TURN_TYPE_REFRESH_SUCCESS,
+        .Refresh => TURN_TYPE_REFRESH_SUCCESS,
         .Permission { .. } => TURN_TYPE_PERMISSION_SUCCESS,
         .ChannelBind { .. } => TURN_TYPE_CHANNEL_SUCCESS,
     }
@@ -242,7 +236,7 @@ priv fn turn_success_type(kind: RequestKind) -> u16 {
 priv fn turn_error_type(kind: RequestKind) -> u16 {
     match kind {
         .Allocate => TURN_TYPE_ALLOCATE_ERROR,
-        .Refresh { .. } => TURN_TYPE_REFRESH_ERROR,
+        .Refresh => TURN_TYPE_REFRESH_ERROR,
         .Permission { .. } => TURN_TYPE_PERMISSION_ERROR,
         .ChannelBind { .. } => TURN_TYPE_CHANNEL_ERROR,
     }
@@ -285,9 +279,7 @@ priv fn Turn.build_request(t: Turn, tx: [u8; 12], kind: RequestKind) -> Vec<u8> 
                 out.push_u16_be(0)
             }
         },
-        .Refresh { closing } => {
-            if closing { turn_push_attr_u32(mut out, TURN_ATTR_LIFETIME, 0) }
-        },
+        .Refresh => {},
         .Permission { peer } => {
             push_xor_address(mut out, TURN_ATTR_XOR_PEER_ADDRESS, tx, peer)
         },
@@ -332,7 +324,7 @@ priv fn Turn.start_request(mut t: Turn, now: u64, kind: RequestKind, retries: u6
 }
 
 priv fn Turn.has_refresh_request(t: Turn) -> bool {
-    for r in t.requests { if r.kind is .Refresh { .. } { return true } }
+    for r in t.requests { if r.kind == .Refresh { return true } }
     false
 }
 
@@ -609,27 +601,9 @@ pub fn Turn.send(mut t: Turn, now: u64, to: Addr, data: [u8], mut out: Vec<Vec<u
     }
 }
 
-/// Deletes the allocation with a Refresh of lifetime zero and stops all work.
-pub fn Turn.close(mut t: Turn, mut out: Vec<Vec<u8>>) {
-    if t.phase != .Allocated || t.realm is .None || t.nonce is .None {
-        t.phase = .Closed
-        t.requests.clear()
-        return
-    }
-    let tx = t.next_tx()
-    let bytes = t.build_request(tx, .Refresh { closing: true })
-    out.push(bytes)
-    t.phase = .Closed
-    t.requests.clear()
-    t.peers.clear()
-}
-
 priv fn Turn.timeout_request(mut t: Turn, now: u64, kind: RequestKind) {
     match kind {
-        .Allocate => { t.phase = .Closed; t.requests.clear() },
-        .Refresh { closing } => {
-            if !closing { t.phase = .Closed; t.requests.clear() }
-        },
+        .Allocate | .Refresh => { t.phase = .Closed; t.requests.clear() },
         .Permission { peer } => {
             let idx = t.peer_index(peer) ?? return
             if t.peers[idx].permission == .Pending {
@@ -693,7 +667,7 @@ pub fn Turn.tick(mut t: Turn, now: u64, mut out: Vec<Vec<u8>>) {
     }
     if t.phase != .Allocated { return }
     if now >= t.alloc_refresh_at && !t.has_refresh_request() {
-        t.start_request(now, .Refresh { closing: false }, 0, mut out)
+        t.start_request(now, .Refresh, 0, mut out)
     }
     let p: u64 = 0
     while p < t.peers.len() {
@@ -836,8 +810,8 @@ pub fn Turn.receive(mut t: Turn, now: u64, packet: [u8], mut out: Vec<Vec<u8>>) 
             .Allocate => {
                 if parsed.relayed is .None || parsed.mapped is .None || parsed.lifetime is .None { return .Nothing }
             },
-            .Refresh { closing } => {
-                if !closing && parsed.lifetime is .None { return .Nothing }
+            .Refresh => {
+                if parsed.lifetime is .None { return .Nothing }
             },
             _ => {},
         }
@@ -848,11 +822,7 @@ pub fn Turn.receive(mut t: Turn, now: u64, packet: [u8], mut out: Vec<Vec<u8>>) 
     if is_error {
         let code = parsed.error ?? 0
         match kind {
-            .Allocate => return t.fatal(code),
-            .Refresh { closing } => {
-                if closing { return .Nothing }
-                return t.fatal(code)
-            },
+            .Allocate | .Refresh => return t.fatal(code),
             .Permission { peer } => {
                 let at = t.peer_index(peer) ?? return .Nothing
                 if code == 403 {
@@ -896,7 +866,7 @@ pub fn Turn.receive(mut t: Turn, now: u64, packet: [u8], mut out: Vec<Vec<u8>>) 
             for i in 0..t.peers.len() { t.ensure_peer_requests(now, i, mut out) }
             .Allocated
         },
-        .Refresh { .. } => {
+        .Refresh => {
             let lifetime = parsed.lifetime ?? 0
             let life_ns = lifetime.to_u64() * TURN_SEC_NS
             t.alloc_until = now.saturating_add(life_ns)

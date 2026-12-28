@@ -352,19 +352,12 @@ priv fn FakeTurn.handle(mut s: FakeTurn, now: u64, packet: [u8], mut replies: Ve
         },
         TURN_TYPE_REFRESH_REQUEST => {
             s.refresh_times.push(now)
-            let closing = m.lifetime is .Some(0u32)
-            if m.kinds.len() != (if closing { 6 } else { 5 }) { s.bad += 1 }
-            if closing && (m.kinds.len() != 6 || m.kinds[3] != TURN_ATTR_LIFETIME) { s.bad += 1 }
+            if m.kinds.len() != 5 { s.bad += 1 }
             let out = std.bytes.Bytes.new()
             push_header(mut out, 0x0104, m.tx)
-            srv_attr_u32(mut out, TURN_ATTR_LIFETIME, if closing { 0u32 } else { s.lifetime })
+            srv_attr_u32(mut out, TURN_ATTR_LIFETIME, s.lifetime)
             srv_append_signed(mut out, s)
             replies.push(out.into_vec())
-            if closing {
-                s.allocated = false
-                s.permissions.clear()
-                s.channels.clear()
-            }
         },
         TURN_TYPE_PERMISSION_REQUEST => {
             s.permission_times.push(now)
@@ -928,27 +921,6 @@ test "a realm or nonce longer than RFC 8489 allows is ignored" {
     let _ = Turn.new(TurnLogin { username: longest, password: TNT_PASS }, false, .V4, [7; 32], 0)
 }
 
-test "close sends a signed Refresh with lifetime zero and stops" {
-    let net = Net.new(false, false, 600)
-    assert net.alloc()
-    let peer = tnt_addr(14, 14000)
-    net.send(peer, "hi")
-    let out: Vec<Vec<u8>> = []
-    net.client.close(mut out)
-    assert out.len() == 1
-    let m = srv_parse(out[0]) ?? return
-    assert m.msg_type == TURN_TYPE_REFRESH_REQUEST && m.lifetime == .Some(0u32)
-    let replies: Vec<Vec<u8>> = []
-    net.server.handle(0, out[0], mut replies)
-    assert net.server.bad == 0 && net.server.refresh_times.len() == 1 && !net.server.allocated
-    assert net.client.deadline() is .None
-    let after: Vec<Vec<u8>> = []
-    net.client.tick(1000 * TNT_SEC, mut after)
-    net.client.send(0, peer, "late", mut after)
-    assert after.is_empty()
-    assert net.client.receive(0, tnt_data_packet(peer, "late"), mut []) == .Nothing
-}
-
 priv fn tnt_allocated_client() -> Turn {
     let client = Turn.new(tnt_login(), false, .V4, [7; 32], 0)
     let srv = FakeTurn.new(600, false)
@@ -975,7 +947,7 @@ test "random and damaged packets never trap in any state" {
             let out: Vec<Vec<u8>> = []
             client.send(0, tnt_addr(2, 2000), "queued", mut out)
         }
-        if state == 4 { client.close(mut []) }
+        if state == 4 { client.tick(700 * TNT_SEC, mut []) }
         let mode = t.pick(4)
         let packet: Vec<u8> = if mode == 0 {
             t.bytes(1 + t.pick(140))
