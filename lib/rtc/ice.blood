@@ -4,8 +4,8 @@
 /// (RFC 7675).
 namespace rtc
 
-/// Most candidates of the peer that are checked. Further ones are ignored.
-pub const MAX_REMOTE_CANDIDATES: u64 = 16
+/// Most addresses of the peer that are checked. One that can be reached in two ways counts twice.
+pub const MAX_REMOTE_CANDIDATES: u64 = 32
 
 priv const MAX_VALID_ADDRS: u64 = 8
 priv const ICE_TIMEOUT_NS: u64 = 30_000_000_000

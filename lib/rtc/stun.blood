@@ -58,7 +58,7 @@ pub struct BindingRequest {
     pub use_candidate: bool,
     /// The tie-breaker in ICE-CONTROLLED or ICE-CONTROLLING, or 0 when the request has neither
     /// (RFC 8445, section 7.3.1.1).
-    pub tie_breaker: u64 = 0
+    pub tie_breaker: u64 = 0,
     /// The request has ICE-CONTROLLED. An agent that holds the controlled role itself answers 487
     /// (RFC 8445, section 7.3.1.1).
     pub is_controlled: bool,
@@ -219,7 +219,7 @@ pub struct Check {
     pub priority: u32,
     pub tie_breaker: u64,
     /// Writes ICE-CONTROLLING instead of ICE-CONTROLLED and allows USE-CANDIDATE.
-    pub controlling: bool = true
+    pub controlling: bool = true,
     pub use_candidate: bool,
 }
 

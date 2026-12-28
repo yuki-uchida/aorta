@@ -1,0 +1,149 @@
+/// The ICE of one call over all its restarts (RFC 8445, section 9): the agent in use and the one that is to
+/// replace it. The old one goes on until the new one has an address.
+namespace rtc
+
+priv const MAX_EARLY: u64 = 16
+/// How long a call without any agent waits for the answer to a restart.
+priv const RESTART_NS: u64 = 30_000_000_000
+
+/// A candidate that came apart from the SDP, and the login of the peer that it belongs to if it says so.
+priv struct Trickled {
+    addr: Addr,
+    ufrag: Option<str>,
+}
+
+pub struct Paths {
+    priv secret: [u8; 32],
+    priv started: u64,
+    /// We can send through our TURN server, too.
+    priv has_relay: bool,
+    priv is_v6: bool,
+    /// The one in use, and the one after it.
+    priv agents: Vec<Ice>,
+    /// Candidates that came before the login they belong to.
+    priv early: Vec<Trickled>,
+    /// How long to wait for a new agent when there is none.
+    priv waits_until: u64,
+}
+
+pub fn Paths.new(secret: [u8; 32], reach: Reach) -> Paths {
+    Paths {
+        secret, started: 0, has_relay: reach.relay is .Some(_), is_v6: reach.udp.is_v6, agents: [], early: [],
+        waits_until: u64.MAX,
+    }
+}
+
+/// Follows what the last offer and answer say. A new login starts a new agent.
+pub fn Paths.follow(mut p: Paths, now: u64, role: IceRole, local: IceLogin, remote: IceLogin, candidates: [Addr]) {
+    let known = p.agents.any(|a| a.local == local && a.remote == remote)
+    if !known {
+        // An agent that has not found an address when the next one comes never will.
+        p.agents.truncate(1)
+        let count = [0u8; 8]
+        std.bytes.store_u64_be_slice(mut count, 0, p.started)
+        p.started += 1
+        let secret = std.crypto.hmac_sha256(p.secret, count)
+        p.agents.push(Ice.new(role, local.clone(), remote.clone(), [], secret, now))
+        p.waits_until = now
+    }
+    for addr in candidates { p.add(now, Trickled { addr, ufrag: .Some(remote.ufrag.clone()) }) }
+    for one in move std.mem.replace<Vec<Trickled>>(mut p.early, []) { p.add(now, move one) }
+}
+
+/// We are about to ask for a restart, because we can be reached elsewhere now.
+pub fn Paths.restart(mut p: Paths, now: u64, reach: Reach) {
+    p.has_relay = reach.relay is .Some(_)
+    p.waits_until = now.saturating_add(RESTART_NS)
+}
+
+/// Adds a candidate that came apart from the SDP, also one that came too early.
+pub fn Paths.add(mut p: Paths, now: u64, move one: Trickled) {
+    if one.addr.is_v6 != p.is_v6 { return }
+    let newest: Option<u64> = .None
+    for i in 0..p.agents.len() {
+        if one.ufrag is .None || one.ufrag == .Some(p.agents[i].remote.ufrag.clone()) { newest = .Some(i) }
+    }
+    let .Some(i) = newest else {
+        if p.early.len() < MAX_EARLY { p.early.push(one) }
+        return
+    }
+    p.agents[i].add_candidate(now, one.addr)
+    if p.has_relay && one.addr.via == .Udp { p.agents[i].add_candidate(now, routed_via(one.addr, .Relay)) }
+}
+
+/// Where to send media, unless the peer's consent has ended.
+pub fn Paths.target(p: Paths, now: u64) -> Option<Addr> {
+    let i = p.agents.find_index(|a| !a.expired(now)) ?? return .None
+    p.agents[i].selected()
+}
+
+/// Whether `from` has proven that it belongs to the peer.
+pub fn Paths.has(p: Paths, from: Addr) -> bool { p.agents.any(|a| a.has(from)) }
+
+/// Whether `datagram` belongs to this call: a request that names it, an answer to a request of ours, or
+/// anything else from a proven address.
+pub fn Paths.claims(p: Paths, from: Addr, datagram: [u8]) -> bool {
+    if is_stun(datagram) { p.agent_for(from, datagram) is .Some(_) } else { p.has(from) }
+}
+
+/// DTLS or media came from `from`.
+pub fn Paths.heard_from(mut p: Paths, now: u64, from: Addr) {
+    for i in 0..p.agents.len() { p.agents[i].heard_from(now, from) }
+}
+
+pub fn Paths.receive(mut p: Paths, now: u64, from: Addr, datagram: [u8], mut out: Vec<Transmit>) {
+    let i = p.agent_for(from, datagram) ?? return
+    p.agents[i].receive(now, from, datagram, mut out)
+    p.advance(now)
+}
+
+pub fn Paths.tick(mut p: Paths, now: u64, mut out: Vec<Transmit>) {
+    for i in 0..p.agents.len() { p.agents[i].tick(now, mut out) }
+    p.advance(now)
+}
+
+/// The connection to `addr` is gone.
+pub fn Paths.forget(mut p: Paths, now: u64, addr: Addr) {
+    for i in 0..p.agents.len() { p.agents[i].forget(now, addr) }
+}
+
+/// The peer can't be reached any more, and no restart is under way.
+pub fn Paths.lost(p: Paths, now: u64) -> bool { p.agents.all(|a| a.expired(now)) && now >= p.waits_until }
+
+pub fn Paths.deadline(p: Paths) -> Option<u64> {
+    if p.agents.is_empty() { return if p.waits_until == u64.MAX { .None } else { .Some(p.waits_until) } }
+    let best: Option<u64> = .None
+    for agent in p.agents { best = sooner(best, agent.deadline()) }
+    best
+}
+
+/// Lets go of an agent that has expired, and of the old one once the new one has an address.
+priv fn Paths.advance(mut p: Paths, now: u64) {
+    p.agents.retain(|a| !a.expired(now))
+    if p.agents.len() == 2 && p.agents[1].selected() is .Some(_) { let _ = p.agents.try_remove(0) }
+}
+
+priv fn Paths.agent_for(p: Paths, from: Addr, datagram: [u8]) -> Option<u64> {
+    let asked = asked_ufrag(datagram)
+    p.agents.find_index(|a| match asked { .Some(ufrag) => a.names(ufrag), .None => a.awaits(from, datagram) })
+}
+
+/// The login a STUN binding request asks for: the part before the colon in its USERNAME.
+priv fn asked_ufrag(datagram: [u8]) -> Option<str> {
+    let user = stun_username(datagram) ?? return .None
+    let colon = user.find(":") ?? return .None
+    .Some(user[0..colon].clone())
+}
+
+priv fn routed_via(addr: Addr, via: Via) -> Addr { Addr { via, is_v6: addr.is_v6, ip: addr.ip, port: addr.port } }
+
+/// Reads `candidate:...`, with or without `a=` (RFC 8840, section 4.1).
+priv fn read_trickled(text: str) -> Option<Trickled> {
+    let words = text.split(" ")
+    let line: view str = text.strip_prefix("a=") ?? text
+    let value: view str = line.strip_prefix("candidate:") ?? return .None
+    let addr = read_candidate(std.bytes.of_str(value)) ?? return .None
+    let at = words.find_index(|w| w == "ufrag")
+    let ufrag: Option<str> = if at is .Some(i) && i + 1 < words.len() { .Some(words[i + 1].clone()) } else { .None }
+    .Some(Trickled { addr, ufrag })
+}

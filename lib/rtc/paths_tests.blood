@@ -1,0 +1,154 @@
+namespace rtc
+
+priv const PA_SEC: u64 = 1_000_000_000
+
+priv fn pa_login(name: str) -> IceLogin { IceLogin { ufrag: name.clone(), password: "$name-password-of-22-chars" } }
+
+priv fn pa_caller() -> Paths { Paths.new([1; 32], Reach { udp: it_addr(1, 1000) }) }
+
+/// The other side, which only answers.
+priv fn pa_answerer() -> Paths { Paths.new([2; 32], Reach { udp: it_addr(2, 5000) }) }
+
+/// Both sides agree on the logins `a` and `b`.
+priv fn pa_agree(mut caller: Paths, mut answerer: Paths, now: u64, a: str, b: str) {
+    caller.follow(now, .Controlling, pa_login(a), pa_login(b), [it_addr(2, 5000)])
+    answerer.follow(now, .Lite, pa_login(b), pa_login(a), [])
+}
+
+/// What both send from `start` to `end`, each reaching the other at once.
+priv fn pa_run(mut caller: Paths, mut answerer: Paths, start: u64, end: u64) {
+    let now = start
+    while now < end {
+        let asked: Vec<Transmit> = []
+        caller.tick(now, mut asked)
+        for check in asked {
+            let replies: Vec<Transmit> = []
+            answerer.receive(now, it_addr(1, 1000), check.bytes, mut replies)
+            for reply in replies { caller.receive(now, check.to, reply.bytes, mut []) }
+        }
+        answerer.tick(now, mut [])
+        now = std.num.max<u64>(now + 1, caller.deadline() ?? break)
+    }
+}
+
+/// Where `paths` sends checks from `start` to `end` while nobody answers.
+priv fn pa_asked(mut paths: Paths, start: u64, end: u64) -> Vec<Addr> {
+    let asked: Vec<Addr> = []
+    let now = start
+    while now < end && !paths.lost(now) {
+        let out: Vec<Transmit> = []
+        paths.tick(now, mut out)
+        for check in out { if !asked.contains(check.to) { asked.push(check.to) } }
+        now = std.num.max<u64>(now + 1, paths.deadline() ?? break)
+    }
+    asked
+}
+
+test "media keeps its address during a restart until the new login has one" {
+    let caller = pa_caller()
+    let answerer = pa_answerer()
+    pa_agree(mut caller, mut answerer, 0, "a1", "b1")
+    pa_run(mut caller, mut answerer, 0, 2 * PA_SEC)
+    let target = caller.target(2 * PA_SEC)
+    assert target == .Some(it_addr(2, 5000))
+    // The caller hears of the restart first. Nothing answers its new login yet.
+    caller.follow(2 * PA_SEC, .Controlling, pa_login("a2"), pa_login("b2"), [it_addr(2, 5000)])
+    let _ = pa_asked(mut caller, 2 * PA_SEC, 3 * PA_SEC)
+    assert caller.target(3 * PA_SEC) == target
+    answerer.follow(3 * PA_SEC, .Lite, pa_login("b2"), pa_login("a2"), [])
+    assert answerer.target(3 * PA_SEC) == .Some(it_addr(1, 1000))
+    pa_run(mut caller, mut answerer, 3 * PA_SEC, 9 * PA_SEC)
+    assert caller.target(9 * PA_SEC) == target
+    assert !caller.agents.any(|a| a.names("a1"))
+    assert !answerer.agents.any(|a| a.names("b1"))
+}
+
+test "the same login again is the same agent, and another one that finds no address gives way" {
+    let caller = pa_caller()
+    let answerer = pa_answerer()
+    pa_agree(mut caller, mut answerer, 0, "a1", "b1")
+    pa_run(mut caller, mut answerer, 0, PA_SEC)
+    pa_agree(mut caller, mut answerer, PA_SEC, "a1", "b1")
+    assert caller.agents.len() == 1
+    assert caller.target(PA_SEC) is .Some(_)
+    for name in ["a2", "a3"] { caller.follow(PA_SEC, .Controlling, pa_login(name), pa_login("b2"), []) }
+    assert caller.agents.len() == 2
+    assert caller.agents[0].names("a1") && caller.agents[1].names("a3")
+}
+
+test "a call is lost when the peer goes quiet, but a restart has thirty seconds to save it" {
+    let quiet = pa_caller()
+    let answerer = pa_answerer()
+    pa_agree(mut quiet, mut answerer, 0, "a1", "b1")
+    pa_run(mut quiet, mut answerer, 0, 2 * PA_SEC)
+    let restarting = pa_caller()
+    let other = pa_answerer()
+    pa_agree(mut restarting, mut other, 0, "a1", "b1")
+    pa_run(mut restarting, mut other, 0, 2 * PA_SEC)
+    restarting.restart(20 * PA_SEC, Reach { udp: it_addr(1, 1000) })
+    let _ = pa_asked(mut quiet, 2 * PA_SEC, 40 * PA_SEC)
+    let _ = pa_asked(mut restarting, 2 * PA_SEC, 40 * PA_SEC)
+    assert quiet.lost(40 * PA_SEC)
+    assert restarting.target(40 * PA_SEC) is .None
+    assert !restarting.lost(40 * PA_SEC)
+    assert restarting.deadline() == .Some(50 * PA_SEC)
+    assert restarting.lost(50 * PA_SEC)
+    pa_agree(mut restarting, mut other, 45 * PA_SEC, "a2", "b2")
+    pa_run(mut restarting, mut other, 45 * PA_SEC, 60 * PA_SEC)
+    assert !restarting.lost(60 * PA_SEC)
+    assert restarting.target(60 * PA_SEC) is .Some(_)
+}
+
+test "a call that waits for its first answer is not lost" {
+    let caller = pa_caller()
+    assert !caller.lost(3600 * PA_SEC)
+    assert caller.deadline() is .None
+}
+
+test "a candidate that comes before its login waits for it" {
+    let caller = pa_caller()
+    let line = "candidate:1 1 udp 1 192.0.2.3 6000 typ host"
+    for text in [line, "a=$line ufrag b2 network-id 1"] {
+        let one = read_trickled(text) ?? continue
+        caller.add(0, one)
+    }
+    caller.add(0, Trickled { addr: it_addr(4, 6000), ufrag: .Some("b1") })
+    caller.follow(0, .Controlling, pa_login("a1"), pa_login("b1"), [it_addr(2, 5000)])
+    assert pa_asked(mut caller, 0, 1 * PA_SEC) == [it_addr(2, 5000), it_addr(3, 6000), it_addr(4, 6000)]
+    caller.follow(PA_SEC, .Controlling, pa_login("a2"), pa_login("b2"), [])
+    assert caller.early.is_empty()
+    assert caller.agents[1].targets.any(|t| t.addr == it_addr(3, 6000))
+}
+
+test "candidates that come too early are not kept without end" {
+    let caller = pa_caller()
+    for i in 0..100u16 { caller.add(0, Trickled { addr: it_addr(3, i), ufrag: .None }) }
+    assert caller.early.len() == MAX_EARLY
+}
+
+test "with a TURN server each candidate is also asked through it, a second later" {
+    let relay = Addr { via: .Relay, ip: it_addr(9, 1).ip, port: 700 }
+    let caller = Paths.new([1; 32], Reach { udp: it_addr(1, 1000), relay: .Some(relay) })
+    caller.follow(0, .Controlled, pa_login("a1"), pa_login("b1"), [it_addr(2, 5000)])
+    let through = routed_via(it_addr(2, 5000), .Relay)
+    assert pa_asked(mut caller, 0, PA_SEC / 2) == [it_addr(2, 5000)]
+    assert pa_asked(mut caller, PA_SEC / 2, 3 * PA_SEC) == [it_addr(2, 5000), through]
+}
+
+test "a datagram is ours when it names our login, answers us, or comes from a proven address" {
+    let caller = pa_caller()
+    let answerer = pa_answerer()
+    pa_agree(mut caller, mut answerer, 0, "a1", "b1")
+    let media = [128u8; 40]
+    assert !answerer.claims(it_addr(1, 1000), media)
+    let asked: Vec<Transmit> = []
+    caller.tick(0, mut asked)
+    assert answerer.claims(it_addr(1, 1000), asked[0].bytes)
+    assert !caller.claims(it_addr(1, 1000), asked[0].bytes)
+    let replies: Vec<Transmit> = []
+    answerer.receive(0, it_addr(1, 1000), asked[0].bytes, mut replies)
+    assert caller.claims(it_addr(2, 5000), replies[0].bytes)
+    assert !caller.claims(it_addr(3, 5000), replies[0].bytes)
+    assert answerer.claims(it_addr(1, 1000), media)
+    assert !answerer.claims(it_addr(1, 1001), media)
+}

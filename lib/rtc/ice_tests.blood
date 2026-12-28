@@ -82,15 +82,15 @@ test "checks leave 50 ms apart and are repeated less and less often" {
     assert out.len() == 1
 }
 
-test "only 16 candidates are checked, and each once" {
+test "only 32 candidates are checked, and each once" {
     let candidates: Vec<Addr> = []
-    for i in 0..40 { candidates.push(it_addr((i / 2).to_u8(), 5000)) }
+    for i in 0..80 { candidates.push(it_addr((i / 2).to_u8(), 5000)) }
     let caller = it_caller(candidates)
     let sent = it_run(mut caller, 0, 400 * IT_MS)
     assert sent.len() == 8
     let more = it_run(mut caller, 400 * IT_MS, 10 * IT_SEC)
-    assert !more.any(|s| s.1.to.ip[3] >= 16)
-    assert more.any(|s| s.1.to.ip[3] == 15)
+    assert !more.any(|s| s.1.to.ip[3] >= 32)
+    assert more.any(|s| s.1.to.ip[3] == 31)
 }
 
 test "a candidate that comes later is checked until an address has answered" {

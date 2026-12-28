@@ -8,6 +8,8 @@ priv const MAX_SECTIONS: u64 = 32
 priv const MAX_FORMATS: u64 = 128
 priv const MAX_LINES: u64 = 1000
 priv const MAX_BYTES: u64 = 65_536
+/// Most candidates that are read for each address family.
+priv const MAX_SDP_CANDIDATES: u64 = 16
 priv const OUR_PROTOCOL: str = "UDP/TLS/RTP/SAVPF"
 priv const OUR_MID: str = "0"
 priv const CANDIDATE_PRIORITY: u64 = 2_130_706_431
@@ -809,7 +811,7 @@ priv fn apply_media_attr(mut sec: RawSection, name: [u8], value: [u8]) fails { B
 /// IPv4 and IPv6 are counted apart, because a peer uses only one of them.
 priv fn RawSection.add_candidate(mut sec: RawSection, addr: Addr) {
     let same_family = sec.candidates.filter(|c| c.is_v6 == addr.is_v6)
-    if same_family.len() >= MAX_REMOTE_CANDIDATES || same_family.contains(addr) { return }
+    if same_family.len() >= MAX_SDP_CANDIDATES || same_family.contains(addr) { return }
     sec.candidates.push(addr)
 }
 
