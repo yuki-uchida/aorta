@@ -1,0 +1,20 @@
+namespace parrot
+
+test "the port argument defaults to 8080 and accepts 0 through 65535" {
+    let none: Vec<str> = []
+    assert parse_port_args(none) == .Some(8080)
+    let set: Vec<str> = ["--port", "9000"]
+    assert parse_port_args(set) == .Some(9000)
+    let free: Vec<str> = ["--port", "0"]
+    assert parse_port_args(free) == .Some(0)
+    let high: Vec<str> = ["--port", "65535"]
+    assert parse_port_args(high) == .Some(65535)
+    let over: Vec<str> = ["--port", "65536"]
+    assert parse_port_args(over) is .None
+    let bad: Vec<str> = ["--port", "80x0"]
+    assert parse_port_args(bad) is .None
+    let wrong: Vec<str> = ["-p", "8080"]
+    assert parse_port_args(wrong) is .None
+    let extra: Vec<str> = ["--port", "8080", "x"]
+    assert parse_port_args(extra) is .None
+}

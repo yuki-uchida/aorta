@@ -1,0 +1,124 @@
+namespace parrot
+
+priv const WORD: str = "parrot"
+priv const MAX_RECORDINGS: u64 = 4
+priv const MAX_ACTIONS: u64 = 128
+priv const SPEAK_RATE_HZ: u64 = 20_000
+
+@derive(Eq, Show)
+priv struct Kept {
+    reply: u64,
+    samples: Vec<f32>,
+}
+
+/// One conversation, without sockets: it records each utterance, answers with one fixed word,
+/// plays that utterance back at 1.25 times speed and reports when the browser must flush.
+pub struct Parrot {
+    priv talk: call.Talk,
+    priv recordings: Vec<Kept>,
+}
+
+/// A fresh conversation ready to hear 16 kHz mono samples.
+pub fn Parrot.new() -> Parrot {
+    Parrot { talk: call.Talk.new(voice.Config {}), recordings: [] }
+}
+
+/// Feeds 16 kHz samples, appends any 20 ms frames now due, and returns true when the browser
+/// should drop the audio it has queued before it plays `frames`.
+pub fn Parrot.hear(mut p: Parrot, now: u64, samples: [f32], mut frames: Vec<Vec<f32>>) -> bool {
+    let actions: Vec<voice.Action> = []
+    p.talk.hear(now, samples, mut actions)
+    let flush = p.process(now, mut actions, mut frames)
+    if p.advance(now, mut frames) { flush = true }
+    flush
+}
+
+/// Advances timers, appends due 20 ms frames, and returns true when the browser should flush.
+pub fn Parrot.tick(mut p: Parrot, now: u64, mut frames: Vec<Vec<f32>>) -> bool {
+    p.advance(now, mut frames)
+}
+
+/// When to call `tick` next.
+pub fn Parrot.deadline(p: Parrot) -> Option<u64> {
+    p.talk.deadline()
+}
+
+priv fn Parrot.advance(mut p: Parrot, now: u64, mut frames: Vec<Vec<f32>>) -> bool {
+    let actions: Vec<voice.Action> = []
+    p.talk.tick(now, mut frames, mut actions)
+    actions.len() > 0 && p.process(now, mut actions, mut frames)
+}
+
+priv fn Parrot.forget(mut p: Parrot, reply: u64) {
+    for i in 0..p.recordings.len() {
+        if p.recordings[i].reply == reply {
+            let _ = p.recordings.try_remove(i)
+            return
+        }
+    }
+}
+
+/// Does what the actions ask. Frames from before a flush are dropped, and later ones stay.
+priv fn Parrot.process(mut p: Parrot, now: u64, mut actions: Vec<voice.Action>, mut frames: Vec<Vec<f32>>) -> bool {
+    let flush = false
+    let at: u64 = 0
+    while at < actions.len() && at < MAX_ACTIONS {
+        let action = actions[at].clone()
+        at += 1
+        match action {
+            .Transcribe { reply } => {
+                let recording = p.talk.recording(reply).to_vec()
+                p.keep(reply, move recording)
+                p.talk.handle(now, .Transcript { reply, text: WORD.clone() }, mut actions)
+            },
+            .UserSaid { .. } => {
+                p.talk.say(now, WORD, true, mut actions)
+            },
+            .Speak { reply, part, .. } => {
+                let recording = p.recording_of(reply)
+                let _ = p.talk.speak(now, reply, part, SPEAK_RATE_HZ, recording)
+                p.talk.handle(now, .PartDone { reply, part }, mut actions)
+            },
+            .Flush { .. } => {
+                flush = true
+                frames.clear()
+            },
+            .Finished { reply, .. } | .GaveUp { reply, .. } => {
+                p.forget(reply)
+            },
+            .Cancel { .. } => {
+                // The reply was cut; `.Flush` tells the browser to drop what it queued.
+            },
+            .Ask { .. } => {
+                // Parrot never asks a model; it answers with `say`.
+            },
+            .CallTool { .. } => {
+                // Parrot has no tools to run.
+            },
+            .Silence => {
+                // Parrot never sets an expectation timer.
+            },
+        }
+    }
+    flush
+}
+
+priv fn Parrot.keep(mut p: Parrot, reply: u64, move samples: Vec<f32>) {
+    for i in 0..p.recordings.len() {
+        if p.recordings[i].reply == reply {
+            p.recordings[i].samples = move samples
+            return
+        }
+    }
+    if p.recordings.len() >= MAX_RECORDINGS { p.recordings.drop_front(1) }
+    p.recordings.push(Kept { reply, samples: move samples })
+}
+
+priv fn Parrot.recording_of(p: Parrot, reply: u64) -> Vec<f32> {
+    for i in 0..p.recordings.len() {
+        if p.recordings[i].reply == reply { return p.recordings[i].samples.clone() }
+    }
+    []
+}
+
+

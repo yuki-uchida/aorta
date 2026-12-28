@@ -1,0 +1,649 @@
+namespace parrot
+
+priv fn srv_request(wire: str) -> Option<web.Request> {
+    let reader = web.RequestReader.new(MAX_HEAD, MAX_BODY)
+    reader.receive(std.bytes.of_str(wire)) catch { web.BadRequest { .. } => .None }
+}
+
+priv fn srvw_rtc_addr() -> rtc.Addr {
+    rtc.Addr {
+        is_v6: false,
+        ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        port: 40000,
+    }
+}
+
+priv fn srvw_server(port: u16) -> Server {
+    let desk_entropy = [0u8; 32]
+    for i in 0..32 { desk_entropy[i] = (i * 7 + 3).to_u8() }
+    let seed = [0u8; 32]
+    for i in 0..32 { seed[i] = (i * 5 + 9).to_u8() }
+    let desk = call.RtcDesk.new(desk_entropy, 1_700_000_000)
+    Server.new(port, move desk, srvw_rtc_addr(), seed)
+}
+
+test "Host must name localhost or 127.0.0.1 with this server's port" {
+    assert host_allowed("localhost:8080", 8080)
+    assert host_allowed("127.0.0.1:8080", 8080)
+    assert host_allowed("LOCALHOST:8080", 8080)
+    assert !host_allowed("localhost:8081", 8080)
+    assert !host_allowed("localhost", 8080)
+    assert !host_allowed("evil.example:8080", 8080)
+    assert !host_allowed("localhost:8080.evil", 8080)
+}
+
+test "routing refuses wrong Host and foreign Origin before anything else" {
+    let .Some(wrong_host) = srv_request("GET /missing HTTP/1.1\r\nHost: evil.example:8080\r\n\r\n") else { assert false; return }
+    assert decide(wrong_host, 8080, 0) == Decision.Refuse { status: 403 }
+    let .Some(talk) = srv_request("GET /talk HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: http://evil.example\r\n\r\n") else { assert false; return }
+    assert decide(talk, 8080, 0) == Decision.Refuse { status: 403 }
+    let .Some(talk_post) = srv_request("POST /talk HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: http://evil.example\r\n\r\n") else { assert false; return }
+    assert decide(talk_post, 8080, 0) == Decision.Refuse { status: 403 }
+    let .Some(offer) = srv_request("POST /offer HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: http://evil.example\r\nContent-Type: application/sdp\r\nContent-Length: 1\r\n\r\nx") else { assert false; return }
+    assert decide(offer, 8080, 0) == Decision.Refuse { status: 403 }
+    let .Some(ok) = srv_request("GET /talk HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\n\r\n") else { assert false; return }
+    assert decide(ok, 8080, 0) == Decision.Talk
+}
+
+priv fn srv_response(mut server: Server, wire: str) -> (str, bool) {
+    let io = evloop.Io.for_test(1_000_000_000)
+    let conn: u64 = 1
+    server.accepted(conn, mut io)
+    server.received(conn, std.bytes.of_str(wire), mut io)
+    let sent: Vec<u8> = []
+    let closed = false
+    for request in io.take_requests() {
+        match request {
+            .Send { bytes, .. } => sent.push_bytes(bytes),
+            .Close { .. } => closed = true,
+            _ => {},
+        }
+    }
+    let text = std.bytes.to_str(sent) ?? ""
+    (text, closed)
+}
+
+test "the page is served with its headers and the connection closes" {
+    let server = srvw_server(8080)
+    let (response, closed) = srv_response(mut server, "GET / HTTP/1.1\r\nHost: localhost:8080\r\n\r\n")
+    let page = page_html()
+    assert closed
+    assert response.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; worker-src blob:; frame-ancestors 'none'\r\nContent-Length: ${page.len()}\r\nConnection: close\r\n\r\n")
+    assert response.ends_with(page)
+}
+
+test "wrong Host, foreign Origin, unknown path and wrong method are refused" {
+    let server = srvw_server(8080)
+    let (wrong_host, _) = srv_response(mut server, "GET / HTTP/1.1\r\nHost: localhost:9\r\n\r\n")
+    assert wrong_host.starts_with("HTTP/1.1 403 Forbidden\r\n")
+    let (foreign, _) = srv_response(mut server, "GET /talk HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: http://evil.example\r\n\r\n")
+    assert foreign.starts_with("HTTP/1.1 403 Forbidden\r\n")
+    let (missing, _) = srv_response(mut server, "GET /missing HTTP/1.1\r\nHost: localhost:8080\r\n\r\n")
+    assert missing.starts_with("HTTP/1.1 404 Not Found\r\n")
+    let (method, _) = srv_response(mut server, "POST / HTTP/1.1\r\nHost: localhost:8080\r\nContent-Length: 0\r\n\r\n")
+    assert method.starts_with("HTTP/1.1 405 Method Not Allowed\r\n")
+}
+
+test "a body over 64 KiB is refused with 413" {
+    let server = srvw_server(8080)
+    let wire = "POST /offer HTTP/1.1\r\nHost: localhost:8080\r\nContent-Type: application/sdp\r\nContent-Length: 65537\r\n\r\n"
+    let (response, closed) = srv_response(mut server, wire)
+    assert closed
+    assert response.starts_with("HTTP/1.1 413 Content Too Large\r\n")
+}
+
+test "a silent HTTP connection is closed at ten seconds" {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(5_000_000_000)
+    server.accepted(9, mut io)
+    assert server.deadline() == .Some(15_000_000_000)
+    let requests = io.take_requests()
+    assert requests == []
+    io = evloop.Io.for_test(15_000_000_000)
+    server.tick(mut io)
+    let got = io.take_requests()
+    assert got == [evloop.Request.Close { conn: 9 }]
+    assert server.deadline() is .None
+}
+
+test "routing serves GET /, GET /talk and POST /offer and refuses other routes and methods" {
+    let .Some(page) = srv_request("GET / HTTP/1.1\r\nHost: localhost:8080\r\n\r\n") else { assert false; return }
+    assert decide(page, 8080, 16) == Decision.Page
+    let .Some(talk) = srv_request("GET /talk HTTP/1.1\r\nHost: localhost:8080\r\n\r\n") else { assert false; return }
+    assert decide(talk, 8080, 15) == Decision.Talk
+    assert decide(talk, 8080, 16) == Decision.Refuse { status: 503 }
+    let .Some(offer) = srv_request("POST /offer HTTP/1.1\r\nHost: localhost:8080\r\nContent-Type: application/sdp\r\nContent-Length: 1\r\n\r\nx") else { assert false; return }
+    assert decide(offer, 8080, 0) == Decision.Offer
+    assert decide(offer, 8080, 16) == Decision.Refuse { status: 503 }
+    let .Some(offer_post) = srv_request("POST /offer HTTP/1.1\r\nHost: localhost:8080\r\nContent-Length: 0\r\n\r\n") else { assert false; return }
+    assert decide(offer_post, 8080, 0) == Decision.Refuse { status: 400 }
+    let .Some(wrong_method) = srv_request("POST / HTTP/1.1\r\nHost: localhost:8080\r\nContent-Length: 0\r\n\r\n") else { assert false; return }
+    assert decide(wrong_method, 8080, 0) == Decision.Refuse { status: 405 }
+    let .Some(talk_post) = srv_request("POST /talk HTTP/1.1\r\nHost: localhost:8080\r\nContent-Length: 0\r\n\r\n") else { assert false; return }
+    assert decide(talk_post, 8080, 0) == Decision.Refuse { status: 405 }
+    let .Some(offer_get) = srv_request("GET /offer HTTP/1.1\r\nHost: localhost:8080\r\n\r\n") else { assert false; return }
+    assert decide(offer_get, 8080, 0) == Decision.Refuse { status: 405 }
+    let .Some(unknown) = srv_request("GET /nope HTTP/1.1\r\nHost: localhost:8080\r\n\r\n") else { assert false; return }
+    assert decide(unknown, 8080, 0) == Decision.Refuse { status: 404 }
+}
+
+priv const SRVW_MS: u64 = 1_000_000
+priv const SRVW_FRAME_NS: u64 = 20 * SRVW_MS
+priv const SRVW_STEP: u64 = 320
+
+priv fn srvw_upgrade() -> Vec<u8> {
+    std.bytes.of_str("GET /talk HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: http://localhost:8080\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+}
+
+priv fn srvw_masked(opcode: u8, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let mask: [u8; 4] = [7, 8, 9, 10]
+    out.push_byte(0x80 | opcode)
+    let len = payload.len()
+    if len < 126 {
+        out.push_byte(0x80 | len.to_u8())
+    } else if len <= 0xffff {
+        out.push_byte(0x80 | 126)
+        out.push_u16_be(len.to_u16())
+    } else {
+        out.push_byte(0x80 | 127)
+        out.push_u64_be(len)
+    }
+    out.push_bytes(mask)
+    for i in 0..len { out.push_byte(payload[i] ^ mask[i & 3]) }
+    out.into_vec()
+}
+
+priv fn srvw_audio(samples: [f32]) -> Vec<u8> {
+    let pcm = std.bytes.Bytes.new()
+    sound.encode_pcm16(samples, mut pcm)
+    srvw_masked(0x2, pcm.view_of())
+}
+
+priv fn srvw_parse(data: [u8], mut frames: Vec<Vec<f32>>, mut texts: Vec<str>, mut closes: Vec<u16>) {
+    let at: u64 = 0
+    while data.len() - at >= 2 {
+        let opcode = data[at] & 0x0f
+        let short = (data[at + 1] & 0x7f).to_u64()
+        let hdr: u64 = if short < 126 { 2 } else if short == 126 { 4 } else { 10 }
+        let len = if short < 126 { short } else if short == 126 { std.bytes.load_u16_be(data, at + 2).to_u64() } else { std.bytes.load_u64_be(data, at + 2) }
+        if data.len() - at < hdr + len { break }
+        let payload = data[at + hdr..at + hdr + len]
+        match opcode {
+            0x2 => {
+                let decoded: Vec<f32> = []
+                sound.decode_pcm16(payload, mut decoded) catch { sound.CutSample { .. } => assert false }
+                frames.push(decoded)
+            },
+            0x1 => texts.push(std.bytes.to_str(payload) ?? ""),
+            0x8 => closes.push(if len >= 2 { std.bytes.load_u16_be(payload, 0) } else { 0 }),
+            _ => {},
+        }
+        at += hdr + len
+    }
+}
+
+priv fn srvw_drain(mut io: evloop.Io, mut frames: Vec<Vec<f32>>, mut texts: Vec<str>, mut closes: Vec<u16>) -> bool {
+    let closed = false
+    for request in io.take_requests() {
+        match request {
+            .Send { bytes, .. } => srvw_parse(bytes, mut frames, mut texts, mut closes),
+            .Close { .. } | .Abort { .. } => closed = true,
+            _ => {},
+        }
+    }
+    closed
+}
+
+priv fn srvw_open(mut server: Server, conn: u64, mut io: evloop.Io) -> bool {
+    server.accepted(conn, mut io)
+    server.received(conn, srvw_upgrade(), mut io)
+    let response = std.bytes.Bytes.new()
+    let closed = false
+    for request in io.take_requests() {
+        match request {
+            .Send { bytes, .. } => response.push_bytes(bytes),
+            .Close { .. } | .Abort { .. } => closed = true,
+            _ => {},
+        }
+    }
+    let text = std.bytes.to_str(response) ?? ""
+    !closed && text.starts_with("HTTP/1.1 101 ")
+}
+
+priv fn srvw_tone(freq_hz: f64, count: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for n in 0..count {
+        let phase = std.f64.TAU * freq_hz * n.to_f64() / 16000.0
+        out.push((0.4 * std.f64.sin(phase)).to_f32())
+    }
+    out
+}
+
+priv fn srvw_add(mut target: Vec<f32>, samples: [f32]) {
+    for sample in samples { target.push(sample) }
+}
+
+priv fn srvw_utterance(freq_hz: f64) -> Vec<f32> {
+    let audio: Vec<f32> = []
+    let before: Vec<f32> = Vec.filled(3200, 0.0)
+    let after: Vec<f32> = Vec.filled(16000, 0.0)
+    srvw_add(mut audio, before)
+    srvw_add(mut audio, srvw_tone(freq_hz, 16000))
+    srvw_add(mut audio, after)
+    audio
+}
+
+priv fn srvw_flat(frames: [Vec<f32>]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for frame in frames {
+        for sample in frame { out.push(sample) }
+    }
+    out
+}
+
+priv fn srvw_crossings(samples: [f32], from: u64, to: u64) -> u64 {
+    let count: u64 = 0
+    for i in from..to {
+        if samples[i - 1] <= 0.0 && samples[i] > 0.0 { count += 1 }
+    }
+    count
+}
+
+priv fn srvw_first_loud(samples: [f32]) -> u64 {
+    for i in 0..samples.len() {
+        if std.f32.abs(samples[i]) > 0.05 { return i }
+    }
+    samples.len()
+}
+
+priv fn srvw_feed(mut server: Server, conn: u64, mut io: evloop.Io, now: u64, audio: [f32], mut frames: Vec<Vec<f32>>, mut texts: Vec<str>, mut closes: Vec<u16>) {
+    let at: u64 = 0
+    let t = now
+    while at < audio.len() {
+        let take = std.num.min(SRVW_STEP, audio.len() - at)
+        io.now = t
+        server.received(conn, srvw_audio(audio[at..at + take]), mut io)
+        let _ = srvw_drain(mut io, mut frames, mut texts, mut closes)
+        at += take
+        t += SRVW_FRAME_NS
+    }
+}
+
+priv fn srvw_tick_due(mut server: Server, mut io: evloop.Io, now: u64, mut frames: Vec<Vec<f32>>, mut texts: Vec<str>, mut closes: Vec<u16>) -> u64 {
+    let t = now
+    let steps: u64 = 0
+    while steps < 400 {
+        let .Some(due) = server.deadline() else { break }
+        if due > t + 50 * SRVW_MS { break }
+        let at = if due > t { due } else { t }
+        io.now = at
+        server.tick(mut io)
+        let _ = srvw_drain(mut io, mut frames, mut texts, mut closes)
+        t = at
+        steps += 1
+    }
+    t
+}
+
+test "a WebSocket tone comes back 1.25 times shorter and higher" {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(0)
+    let conn: u64 = 1
+    assert srvw_open(mut server, conn, mut io)
+    let frames: Vec<Vec<f32>> = []
+    let texts: Vec<str> = []
+    let closes: Vec<u16> = []
+    let audio = srvw_utterance(440.0)
+    srvw_feed(mut server, conn, mut io, 0, audio, mut frames, mut texts, mut closes)
+    let _ = srvw_tick_due(mut server, mut io, 2_200 * SRVW_MS, mut frames, mut texts, mut closes)
+    assert texts == [] && closes == []
+    assert frames.len() > 0
+    let output = srvw_flat(frames)
+    assert output.len() == 23040
+    assert output.len() * 5 == 28800 * 4
+    assert std.f32.abs(output[output.len() - 1]) < 0.05
+    let loud = srvw_first_loud(output)
+    assert loud + 3600 < output.len()
+    let crossings = srvw_crossings(output, loud + 400, loud + 3600)
+    assert crossings >= 100 && crossings <= 120
+}
+
+test "speaking during the answer sends flush and stops the old sound" {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(0)
+    let conn: u64 = 1
+    assert srvw_open(mut server, conn, mut io)
+    let frames: Vec<Vec<f32>> = []
+    let texts: Vec<str> = []
+    let closes: Vec<u16> = []
+    srvw_feed(mut server, conn, mut io, 0, srvw_utterance(440.0), mut frames, mut texts, mut closes)
+    assert frames.len() >= 10
+    let before = frames.len()
+    let second = srvw_utterance(660.0)
+    let at: u64 = 0
+    let t: u64 = 2_000 * SRVW_MS
+    let saw_flush = false
+    let flush_at: u64 = 0
+    let flush_frames: u64 = 0
+    while at < second.len() {
+        let take = std.num.min(SRVW_STEP, second.len() - at)
+        io.now = t
+        server.received(conn, srvw_audio(second[at..at + take]), mut io)
+        let _ = srvw_drain(mut io, mut frames, mut texts, mut closes)
+        if !saw_flush && texts.len() > 0 {
+            saw_flush = true
+            flush_at = t
+            flush_frames = frames.len()
+        }
+        at += take
+        t += SRVW_FRAME_NS
+    }
+    assert saw_flush
+    assert texts[0] == "{\"type\":\"flush\"}"
+    assert flush_at - 2_000 * SRVW_MS <= 500 * SRVW_MS
+    assert frames.len() >= flush_frames
+    assert before > 0
+    let _ = srvw_tick_due(mut server, mut io, t, mut frames, mut texts, mut closes)
+    assert frames.len() > flush_frames
+    assert closes == []
+}
+
+test "the seventeenth conversation gets 503 and closing one makes room" {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(0)
+    for conn in 1..=16 {
+        assert srvw_open(mut server, conn, mut io)
+    }
+    server.accepted(17, mut io)
+    server.received(17, srvw_upgrade(), mut io)
+    let response = std.bytes.Bytes.new()
+    let closed = false
+    for request in io.take_requests() {
+        match request {
+            .Send { bytes, .. } => response.push_bytes(bytes),
+            .Close { .. } | .Abort { .. } => closed = true,
+            _ => {},
+        }
+    }
+    let text = std.bytes.to_str(response) ?? ""
+    assert closed
+    assert text.starts_with("HTTP/1.1 503 Service Unavailable\r\n")
+    server.closed(1, mut io)
+    assert srvw_open(mut server, 18, mut io)
+}
+
+test "no sound for 60 seconds closes only that conversation" {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(0)
+    assert srvw_open(mut server, 1, mut io)
+    io.now = 10_000 * SRVW_MS
+    assert srvw_open(mut server, 2, mut io)
+    assert server.deadline() == .Some(60_000 * SRVW_MS)
+    io.now = 59_000 * SRVW_MS
+    server.tick(mut io)
+    assert io.take_requests() == []
+    assert server.deadline() == .Some(60_000 * SRVW_MS)
+    io.now = 60_000 * SRVW_MS
+    server.tick(mut io)
+    let frames: Vec<Vec<f32>> = []
+    let texts: Vec<str> = []
+    let closes: Vec<u16> = []
+    let closed = srvw_drain(mut io, mut frames, mut texts, mut closes)
+    assert closed
+    assert closes == [1000]
+    assert server.deadline() == .Some(70_000 * SRVW_MS)
+    io.now = 70_000 * SRVW_MS
+    server.tick(mut io)
+    let closed2 = srvw_drain(mut io, mut frames, mut texts, mut closes)
+    assert closed2
+    assert server.deadline() is .None
+}
+
+priv fn srvw_bytes32(seed: u8) -> [u8; 32] {
+    let out = [0u8; 32]
+    for i in 0..32 { out[i] = (i * 7 + seed.to_u64()).to_u8() }
+    out
+}
+
+priv fn srvw_http(mut server: Server, conn: u64, mut io: evloop.Io, now: u64, wire: [u8]) -> (str, bool) {
+    io.now = now
+    server.accepted(conn, mut io)
+    server.received(conn, wire, mut io)
+    let response = std.bytes.Bytes.new()
+    let closed = false
+    for request in io.take_requests() {
+        match request {
+            .Send { bytes, .. } => response.push_bytes(bytes),
+            .Close { .. } | .Abort { .. } => closed = true,
+            _ => {},
+        }
+    }
+    (std.bytes.to_str(response) ?? "", closed)
+}
+
+priv fn srvw_offer(mut server: Server, conn: u64, mut io: evloop.Io, now: u64, sdp: str) -> (str, bool) {
+    let wire = std.bytes.Bytes.new()
+    wire.push_str("POST /offer HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: http://localhost:8080\r\nContent-Type: application/sdp\r\nContent-Length: ${sdp.len()}\r\n\r\n")
+    wire.push_str(sdp)
+    srvw_http(mut server, conn, mut io, now, wire.view_of())
+}
+
+priv fn srvw_body(response: str) -> str {
+    let bytes = std.bytes.of_str(response)
+    let at = std.bytes.find(bytes, 0, bytes.len(), b"\r\n\r\n")
+    if at == bytes.len() { return "" }
+    std.bytes.to_str(bytes[at + 4..bytes.len()]) ?? ""
+}
+
+priv fn srvw_fb(last_octet: u8, port: u16, seed: u8) -> rtc.FakeBrowser {
+    let addr = rtc.Addr {
+        is_v6: false,
+        ip: [198, 51, 100, last_octet, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        port,
+    }
+    rtc.FakeBrowser.new(srvw_bytes32(seed), addr)
+}
+
+priv fn srvw_exchange(mut server: Server, mut browser: rtc.FakeBrowser, now: u64, mut pending: Vec<rtc.Transmit>, mut io: evloop.Io) {
+    let batch = std.mem.replace<Vec<rtc.Transmit>>(mut pending, [])
+    let from = rtc_to_socket(browser.addr())
+    for item in move batch { server.datagram(from, item.bytes, mut io) }
+    let target = from
+    for request in io.take_requests() {
+        match request {
+            .SendTo { addr, bytes } => {
+                if addr == target { browser.receive(now, bytes, mut pending) }
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn srvw_connect(mut server: Server, conn: u64, mut browser: rtc.FakeBrowser, mut io: evloop.Io, now: u64) -> rtc.Codec fails { rtc.BadOffer } {
+    let offer = browser.offer()
+    let (response, closed) = srvw_offer(mut server, conn, mut io, now, offer)
+    assert closed
+    let answer = srvw_body(response)
+    browser.accept(answer)?
+    let pending: Vec<rtc.Transmit> = []
+    browser.start(now, mut pending)
+    let rounds: u64 = 0
+    while rounds < 12 && !browser.connected() && !browser.failed() {
+        srvw_exchange(mut server, mut browser, now, mut pending, mut io)
+        rounds += 1
+    }
+    assert browser.connected()
+    browser.codec()
+}
+
+priv fn srvw_tick_rtc(mut server: Server, mut browser: rtc.FakeBrowser, now: u64, mut pending: Vec<rtc.Transmit>, mut io: evloop.Io) -> u64 {
+    let t = now
+    let steps: u64 = 0
+    while steps < 400 {
+        let .Some(due) = server.deadline() else { break }
+        if due > t + 50 * SRVW_MS { break }
+        let at = if due > t { due } else { t }
+        io.now = at
+        server.tick(mut io)
+        let target = rtc_to_socket(browser.addr())
+        for request in io.take_requests() {
+            match request {
+                .SendTo { addr, bytes } => {
+                    if addr == target { browser.receive(at, bytes, mut pending) }
+                },
+                _ => {},
+            }
+        }
+        t = at
+        steps += 1
+    }
+    t
+}
+
+test "POST /offer answers a valid SDP and refuses a bad one with its reason" {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(0)
+    let browser = srvw_fb(20, 45001, 1)
+    let offer = browser.offer()
+    let (good, closed) = srvw_offer(mut server, 1, mut io, 0, offer)
+    assert closed
+    assert good.starts_with("HTTP/1.1 200 OK\r\nContent-Type: application/sdp\r\n")
+    let answer = srvw_body(good)
+    assert answer.contains("v=0") && answer.contains("a=fingerprint:sha-256 ")
+    browser.accept(answer)?
+    let (bad, closed2) = srvw_offer(mut server, 2, mut io, 0, "v=0\r\n")
+    assert closed2
+    assert bad.starts_with("HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\n")
+    assert srvw_body(bad).len() > 0
+}
+
+test "WebSocket and WebRTC conversations share the limit of 16" {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(0)
+    for conn in 1..=15 { assert srvw_open(mut server, conn, mut io) }
+    let browser = srvw_fb(21, 45002, 2)
+    let (ok, closed) = srvw_offer(mut server, 30, mut io, 0, browser.offer())
+    assert closed && ok.starts_with("HTTP/1.1 200 OK\r\n")
+    let (full_talk, closed2) = srvw_http(mut server, 31, mut io, 0, srvw_upgrade())
+    assert closed2 && full_talk.starts_with("HTTP/1.1 503 Service Unavailable\r\n")
+    let (full_offer, closed3) = srvw_offer(mut server, 32, mut io, 0, browser.offer())
+    assert closed3 && full_offer.starts_with("HTTP/1.1 503 Service Unavailable\r\n")
+    server.closed(1, mut io)
+    assert srvw_open(mut server, 33, mut io)
+}
+
+test "a connected WebRTC call hears the faster higher answer and Closed frees it" {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(0)
+    let browser = srvw_fb(22, 45003, 3)
+    let codec = srvw_connect(mut server, 1, mut browser, mut io, 0)?
+    let sender = call.RtcSound.new(codec)
+    let decoder = call.RtcSound.new(codec)
+    let audio = srvw_utterance(440.0)
+    let pending: Vec<rtc.Transmit> = []
+    let at: u64 = 0
+    let t: u64 = 0
+    while at < audio.len() {
+        let take = std.num.min(SRVW_STEP, audio.len() - at)
+        let payload = std.bytes.Bytes.new()
+        sender.encode(audio[at..at + take], mut payload)
+        browser.send(payload.view_of(), mut pending)
+        io.now = t
+        srvw_exchange(mut server, mut browser, t, mut pending, mut io)
+        at += take
+        t += SRVW_FRAME_NS
+    }
+    let _ = srvw_tick_rtc(mut server, mut browser, t, mut pending, mut io)
+    let heard = browser.take_heard()
+    let output: Vec<f32> = []
+    for payload in heard { decoder.decode(payload, mut output) }
+    assert output.len() >= 22000
+    let loud = srvw_first_loud(output)
+    assert loud + 3600 < output.len()
+    let crossings = srvw_crossings(output, loud + 400, loud + 3600)
+    assert crossings >= 100 && crossings <= 120
+    browser.close(mut pending)
+    io.now = t
+    srvw_exchange(mut server, mut browser, t, mut pending, mut io)
+    assert server.deadline() is .None
+}
+
+test "a WebRTC call with STUN keepalives but no sound closes at 60 seconds" {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(0)
+    let browser = srvw_fb(23, 45004, 4)
+    let _ = srvw_connect(mut server, 1, mut browser, mut io, 0)?
+    let pending: Vec<rtc.Transmit> = []
+    let next_stun: u64 = 10_000 * SRVW_MS
+    let now: u64 = 0
+    let steps: u64 = 0
+    while steps < 500 {
+        let .Some(due) = server.deadline() else { break }
+        if due > 61_000 * SRVW_MS { break }
+        if due >= next_stun && due < 60_000 * SRVW_MS {
+            browser.move_to(browser.addr(), mut pending)
+            srvw_exchange(mut server, mut browser, due, mut pending, mut io)
+            next_stun += 10_000 * SRVW_MS
+        }
+        io.now = due
+        server.tick(mut io)
+        let _ = io.take_requests()
+        now = due
+        steps += 1
+    }
+    assert server.deadline() is .None
+    assert now == 60_000 * SRVW_MS
+}
+
+test "a non-UTF-8 offer body gets 400 text/plain" {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(0)
+    let wire = std.bytes.Bytes.new()
+    wire.push_str("POST /offer HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: http://localhost:8080\r\nContent-Type: application/sdp\r\nContent-Length: 1\r\n\r\n")
+    wire.push_byte(0xff)
+    let (response, closed) = srvw_http(mut server, 1, mut io, 0, wire.view_of())
+    assert closed
+    assert response.starts_with("HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\n")
+    assert srvw_body(response) == "offer is not UTF-8 text"
+}
+
+test "a DeskFull refusal gets 503" {
+    let desk_entropy = srvw_bytes32(6)
+    let desk = call.RtcDesk.new(desk_entropy, 1_700_000_000)
+    let browser = srvw_fb(24, 45005, 5)
+    let offer = browser.offer()
+    for i in 0..16 {
+        let entropy = [0u8; 64]
+        for j in 0..64 { entropy[j] = (i * 13 + j * 3 + 7).to_u8() }
+        let _ = desk.answer(0, offer, srvw_rtc_addr(), entropy)?
+    }
+    let seed = srvw_bytes32(7)
+    let server = Server.new(8080, move desk, srvw_rtc_addr(), seed)
+    let io = evloop.Io.for_test(0)
+    let (response, closed) = srvw_offer(mut server, 1, mut io, 0, offer)
+    assert closed
+    assert response.starts_with("HTTP/1.1 503 Service Unavailable\r\n")
+}
+
+test "a datagram from a stranger is ignored" {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(0)
+    server.datagram(std.sys.SocketAddr.localhost(12345), b"junk", mut io)
+    assert io.take_requests() == []
+    assert server.deadline() is .None
+}
+
+test "connections that say nothing are refused beyond a limit" {
+    let server = srvw_server(8080)
+    let io = evloop.Io.for_test(1_000_000_000)
+    for conn in 1..=200 { server.accepted(conn, mut io) }
+    let refused: u64 = 0
+    for request in io.take_requests() {
+        if request is .Abort { .. } { refused += 1 }
+    }
+    assert refused == 200 - MAX_CONVERSATIONS - MAX_REQUESTS
+    io.now += REQUEST_TIMEOUT_NS
+    server.tick(mut io)
+    assert server.deadline() is .None
+}

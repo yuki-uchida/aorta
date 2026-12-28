@@ -1,0 +1,56 @@
+:root{color-scheme:light dark;--bg:#f2f2ee;--surface:#fbfbf8;--surface-2:#ecece6;--text:#1b1e1c;--muted:#565e58;--line:#c9cdc7;--line-strong:#8f9790;--mic:#1d6b55;--parrot:#8a5a16;--on-accent:#fff;--focus:#174ea6;--hover:#dcdcd4}
+@media(prefers-color-scheme:dark){:root{--bg:#111411;--surface:#1a1e1a;--surface-2:#252b25;--text:#edf0ea;--muted:#aeb7ae;--line:#3d463d;--line-strong:#778176;--mic:#72c4a2;--parrot:#e0aa63;--on-accent:#0c1511;--focus:#9dc4ff;--hover:#2c332c}}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;min-height:100vh;padding:32px 0;background:var(--bg);color:var(--text);font-family:"Yu Gothic UI","Yu Gothic","Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",Meiryo,system-ui,sans-serif;font-size:16px;line-height:1.5}
+.tool{width:min(calc(100% - 32px),680px);margin:0 auto;background:var(--surface);border:1px solid var(--line);border-radius:6px}
+.top{display:flex;align-items:baseline;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;padding:20px 22px 16px}
+h1{margin:0;font-size:19px;font-weight:700;letter-spacing:.06em}
+.state{margin:0;min-height:1.5em;color:var(--text);font-size:15px;text-align:right}
+.state[data-tone="error"]{font-weight:700}
+.meters{display:grid;gap:16px;padding:18px 22px 22px;border-top:1px solid var(--line)}
+.meter-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:6px}
+.label{color:var(--text);font-size:13px;font-weight:700}
+.readout{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.meter{position:relative;height:14px;overflow:hidden;background:var(--surface-2);border:1px solid var(--line);border-radius:2px}
+.fill{position:absolute;inset:0;transform:scaleX(0);transform-origin:left center;will-change:transform}
+.mic-fill{background:var(--mic)}
+.parrot-fill{background:var(--parrot)}
+.tick{position:absolute;top:0;bottom:0;width:2px;background:var(--text);opacity:.55}
+.tick-mic{left:44.6%}
+.tick-parrot{left:38.2%}
+.controls{display:flex;align-items:flex-start;gap:24px 32px;padding:20px 22px;border-top:1px solid var(--line)}
+.talk{flex:0 0 auto;min-width:190px;min-height:64px;padding:10px 28px;border:1px solid transparent;border-radius:4px;background:var(--mic);color:var(--on-accent);font:inherit;font-size:23px;font-weight:700;line-height:1.2;cursor:pointer}
+.talk:hover{filter:brightness(.93)}
+.talk:active{filter:brightness(.86)}
+.talk:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+.modes{min-width:0;margin:0;padding:0;border:0}
+.modes legend{margin-bottom:6px;padding:0;color:var(--muted);font-size:13px}
+.mode{display:inline-flex;align-items:center;gap:7px;min-height:40px;margin-right:8px;padding:6px 12px 6px 10px;border:1px solid var(--line);border-radius:4px;background:var(--surface);cursor:pointer;font-size:15px}
+.mode:hover{background:var(--hover)}
+.mode:has(input:checked){border-color:var(--line-strong);font-weight:700}
+.mode input{width:17px;height:17px;margin:0;accent-color:var(--mic)}
+.mode input:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+.modes:disabled .mode{opacity:.55;cursor:default}
+.modes:disabled .mode:hover{background:var(--surface)}
+.modes:disabled input{cursor:default}
+.result{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;padding:16px 22px 18px;border-top:1px solid var(--line)}
+.value{min-width:5ch;font-size:23px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.25}
+.note{color:var(--muted);font-size:12px}
+#remote-audio{display:none}
+@media(max-width:560px){
+body{padding:12px 0}
+.tool{width:calc(100% - 24px);margin:0 auto}
+.top{padding:16px 16px 12px}
+.state{text-align:left}
+.meters{padding:16px 16px 18px}
+.controls{flex-direction:column;gap:18px;padding:18px 16px}
+.talk{width:100%}
+.modes{display:flex;flex-wrap:wrap;gap:8px;width:100%}
+.modes legend{flex:0 0 100%;margin-bottom:0}
+.mode{flex:1 1 0;justify-content:center;margin-right:0}
+.result{padding:14px 16px 16px}
+}
+@media(prefers-reduced-motion:reduce){
+*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}

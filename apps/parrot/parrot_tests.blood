@@ -1,0 +1,196 @@
+namespace parrot
+
+priv const PRT_MS: u64 = 1_000_000
+priv const PRT_FRAME_NS: u64 = 20 * PRT_MS
+priv const PRT_STEP: u64 = 320
+
+priv fn prt_filled(count: u64, value: f32) -> Vec<f32> {
+    Vec.filled(count, value)
+}
+
+priv fn prt_tone(rate: u64, freq_hz: f64, count: u64, amplitude: f64, start: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for n in start..start + count {
+        let phase = std.f64.TAU * freq_hz * n.to_f64() / rate.to_f64()
+        out.push((amplitude * std.f64.sin(phase)).to_f32())
+    }
+    out
+}
+
+priv fn prt_add(mut target: Vec<f32>, samples: [f32]) {
+    for sample in samples { target.push(sample) }
+}
+
+priv fn prt_utterance(freq_hz: f64) -> Vec<f32> {
+    let audio: Vec<f32> = []
+    prt_add(mut audio, prt_filled(3200, 0.0))
+    prt_add(mut audio, prt_tone(16000, freq_hz, 6400, 0.4, 0))
+    prt_add(mut audio, prt_filled(16000, 0.0))
+    audio
+}
+
+priv fn prt_recording_len(audio: [f32]) -> u64 {
+    let talk = call.Talk.new(voice.Config {})
+    let actions: Vec<voice.Action> = []
+    let at: u64 = 0
+    let now: u64 = 0
+    while at < audio.len() {
+        let take = std.num.min(PRT_STEP, audio.len() - at)
+        talk.hear(now, audio[at..at + take], mut actions)
+        at += take
+        now += PRT_FRAME_NS
+    }
+    let found = false
+    for i in 0..actions.len() {
+        match actions[i] {
+            .Transcribe { reply } => { assert reply == 1; found = true },
+            _ => {},
+        }
+    }
+    assert found
+    talk.recording(1).len()
+}
+
+priv fn prt_play_whole(mut p: Parrot, audio: [f32]) -> (Vec<Vec<f32>>, bool) {
+    let frames: Vec<Vec<f32>> = []
+    let flush = false
+    let at: u64 = 0
+    let now: u64 = 0
+    while at < audio.len() {
+        let take = std.num.min(PRT_STEP, audio.len() - at)
+        if p.hear(now, audio[at..at + take], mut frames) { flush = true }
+        at += take
+        now += PRT_FRAME_NS
+    }
+    let end = now + 3_000 * PRT_MS
+    while now <= end {
+        if p.tick(now, mut frames) { flush = true }
+        now += PRT_FRAME_NS
+    }
+    (frames, flush)
+}
+
+priv fn prt_samples(frames: [Vec<f32>]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for frame in frames {
+        for sample in frame { out.push(sample) }
+    }
+    out
+}
+
+priv fn prt_crossings(samples: [f32], from: u64, to: u64) -> u64 {
+    let count: u64 = 0
+    for i in from..to {
+        if samples[i - 1] <= 0.0 && samples[i] > 0.0 { count += 1 }
+    }
+    count
+}
+
+priv fn prt_first_loud(samples: [f32]) -> u64 {
+    for i in 0..samples.len() {
+        if std.f32.abs(samples[i]) > 0.05 { return i }
+    }
+    samples.len()
+}
+
+test "a spoken tone is answered 1.25 times shorter and one tone higher" {
+    let audio = prt_utterance(440.0)
+    let conversation = prt_recording_len(audio)
+    let p = Parrot.new()
+    let (frames, flush) = prt_play_whole(mut p, audio)
+    assert !flush
+    let output = prt_samples(frames)
+    let expected = conversation * 4 / 5
+    assert output.len() >= expected && output.len() - expected < PRT_STEP
+    assert conversation * 4 == expected * 5
+    let loud = prt_first_loud(output)
+    assert loud + 3600 < output.len()
+    let crossings = prt_crossings(output, loud + 400, loud + 3600)
+    assert crossings >= 100 && crossings <= 120
+}
+
+test "speaking over an answer flushes it and the next answer uses its own recording" {
+    let first = prt_utterance(440.0)
+    let second = prt_utterance(660.0)
+    let p = Parrot.new()
+    let frames: Vec<Vec<f32>> = []
+    let saw_flush = false
+    let flush_index: u64 = 0
+    let now: u64 = 0
+    let at: u64 = 0
+    while at < first.len() {
+        let take = std.num.min(PRT_STEP, first.len() - at)
+        let did = p.hear(now, first[at..at + take], mut frames)
+        if did && !saw_flush {
+            saw_flush = true
+            flush_index = frames.len()
+        }
+        at += take
+        now += PRT_FRAME_NS
+    }
+    assert frames.len() > 0
+    let at2: u64 = 0
+    while at2 < second.len() {
+        let take = std.num.min(PRT_STEP, second.len() - at2)
+        let did = p.hear(now, second[at2..at2 + take], mut frames)
+        if did && !saw_flush {
+            saw_flush = true
+            flush_index = frames.len()
+        }
+        at2 += take
+        now += PRT_FRAME_NS
+    }
+    assert saw_flush
+    let end = now + 3_000 * PRT_MS
+    while now <= end {
+        let did = p.tick(now, mut frames)
+        if did && !saw_flush {
+            saw_flush = true
+            flush_index = frames.len()
+        }
+        now += PRT_FRAME_NS
+    }
+    assert saw_flush
+    let after: Vec<Vec<f32>> = []
+    for i in flush_index..frames.len() { after.push(frames[i].clone()) }
+    let output = prt_samples(after)
+    let expected = prt_recording_len(second) * 4 / 5
+    assert output.len() >= expected && output.len() - expected < PRT_STEP
+    let loud = prt_first_loud(output)
+    assert loud + 3600 < output.len()
+    let crossings = prt_crossings(output, loud + 400, loud + 3600)
+    assert crossings >= 155 && crossings <= 175
+}
+
+/// How much sound follows when one block of audio holds the end of the quiet and a whole utterance.
+priv fn prt_answer_to_block(mut p: Parrot, from: u64) -> u64 {
+    let now = from
+    let quiet = prt_filled(320, 0.0)
+    let frames: Vec<Vec<f32>> = []
+    let block = prt_tone(16_000, 660.0, 3_200, 0.4, 0)
+    prt_add(mut block, prt_filled(10_240, 0.0))
+    let _ = p.hear(now, block, mut frames)
+    for _ in 0..200 {
+        now += 20_000_000
+        let _ = p.hear(now, quiet, mut frames)
+    }
+    prt_samples(frames).len()
+}
+
+test "an utterance that interrupts an answer within one block gets its own answer whole" {
+    let quiet = prt_filled(320, 0.0)
+    let unheard: Vec<Vec<f32>> = []
+    let calm = Parrot.new()
+    let busy = Parrot.new()
+    let audio = prt_utterance(440.0)
+    let now: u64 = 0
+    for at in 0..audio.len() / 320 {
+        let _ = calm.hear(now, quiet, mut unheard)
+        let _ = busy.hear(now, audio[at * 320..at * 320 + 320], mut unheard)
+        now += 20_000_000
+    }
+    assert unheard.len() > 0
+    let whole = prt_answer_to_block(mut calm, now)
+    assert whole > 0
+    assert prt_answer_to_block(mut busy, now) == whole
+}

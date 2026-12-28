@@ -1,0 +1,503 @@
+namespace parrot
+
+priv const MAX_HEAD: u64 = 16 * 1024
+priv const MAX_BODY: u64 = 64 * 1024
+priv const MAX_CONVERSATIONS: u64 = 16
+priv const MAX_REQUESTS: u64 = 64
+priv const REQUEST_TIMEOUT_NS: u64 = 10_000_000_000
+priv const MAX_WS_MESSAGE: u64 = 64 * 1024
+priv const CSP_PAGE: str = "default-src 'none'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; worker-src blob:; frame-ancestors 'none'"
+
+@derive(Copy, Eq, Show)
+priv enum Decision {
+    Page,
+    Talk,
+    Offer,
+    Refuse { status: u16 },
+}
+
+priv fn host_allowed(host: str, port: u16) -> bool {
+    // A browser leaves the port out when it is 80.
+    let name: view str = if port == 80 && !host.contains(":") { host } else { host.strip_suffix(":$port") ?? "" }
+    std.text.eq_ignore_ascii_case(name, "localhost") || name == "127.0.0.1"
+}
+
+priv fn is_offer_type(request: web.Request) -> bool {
+    match request.header("content-type") {
+        .Some(value) => std.text.eq_ignore_ascii_case(value.trim(), "application/sdp"),
+        .None => false,
+    }
+}
+
+/// The routing answer before any I/O: host and origin checks come first, then method and limits.
+priv fn decide(request: web.Request, port: u16, conversations: u64) -> Decision {
+    let host = request.header("host") ?? ""
+    if !host_allowed(host, port) { return .Refuse { status: 403 } }
+    let path = request.path()
+    if path == "/" {
+        if request.method != "GET" { return .Refuse { status: 405 } }
+        return .Page
+    }
+    if path == "/talk" {
+        if !request.is_same_origin() { return .Refuse { status: 403 } }
+        if request.method != "GET" { return .Refuse { status: 405 } }
+        if conversations >= MAX_CONVERSATIONS { return .Refuse { status: 503 } }
+        return .Talk
+    }
+    if path == "/offer" {
+        if !request.is_same_origin() { return .Refuse { status: 403 } }
+        if request.method != "POST" { return .Refuse { status: 405 } }
+        if !is_offer_type(request) { return .Refuse { status: 400 } }
+        if conversations >= MAX_CONVERSATIONS { return .Refuse { status: 503 } }
+        return .Offer
+    }
+    .Refuse { status: 404 }
+}
+
+priv enum Connection {
+    Http { reader: web.RequestReader, expires: u64 },
+    Talking { line: call.SocketLine, conversation: Conversation },
+}
+
+priv struct Slot {
+    conn: u64,
+    state: Connection,
+}
+
+priv struct RtcCall {
+    call: u64,
+    conversation: Conversation,
+}
+
+/// The HTTP server, WebSocket conversations and WebRTC calls, without sockets.
+pub struct Server {
+    priv port: u16,
+    priv slots: Vec<Slot>,
+    priv desk: call.RtcDesk,
+    priv address: rtc.Addr,
+    priv call_seed: [u8; 32],
+    priv call_counter: u64,
+    priv rtc_calls: Vec<RtcCall>,
+}
+
+impl evloop.App for Server {
+    fn accepted(mut a: Self, conn: u64, mut io: evloop.Io) { Server.accepted(mut a, conn, mut io) }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: evloop.Io) { Server.received(mut a, conn, bytes, mut io) }
+    fn closed(mut a: Self, conn: u64, mut io: evloop.Io) { Server.closed(mut a, conn, mut io) }
+    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) { Server.datagram(mut a, from, bytes, mut io) }
+    fn deadline(a: Self) -> Option<u64> { Server.deadline(a) }
+    fn tick(mut a: Self, mut io: evloop.Io) { Server.tick(mut a, mut io) }
+}
+
+/// A server that answers for `port`, serves the page and owns `desk` with the advertised RTC
+/// `address` and a key `call_seed` for deriving per-call entropy.
+pub fn Server.new(port: u16, move desk: call.RtcDesk, address: rtc.Addr, call_seed: [u8; 32]) -> Server {
+    Server {
+        port,
+        slots: [],
+        desk,
+        address,
+        call_seed,
+        call_counter: 0,
+        rtc_calls: [],
+    }
+}
+
+/// Starts an HTTP connection with its request head timer. Refuses it while too many are waiting.
+pub fn Server.accepted(mut s: Server, conn: u64, mut io: evloop.Io) {
+    if s.slots.len() >= MAX_CONVERSATIONS + MAX_REQUESTS {
+        io.abort(conn)
+        return
+    }
+    s.slots.push(Slot {
+        conn,
+        state: .Http {
+            reader: web.RequestReader.new(MAX_HEAD, MAX_BODY),
+            expires: io.now.saturating_add(REQUEST_TIMEOUT_NS),
+        },
+    })
+}
+
+/// Feeds bytes from a socket into its HTTP request or WebSocket line.
+pub fn Server.received(mut s: Server, conn: u64, bytes: [u8], mut io: evloop.Io) {
+    let .Some(i) = s.slot_of(conn) else { return }
+    let slot = s.slots.swap_remove(i) ?? return
+    let Slot { state, .. } = slot
+    match move state {
+        .Http { reader, expires } => {
+            let parsed = reader.receive(bytes) catch {
+                web.BadRequest { status } => {
+                    let out = std.bytes.Bytes.new()
+                    web.refuse(mut out, status)
+                    io.send(conn, out.view_of())
+                    io.close(conn)
+                    return
+                },
+            }
+            let .Some(request) = parsed else {
+                s.slots.push(Slot { conn, state: .Http { reader, expires } })
+                return
+            }
+            let rest = reader.into_rest()
+            s.answer(conn, request, rest, mut io)
+        },
+        .Talking { line, conversation } => {
+            let out = std.bytes.Bytes.new()
+            let heard: Vec<f32> = []
+            let texts: Vec<str> = []
+            let open = line.receive(bytes, mut out, mut heard, mut texts)
+            let _ = texts
+            if !open {
+                if out.len() > 0 { io.send(conn, out.view_of()) }
+                io.close(conn)
+                return
+            }
+            let conv = conversation
+            if heard.len() > 0 {
+                let frames: Vec<Vec<f32>> = []
+                let flush = conv.hear(io.now, heard, mut frames)
+                if flush { line.flush(mut out) }
+                for frame in move frames { line.send(frame, mut out) }
+            }
+            if out.len() > 0 { io.send(conn, out.view_of()) }
+            s.slots.push(Slot { conn, state: .Talking { line, conversation: conv } })
+        },
+    }
+}
+
+/// Frees the HTTP or WebSocket conversation of a socket that closed.
+pub fn Server.closed(mut s: Server, conn: u64, mut io: evloop.Io) {
+    let .Some(i) = s.slot_of(conn) else { return }
+    let _ = s.slots.swap_remove(i) catch { std.NotFound { .. } => return }
+}
+
+/// Routes one UDP datagram to the WebRTC desk and queues every reply datagram.
+pub fn Server.datagram(mut s: Server, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
+    let .Some(rtc_from) = socket_to_rtc(from) else { return }
+    let transmits: Vec<rtc.Transmit> = []
+    let events: Vec<call.DeskEvent> = []
+    s.desk.receive(io.now, rtc_from, bytes, mut transmits, mut events)
+    s.dispatch_desk(io.now, move events, mut transmits)
+    send_transmits(mut io, move transmits)
+}
+
+/// The earliest HTTP, conversation, Parrot or desk deadline.
+pub fn Server.deadline(s: Server) -> Option<u64> {
+    let earliest: Option<u64> = .None
+    for slot in s.slots {
+        match slot.state {
+            .Http { expires, .. } => earliest = min_at(earliest, expires),
+            .Talking { conversation, .. } => {
+                match conversation.deadline() {
+                    .Some(due) => earliest = min_at(earliest, due),
+                    .None => {},
+                }
+            },
+        }
+    }
+    for item in s.rtc_calls {
+        match item.conversation.deadline() {
+            .Some(due) => earliest = min_at(earliest, due),
+            .None => {},
+        }
+    }
+    match s.desk.deadline() {
+        .Some(due) => earliest = min_at(earliest, due),
+        .None => {},
+    }
+    earliest
+}
+
+/// Closes due HTTP or idle conversations and advances only the conversations and desk that are due.
+pub fn Server.tick(mut s: Server, mut io: evloop.Io) {
+    let transmits: Vec<rtc.Transmit> = []
+    let desk_events: Vec<call.DeskEvent> = []
+    s.desk.tick(io.now, mut transmits, mut desk_events)
+    s.dispatch_desk(io.now, move desk_events, mut transmits)
+
+    let i: u64 = 0
+    while i < s.slots.len() {
+        if !slot_due(s.slots[i], io.now) {
+            i += 1
+            continue
+        }
+        let slot = s.slots.swap_remove(i) ?? break
+        let Slot { conn, state } = slot
+        match move state {
+            .Http { .. } => io.close(conn),
+            .Talking { line, conversation } => {
+                if conversation.is_idle(io.now) {
+                    let out = std.bytes.Bytes.new()
+                    line.close(mut out)
+                    if out.len() > 0 { io.send(conn, out.view_of()) }
+                    io.close(conn)
+                } else {
+                    let conv = conversation
+                    let frames: Vec<Vec<f32>> = []
+                    let flush = conv.tick(io.now, mut frames)
+                    let out = std.bytes.Bytes.new()
+                    if flush { line.flush(mut out) }
+                    for frame in move frames { line.send(frame, mut out) }
+                    if out.len() > 0 { io.send(conn, out.view_of()) }
+                    s.slots.push(Slot {
+                        conn,
+                        state: .Talking { line, conversation: conv },
+                    })
+                }
+            },
+        }
+    }
+
+    let remaining = s.rtc_calls.len()
+    let at: u64 = 0
+    while remaining > 0 && at < s.rtc_calls.len() {
+        remaining -= 1
+        let idle = s.rtc_calls[at].conversation.is_idle(io.now)
+        let due = conversation_due(s.rtc_calls[at].conversation, io.now)
+        if !due {
+            at += 1
+            continue
+        }
+        let item = s.rtc_calls.try_remove(at) ?? break
+        let RtcCall { call, conversation } = item
+        if idle {
+            s.desk.close(io.now, call, mut transmits)
+        } else {
+            let conv = conversation
+            let frames: Vec<Vec<f32>> = []
+            let _ = conv.tick(io.now, mut frames)
+            for frame in move frames { s.desk.send(io.now, call, frame, mut transmits) }
+            s.rtc_calls.push(RtcCall { call, conversation: conv })
+        }
+    }
+    send_transmits(mut io, move transmits)
+}
+
+priv fn Server.slot_of(s: Server, conn: u64) -> Option<u64> {
+    for i in 0..s.slots.len() {
+        if s.slots[i].conn == conn { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Server.rtc_index(s: Server, call: u64) -> Option<u64> {
+    for i in 0..s.rtc_calls.len() {
+        if s.rtc_calls[i].call == call { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Server.conversations(s: Server) -> u64 {
+    let count = s.rtc_calls.len()
+    for slot in s.slots {
+        match slot.state {
+            .Talking { .. } => count += 1,
+            .Http { .. } => {},
+        }
+    }
+    count
+}
+
+priv fn Server.answer(mut s: Server, conn: u64, request: web.Request, rest: std.bytes.Bytes, mut io: evloop.Io) {
+    let decision = decide(request, s.port, s.conversations())
+    match decision {
+        .Page => {
+            let headers = [
+                web.Header { name: "Content-Type", value: "text/html; charset=utf-8" },
+                web.Header { name: "Cache-Control", value: "no-store" },
+                web.Header { name: "X-Content-Type-Options", value: "nosniff" },
+                web.Header { name: "Referrer-Policy", value: "no-referrer" },
+                web.Header { name: "Content-Security-Policy", value: CSP_PAGE },
+            ]
+            let out = std.bytes.Bytes.new()
+            web.respond(mut out, 200, headers, page_html()) catch { web.BadHeader { .. } => web.refuse(mut out, 500) }
+            io.send(conn, out.view_of())
+            io.close(conn)
+        },
+        .Refuse { status } => {
+            let out = std.bytes.Bytes.new()
+            web.refuse(mut out, status)
+            io.send(conn, out.view_of())
+            io.close(conn)
+        },
+        .Talk => s.start_talk(conn, request, rest, mut io),
+        .Offer => s.answer_offer(conn, request, mut io),
+    }
+}
+
+priv fn Server.start_talk(mut s: Server, conn: u64, request: web.Request, rest: std.bytes.Bytes, mut io: evloop.Io) {
+    let out = std.bytes.Bytes.new()
+    let ws = web.accept_ws(request, MAX_WS_MESSAGE, mut out) catch {
+        web.BadRequest { status } => {
+            let refused = std.bytes.Bytes.new()
+            web.refuse(mut refused, status)
+            io.send(conn, refused.view_of())
+            io.close(conn)
+            return
+        },
+    }
+    let line = call.SocketLine.new(ws)
+    let conv = Conversation.new(io.now)
+    if rest.len() > 0 {
+        let heard: Vec<f32> = []
+        let texts: Vec<str> = []
+        let open = line.receive(rest.view_of(), mut out, mut heard, mut texts)
+        let _ = texts
+        if !open {
+            if out.len() > 0 { io.send(conn, out.view_of()) }
+            io.close(conn)
+            return
+        }
+        if heard.len() > 0 {
+            let frames: Vec<Vec<f32>> = []
+            let flush = conv.hear(io.now, heard, mut frames)
+            if flush { line.flush(mut out) }
+            for frame in move frames { line.send(frame, mut out) }
+        }
+    }
+    if out.len() > 0 { io.send(conn, out.view_of()) }
+    s.slots.push(Slot {
+        conn,
+        state: .Talking { line, conversation: conv },
+    })
+}
+
+priv fn Server.answer_offer(mut s: Server, conn: u64, request: web.Request, mut io: evloop.Io) {
+    let offer = std.bytes.to_str(request.body) catch {
+        std.Malformed { .. } => {
+            reply_text(conn, 400, "offer is not UTF-8 text", mut io)
+            return
+        },
+    }
+    let entropy = s.next_entropy()
+    let answered = s.desk.answer(io.now, offer, s.address, entropy) catch {
+        rtc.BadOffer { why } => {
+            reply_text(conn, 400, why, mut io)
+            return
+        },
+        call.DeskFull { .. } => {
+            let out = std.bytes.Bytes.new()
+            web.refuse(mut out, 503)
+            io.send(conn, out.view_of())
+            io.close(conn)
+            return
+        },
+    }
+    s.rtc_calls.push(RtcCall {
+        call: answered.call,
+        conversation: Conversation.new(io.now),
+    })
+    let headers = [
+        web.Header { name: "Content-Type", value: "application/sdp" },
+        web.Header { name: "Cache-Control", value: "no-store" },
+    ]
+    let out = std.bytes.Bytes.new()
+    web.respond(mut out, 200, headers, answered.sdp) catch { web.BadHeader { .. } => web.refuse(mut out, 500) }
+    io.send(conn, out.view_of())
+    io.close(conn)
+}
+
+priv fn Server.next_entropy(mut s: Server) -> [u8; 64] {
+    let counter = s.call_counter
+    s.call_counter = counter.wrapping_add(1)
+    derive_entropy(s.call_seed, counter)
+}
+
+priv fn Server.dispatch_desk(mut s: Server, now: u64, move events: Vec<call.DeskEvent>, mut transmits: Vec<rtc.Transmit>) {
+    for event in move events {
+        match move event {
+            .Connected { .. } => {},
+            .Heard { call, samples } => s.rtc_heard(now, call, samples, mut transmits),
+            .Closed { call, .. } => s.remove_rtc_call(call),
+        }
+    }
+}
+
+priv fn Server.rtc_heard(mut s: Server, now: u64, call: u64, samples: [f32], mut transmits: Vec<rtc.Transmit>) {
+    let .Some(i) = s.rtc_index(call) else { return }
+    let item = s.rtc_calls.try_remove(i) ?? return
+    let RtcCall { call: id, conversation } = item
+    let conv = conversation
+    let frames: Vec<Vec<f32>> = []
+    let _ = conv.hear(now, samples, mut frames)
+    for frame in move frames { s.desk.send(now, id, frame, mut transmits) }
+    s.rtc_calls.push(RtcCall { call: id, conversation: conv })
+}
+
+priv fn Server.remove_rtc_call(mut s: Server, call: u64) {
+    let .Some(i) = s.rtc_index(call) else { return }
+    let _ = s.rtc_calls.try_remove(i)
+}
+
+priv fn reply_text(conn: u64, status: u16, text: str, mut io: evloop.Io) {
+    let headers = [web.Header { name: "Content-Type", value: "text/plain; charset=utf-8" }]
+    let out = std.bytes.Bytes.new()
+    web.respond(mut out, status, headers, text) catch { web.BadHeader { .. } => web.refuse(mut out, status) }
+    io.send(conn, out.view_of())
+    io.close(conn)
+}
+
+
+priv fn send_transmits(mut io: evloop.Io, move transmits: Vec<rtc.Transmit>) {
+    for item in move transmits {
+        io.send_to(rtc_to_socket(item.to), item.bytes.view_of())
+    }
+}
+
+priv fn derive_entropy(seed: [u8; 32], counter: u64) -> [u8; 64] {
+    let first = [0u8; 9]
+    let second = [0u8; 9]
+    first[0] = 0
+    second[0] = 1
+    std.bytes.store_u64_be_slice(mut first, 1, counter)
+    std.bytes.store_u64_be_slice(mut second, 1, counter)
+    let a = std.crypto.hmac_sha256(seed, first)
+    let b = std.crypto.hmac_sha256(seed, second)
+    let out = [0u8; 64]
+    for i in 0..32 { out[i] = a[i] }
+    for i in 0..32 { out[32 + i] = b[i] }
+    out
+}
+
+priv fn socket_to_rtc(from: std.sys.SocketAddr) -> Option<rtc.Addr> {
+    match from {
+        .V4 { ip, port } => {
+            let octets = ip.octets()
+            let raw = [0u8; 16]
+            for i in 0..4 { raw[i] = octets[i] }
+            .Some(rtc.Addr { is_v6: false, ip: raw, port })
+        },
+        .V6 { .. } => .None,
+    }
+}
+
+priv fn rtc_to_socket(a: rtc.Addr) -> std.sys.SocketAddr {
+    if a.is_v6 {
+        std.sys.SocketAddr.v6(std.sys.Ipv6Addr.from_octets(a.ip), a.port)
+    } else {
+        let octets: [u8; 4] = [a.ip[0], a.ip[1], a.ip[2], a.ip[3]]
+        std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets(octets), a.port)
+    }
+}
+
+priv fn slot_due(slot: Slot, now: u64) -> bool {
+    match slot.state {
+        .Http { expires, .. } => expires <= now,
+        .Talking { conversation, .. } => conversation_due(conversation, now),
+    }
+}
+
+priv fn conversation_due(c: Conversation, now: u64) -> bool {
+    if c.is_idle(now) { return true }
+    match c.deadline() {
+        .Some(due) => due <= now,
+        .None => false,
+    }
+}
+
+priv fn min_at(best: Option<u64>, at: u64) -> Option<u64> {
+    match best {
+        .None => .Some(at),
+        .Some(old) => .Some(std.num.min(old, at)),
+    }
+}

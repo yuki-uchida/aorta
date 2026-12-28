@@ -1,0 +1,45 @@
+namespace parrot
+
+priv const IDLE_NS: u64 = 60_000_000_000
+
+/// One Parrot conversation with its last sound time; shared by WebSocket and WebRTC transports.
+pub struct Conversation {
+    priv parrot: Parrot,
+    priv last_sound: u64,
+}
+
+/// A conversation that has heard no audio yet, created at `now`.
+pub fn Conversation.new(now: u64) -> Conversation {
+    Conversation { parrot: Parrot.new(), last_sound: now }
+}
+
+/// Feeds 16 kHz samples and appends 20 ms frames. Returns true when the browser should flush before
+/// it plays them.
+pub fn Conversation.hear(mut c: Conversation, now: u64, samples: [f32], mut frames: Vec<Vec<f32>>) -> bool {
+    if samples.len() > 0 { c.last_sound = now }
+    let flush = c.parrot.hear(now, samples, mut frames)
+    if frames.len() > 0 { c.last_sound = now }
+    flush
+}
+
+/// Advances timers, appends due 20 ms frames, and returns true when the browser should flush before
+/// it plays them.
+pub fn Conversation.tick(mut c: Conversation, now: u64, mut frames: Vec<Vec<f32>>) -> bool {
+    let flush = c.parrot.tick(now, mut frames)
+    if frames.len() > 0 { c.last_sound = now }
+    flush
+}
+
+/// When to call `tick` next: the earliest Parrot timer or the 60-second idle close.
+pub fn Conversation.deadline(c: Conversation) -> Option<u64> {
+    let idle = c.last_sound.saturating_add(IDLE_NS)
+    match c.parrot.deadline() {
+        .Some(due) => .Some(std.num.min(idle, due)),
+        .None => .Some(idle),
+    }
+}
+
+/// Whether 60 seconds have passed without sound in this conversation.
+pub fn Conversation.is_idle(c: Conversation, now: u64) -> bool {
+    now.saturating_sub(c.last_sound) >= IDLE_NS
+}

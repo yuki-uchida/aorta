@@ -1,0 +1,14 @@
+/// `parrot`: the voice echo server joining the libraries. No model, no API keys.
+Package {
+    name: "parrot"
+    version: "0.1.0"
+    caps: [.Clock, .Net, .Stdio, .Env, .Random]
+    deps: [
+        Dep { name: "evloop", caps: [.Clock, .Net] }
+        Dep { name: "web" }
+        Dep { name: "voice" }
+        Dep { name: "sound" }
+        Dep { name: "rtc" }
+        Dep { name: "call" }
+    ]
+}

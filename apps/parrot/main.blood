@@ -1,0 +1,96 @@
+namespace parrot
+
+/// The port used when `--port` is not given.
+pub const DEFAULT_PORT: u16 = 8080
+
+/// Parses the command line: no arguments picks 8080, `--port N` picks N (0 asks for a free one).
+priv fn parse_port_args(args: Vec<str>) -> Option<u16> {
+    if args.len() == 0 { return .Some(DEFAULT_PORT) }
+    if args.len() == 2 && args[0] == "--port" { return parse_port(args[1]) }
+    .None
+}
+
+priv fn parse_port(text: str) -> Option<u16> {
+    if text.len() == 0 || text.len() > 5 { return .None }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < '0' || b > '9' { return .None }
+        value = value * 10 + (b - '0').to_u64()
+    }
+    if value > 65535 { return .None }
+    .Some(value.to_u16())
+}
+
+priv fn random32() -> Option<[u8; 32]> needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(32) catch { std.os.Errno { .. } => return .None }
+    if bytes.len() != 32 { return .None }
+    let out = [0u8; 32]
+    for i in 0..32 { out[i] = bytes[i] }
+    .Some(out)
+}
+
+/// Listens on 127.0.0.1 and the reachable IPv4 address for UDP, prints
+/// `http://127.0.0.1:PORT/` once listening, and serves until stopped.
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Env, std.sys.Random } {
+    let args = std.os.args()
+    let .Some(port) = parse_port_args(args) else {
+        std.sys.Stdio.eprintln("usage: parrot [--port N]")
+        return 2
+    }
+    let local = std.sys.Net.local_addrs() catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("parrot: cannot read local addresses")
+            return 1
+        },
+    }
+    let reachable = call.reachable_address(local)
+    let opened = evloop.Loop.open(evloop.Config {
+        listen: .Some(std.sys.SocketAddr.localhost(port)),
+        udp: .Some(std.sys.SocketAddr.v4(reachable, 0)),
+    }) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("parrot: cannot listen")
+            return 1
+        },
+    }
+    let .Some(bound) = opened.port() else {
+        evloop.Loop.close(move opened)
+        return 1
+    }
+    let .Some(udp_port) = opened.udp_port() else {
+        evloop.Loop.close(move opened)
+        return 1
+    }
+    let .Some(identity_entropy) = random32() else {
+        evloop.Loop.close(move opened)
+        return 1
+    }
+    let .Some(call_seed) = random32() else {
+        evloop.Loop.close(move opened)
+        return 1
+    }
+    let wall = std.time.wall_ns()
+    let billion: i64 = 1_000_000_000
+    let now_unix: u64 = if wall > 0 { (wall / billion).to_u64() } else { 0 }
+    let desk = call.RtcDesk.new(identity_entropy, now_unix)
+    let octets = reachable.octets()
+    let raw = [0u8; 16]
+    for i in 0..4 { raw[i] = octets[i] }
+    let address = rtc.Addr { is_v6: false, ip: raw, port: udp_port }
+    let server = Server.new(bound, move desk, address, call_seed)
+    let line = "http://127.0.0.1:${bound}/\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line)) catch {
+        std.sys.IoError { .. } => {
+            evloop.Loop.close(move opened)
+            return 1
+        },
+    }
+    opened.run(mut server) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("parrot: loop failed")
+            return 1
+        },
+    }
+    0
+}
