@@ -254,12 +254,11 @@ priv fn Session.meet(s: Session, move link: Option<Link>, answered: bool, nothin
     }
     let ice: IceRole = if answered || remote.lite {
         .Controlling
-    } else if s.reach.mapped is .Some(_) || s.reach.relay is .Some(_) || setup == .Some(.Passive) {
-        // Behind such an address nothing comes in before we have sent something. And a DTLS client speaks first,
-        // so it has to know that the address is not a forged one.
-        .Controlled
-    } else {
+    } else if s.reach.is_open() && setup != .Some(.Passive) {
         .Lite
+    } else {
+        // A DTLS client speaks first, so it has to know that the address is not a forged one.
+        .Controlled
     }
     (remote, ice, setup == .Some(.Passive))
 }

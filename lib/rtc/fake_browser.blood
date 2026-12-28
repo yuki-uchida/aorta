@@ -519,7 +519,7 @@ pub fn FakeBrowser.accept(mut b: FakeBrowser, sdp: str) fails { BadSdp } {
     b.server_ufrag = link.remote.login.ufrag.clone()
     b.server_password = link.remote.login.password.clone()
     b.server_fingerprint = link.remote.fingerprint
-    if link.remote.candidates.len() > 0 { b.server_addr = link.remote.candidates[0] }
+    if link.remote.candidates.len() > 0 { b.server_addr = link.remote.candidates[0].addr }
     let format = answer.sections[0].codecs()[0]
     b.codec = format.codec
     b.codec_pt = format.number

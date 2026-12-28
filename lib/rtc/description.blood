@@ -44,7 +44,7 @@ pub struct Remote {
     pub fingerprint: [u8; 32],
     /// It only answers ICE checks, so the checks are ours to make.
     pub lite: bool,
-    pub candidates: Vec<Addr>,
+    pub candidates: Vec<Candidate>,
 }
 
 /// Which side starts the DTLS handshake (RFC 8842, section 5.1): the writer, the reader, or whoever the
@@ -72,7 +72,7 @@ pub struct Section {
     priv password: Option<str> = .None,
     priv fingerprint: Option<[u8; 32]> = .None,
     priv setup: Option<Setup> = .None,
-    priv candidates: Vec<Addr> = [],
+    priv candidates: Vec<Candidate> = [],
     priv rtcp_mux: bool = false,
     priv mappings: Vec<Mapping> = [],
     priv mid_extension: Option<u8> = .None,
@@ -198,7 +198,7 @@ priv fn Section.read_attribute(mut s: Section, name: str, value: str) fails { Ba
             if !is_token(value) { fail BadSdp { why: "the SDP has a malformed a=mid" } }
             s.mid = value.clone()
         },
-        "candidate" => if read_candidate(value) is .Some(addr) { s.add_candidate(addr) },
+        "candidate" => if read_candidate(value) is .Some(one) { s.add_candidate(one) },
         "sendrecv" => s.direction = .SendRecv,
         "sendonly" => s.direction = .SendOnly,
         "recvonly" => s.direction = .RecvOnly,
@@ -229,9 +229,9 @@ priv fn Section.read_attribute(mut s: Section, name: str, value: str) fails { Ba
 }
 
 /// IPv4 and IPv6 are counted apart, because a call uses only one of them.
-priv fn Section.add_candidate(mut s: Section, addr: Addr) {
-    let family = s.candidates.filter(|c| c.is_v6 == addr.is_v6)
-    if family.len() < MAX_SDP_CANDIDATES && !family.contains(addr) { s.candidates.push(addr) }
+priv fn Section.add_candidate(mut s: Section, one: Candidate) {
+    let family = s.candidates.filter(|c| c.addr.is_v6 == one.addr.is_v6)
+    if family.len() < MAX_SDP_CANDIDATES && !family.contains(one) { s.candidates.push(one) }
 }
 
 /// The audio codecs of the section that we know, in the order of its formats.
@@ -287,7 +287,7 @@ pub fn Section.has_transport(s: Section) -> bool {
 
 /// What the used sections say about their one transport, or nothing if none is used. One section speaks
 /// for all: the first of the group that is used and has everything (RFC 9143, section 7.2), or if there is
-/// none, the first that has everything.
+/// none, the first that has everything. Candidates may be in any section with the same login.
 pub fn Description.link(d: Description, used: [bool]) -> Option<Link> fails { BadSdp } {
     let first = used.find_index(|u| u) ?? return .None
     let group: Vec<u64> = [first]
@@ -304,8 +304,13 @@ pub fn Description.link(d: Description, used: [bool]) -> Option<Link> fails { Ba
     let .Some(ufrag) = speaker.ufrag else { fail BadSdp { why: "the SDP has no a=ice-ufrag" } }
     let .Some(password) = speaker.password else { fail BadSdp { why: "the SDP has no a=ice-pwd" } }
     let .Some(fingerprint) = speaker.fingerprint else { fail BadSdp { why: "the SDP has no sha-256 fingerprint" } }
+    let candidates = speaker.candidates.clone()
+    for i in group {
+        if d.sections[i].ufrag != speaker.ufrag { continue }
+        for one in d.sections[i].candidates { if !candidates.contains(one) { candidates.push(one) } }
+    }
     .Some(Link {
-        remote: Remote { login: IceLogin { ufrag: ufrag.clone(), password: password.clone() }, fingerprint, lite: d.lite, candidates: speaker.candidates.clone() },
+        remote: Remote { login: IceLogin { ufrag: ufrag.clone(), password: password.clone() }, fingerprint, lite: d.lite, candidates },
         setup: speaker.setup,
     })
 }
@@ -398,7 +403,7 @@ priv fn read_mid_extension(value: str) -> Option<u8> {
 
 /// The address in an `a=candidate` value, if we can use it: component 1, over UDP or to a port that takes
 /// TCP connections (RFC 6544, section 4.5), and not a host name such as the `.local` ones of RFC 8828.
-pub fn read_candidate(value: str) -> Option<Addr> {
+pub fn read_candidate(value: str) -> Option<Candidate> {
     let words = value.split(" ")
     if words.len() < 8 || words[1] != "1" { return .None }
     let via: Via = match std.text.ascii_lower_str(words[2]) {
@@ -418,7 +423,7 @@ pub fn read_candidate(value: str) -> Option<Addr> {
         .V4(v4) => { let _ = std.slice.copy_bytes(mut out, v4.octets()) },
         .V6(v6) => { let _ = std.slice.copy_bytes(mut out, v6.octets()) },
     }
-    .Some(Addr { via, is_v6: ip is .V6(_), ip: out, port: port.to_u16() })
+    .Some(Candidate { addr: Addr { via, is_v6: ip is .V6(_), ip: out, port: port.to_u16() }, is_relayed: words[7] == "relay" })
 }
 
 /// One section as we write it.

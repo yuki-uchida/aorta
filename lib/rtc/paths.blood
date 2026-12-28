@@ -11,7 +11,7 @@ priv const FORMER_NS: u64 = 3_000_000_000
 
 /// A candidate that came apart from the SDP, and the login of the peer that it belongs to if it says so.
 priv struct Trickled {
-    addr: Addr,
+    candidate: Candidate,
     ufrag: Option<str>,
 }
 
@@ -46,7 +46,7 @@ pub fn Paths.new(secret: [u8; 32], reach: Reach) -> Paths {
 /// Follows what the last offer and answer say. A new login starts a new agent. So does `has_moved`, which means that
 /// the peer may have left all its addresses, if it is on us to find the new one.
 pub fn Paths.follow(
-    mut p: Paths, now: u64, role: IceRole, local: IceLogin, remote: IceLogin, candidates: [Addr], has_moved: bool,
+    mut p: Paths, now: u64, role: IceRole, local: IceLogin, remote: IceLogin, candidates: [Candidate], has_moved: bool,
 ) {
     p.agents.retain(|a| !a.expired(now))
     let known = !(has_moved && role == .Controlling) && p.agents.any(|a| a.local == local && a.remote == remote)
@@ -60,7 +60,7 @@ pub fn Paths.follow(
         p.agents.push(Ice.new(role, local.clone(), remote.clone(), [], secret, now))
         p.waits_until = now
     }
-    for addr in candidates { p.add(now, Trickled { addr, ufrag: .Some(remote.ufrag.clone()) }) }
+    for candidate in candidates { p.add(now, Trickled { candidate, ufrag: .Some(remote.ufrag.clone()) }) }
     for one in move std.mem.replace<Vec<Trickled>>(mut p.early, []) { p.add(now, move one) }
 }
 
@@ -72,7 +72,8 @@ pub fn Paths.restart(mut p: Paths, now: u64, reach: Reach) {
 
 /// Adds a candidate that came apart from the SDP, also one that came too early.
 pub fn Paths.add(mut p: Paths, now: u64, move one: Trickled) {
-    if one.addr.is_v6 != p.is_v6 { return }
+    let addr = one.candidate.addr
+    if addr.is_v6 != p.is_v6 { return }
     let newest: Option<u64> = .None
     for i in 0..p.agents.len() {
         if one.ufrag is .None || one.ufrag == .Some(p.agents[i].remote.ufrag.clone()) { newest = .Some(i) }
@@ -81,8 +82,8 @@ pub fn Paths.add(mut p: Paths, now: u64, move one: Trickled) {
         if p.early.len() < MAX_EARLY { p.early.push(one) }
         return
     }
-    p.agents[i].add_candidate(now, one.addr)
-    if p.has_relay && one.addr.via == .Udp { p.agents[i].add_candidate(now, routed_via(one.addr, .Relay)) }
+    p.agents[i].add_candidate(now, one.candidate)
+    if p.has_relay && addr.via == .Udp { p.agents[i].add_candidate(now, Candidate { addr: routed_via(addr, .Relay) }) }
 }
 
 /// Where to send media, unless the peer's consent has ended.
@@ -166,8 +167,8 @@ priv fn read_trickled(text: str) -> Option<Trickled> {
     let words = text.split(" ")
     let line: view str = text.strip_prefix("a=") ?? text
     let value: view str = line.strip_prefix("candidate:") ?? return .None
-    let addr = read_candidate(value) ?? return .None
+    let candidate = read_candidate(value) ?? return .None
     let at = words.find_index(|w| w == "ufrag")
     let ufrag: Option<str> = if at is .Some(i) && i + 1 < words.len() { .Some(words[i + 1].clone()) } else { .None }
-    .Some(Trickled { addr, ufrag })
+    .Some(Trickled { candidate, ufrag })
 }

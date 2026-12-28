@@ -97,10 +97,10 @@ test "a candidate that comes later is checked until an address has answered" {
     let caller = it_caller([])
     let answerer = it_answerer()
     assert it_run(mut caller, 0, IT_SEC).is_empty()
-    caller.add_candidate(IT_SEC, it_addr(4, 5000))
+    caller.add_candidate(IT_SEC, Candidate { addr: it_addr(4, 5000) })
     it_exchange(mut caller, mut answerer, IT_SEC)
     assert caller.has(it_addr(4, 5000))
-    caller.add_candidate(IT_SEC, it_addr(5, 5000))
+    caller.add_candidate(IT_SEC, Candidate { addr: it_addr(5, 5000) })
     assert !it_run(mut caller, IT_SEC, 3 * IT_SEC).any(|s| s.1.to == it_addr(5, 5000))
 }
 
@@ -257,7 +257,7 @@ test "a signed 403 to a check rules out that address and no other" {
     write_binding_error(mut reply, transaction_of(checks[0].1.bytes), 403, .Some(it_theirs().password))
     caller.receive(100 * IT_MS, it_addr(2, 5000), reply.view_of(), mut [])
     assert !caller.expired(100 * IT_MS)
-    caller.add_candidate(100 * IT_MS, it_addr(2, 5000))
+    caller.add_candidate(100 * IT_MS, Candidate { addr: it_addr(2, 5000) })
     let later = it_run(mut caller, 100 * IT_MS, 10 * IT_SEC)
     assert !later.is_empty() && later.all(|sent| sent.1.to == it_addr(3, 5000))
     let next = caller.deadline() ?? u64.MAX
@@ -282,7 +282,7 @@ test "without an answer to our own checks the call expires, even when the peer s
 
 test "a lite agent makes no checks" {
     let answerer = it_answerer()
-    answerer.add_candidate(0, it_addr(2, 5000))
+    answerer.add_candidate(0, Candidate { addr: it_addr(2, 5000) })
     assert it_run(mut answerer, 0, 30 * IT_SEC).is_empty()
 }
 
@@ -352,11 +352,10 @@ priv fn it_answer_check(mut ice: Ice, addr: Addr, now: u64, check: [u8]) {
     for reply in move replies { ice.receive(now, addr, reply.bytes, mut []) }
 }
 
-priv fn it_use_candidate() -> Vec<u8> {
-    it_wire(
-        Check { transaction: [2; 12], priority: 1, tie_breaker: 5, controlling: true, use_candidate: true },
-        "ours:them", it_ours().password,
-    )
+priv fn it_use_candidate() -> Vec<u8> { it_ask_full(true) }
+
+priv fn it_ask_full(use_candidate: bool) -> Vec<u8> {
+    it_wire(Check { transaction: [2; 12], priority: 1, tie_breaker: 5, controlling: true, use_candidate }, "ours:them", it_ours().password)
 }
 
 /// The peer nominates `addr` and answers the check that follows there. Returns when it did.
@@ -515,7 +514,7 @@ test "a controlling agent answers 487 when it wins a role conflict and switches 
     won.receive(0, it_addr(6, 6000), challenge, mut out)
     assert out.len() == 1 && it_reply_error(out[0].bytes, it_ours().password) == 487
     assert !won.has(it_addr(6, 6000)) && won.selected() == .None
-    won.add_candidate(0, it_addr(2, 5000))
+    won.add_candidate(0, Candidate { addr: it_addr(2, 5000) })
     let checks: Vec<Transmit> = []
     won.tick(0, mut checks)
     assert checks.len() == 1
@@ -551,7 +550,7 @@ test "a controlled agent switches to controlling when it wins a role conflict an
     won.receive(0, it_addr(6, 6000), challenge, mut out)
     assert out.len() == 1 && it_reply_error(out[0].bytes, it_ours().password) == 0
     assert won.has(it_addr(6, 6000)) && won.selected() == .None
-    won.add_candidate(0, it_addr(2, 5000))
+    won.add_candidate(0, Candidate { addr: it_addr(2, 5000) })
     let checks: Vec<Transmit> = []
     won.tick(0, mut checks)
     assert checks.len() == 1
@@ -567,7 +566,7 @@ test "a controlled agent switches to controlling when it wins a role conflict an
     lost.receive(0, it_addr(6, 6000), use_candidate, mut out2)
     assert out2.len() == 1 && it_reply_error(out2[0].bytes, it_ours().password) == 487
     assert !lost.has(it_addr(6, 6000)) && lost.selected() == .None
-    lost.add_candidate(0, it_addr(2, 5000))
+    lost.add_candidate(0, Candidate { addr: it_addr(2, 5000) })
     let checks2: Vec<Transmit> = []
     lost.tick(0, mut checks2)
     assert checks2.len() == 1
@@ -721,7 +720,7 @@ test "when UDP is silent the other route is selected" {
     assert it_select_silent_udp(.Relay) == .Some(relay)
 }
 
-test "TCP candidates from the SDP are checked only by a controlling agent" {
+test "TCP candidates are checked whoever nominates, a second after the direct ones" {
     let tcp = it_via(2, 5000, .Tcp)
     let udp = it_via(3, 5000, .Udp)
     let relay = it_via(4, 5000, .Relay)
@@ -731,11 +730,21 @@ test "TCP candidates from the SDP are checked only by a controlling agent" {
     assert sent_c.any(|s| s.1.to == udp && s.0 == 0)
     let controlled = Ice.new(.Controlled, it_ours(), it_theirs(), [tcp, udp, relay], [7; 32], 0)
     let sent_d = it_run(mut controlled, 0, 1200 * IT_MS)
-    assert !sent_d.any(|s| s.1.to == tcp)
+    assert sent_d.any(|s| s.1.to == tcp && s.0 >= IT_SEC)
     assert sent_d.any(|s| s.1.to == udp && s.0 == 0)
     assert sent_d.any(|s| s.1.to == relay && s.0 >= IT_SEC)
     let lite = Ice.new(.Lite, it_ours(), it_theirs(), [tcp, udp, relay], [7; 32], 0)
     assert it_run(mut lite, 0, 2 * IT_SEC).is_empty()
+}
+
+test "an address at the peer's TURN server is checked a second after the direct ones" {
+    let caller = it_caller([])
+    caller.add_candidate(0, Candidate { addr: it_addr(2, 5000), is_relayed: true })
+    caller.add_candidate(0, Candidate { addr: it_addr(3, 5000) })
+    let sent = it_run(mut caller, 0, 1200 * IT_MS)
+    assert sent[0].1.to == it_addr(3, 5000)
+    let relayed = sent.filter(|s| s.1.to == it_addr(2, 5000))
+    assert !relayed.is_empty() && relayed.all(|s| s.0 >= IT_SEC)
 }
 
 test "a TCP address a signed request came from is proven and checked in every role" {
@@ -964,15 +973,44 @@ test "deadline becomes none after tick has seen the agent expire" {
     assert caller.deadline() is .None
 }
 
+test "a controlled agent goes to the address the peer uses when it was not the last one nominated" {
+    let (first, second) = (it_addr(2, 5000), it_addr(3, 5000))
+    let ice = Ice.new(.Controlled, it_ours(), it_theirs(), [first, second], [7; 32], 0)
+    let _ = it_nominate(mut ice, 0, first)
+    let start = it_nominate(mut ice, IT_SEC, second)
+    assert ice.selected() == .Some(second)
+    ice.receive(start + 9 * IT_SEC, first, it_ask_full(false), mut [])
+    assert ice.selected() == .Some(second)
+    // As long as the peer asks from the address in use, it stays.
+    ice.receive(start + 9 * IT_SEC, second, it_ask_full(false), mut [])
+    ice.receive(start + 18 * IT_SEC, first, it_ask_full(false), mut [])
+    assert ice.selected() == .Some(second)
+    // One that has not answered us is not used, whoever asks from there.
+    ice.receive(start + 19 * IT_SEC, it_addr(4, 5000), it_ask_full(false), mut [])
+    assert ice.selected() == .Some(second)
+    ice.receive(start + 19 * IT_SEC, first, it_ask_full(false), mut [])
+    assert ice.selected() == .Some(first)
+    assert it_run(mut ice, start + 19 * IT_SEC, start + 29 * IT_SEC).all(|s| s.1.to == first)
+}
+
+test "a controlled agent waits for a nomination, even at an address that has answered" {
+    let ice = Ice.new(.Controlled, it_ours(), it_theirs(), [it_addr(2, 5000)], [7; 32], 0)
+    let checks: Vec<Transmit> = []
+    ice.tick(0, mut checks)
+    ice.receive(0, it_addr(2, 5000), it_answer(transaction_of(checks[0].bytes), it_theirs().password), mut [])
+    ice.receive(20 * IT_SEC, it_addr(2, 5000), it_ask_full(false), mut [])
+    assert ice.has(it_addr(2, 5000)) && ice.selected() is .None
+}
+
 test "a lite agent sends no check whatever the SDP lists" {
     let candidates = [
         it_via(2, 5000, .Udp), it_via(3, 5000, .Tcp), it_via(4, 5000, .Relay),
     ]
     let lite = Ice.new(.Lite, it_ours(), it_theirs(), candidates, [7; 32], 0)
     assert it_run(mut lite, 0, 30 * IT_SEC).is_empty()
-    lite.add_candidate(0, it_via(5, 5000, .Udp))
-    lite.add_candidate(0, it_via(6, 5000, .Tcp))
-    lite.add_candidate(0, it_via(7, 5000, .Relay))
+    lite.add_candidate(0, Candidate { addr: it_via(5, 5000, .Udp) })
+    lite.add_candidate(0, Candidate { addr: it_via(6, 5000, .Tcp) })
+    lite.add_candidate(0, Candidate { addr: it_via(7, 5000, .Relay) })
     assert it_run(mut lite, 30 * IT_SEC, 60 * IT_SEC).is_empty()
 }
 

@@ -55,9 +55,10 @@ test "candidates are UDP addresses and TCP ports that take connections" {
         ("1 1 tcp 1 192.0.2.7 5003 typ host tcptype passive", .Tcp, 5003), ("1 1 TCP 1 192.0.2.7 5004 typ host generation 0 tcptype passive", .Tcp, 5004),
     ]
     for (text, via, port) in good {
-        assert read_candidate(text) == .Some(Addr { via, ip: [192, 0, 2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port })
+        let addr = Addr { via, ip: [192, 0, 2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port }
+        assert read_candidate(text) == .Some(Candidate { addr, is_relayed: text.contains("typ relay") })
     }
-    let v6 = read_candidate("1 1 udp 1 2001:db8::7 5000 typ host").get()?
+    let v6 = read_candidate("1 1 udp 1 2001:db8::7 5000 typ host").get()?.addr
     assert v6.is_v6 && v6.ip == [0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]
     for bad in [
         "", "1", "1 2 udp 1 192.0.2.7 5000 typ host", "1 1 udp 1 192.0.2.7 0 typ host", "1 1 udp 1 192.0.2.7 65536 typ host",
@@ -75,8 +76,8 @@ test "of each address family 16 different candidates are kept" {
         lines.push("a=candidate:1 1 udp 1 2001:db8::7 ${5000 + i} typ host")
     }
     let found = only_section(lines)?.candidates
-    assert found.filter(|c| c.is_v6).len() == 16
-    assert found.filter(|c| !c.is_v6).map(|c| c.port) == Vec.from_fn(16, |i| 5000 + i.to_u16())
+    assert found.filter(|c| c.addr.is_v6).len() == 16
+    assert found.filter(|c| !c.addr.is_v6).map(|c| c.addr.port) == Vec.from_fn(16, |i| 5000 + i.to_u16())
 }
 
 test "a data section says its port and the largest message" {

@@ -31,7 +31,7 @@ A running call can change, too.
 | werift, libdatachannel | works | | |
 
 - The libraries got messages of up to 65,536 bytes back unchanged, and the browsers up to 262,144. On this computer 10 MB went to our echo and back in 1.5 seconds with Firefox and in 5.6 with Chrome.
-- Chrome also calls us over TCP when the page takes the UDP candidates out of our answer.
+- Chrome also calls us over TCP when the page takes the UDP candidates out of our answer. LiveKit's offers work over TCP alone too.
 - Our caller and our echo reach each other over UDP, over TCP alone, and through a TURN server made with Pion, to which we spoke over UDP and over TCP.
 - When the first track is stopped, both browsers start ICE and DTLS again, also between themselves. The audio of the other tracks goes on and the data channels close. Chrome can open new ones. Firefox can't, not even to another Firefox.
 
@@ -78,6 +78,7 @@ All of these are fixed.
   - It forgot a request for consent when it sent the next one, so an answer that took longer than 5 seconds didn't count.
   - `apps/call` dropped the answers to our own checks, because they don't name the call they belong to. An ICE-lite server could not call our apps.
 - Firefox nominates every address of ours that works and then asks for consent at only one of them, which need not be the last. When we took the last one's silence for the end, calls over two paths were cut after 30 seconds. Now we move to the one that Firefox uses after 10 seconds.
+- LiveKit's offer to a listener couldn't connect over TCP alone. Only the side that nominates opened TCP connections, and here that is LiveKit. Now either side does.
 - After an ICE restart we no longer took audio from the old address. Chrome sends one more packet of each track from there. The old address now counts for three more seconds.
 
 ## What is missing
@@ -90,7 +91,7 @@ The first ones stop the most calls.
 4. **A reason for `DtlsFailed`.** The caller learns that the handshake failed, not whether it was the fingerprint, the cipher or an alert from the other side.
 5. **DTLS 1.3.** Everything we met still speaks 1.2.
 6. **More than one speaker in `apps/`.** `lib/rtc` takes up to 16 tracks. A conversation in the parrot and the studio has one.
-7. Smaller things: candidates with a `.local` name are skipped, so the other side has to reach us first. IPv6 was not tried, and neither were TURN servers other than Pion's. We send Opus as one channel at 32 kbit/s, whatever the other side asks for.
+7. Smaller things: candidates with a `.local` name are skipped, so the other side has to reach us first. IPv6 was not tried, and neither were TURN servers other than Pion's. We can't take a track of ours away again, only the other side can. If only the SCTP of the other side dies, its data channels stay silent until the call ends. We send Opus as one channel at 32 kbit/s, whatever the other side asks for.
 
 ## Try it again
 

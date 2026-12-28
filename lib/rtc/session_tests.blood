@@ -81,7 +81,7 @@ test "a browser gets its audio and its data channels but no video" {
     assert settled.agreement == Agreement {
         local: login, ice: .Lite, dtls_client: false, carrier: .Some("0"), mid_extension: .Some(4),
         remote: Remote {
-            login: IceLogin { ufrag: "abcd", password: "abcd0123456789012345678901" }, lite: false, candidates: [THERE],
+            login: IceLogin { ufrag: "abcd", password: "abcd0123456789012345678901" }, lite: false, candidates: [Candidate { addr: THERE }],
             fingerprint: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31],
         },
         tracks: [AgreedTrack {
@@ -111,11 +111,21 @@ test "the first section of the group that we use speaks for the transport" {
     let bare = "m=audio 9 UDP/TLS/RTP/SAVP 0\r\na=mid:1\r\na=rtcp-mux\r\n"
     let s = new_session(1)
     let agreed = s.answer(all([head("0 1"), video("0", "abcd"), bare]))?.agreement
-    assert agreed.remote.login.ufrag == "abcd" && agreed.remote.candidates == [THERE]
+    assert agreed.remote.login.ufrag == "abcd" && agreed.remote.candidates == [Candidate { addr: THERE }]
     assert agreed.tracks[0].send == .Some(Format { codec: .Pcmu, number: 0 })
 
     let s = new_session(1)
-    assert s.answer(all([head("0 1"), video("0", "abcd"), audio("1", "efgh")]))?.agreement.remote.login.ufrag == "efgh"
+    let agreed = s.answer(all([head("0 1"), video("0", "abcd"), audio("1", "efgh")]))?.agreement
+    assert agreed.remote.login.ufrag == "efgh" && agreed.remote.candidates == [Candidate { addr: THERE }]
+}
+
+test "candidates count wherever the group has them, as long as they belong to the same login" {
+    let named = "a=candidate:1 1 udp 2130706431 198.51.100.7 4000 typ host generation 0\r\n"
+    let bare = audio("1", "abcd").replace(named, "")
+    let s = new_session(1)
+    assert s.answer(all([head("0 1"), video("0", "abcd"), bare.clone()]))?.agreement.remote.candidates == [Candidate { addr: THERE }]
+    let s = new_session(1)
+    assert s.answer(all([head("0 1"), video("0", "efgh"), bare]))?.agreement.remote.candidates.is_empty()
 }
 
 test "the first used section of the group carries the transport, and our answer names it first" {
@@ -190,10 +200,11 @@ test "our part in ICE follows from the first agreement and stays" {
     let lite = offer.replace("t=0 0\r\n", "t=0 0\r\na=ice-lite\r\n")
     let mapped = Reach { udp: HERE.udp, mapped: .Some(THERE) }
     let relayed = Reach { udp: HERE.udp, relay: .Some(Addr { via: .Relay, ip: THERE.ip, port: 9 }) }
+    let at_home = Reach { udp: Addr { ip: [192, 168, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 9 } }
     for (reach, sdp, role) in [
         (HERE.clone(), offer.clone(), IceRole.Lite), (HERE.clone(), lite.clone(), IceRole.Controlling),
         (mapped.clone(), offer.clone(), IceRole.Controlled), (relayed, offer.clone(), IceRole.Controlled),
-        (mapped, lite, IceRole.Controlling),
+        (mapped, lite, IceRole.Controlling), (at_home, offer.clone(), IceRole.Controlled),
     ] {
         let s = Session.new([1; 32], [2; 32], reach.clone())
         let settled = s.answer(sdp)?
@@ -209,6 +220,18 @@ test "our part in ICE follows from the first agreement and stays" {
     let settled = a.answer(b.offer())?
     assert settled.agreement.ice == .Controlling
     assert b.accept(settled.sdp)?.get()?.ice == .Lite
+}
+
+test "a home router keeps others from a private address, but not from any other" {
+    for (a, b, is_private) in [
+        (10u8, 1u8, true), (11, 1, false), (172, 15, false), (172, 16, true), (172, 31, true), (172, 32, false), (192, 168, true),
+        (192, 169, false), (100, 63, false), (100, 64, true), (100, 127, true), (100, 128, false), (127, 0, false), (203, 0, false),
+    ] {
+        assert Addr { ip: [a, b, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 9 }.is_private() == is_private
+    }
+    for (first, is_private) in [(0x20u8, false), (0xfc, true), (0xfd, true), (0xfe, false)] {
+        assert Addr { is_v6: true, ip: [first, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], port: 9 }.is_private() == is_private
+    }
 }
 
 test "as a DTLS client we make checks ourselves, because we send before we have heard anything" {
@@ -230,8 +253,9 @@ test "every way to reach us is a candidate" {
         "a=candidate:3 1 udp 1694498815 198.51.100.7 1 typ srflx raddr 0.0.0.0 rport 0",
         "a=candidate:4 1 udp 16777215 198.51.100.7 3 typ relay raddr 0.0.0.0 rport 0",
     ]))
-    // The other side doesn't read the relay as a way that needs our TURN server.
-    assert read_description(sdp)?.sections[0].candidates.map(|c| (c.via, c.port)) == [(Via.Udp, 50000), (.Tcp, 2), (.Udp, 1), (.Udp, 3)]
+    // To the other side the relay is one more UDP address, only not a direct way.
+    assert read_description(sdp)?.sections[0].candidates.map(|c| (c.addr.via, c.addr.port, c.is_relayed))
+        == [(Via.Udp, 50000, false), (.Tcp, 2, false), (.Udp, 1, false), (.Udp, 3, true)]
 
     let v6 = Reach { udp: Addr { is_v6: true, ip: [0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], port: 5 } }
     let s = Session.new([1; 32], [2; 32], v6)

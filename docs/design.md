@@ -78,7 +78,7 @@ WsConnect.new(nonce, seed, max_message)  .write_request(..)  .accept(head) -> Ws
 
 ## rtc: WebRTC
 
-Calls with browsers and with SFUs: audio tracks and data channels over one connection. Either side may make the offer, the first one and any later one. We answer as ICE-lite when anybody can reach us directly and the other side starts DTLS. Otherwise we make ICE checks ourselves.
+Calls with browsers and with SFUs: audio tracks and data channels over one connection. Either side may make the offer, the first one and any later one. We answer as ICE-lite when our address is not a private one and the other side starts DTLS. Otherwise we make ICE checks ourselves, because a home router lets nobody in before we have sent something.
 
 ```blood
 Identity.new(entropy: [u8; 32], now_unix: u64) -> Identity       // a P-256 key and a self-signed certificate; one per process is enough
@@ -86,10 +86,12 @@ Reach { udp: Addr, tcp, mapped, relay }                           // where the o
 Peer.new(identity, reach, entropy: [u8; 64]) -> Peer
 
 peer.answer(now, offer: str) -> str fails { BadSdp }              // the first offer of the other side, or a later one
-peer.add_audio(direction) -> u64   peer.open_channel(label)       // what we want ourselves; `needs_offer` is true until it is agreed on
+peer.add_audio(direction) -> u64 fails { TooMany }                // what we want ourselves; `needs_offer` is true until it is agreed on
+peer.open_channel(label) fails { TooMany }                        // reliable and in order; the label has at most 256 bytes
 peer.restart(now, reach)                                          // we can be reached elsewhere now (ICE restart)
 peer.needs_offer() -> bool   peer.offer() -> str   peer.accept(now, answer: str) fails { BadSdp }
 peer.add_candidate(now, candidate: str)                           // one that came apart from the SDP
+peer.forget(now, addr)                                            // the TCP connection to `addr` is gone
 
 peer.claims(from: Addr, datagram) -> bool                         // to share one UDP port among many peers
 peer.receive(now, identity, from: Addr, datagram, mut out: Vec<Transmit>, mut events: Vec<PeerEvent>)
@@ -104,17 +106,19 @@ PeerEvent: Connected / Audio { track, codec, payload } / Lost { track }
          / ChannelClosed { channel } / Closed { why }
 
 Turn.new(login, stream, family, entropy, now)                     // our place on a TURN server, for all calls together
-turn.send(now, to, data, mut out)  turn.receive(now, packet, mut out) -> TurnEvent  turn.relayed() -> Option<Addr>
+turn.send(now, to, data, mut out)  turn.receive(now, packet, mut out) -> TurnEvent  turn.deadline()  turn.tick(now, mut out)
+turn.relayed() -> Option<Addr>   turn.mapped() -> Option<Addr>    // the address it lends us, and ours as it sees it
 Deframer.new(kind)  .push(bytes, mut packets)   frame(packet, mut out)    // datagrams in a TCP stream
 ```
 
 - `Session` holds what this side wants, what both sides agreed on and an offer of ours without its answer. It gives out an `Agreement`, and `Peer` makes the call match it. So a first offer and a later one take the same way, and a failed one changes nothing.
 - A section keeps its place in the SDP for the whole call. A track that the other side refuses is not asked for again. If both sides offer at once, answering the other's offer drops ours, and `needs_offer` stays true until the next one.
-- An `Addr` says how a datagram goes: over UDP, over a TCP connection or through our TURN server. ICE tries the direct way first and the others a second later. The app moves the bytes (`apps/lines`).
+- An `Addr` says how a datagram goes: over UDP, over a TCP connection or through our TURN server. ICE tries direct UDP first. TCP and the TURN servers of both sides come a second later. The app moves the bytes (`apps/lines`).
 - The order matters. We speak DTLS only with a peer that has sent STUN with a valid signature, and take audio only from a peer that has finished DTLS. A STUN signature alone doesn't stop a forged source address, so DTLS starts with a `HelloVerifyRequest` that proves the round trip. Anyone can send what arrives before that proof, so it changes no state and gets no refusal. We never send an unproven peer more than we received from it.
-- When we answer as ICE-lite, the browser chooses the address. We send to the one that its last valid STUN with `USE-CANDIDATE` came from. If no check comes from there for 10 seconds, another address that was nominated and still sends some takes over, because Firefox nominates several and uses only one. The conversation goes on when a phone moves from Wi-Fi to the mobile network. An ICE-lite agent makes no checks, so a caller that can forge its source address can point the audio of its own call at somebody else.
+- When we answer as ICE-lite, the browser chooses the address. We send to the one that its last valid STUN with `USE-CANDIDATE` came from. The conversation goes on when a phone moves from Wi-Fi to the mobile network. An ICE-lite agent makes no checks, so a caller that can forge its source address can point the audio of its own call at somebody else.
 - When we choose, we check up to 32 candidates and nominate the first that answers, twice a second until the peer sends more than STUN. After that we ask for consent every 4 to 6 seconds (RFC 7675).
 - When we answer without ICE-lite, the peer nominates. Until one of our checks has been answered at an address, only checks, answers to checks and a `HelloVerifyRequest` go there.
+- A peer that nominates may name several addresses and use only one, as Firefox does. When it sends no check from the one in use for 10 seconds, we go to another one that it does send some from.
 - An address that is nominated and then falls silent for 3 seconds before the peer uses it gives way to the next one.
 - A restart has a login of its own. The old address stays in use until the new login has one.
 - When the first section goes, the others lose the transport they shared, and browsers start ICE and DTLS again. We wait for the new DTLS handshake and use the old keys until it is done, because other peers keep their transport. If nothing ever comes for the new handshake, the old keys stay. Data channels end with the old transport.

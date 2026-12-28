@@ -9,6 +9,8 @@ priv struct Pair {
     events: [Vec<PeerEvent>; 2],
     now: u64,
     loss: u64,
+    /// A router lets nothing in to side 1 until that has sent something.
+    is_shut: bool,
     rng: std.rand.Rng,
 }
 
@@ -19,7 +21,7 @@ priv fn pp_identity(side: u64) -> Identity { pt_identity(side.to_u8() + 1) }
 priv fn pp_peer(side: u64) -> Peer { Peer.new(pp_identity(side), Reach { udp: pp_addr(side) }, pt_entropy(side.to_u8() + 3)) }
 
 priv fn pp_pair(seed: u64) -> Pair {
-    Pair { sides: [pp_peer(0), pp_peer(1)], addrs: [pp_addr(0), pp_addr(1)], events: [[], []], now: 0, loss: 0, rng: std.rand.seeded(seed) }
+    Pair { sides: [pp_peer(0), pp_peer(1)], addrs: [pp_addr(0), pp_addr(1)], events: [[], []], now: 0, loss: 0, is_shut: false, rng: std.rand.seeded(seed) }
 }
 
 /// A connected call in which side 0 has asked for one track in `direction`.
@@ -44,8 +46,9 @@ priv fn Pair.deliver(mut c: Pair, from: u64, move sent: Vec<Transmit>) {
     let to = 1 - from
     while !batch.is_empty() {
         let replies: Vec<Transmit> = []
+        if to == 0 { c.is_shut = false }
         for t in move batch {
-            if t.to != c.addrs[to] || c.rng.next() % 100 < c.loss { continue }
+            if t.to != c.addrs[to] || (to == 1 && c.is_shut) || c.rng.next() % 100 < c.loss { continue }
             c.sides[to].receive(c.now, pp_identity(to), c.addrs[1 - to], t.bytes, mut replies, mut c.events[to])
         }
         batch = replies
@@ -676,6 +679,16 @@ test "an answer without candidates connects once a candidate comes later" {
     c.run(PP_SEC)
     assert c.events[0].is_empty()
     c.sides[0].add_candidate(c.now, candidate)
+    c.run(2 * PP_SEC)
+    assert c.events[0] == [.Connected] && c.events[1] == [.Connected]
+}
+
+test "from behind a home router we can answer somebody who can be reached" {
+    let c = pp_pair(5)
+    c.is_shut = true
+    c.sides[1] = Peer.new(pp_identity(1), Reach { udp: Addr { ip: [192, 168, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 6000 } }, pt_entropy(4))
+    let _ = c.sides[0].add_audio(.SendRecv)?
+    c.negotiate(0)?
     c.run(2 * PP_SEC)
     assert c.events[0] == [.Connected] && c.events[1] == [.Connected]
 }

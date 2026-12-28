@@ -19,6 +19,18 @@ pub struct Addr {
     pub port: u16,
 }
 
+/// Whether the address counts in one network only, so that a home router stands between it and the others (RFC 1918,
+/// 4193 and 6598).
+pub fn Addr.is_private(a: Addr) -> bool {
+    if a.is_v6 { return a.ip[0] & 0xfe == 0xfc }
+    match (a.ip[0], a.ip[1]) {
+        (10, _) | (192, 168) => true,
+        (172, next) => next & 0xf0 == 16,
+        (100, next) => next & 0xc0 == 64,
+        _ => false,
+    }
+}
+
 /// Where the other side can reach us.
 @derive(Eq, Show)
 pub struct Reach {
@@ -29,6 +41,17 @@ pub struct Reach {
     pub tcp: Option<Addr> = .None,
     /// Where our TURN server takes datagrams for us.
     pub relay: Option<Addr> = .None,
+}
+
+/// Whether others can reach us before we have sent them anything.
+pub fn Reach.is_open(r: Reach) -> bool { r.mapped is .None && r.relay is .None && !r.udp.is_private() }
+
+/// Where the other side may be.
+@derive(Copy, Eq, Show)
+pub struct Candidate {
+    pub addr: Addr,
+    /// It is at the TURN server of the other side.
+    pub is_relayed: bool = false,
 }
 
 /// A datagram to send.
