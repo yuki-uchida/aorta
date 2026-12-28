@@ -5,17 +5,20 @@ namespace sound
 priv const BASE_HALF_WIDTH: f32 = 16.0
 /// Cutoff as a fraction of the lower Nyquist frequency.
 priv const CUTOFF_MARGIN: f32 = 0.92
+/// Samples the filter multiplies at once.
+priv const LANES: u64 = 8
 
 /// Converts a stream of `f32` samples between two rates in 8000..48000 Hz.
 pub struct Resampler {
     priv upsample: u64,
     priv downsample: u64,
+    /// Filter length, a multiple of `LANES`.
     priv taps: u64,
+    /// One filter of `taps` coefficients for each of the `upsample` places between two input samples.
     priv phases: Vec<f32>,
+    /// The input that later output still needs.
     priv history: Vec<f32>,
-    priv write_pos: u64,
-    priv count: u64,
-    priv position: u64,
+    priv phase: u64,
 }
 
 /// A converter from `from_hz` to `to_hz`, with the filter phases precomputed from the reduced ratio.
@@ -26,7 +29,7 @@ pub fn Resampler.new(from_hz: u64, to_hz: u64) -> Resampler requires from_hz >= 
     let lower = if to_hz >= from_hz { 1.0 } else { to_hz.to_f32() / from_hz.to_f32() }
     let cutoff = lower * CUTOFF_MARGIN
     let half_width = std.f32.ceil(BASE_HALF_WIDTH / cutoff).to_u64()
-    let taps = half_width * 2
+    let taps = (half_width * 2 + LANES - 1) / LANES * LANES
     let phases: Vec<f32> = Vec.with_capacity(upsample * taps)
     for r in 0..upsample {
         let start = phases.len()
@@ -54,36 +57,41 @@ pub fn Resampler.new(from_hz: u64, to_hz: u64) -> Resampler requires from_hz >= 
         downsample,
         taps,
         phases,
-        history: Vec.filled(2 * taps, 0.0),
-        write_pos: 0,
-        count: 0,
-        position: 0,
+        history: Vec.filled(taps - 1, 0.0),
+        phase: 0,
     }
 }
 
 /// Resamples `samples` and appends the output to `out`. The result is the same however the input is
 /// split across calls.
 pub fn Resampler.push(mut r: Resampler, samples: [f32], mut out: Vec<f32>) {
-    for sample in samples {
-        let pos = r.write_pos
-        r.history[pos] = sample
-        r.history[pos + r.taps] = sample
-        r.write_pos += 1
-        if r.write_pos == r.taps { r.write_pos = 0 }
-        r.count += 1
-        while r.position / r.upsample < r.count {
-            let phase = (r.position % r.upsample) * r.taps
-            let start = r.write_pos
-            let value: f32 = 0.0
-            let k: u64 = 0
-            while k < r.taps {
-                value += r.history[start + k] * r.phases[phase + k]
-                k += 1
-            }
-            out.push(value)
-            r.position += r.downsample
+    r.history.reserve(samples.len())
+    for sample in samples { r.history.push(sample) }
+    let whole = r.downsample / r.upsample
+    let rest = r.downsample % r.upsample
+    let start: u64 = 0
+    while start + r.taps <= r.history.len() {
+        let filter = r.phase * r.taps
+        out.push(dot(r.history[start..start + r.taps], r.phases[filter..filter + r.taps]))
+        start += whole
+        r.phase += rest
+        if r.phase >= r.upsample {
+            r.phase -= r.upsample
+            start += 1
         }
     }
+    r.history.drop_front(start)
+}
+
+/// The sum of the products of two slices of one length, a multiple of `LANES`.
+priv fn dot(a: [f32], b: [f32]) -> f32 {
+    let sum = std.simd.f32x8.splat(0.0)
+    let at: u64 = 0
+    while at + LANES <= a.len() {
+        sum = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, at), std.simd.f32x8.load_slice(b, at), sum)
+        at += LANES
+    }
+    std.simd.f32x8.reduce_add(sum)
 }
 
 priv fn greatest_common_divisor(a0: u64, b0: u64) -> u64 {
