@@ -92,8 +92,8 @@ priv fn encode_live_frame(mut e: OpusEncoder, payload: u64, mut out: std.bytes.B
     if rc.tell() + 4 <= total_bits { rc.symbol(2, CELT_SPREAD_ICDF, 5) }
     celt_init_caps(mut e.cap, ENC_LM, 1)
     encode_dynalloc_analysis(mut e, is_transient, payload)
-    encode_dynalloc(mut e, mut rc, total_bits)
-    let alloc_trim = encode_trim(mut rc, total_bits, encode_trim_analysis(e, payload))
+    let budget = encode_dynalloc(mut e, mut rc, total_bits)
+    let alloc_trim = encode_trim(mut rc, budget, encode_trim_analysis(e, payload))
     let bits = (payload * 64).to_i64() - rc.tell_frac().to_i64() - 1
     let anti_rsv: i64 = if is_transient && bits >= ((ENC_LM + 2) << 3).to_i64() { 8 } else { 0 }
     let alloc_bits = bits - anti_rsv
@@ -161,7 +161,9 @@ priv fn encode_tf_bits(mut rc: RangeEncoder, is_transient: bool, payload: u64) {
     if rsv > 0 && CELT_TF_SELECT_TABLE[i0] != CELT_TF_SELECT_TABLE[i0 + 2] { rc.bit(false, 1) }
 }
 
-priv fn encode_dynalloc(mut e: OpusEncoder, mut rc: RangeEncoder, total_bits: u64) {
+/// Writes which bands get more bits than usual. Returns the eighths of a bit that this leaves of all the bits,
+/// which may be less than none.
+priv fn encode_dynalloc(mut e: OpusEncoder, mut rc: RangeEncoder, total_bits: u64) -> i64 {
     let total_frac = (total_bits * 8).to_i64()
     let m = 1u64 << ENC_LM
     let dynalloc_logp: u64 = 6
@@ -184,12 +186,12 @@ priv fn encode_dynalloc(mut e: OpusEncoder, mut rc: RangeEncoder, total_bits: u6
         e.offsets[i] = boost
         if boost > 0 && dynalloc_logp > 2 { dynalloc_logp -= 1 }
     }
+    total_frac
 }
 
-priv fn encode_trim(mut rc: RangeEncoder, total_bits: u64, want: i64) -> i64 {
-    let tell_frac = rc.tell_frac().to_i64()
-    let total_frac = (total_bits * 8).to_i64()
-    if tell_frac + 48 <= total_frac {
+/// Writes the trim if it fits into `budget` eighths of a bit, as the decoder expects, and returns the one to use.
+priv fn encode_trim(mut rc: RangeEncoder, budget: i64, want: i64) -> i64 {
+    if rc.tell_frac().to_i64() + 48 <= budget {
         rc.symbol(want.to_u64(), CELT_TRIM_ICDF, 7)
         want
     } else {

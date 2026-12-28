@@ -136,6 +136,16 @@ test "an impulse after a constant level keeps both ranges equal" {
     encode_decode_check(mut enc, mut dec, samples, 101)?
 }
 
+test "two tones in a small packet keep both ranges equal" {
+    let samples = Vec.from_fn(960, |i| {
+        let t = std.f64.TAU * i.to_f64() / 48000.0
+        ((std.f64.sin(1100.0 * t) + std.f64.sin(6100.0 * t)) / 2.0).to_f32()
+    })
+    let enc = OpusEncoder.new(52)
+    let dec = OpusDecoder.new(1)
+    encode_decode_check(mut enc, mut dec, samples, 52)?
+}
+
 test "a tone that stops between two frames ends without a click" {
     let enc = OpusEncoder.new(80)
     let dec = OpusDecoder.new(1)
