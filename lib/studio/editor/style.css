@@ -317,6 +317,7 @@ body.try-open .canvas-tools { right: 356px; }
   box-shadow: 0 8px 26px var(--shadow); user-select: text; -webkit-user-select: text;
 }
 .try-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.try-head .btn { flex-shrink: 0; }
 .try-title { margin: 0; font-size: 13px; font-weight: 700; flex: none; }
 .try-status { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--ink-2); line-height: 1.35; }
 .try-status.live { color: var(--ok); font-weight: 600; }
@@ -512,7 +513,7 @@ dialog.dlg::backdrop { background: rgba(10, 14, 20, 0.48); }
   #btn-import, #btn-export { padding: 4px 6px; font-size: 11px; }
 }
 
-/* ---- phones: the flow is read-only, with 試す ---- */
+/* ---- phones: the flow is read-only, with Try it ---- */
 
 @media (max-width: 760px) {
   #app { grid-template-columns: minmax(0, 1fr); }

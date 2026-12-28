@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { launchBrowser } from './browser.mjs';
+import { assertNoJapanese, launchBrowser } from './browser.mjs';
 import { decodePcm16, encodeWav, goertzelPower, silence, speechLike, strongestFrequency, tone } from './audio.mjs';
 import {
   collectAnswer,
@@ -498,42 +498,16 @@ test('parrot page in English shows no Japanese text in text, title, aria-label o
     let page = null;
     try {
       page = await browser.open(app.url);
-      const noJapanese = async (label) => {
-        const got = await page.evaluate(`(() => {
-          const re = /[\\u3000-\\u30ff\\u4e00-\\u9fff\\uff00-\\uffef]/;
-          const found = [];
-          if (re.test(document.title)) found.push('title: ' + document.title);
-          const skip = { SCRIPT: true, STYLE: true };
-          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
-          let node;
-          while ((node = walker.nextNode())) {
-            const p = node.parentNode;
-            if (p && skip[p.tagName]) continue;
-            if (re.test(node.nodeValue || '')) found.push('text: ' + node.nodeValue.trim().slice(0, 120));
-          }
-          for (const el of document.querySelectorAll('[title], [aria-label], [placeholder]')) {
-            for (const attr of ['title', 'aria-label', 'placeholder']) {
-              if (el.hasAttribute(attr) && re.test(el.getAttribute(attr))) found.push(attr + ': ' + el.getAttribute(attr));
-            }
-          }
-          for (const el of document.querySelectorAll('input, textarea')) {
-            if (re.test(el.value || '')) found.push('value: ' + el.value.slice(0, 120));
-          }
-          return { lang: document.documentElement.lang, found };
-        })()`);
-        assert.equal(got.lang, 'en', label + ': html lang');
-        assert.deepEqual(got.found, [], label + ': Japanese text found');
-      };
-      await page.waitFor('document.getElementById("state").textContent === "Stopped" && document.getElementById("talk").textContent === "Talk"', { timeoutMs: 8000, description: 'English parrot idle state' });
+await page.waitFor('document.getElementById("state").textContent === "Stopped" && document.getElementById("talk").textContent === "Talk"', { timeoutMs: 8000, description: 'English parrot idle state' });
       assert.equal(await page.evaluate('navigator.language'), 'en-US');
       assert.equal(await page.evaluate('document.title'), 'Parrot');
-      await noJapanese('idle');
+      await assertNoJapanese(page, 'idle');
       await page.click('#talk');
       await page.waitFor('document.getElementById("state").textContent.length > 0 && document.getElementById("talk").textContent === "Stop"', { timeoutMs: 5000, description: 'English parrot starting state' });
-      await noJapanese('connecting or listening');
+      await assertNoJapanese(page, 'connecting or listening');
       await page.click('#talk');
       await page.waitFor('document.getElementById("state").textContent === "Stopped" && document.getElementById("talk").textContent === "Talk"', { timeoutMs: 5000, description: 'English parrot stopped state' });
-      await noJapanese('stopped');
+      await assertNoJapanese(page, 'stopped');
     } finally {
       await browser.close().catch(() => {});
     }

@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchBrowser } from './browser.mjs';
+import { assertNoJapanese, launchBrowser } from './browser.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -779,7 +779,6 @@ test('the editor page works in a real browser', { timeout: 60_000 }, async (t) =
   }
 });
 
-const JAPANESE_RE = /[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]/;
 
 test('the editor page in English shows no Japanese text in any panel', { timeout: 60_000 }, async (t) => {
   const html = readEditorPage();
@@ -787,33 +786,7 @@ test('the editor page in English shows no Japanese text in any panel', { timeout
   const browser = await launchBrowser({ windowSize: { width: 1280, height: 800 }, language: 'en-US' });
   try {
     const page = await browser.open(srv.url);
-    const noJapanese = async (label) => {
-      const got = await page.evaluate(`(() => {
-        const re = /[\\u3000-\\u30ff\\u4e00-\\u9fff\\uff00-\\uffef]/;
-        const found = [];
-        if (re.test(document.title)) found.push('title: ' + document.title);
-        const skip = { SCRIPT: true, STYLE: true };
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
-        let node;
-        while ((node = walker.nextNode())) {
-          const p = node.parentNode;
-          if (p && skip[p.tagName]) continue;
-          if (re.test(node.nodeValue || '')) found.push('text: ' + node.nodeValue.trim().slice(0, 120));
-        }
-        for (const el of document.querySelectorAll('[title], [aria-label], [placeholder]')) {
-          for (const attr of ['title', 'aria-label', 'placeholder']) {
-            if (el.hasAttribute(attr) && re.test(el.getAttribute(attr))) found.push(attr + ': ' + el.getAttribute(attr));
-          }
-        }
-        for (const el of document.querySelectorAll('input, textarea')) {
-          if (re.test(el.value || '')) found.push('value: ' + el.value.slice(0, 120));
-        }
-        return { lang: document.documentElement.lang, found };
-      })()`);
-      assert.equal(got.lang, 'en', label + ': html lang');
-      assert.deepEqual(got.found, [], label + ': Japanese text found');
-    };
-    const clickInspectorButton = (text) => page.evaluate(`(() => {
+const clickInspectorButton = (text) => page.evaluate(`(() => {
       const b = [...document.querySelectorAll('#inspector-body button')].find((x) => x.textContent.trim() === ${JSON.stringify(text)});
       if (!b) return false;
       b.click();
@@ -823,7 +796,7 @@ test('the editor page in English shows no Japanese text in any panel', { timeout
     await page.waitFor('typeof flow !== "undefined" && flow && flow.nodes.length === 22 && !offline', { timeoutMs: 8000, description: 'English clinic template loaded' });
     assert.equal(await page.evaluate('navigator.language'), 'en-US');
     assert.equal(await page.evaluate('flow.name'), 'Clinic booking line');
-    await noJapanese('initial flow');
+    await assertNoJapanese(page, 'initial flow');
 
     const templates = [
       ['clinic', 'Clinic booking line'],
@@ -834,11 +807,11 @@ test('the editor page in English shows no Japanese text in any panel', { timeout
       const beforeId = await page.evaluate('currentId');
       await page.click('#btn-new');
       await page.waitForSelector('#template-dialog[open]', { timeoutMs: 3000 });
-      await noJapanese('template dialog for ' + key);
+      await assertNoJapanese(page, 'template dialog for ' + key);
       assert.equal(await page.evaluate('document.querySelectorAll("#template-list .tpl-card").length'), 3);
       await page.click(`.tpl-card[data-template="${key}"]`);
       await page.waitFor(`!document.getElementById("template-dialog").open && currentId !== ${JSON.stringify(beforeId)} && flow.name === ${JSON.stringify(name)} && flow.nodes.length > 3`, { timeoutMs: 10_000, description: 'opened template ' + key });
-      await noJapanese('template ' + key);
+      await assertNoJapanese(page, 'template ' + key);
     }
 
     const beforeNodeTests = await page.evaluate('currentId');
@@ -852,7 +825,7 @@ test('the editor page in English shows no Japanese text in any panel', { timeout
     await page.waitFor('sel.size === 22');
     await pressKey(page, 'Delete', 'Delete', 46);
     await page.waitFor('flow.nodes.length === 0 && flow.edges.length === 0');
-    await noJapanese('empty flow');
+    await assertNoJapanese(page, 'empty flow');
 
     const ids = {};
     for (const type of ['say', 'listen', 'model', 'branch', 'call', 'end']) {
@@ -860,29 +833,29 @@ test('the editor page in English shows no Japanese text in any panel', { timeout
       await page.click(`.pal-item[data-type="${type}"]`);
       await page.waitFor(`flow.nodes.length === ${before + 1} && sel.size === 1 && flow.nodes[${before}].type === "${type}"`);
       ids[type] = await page.evaluate('Array.from(sel)[0]');
-      await noJapanese('node settings for ' + type);
+      await assertNoJapanese(page, 'node settings for ' + type);
     }
 
     await page.click(`#nodes .node[data-id="${ids.model}"] .node-head`);
     await page.waitFor(`sel.has("${ids.model}")`);
     assert.equal(await clickInspectorButton('Add exit'), true);
-    await noJapanese('model with two exits');
+    await assertNoJapanese(page, 'model with two exits');
     assert.equal(await clickInspectorButton('Add variable'), true);
-    await noJapanese('model with an exit variable');
+    await assertNoJapanese(page, 'model with an exit variable');
 
     await page.click(`#nodes .node[data-id="${ids.branch}"] .node-head`);
     await page.waitFor(`sel.has("${ids.branch}")`);
     assert.equal(await clickInspectorButton('Add condition'), true);
-    await noJapanese('branch with two conditions');
+    await assertNoJapanese(page, 'branch with two conditions');
     assert.equal(await clickInspectorButton('Add value'), true);
-    await noJapanese('branch with an extra value');
+    await assertNoJapanese(page, 'branch with an extra value');
 
     await page.click(`#nodes .node[data-id="${ids.call}"] .node-head`);
     await page.waitFor(`sel.has("${ids.call}")`);
     assert.equal(await clickInspectorButton('Add header'), true);
-    await noJapanese('call with a header');
+    await assertNoJapanese(page, 'call with a header');
     assert.equal(await clickInspectorButton('Add saved variable'), true);
-    await noJapanese('call with a saved variable');
+    await assertNoJapanese(page, 'call with a saved variable');
 
     await page.click(`#nodes .node[data-id="${ids.say}"] .node-head`);
     await page.waitFor(`sel.has("${ids.say}")`);
@@ -890,32 +863,32 @@ test('the editor page in English shows no Japanese text in any panel', { timeout
     await page.waitFor('flow.edges.length === 1');
     await page.evaluate(`(() => { selectEdge(edgeKey(${JSON.stringify(ids.say)}, 'next')); })()`);
     await page.waitFor('document.querySelector("#inspector-body .insp-type") && document.querySelector("#inspector-body .insp-type").textContent === "Edge"');
-    await noJapanese('edge settings');
+    await assertNoJapanese(page, 'edge settings');
     await page.evaluate(`(() => { sel.clear(); sel.add(${JSON.stringify(ids.say)}); sel.add(${JSON.stringify(ids.listen)}); selEdge = null; syncSelClasses(); selectionChanged(); })()`);
     await page.waitFor('document.querySelector("#inspector-body .insp-type") && document.querySelector("#inspector-body .insp-type").textContent.includes("nodes selected")');
-    await noJapanese('several selected nodes');
+    await assertNoJapanese(page, 'several selected nodes');
     await page.evaluate('clearSelection()');
     await page.waitFor('document.querySelector("#inspector-body .insp-type") && document.querySelector("#inspector-body .insp-type").textContent === "Flow settings"');
-    await noJapanese('flow settings');
+    await assertNoJapanese(page, 'flow settings');
 
     await page.waitFor('!document.getElementById("problems-btn").hidden', { timeoutMs: 3000 });
     await page.click('#problems-btn');
     await page.waitFor('!document.getElementById("problems-panel").hidden');
-    await noJapanese('problems list');
+    await assertNoJapanese(page, 'problems list');
     await page.click('#problems-btn');
 
     await page.click('#btn-import');
     await page.waitForSelector('#import-dialog[open]', { timeoutMs: 3000 });
-    await noJapanese('import dialog');
+    await assertNoJapanese(page, 'import dialog');
     await page.click('#import-run');
     await page.waitFor('document.getElementById("import-error").textContent.length > 0');
-    await noJapanese('import error');
+    await assertNoJapanese(page, 'import error');
     await page.click('#import-dialog [data-close]');
     await page.waitFor('!document.getElementById("import-dialog").open');
 
     await page.click('#btn-export');
     await page.waitForSelector('#export-dialog[open]', { timeoutMs: 3000 });
-    await noJapanese('export dialog');
+    await assertNoJapanese(page, 'export dialog');
     await page.click('#export-dialog [data-close]');
     await page.waitFor('!document.getElementById("export-dialog").open');
 
@@ -926,15 +899,15 @@ test('the editor page in English shows no Japanese text in any panel', { timeout
     await page.waitFor(`!document.getElementById("template-dialog").open && currentId !== ${JSON.stringify(beforeTrial)} && flow.name === "Clinic booking line" && flow.nodes.length === 22`, { timeoutMs: 10_000, description: 'clinic template for trial run' });
     await page.click('#try-open');
     await page.waitFor('!document.getElementById("try-panel").hidden');
-    await noJapanese('trial setup');
+    await assertNoJapanese(page, 'trial setup');
     await page.click('#try-start');
     await page.waitFor('document.querySelectorAll("#try-chat .msg.say").length === 1', { timeoutMs: 5000, description: 'first English say' });
     assert.match(await page.evaluate('document.getElementById("try-chat").textContent'), /Thank you for calling\./);
-    await noJapanese('trial run listening');
+    await assertNoJapanese(page, 'trial run listening');
     await page.type('#try-text', 'hello');
     await page.click('#try-send');
     await page.waitFor('document.getElementById("try-status").textContent.includes("Finished")', { timeoutMs: 4000, description: 'trial run finished' });
-    await noJapanese('trial run end');
+    await assertNoJapanese(page, 'trial run end');
     assert.deepEqual(page.consoleErrors, []);
   } finally {
     await browser.close();

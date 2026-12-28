@@ -1,5 +1,6 @@
 // Launches a private headless Chrome/Edge, drives pages over the DevTools
 // protocol with the built-in WebSocket and cleans up the whole browser.
+import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -491,6 +492,35 @@ async function closeState(state) {
     await removeProfile(state.profileDir);
   })();
   return state.closing;
+}
+
+/** Assert that the page is in English and shows no Japanese character in visible or DOM text,
+ * attributes named title/aria-label/placeholder, or input values. */
+export async function assertNoJapanese(page, label) {
+  const got = await page.evaluate(`(() => {
+    const re = /[\\u3000-\\u30ff\\u4e00-\\u9fff\\uff00-\\uffef]/;
+    const found = [];
+    if (re.test(document.title)) found.push('title: ' + document.title);
+    const skip = { SCRIPT: true, STYLE: true };
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+    let node;
+    while ((node = walker.nextNode())) {
+      const p = node.parentNode;
+      if (p && skip[p.tagName]) continue;
+      if (re.test(node.nodeValue || '')) found.push('text: ' + node.nodeValue.trim().slice(0, 120));
+    }
+    for (const el of document.querySelectorAll('[title], [aria-label], [placeholder]')) {
+      for (const attr of ['title', 'aria-label', 'placeholder']) {
+        if (el.hasAttribute(attr) && re.test(el.getAttribute(attr))) found.push(attr + ': ' + el.getAttribute(attr));
+      }
+    }
+    for (const el of document.querySelectorAll('input, textarea')) {
+      if (re.test(el.value || '')) found.push('value: ' + el.value.slice(0, 120));
+    }
+    return { lang: document.documentElement.lang, found };
+  })()`);
+  assert.equal(got.lang, 'en', label + ': html lang');
+  assert.deepEqual(got.found, [], label + ': Japanese text found');
 }
 
 /**
