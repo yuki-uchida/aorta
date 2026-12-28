@@ -78,6 +78,15 @@ priv fn find_ufrag(calls: [CallSlot], ufrag: str) -> Option<u64> {
     .None
 }
 
+/// The call a STUN datagram belongs to: a request names it, and an answer goes to the call that asked.
+priv fn find_stun(calls: [CallSlot], from: rtc.Addr, datagram: [u8]) -> Option<u64> {
+    if rtc.peer_of(datagram) is .Some(ufrag) { return find_ufrag(calls, ufrag) }
+    for i in 0..calls.len() {
+        if calls[i].peer.awaits(from, datagram) { return .Some(i) }
+    }
+    .None
+}
+
 priv fn addr_is_live(calls: [CallSlot], addr: rtc.Addr, call: u64) -> bool {
     let .Some(idx) = find_slot(calls, call) else { return false }
     calls[idx].peer.has(addr)
@@ -189,8 +198,8 @@ priv fn RtcDesk.open_call(
     Call { call: id, sdp }
 }
 
-/// Routes one UDP datagram to its call. STUN binding requests route by their USERNAME ufrag
-/// (winning over any prior address binding); other datagrams route through the address map and
+/// Routes one UDP datagram to its call. STUN requests route by their USERNAME ufrag (winning over
+/// any prior address binding) and STUN answers by the request they answer; other datagrams route through the address map and
 /// require `peer.has(from)`. Unmatched or malformed datagrams are dropped.
 pub fn RtcDesk.receive(
     mut d: RtcDesk,
@@ -201,11 +210,10 @@ pub fn RtcDesk.receive(
     mut events: Vec<DeskEvent>,
 ) {
     if datagram.len() == 0 { return }
-    let by_name = datagram[0] <= 3
+    let is_stun = rtc.is_stun(datagram)
     let target_idx: u64 = 0
-    if by_name {
-        let .Some(ufrag) = rtc.peer_of(datagram) else { return }
-        let .Some(idx) = find_ufrag(d.calls.view_of(), ufrag) else { return }
+    if is_stun {
+        let .Some(idx) = find_stun(d.calls.view_of(), from, datagram) else { return }
         target_idx = idx
     } else {
         let key = AddrKey { addr: from }
@@ -226,7 +234,7 @@ pub fn RtcDesk.receive(
     let closed = translate_events(call_id, mut d.calls[target_idx].sound, move peer_events, mut events)
     if closed {
         remove_call(mut d, target_idx, call_id)
-    } else if by_name && d.calls[target_idx].peer.has(from) {
+    } else if is_stun && d.calls[target_idx].peer.has(from) {
         bind_addr(mut d, from, call_id)
     }
 }

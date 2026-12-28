@@ -84,17 +84,12 @@ priv fn Echo.entropy(e: Echo, id: u64) -> [u8; 64] {
     out
 }
 
-/// A STUN request names its call. Everything else belongs to the call that knows its address.
+/// A STUN request names its call, and a STUN answer belongs to the call that asked. Everything else
+/// belongs to the call that knows its address.
 priv fn Echo.call_for(e: Echo, from: rtc.Addr, datagram: [u8]) -> Option<u64> {
-    let named = rtc.peer_of(datagram)
-    for i in 0..e.calls.len() {
-        let mine = match named {
-            .Some(ufrag) => e.calls[i].peer.ufrag() == ufrag,
-            .None => e.calls[i].peer.has(from),
-        }
-        if mine { return .Some(i) }
-    }
-    .None
+    if rtc.peer_of(datagram) is .Some(ufrag) { return e.calls.find_index(|c| c.peer.ufrag() == ufrag) }
+    if e.calls.find_index(|c| c.peer.awaits(from, datagram)) is .Some(i) { return .Some(i) }
+    e.calls.find_index(|c| c.peer.has(from))
 }
 
 priv fn Echo.pass_on(mut e: Echo, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {

@@ -214,6 +214,27 @@ test "two calls at once from the same IP on different ports do not mix" {
     dt_assert_tone(brow_b.view_of(), 880.0, 440.0)
 }
 
+test "an offer from an ICE-lite server is checked, and the answers to the checks find their call" {
+    let desk = RtcDesk.new(dt_bytes32(1), 1_700_000_000)
+    let other = dt_open_browser(mut desk, 0, false, dt_peer_addr(8, 8000), 2)?
+    let server = dt_peer_addr(7, 7000)
+    let offer = rtc.FakeBrowser.new(dt_bytes32(41), server).offer()
+    let password = offer.split("a=ice-pwd:")[1].split("\r\n")[0]
+    let candidate = "a=candidate:1 1 udp 1 198.51.100.7 7000 typ host\r\n"
+    let lite = offer.replace("t=0 0\r\n", "t=0 0\r\na=ice-lite\r\n").replace("a=rtcp-mux\r\n", "a=rtcp-mux\r\n$candidate")
+    let answered = desk.answer(0, lite, dt_our_addr(), dt_call_entropy(3))?
+    let sent: Vec<rtc.Transmit> = []
+    let events: Vec<DeskEvent> = []
+    desk.tick(0, mut sent, mut events)
+    assert sent.len() == 1 && sent[0].to == server
+    let reply = std.bytes.Bytes.new()
+    rtc.write_binding_success(mut reply, rtc.transaction_of(sent[0].bytes), dt_our_addr(), password)
+    desk.receive(0, server, reply.view_of(), mut sent, mut events)
+    let i = find_slot(desk.calls, answered.call) ?? 9
+    assert desk.calls[i].peer.has(server)
+    assert !desk.calls[find_slot(desk.calls, other.call) ?? 9].peer.has(server)
+}
+
 test "a browser that moves to another port during the call keeps talking" {
     let desk = RtcDesk.new(dt_bytes32(4), 1_700_000_000)
     let now = 10 * DT_SEC
