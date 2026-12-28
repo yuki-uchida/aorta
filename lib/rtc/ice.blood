@@ -205,7 +205,7 @@ pub fn Ice.receive(mut ice: Ice, now: u64, from: Addr, datagram: [u8], mut out: 
 /// nominate it.
 priv fn Ice.receive_request(mut ice: Ice, now: u64, from: Addr, request: BindingRequest, mut out: Vec<Transmit>) {
     let reply = std.bytes.Bytes.new()
-    if !ice.accepts(request) {
+    if !ice.accepts(now, request) {
         write_binding_error(mut reply, request.transaction, 487, .Some(ice.local.password.clone()))
         out.push(Transmit { to: from, bytes: reply.into_vec() })
         return
@@ -216,56 +216,58 @@ priv fn Ice.receive_request(mut ice: Ice, now: u64, from: Addr, request: Binding
     let is_wanted = request.use_candidate || ice.has_moved_to(now, from)
     match ice.role {
         .Lite => {
-            if is_wanted { ice.select(now, from, request.transaction) }
+            if is_wanted { ice.select(now, from) }
             // The consent for the address in use has to come from there.
             if ice.selected is .None || ice.selected == .Some(from) { ice.expires_at = now.saturating_add(ICE_TIMEOUT_NS) }
         },
-        .Controlled if is_wanted => ice.take_nomination(now, from, request.transaction),
+        .Controlled if is_wanted => ice.take_nomination(now, from, request.use_candidate),
         _ => ice.remember(now, from),
     }
     if ice.selected == .Some(from) { ice.used_at = now }
 }
 
-/// Whether the peer uses `addr` now, although the one in use was nominated later. A peer may nominate several and
-/// then ask for consent from only one of them (RFC 5245, section 8.1.1.2).
+/// Whether the peer uses `addr` now without nominating it again. A peer may nominate several and then ask for consent
+/// from only one of them (RFC 5245, section 8.1.1.2), and a NAT may give it a new address.
 priv fn Ice.has_moved_to(ice: Ice, now: u64, addr: Addr) -> bool {
-    if !ice.may_use(addr) { return false }
-    if ice.selected is .None { ice.role == .Lite } else { now >= ice.used_at.saturating_add(UNUSED_NS) }
+    let is_unused = now >= ice.used_at.saturating_add(UNUSED_NS)
+    if ice.role == .Lite { return ice.may_use(addr) && (ice.selected is .None || is_unused) }
+    is_unused && (ice.selected is .Some(_) || ice.nominated is .Some(_))
 }
 
 priv fn Ice.may_use(ice: Ice, addr: Addr) -> bool { ice.valid.any(|v| v.addr == addr && v.usable) }
 
 /// Whether the request has no role conflict (RFC 8445, section 7.3.1.1). On a conflict that we win
 /// or lose by tie-breaker, the full agent switches its role here.
-priv fn Ice.accepts(mut ice: Ice, request: BindingRequest) -> bool {
+priv fn Ice.accepts(mut ice: Ice, now: u64, request: BindingRequest) -> bool {
     match ice.role {
         .Lite => !request.is_controlled,
         .Controlling => {
             if !request.is_controlling { return true }
             if ice.tie_breaker() >= request.tie_breaker { return false }
-            ice.set_role(.Controlled)
+            ice.set_role(now, .Controlled)
             true
         },
         .Controlled => {
             if !request.is_controlled { return true }
             if ice.tie_breaker() < request.tie_breaker { return false }
-            ice.set_role(.Controlling)
+            ice.set_role(now, .Controlling)
             true
         },
     }
 }
 
 /// The peer wants to use `addr`. We do so once a check of ours has succeeded there (RFC 8445, section 7.3.1.5).
-priv fn Ice.take_nomination(mut ice: Ice, now: u64, addr: Addr, transaction: [u8; 12]) {
+/// Without `is_named` it has only asked from there while the address in use was silent.
+priv fn Ice.take_nomination(mut ice: Ice, now: u64, addr: Addr, is_named: bool) {
     if ice.selected == .Some(addr) {
         // The peer no longer wants the other one that it has nominated.
         if ice.nominated is .Some(_) { ice.nominated = .None; ice.pause_probes() }
         return
     }
-    if ice.may_use(addr) { ice.select(now, addr, transaction); return }
+    if ice.may_use(addr) { ice.select(now, addr); return }
     if ice.nominated != .Some(addr) {
         // Our check needs time, and a late one from an old address must not win meanwhile.
-        ice.used_at = now
+        if is_named { ice.used_at = now }
         if ice.selected is .Some(_) { ice.pause_probes() }
     }
     ice.nominated = .Some(addr)
@@ -283,7 +285,7 @@ priv fn Ice.take_nomination(mut ice: Ice, now: u64, addr: Addr, transaction: [u8
 }
 
 /// Uses `addr` from now on; a lite agent never makes checks.
-priv fn Ice.select(mut ice: Ice, now: u64, addr: Addr, transaction: [u8; 12]) {
+priv fn Ice.select(mut ice: Ice, now: u64, addr: Addr) {
     if ice.selected == .Some(addr) { return }
     ice.selected = .Some(addr)
     ice.used_at = now
@@ -292,7 +294,8 @@ priv fn Ice.select(mut ice: Ice, now: u64, addr: Addr, transaction: [u8; 12]) {
     if ice.role == .Lite { return }
     ice.pause_probes()
     ice.targets.retain(|t| t.purpose == .Probe && t.addr != addr)
-    ice.ask(now, Candidate { addr }, .Consent, now.saturating_add(consent_wait(transaction)))
+    // The consent may be about to end when the address before was silent.
+    ice.ask(now, Candidate { addr }, .Consent, now)
 }
 
 /// Keeps other known candidates, but checks only the address in hand until it is selected.
@@ -346,7 +349,10 @@ priv fn Ice.take_response(mut ice: Ice, now: u64, from: Addr, response: BindingR
         }
         return
     }
-    ice.expires_at = now.saturating_add(ICE_TIMEOUT_NS)
+    // An answer that the peer has held back at another address says nothing about the one in use.
+    if ice.selected is .None || ice.selected == .Some(from) || ice.nominated == .Some(from) {
+        ice.expires_at = now.saturating_add(ICE_TIMEOUT_NS)
+    }
     ice.trust(now, from, true)
     if purpose == .Consent {
         // A late answer to an earlier request counts too (RFC 7675, section 5.1), but only once.
@@ -356,7 +362,7 @@ priv fn Ice.take_response(mut ice: Ice, now: u64, from: Addr, response: BindingR
     if ice.role == .Controlled {
         // Until the peer nominates, a controlled agent keeps checking what it knows.
         ice.targets[i].open.retain(|p| p.transaction != transaction)
-        if ice.nominated == .Some(from) { ice.select(now, from, transaction) }
+        if ice.nominated == .Some(from) { ice.select(now, from) }
         return
     }
     if purpose == .Probe {
@@ -382,19 +388,24 @@ priv fn Ice.role_conflict(mut ice: Ice, now: u64, i: u64, transaction: [u8; 12])
     let k = ice.targets[i].open.find_index(|p| p.transaction == transaction) ?? return
     let sent_controlling = ice.targets[i].open[k].controlling
     let _ = ice.targets[i].open.try_remove(k)
-    if sent_controlling { ice.set_role(.Controlled) } else { ice.set_role(.Controlling) }
+    ice.set_role(now, if sent_controlling { .Controlled } else { .Controlling })
     ice.targets[i].due = now
     ice.targets[i].wait = CHECK_RETRY_NS
 }
 
-/// A full agent changing role sends its next checks with the new role and no nomination of its own.
-priv fn Ice.set_role(mut ice: Ice, role: IceRole) {
+/// A full agent changing role sends its next checks with the new role and no nomination of its own. The address in use
+/// keeps its consent.
+priv fn Ice.set_role(mut ice: Ice, now: u64, role: IceRole) {
     if ice.role == role || ice.role == .Lite || role == .Lite { return }
     ice.role = role
     if role != .Controlled { return }
     for i in 0..ice.targets.len() {
-        if ice.targets[i].purpose == .Nominate {
-            ice.targets[i].purpose = if ice.selected == .Some(ice.targets[i].addr) { .Consent } else { .Probe }
+        if ice.selected == .Some(ice.targets[i].addr) {
+            ice.targets[i].purpose = .Consent
+            ice.targets[i].paused = false
+            ice.targets[i].due = std.num.min<u64>(ice.targets[i].due, now)
+        } else if ice.targets[i].purpose == .Nominate {
+            ice.targets[i].purpose = .Probe
             ice.targets[i].open.clear()
         }
     }

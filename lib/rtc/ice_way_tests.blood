@@ -1,0 +1,189 @@
+/// An agent that follows the peer's choice, against a scripted peer that has several ways to reach it.
+namespace rtc
+
+priv const WAY_STEP_NS: u64 = 10 * IT_MS
+priv const WAY_CALL_NS: u64 = 100 * IT_SEC
+
+/// How the peer names the way it wants.
+@derive(Copy, Eq, Show)
+priv enum WayStyle {
+    /// Every check nominates until one way is chosen (aggressive nomination, RFC 5245).
+    Every,
+    /// Only the chosen way is nominated, once (RFC 8445).
+    Once,
+    /// Each way that works is nominated and one of them is used, as in Firefox.
+    All,
+    /// All ways are checked all the time, and each check of the one in use nominates it, as in Chrome.
+    Keep,
+}
+
+/// One way between the peer and us. `goes_in` is the direction to us.
+@derive(Copy)
+priv struct Way {
+    priv addr: Addr,
+    priv goes_in: bool,
+    priv goes_out: bool,
+    priv delay: u64,
+    priv ends_at: u64,
+    priv answered_at: Option<u64>,
+    /// We have answered a check that nominates it.
+    priv is_named: bool,
+    priv next_check: u64,
+}
+
+priv struct WayPacket {
+    priv at: u64,
+    priv is_ours: bool,
+    priv way: u64,
+    priv bytes: Vec<u8>,
+}
+
+/// The peer and the network. The first way that works is the best one.
+priv struct WayPeer {
+    priv ways: Vec<Way>,
+    priv style: WayStyle,
+    priv used: Option<u64>,
+    priv used_since: u64,
+    priv choose_at: u64,
+    /// Three seconds after its choice it no longer knows the other ways (RFC 8445, section 8.3).
+    priv frees: bool,
+    /// When a NAT gives the way in use another address.
+    priv moves_at: u64,
+    priv loss: u64,
+    priv rng: std.rand.Rng,
+    priv queue: Vec<WayPacket>,
+    priv check_count: u64,
+}
+
+priv fn way_peer(role: IceRole, seed: u64) -> WayPeer {
+    let rng = std.rand.seeded(seed)
+    let style = match rng.next() % 4 { 0 => WayStyle.Every, 1 => WayStyle.Once, 2 => WayStyle.All, _ => WayStyle.Keep }
+    let good = rng.next() % 4
+    let ways: Vec<Way> = []
+    for i in 0..4u64 {
+        // Both directions, only in, only out, none, and both for a while.
+        let kind = if i == good { 0 } else { rng.next() % 5 }
+        ways.push(Way {
+            addr: it_addr(2 + i.to_u8(), 5000), goes_in: kind != 2 && kind != 3, goes_out: kind != 1 && kind != 3,
+            delay: (5 + rng.next() % 395) * IT_MS,
+            ends_at: if kind == 4 && style == .Keep { (3 + rng.next() % 57) * IT_SEC } else { u64.MAX },
+            answered_at: .None, is_named: false, next_check: rng.next() % 1000 * IT_MS,
+        })
+    }
+    // A lite agent takes a new address only when the peer nominates it again.
+    let can_move = role != .Lite || style == .Keep
+    WayPeer {
+        ways, style, used: .None, used_since: 0, choose_at: (200 + rng.next() % 3000) * IT_MS,
+        frees: style != .Keep && rng.next() % 2 == 0,
+        moves_at: if can_move && rng.next() % 4 == 0 { (5 + rng.next() % 55) * IT_SEC } else { u64.MAX },
+        loss: rng.next() % 6, rng, queue: [], check_count: 0,
+    }
+}
+
+priv fn WayPeer.send(mut peer: WayPeer, now: u64, is_ours: bool, way: u64, move bytes: Vec<u8>) {
+    let passes = if is_ours { peer.ways[way].goes_out } else { peer.ways[way].goes_in }
+    if !passes || now >= peer.ways[way].ends_at || peer.rng.next() % 100 < peer.loss { return }
+    let at = now + peer.ways[way].delay + peer.rng.next() % 20 * IT_MS
+    peer.queue.push(WayPacket { at, is_ours, way, bytes })
+}
+
+/// Chooses the first way that has answered. Only `Keep` leaves it when it is silent for eight seconds.
+priv fn WayPeer.choose(mut peer: WayPeer, now: u64) {
+    let since = now.saturating_sub(8 * IT_SEC)
+    if now < peer.choose_at { return }
+    if peer.used is .Some(i) && (peer.style != .Keep || (peer.ways[i].answered_at ?? 0) >= since) { return }
+    let i = peer.ways.find_index(|w| w.answered_at is .Some(at) && at >= since && (peer.style != .All || w.is_named)) ?? return
+    peer.used = .Some(i)
+    peer.used_since = now
+    peer.ways[i].next_check = now
+}
+
+priv fn WayPeer.has_freed(peer: WayPeer, now: u64, i: u64) -> bool {
+    peer.frees && peer.used is .Some(used) && used != i && now > peer.used_since + 3 * IT_SEC
+}
+
+/// How long to wait after a check of way `i` that is sent now, and whether it nominates. `.None` sends none.
+priv fn WayPeer.plan(peer: WayPeer, i: u64) -> Option<(u64, bool)> {
+    let (hurry, slow) = (500 * IT_MS, 5 * IT_SEC)
+    let is_used = peer.used == .Some(i)
+    let is_named = peer.ways[i].is_named
+    if peer.style == .Keep { return .Some((if peer.used is .None { hurry } else { slow / 2 }, is_used)) }
+    if peer.style == .All && !is_named { return .Some((hurry, peer.ways[i].answered_at.is_some())) }
+    if peer.used is .None { return if peer.style == .All { .None } else { .Some((hurry, peer.style == .Every)) } }
+    if !is_used { return .None }
+    let is_naming = peer.style == .Once && !is_named
+    .Some((if is_naming { hurry } else { slow }, is_naming))
+}
+
+priv fn WayPeer.check(mut peer: WayPeer, now: u64) {
+    for i in 0..peer.ways.len() {
+        if now < peer.ways[i].next_check || peer.has_freed(now, i) { continue }
+        let (wait, use_candidate) = peer.plan(i) ?? continue
+        peer.ways[i].next_check = now + wait
+        peer.check_count += 1
+        let transaction: [u8; 12] = [if use_candidate { 1 } else { 0 }; 12]
+        std.bytes.store_u64_be_slice(mut transaction, 4, peer.check_count)
+        let check = Check { transaction, priority: 1, tie_breaker: 5, controlling: true, use_candidate }
+        peer.send(now, false, i, it_wire(check, "ours:them", it_ours().password))
+    }
+}
+
+/// The peer reads a datagram of ours.
+priv fn WayPeer.take(mut peer: WayPeer, now: u64, i: u64, bytes: [u8]) {
+    if peer.has_freed(now, i) { return }
+    let .Some(answer) = read_binding_response(bytes, it_ours().password) else {
+        peer.send(now, false, i, it_answer(transaction_of(bytes), it_theirs().password))
+        return
+    }
+    if answer.error is .Some(_) { return }
+    peer.ways[i].answered_at = .Some(now)
+    if answer.transaction[0] == 1 { peer.ways[i].is_named = true }
+}
+
+priv fn WayPeer.carry(mut peer: WayPeer, mut ice: Ice, now: u64) {
+    let out: Vec<Transmit> = []
+    while peer.queue.find_index(|p| p.at <= now) is .Some(k) {
+        let .Some(packet) = peer.queue.try_remove(k) else { return }
+        if packet.is_ours {
+            peer.take(now, packet.way, packet.bytes)
+        } else {
+            ice.receive(now, peer.ways[packet.way].addr, packet.bytes, mut out)
+        }
+    }
+    ice.tick(now, mut out)
+    for t in move out {
+        let to = t.to
+        let i = peer.ways.find_index(|w| w.addr == to) ?? continue
+        peer.send(now, true, i, move t.bytes)
+    }
+}
+
+/// Runs one call. At its end both sides have to use the same way.
+priv fn way_call(role: IceRole, seed: u64) -> bool {
+    let peer = way_peer(role, seed)
+    let known: Vec<Addr> = []
+    for w in peer.ways { if (seed + w.addr.ip[3].to_u64()) % 3 > 0 { known.push(w.addr) } }
+    let ice = Ice.new(role, it_ours(), it_theirs(), known, [seed.to_u8(); 32], 0)
+    let now: u64 = 0
+    while now < WAY_CALL_NS {
+        if now >= peer.moves_at && peer.used is .Some(i) {
+            peer.moves_at = u64.MAX
+            peer.ways[i].addr = it_addr(20, 5000)
+        }
+        peer.choose(now)
+        peer.check(now)
+        peer.carry(mut ice, now)
+        now += WAY_STEP_NS
+    }
+    let i = peer.used ?? return false
+    !ice.expired(now) && ice.selected() == .Some(peer.ways[i].addr)
+}
+
+priv fn way_calls(role: IceRole, first: u64) {
+    let failed: Vec<u64> = []
+    for seed in first..first + 100 { if !way_call(role, seed) { failed.push(seed) } }
+    assert failed == []
+}
+
+test "a controlled agent ends up on the way that the peer uses" { way_calls(.Controlled, 0) }
+test "a lite agent ends up on the way that the peer uses" { way_calls(.Lite, 200) }
