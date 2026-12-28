@@ -39,7 +39,7 @@ async function startStudioStandIn(html, hooks = {}) {
   const wsMessages = [];
   let sockets = 0;
 
-  function attachTalk(socket) {
+  function attachTalk(socket, japanese) {
     const send = (obj) => socket.write(wsFrame(JSON.stringify(obj)));
     let buf = Buffer.alloc(0);
     socket.on('error', () => {});
@@ -70,13 +70,13 @@ async function startStudioStandIn(html, hooks = {}) {
           const listen = nodes.find((n) => n.type === 'listen');
           send({ type: 'session', id: 'S-test-1' });
           send({ type: 'node', id: msg.flow?.start || '' });
-          if (say) send({ type: 'say', text: 'お電話ありがとうございます。' });
+          if (say) send({ type: 'say', text: japanese ? 'お電話ありがとうございます。' : 'Thank you for calling.' });
           send({ type: 'node', id: listen ? listen.id : (nodes[0]?.id || '') });
           send({ type: 'listen' });
         } else if (msg.type === 'text') {
           send({ type: 'user', text: msg.text });
           send({ type: 'variables', values: { wish: msg.text } });
-          send({ type: 'say', text: '承りました。' });
+          send({ type: 'say', text: japanese ? '承りました。' : 'Understood.' });
           send({ type: 'end' });
         }
       }
@@ -140,7 +140,8 @@ async function startStudioStandIn(html, hooks = {}) {
     sockets += 1;
     const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
-    attachTalk(socket);
+    const lang = String(req.headers['accept-language'] || '').split(',')[0].trim().toLowerCase().split('-')[0];
+    attachTalk(socket, lang === 'ja');
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return {
@@ -772,6 +773,166 @@ test('the editor page works in a real browser', { timeout: 60_000 }, async (t) =
     await t.test('closing the page leaves no errors', async () => {
       assert.deepEqual(page.consoleErrors, []);
     });
+  } finally {
+    await browser.close();
+    await srv.close();
+  }
+});
+
+const JAPANESE_RE = /[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]/;
+
+test('the editor page in English shows no Japanese text in any panel', { timeout: 60_000 }, async (t) => {
+  const html = readEditorPage();
+  const srv = await startStudioStandIn(html);
+  const browser = await launchBrowser({ windowSize: { width: 1280, height: 800 }, language: 'en-US' });
+  try {
+    const page = await browser.open(srv.url);
+    const noJapanese = async (label) => {
+      const got = await page.evaluate(`(() => {
+        const re = /[\\u3000-\\u30ff\\u4e00-\\u9fff\\uff00-\\uffef]/;
+        const found = [];
+        if (re.test(document.title)) found.push('title: ' + document.title);
+        const skip = { SCRIPT: true, STYLE: true };
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+        let node;
+        while ((node = walker.nextNode())) {
+          const p = node.parentNode;
+          if (p && skip[p.tagName]) continue;
+          if (re.test(node.nodeValue || '')) found.push('text: ' + node.nodeValue.trim().slice(0, 120));
+        }
+        for (const el of document.querySelectorAll('[title], [aria-label], [placeholder]')) {
+          for (const attr of ['title', 'aria-label', 'placeholder']) {
+            if (el.hasAttribute(attr) && re.test(el.getAttribute(attr))) found.push(attr + ': ' + el.getAttribute(attr));
+          }
+        }
+        for (const el of document.querySelectorAll('input, textarea')) {
+          if (re.test(el.value || '')) found.push('value: ' + el.value.slice(0, 120));
+        }
+        return { lang: document.documentElement.lang, found };
+      })()`);
+      assert.equal(got.lang, 'en', label + ': html lang');
+      assert.deepEqual(got.found, [], label + ': Japanese text found');
+    };
+    const clickInspectorButton = (text) => page.evaluate(`(() => {
+      const b = [...document.querySelectorAll('#inspector-body button')].find((x) => x.textContent.trim() === ${JSON.stringify(text)});
+      if (!b) return false;
+      b.click();
+      return true;
+    })()`);
+
+    await page.waitFor('typeof flow !== "undefined" && flow && flow.nodes.length === 22 && !offline', { timeoutMs: 8000, description: 'English clinic template loaded' });
+    assert.equal(await page.evaluate('navigator.language'), 'en-US');
+    assert.equal(await page.evaluate('flow.name'), 'Clinic booking line');
+    await noJapanese('initial flow');
+
+    const templates = [
+      ['clinic', 'Clinic booking line'],
+      ['shop', 'Shop hours information'],
+      ['reminder', 'Appointment reminder call'],
+    ];
+    for (const [key, name] of templates) {
+      await page.click('#btn-new');
+      await page.waitForSelector('#template-dialog[open]', { timeoutMs: 3000 });
+      await noJapanese('template dialog for ' + key);
+      assert.equal(await page.evaluate('document.querySelectorAll("#template-list .tpl-card").length'), 3);
+      await page.click(`.tpl-card[data-template="${key}"]`);
+      await page.waitFor(`!document.getElementById("template-dialog").open && flow.name === ${JSON.stringify(name)} && flow.nodes.length > 3`, { description: 'opened template ' + key });
+      await noJapanese('template ' + key);
+    }
+
+    await page.click('#btn-new');
+    await page.waitForSelector('#template-dialog[open]', { timeoutMs: 3000 });
+    await page.click('.tpl-card[data-template="clinic"]');
+    await page.waitFor(`!document.getElementById("template-dialog").open && flow.name === "Clinic booking line"`, { description: 'clinic template for node tests' });
+    await page.click('#canvas');
+    await page.evaluate('document.getElementById("canvas").focus()');
+    await pressMod(page, 'a');
+    await page.waitFor('sel.size === 22');
+    await pressKey(page, 'Delete', 'Delete', 46);
+    await page.waitFor('flow.nodes.length === 0 && flow.edges.length === 0');
+    await noJapanese('empty flow');
+
+    const ids = {};
+    for (const type of ['say', 'listen', 'model', 'branch', 'call', 'end']) {
+      const before = await page.evaluate('flow.nodes.length');
+      await page.click(`.pal-item[data-type="${type}"]`);
+      await page.waitFor(`flow.nodes.length === ${before + 1} && sel.size === 1 && flow.nodes[${before}].type === "${type}"`);
+      ids[type] = await page.evaluate('Array.from(sel)[0]');
+      await noJapanese('node settings for ' + type);
+    }
+
+    await page.click(`#nodes .node[data-id="${ids.model}"] .node-head`);
+    await page.waitFor(`sel.has("${ids.model}")`);
+    assert.equal(await clickInspectorButton('Add exit'), true);
+    await noJapanese('model with two exits');
+    assert.equal(await clickInspectorButton('Add variable'), true);
+    await noJapanese('model with an exit variable');
+
+    await page.click(`#nodes .node[data-id="${ids.branch}"] .node-head`);
+    await page.waitFor(`sel.has("${ids.branch}")`);
+    assert.equal(await clickInspectorButton('Add condition'), true);
+    await noJapanese('branch with two conditions');
+    assert.equal(await clickInspectorButton('Add value'), true);
+    await noJapanese('branch with an extra value');
+
+    await page.click(`#nodes .node[data-id="${ids.call}"] .node-head`);
+    await page.waitFor(`sel.has("${ids.call}")`);
+    assert.equal(await clickInspectorButton('Add header'), true);
+    await noJapanese('call with a header');
+    assert.equal(await clickInspectorButton('Add saved variable'), true);
+    await noJapanese('call with a saved variable');
+
+    await page.click(`#nodes .node[data-id="${ids.say}"] .node-head`);
+    await page.waitFor(`sel.has("${ids.say}")`);
+    await chooseSelect(page, '#inspector-body select[data-target="next"]', ids.listen);
+    await page.waitFor('flow.edges.length === 1');
+    await page.evaluate(`(() => { selectEdge(edgeKey(${JSON.stringify(ids.say)}, 'next')); })()`);
+    await page.waitFor('document.querySelector("#inspector-body .insp-type") && document.querySelector("#inspector-body .insp-type").textContent === "Edge"');
+    await noJapanese('edge settings');
+    await page.evaluate(`(() => { sel.clear(); sel.add(${JSON.stringify(ids.say)}); sel.add(${JSON.stringify(ids.listen)}); selEdge = null; syncSelClasses(); selectionChanged(); })()`);
+    await page.waitFor('document.querySelector("#inspector-body .insp-type") && document.querySelector("#inspector-body .insp-type").textContent.includes("nodes selected")');
+    await noJapanese('several selected nodes');
+    await page.evaluate('clearSelection()');
+    await page.waitFor('document.querySelector("#inspector-body .insp-type") && document.querySelector("#inspector-body .insp-type").textContent === "Flow settings"');
+    await noJapanese('flow settings');
+
+    await page.waitFor('!document.getElementById("problems-btn").hidden', { timeoutMs: 3000 });
+    await page.click('#problems-btn');
+    await page.waitFor('!document.getElementById("problems-panel").hidden');
+    await noJapanese('problems list');
+    await page.click('#problems-btn');
+
+    await page.click('#btn-import');
+    await page.waitForSelector('#import-dialog[open]', { timeoutMs: 3000 });
+    await noJapanese('import dialog');
+    await page.click('#import-run');
+    await page.waitFor('document.getElementById("import-error").textContent.length > 0');
+    await noJapanese('import error');
+    await page.click('#import-dialog [data-close]');
+    await page.waitFor('!document.getElementById("import-dialog").open');
+
+    await page.click('#btn-export');
+    await page.waitForSelector('#export-dialog[open]', { timeoutMs: 3000 });
+    await noJapanese('export dialog');
+    await page.click('#export-dialog [data-close]');
+    await page.waitFor('!document.getElementById("export-dialog").open');
+
+    await page.click('#btn-new');
+    await page.waitForSelector('#template-dialog[open]', { timeoutMs: 3000 });
+    await page.click('.tpl-card[data-template="clinic"]');
+    await page.waitFor(`!document.getElementById("template-dialog").open && flow.name === "Clinic booking line" && flow.nodes.length === 22`, { description: 'clinic template for trial run' });
+    await page.click('#try-open');
+    await page.waitFor('!document.getElementById("try-panel").hidden');
+    await noJapanese('trial setup');
+    await page.click('#try-start');
+    await page.waitFor('document.querySelectorAll("#try-chat .msg.say").length === 1', { timeoutMs: 5000, description: 'first English say' });
+    assert.match(await page.evaluate('document.getElementById("try-chat").textContent'), /Thank you for calling\./);
+    await noJapanese('trial run listening');
+    await page.type('#try-text', 'hello');
+    await page.click('#try-send');
+    await page.waitFor('document.getElementById("try-status").textContent.includes("Finished")', { timeoutMs: 4000, description: 'trial run finished' });
+    await noJapanese('trial run end');
+    assert.deepEqual(page.consoleErrors, []);
   } finally {
     await browser.close();
     await srv.close();

@@ -497,9 +497,10 @@ async function closeState(state) {
  * Launch headless Chrome/Edge with a fresh profile and a random debugging port.
  * `fakeAudioFile` feeds that WAV to the fake microphone, once or, with
  * `fakeAudioLoops`, again and again; `args` adds flags.
+ * `language` sets both the browser UI language and Accept-Language (default `ja`).
  */
 export async function launchBrowser(options = {}) {
-  const { fakeAudioFile, fakeAudioLoops = false, args = [], windowSize = { width: 1280, height: 800 }, startupTimeoutMs = 20_000 } = options;
+  const { fakeAudioFile, fakeAudioLoops = false, args = [], windowSize = { width: 1280, height: 800 }, startupTimeoutMs = 20_000, language = 'ja' } = options;
   const executable = findBrowser(options.executable);
   installHooks();
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'blood-e2e-'));
@@ -523,6 +524,8 @@ export async function launchBrowser(options = {}) {
     '--use-fake-device-for-media-stream',
     `--window-size=${windowSize.width},${windowSize.height}`,
     '--hide-scrollbars',
+    `--lang=${language}`,
+    `--accept-lang=${language}`,
   ];
   if (fakeAudioFile) chromeArgs.push(`--use-file-for-fake-audio-capture=${path.resolve(fakeAudioFile)}${fakeAudioLoops ? '' : '%noloop'}`);
   chromeArgs.push(...args, 'about:blank');

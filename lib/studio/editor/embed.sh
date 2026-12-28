@@ -32,7 +32,7 @@ while [ $# -gt 0 ]; do
 done
 
 # The scripts share one scope and run in this order.
-js_files="flow.js templates.js checks.js variables.js edges.js canvas.js drag.js settings.js files.js tryout.js voice.js keys.js main.js"
+js_files="language.js flow.js templates.js checks.js variables.js edges.js canvas.js drag.js settings.js files.js tryout.js voice.js keys.js main.js"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/studio-editor.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM

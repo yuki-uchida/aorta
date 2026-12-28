@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>エージェントビルダー</title>
+<title>Agent builder</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect x='2' y='4' width='11' height='8' rx='2' fill='%231f5fd0'/%3E%3Crect x='9' y='10' width='9' height='7' rx='2' fill='%23667'/%3E%3C/svg%3E">
 <!-- style -->
 </head>
@@ -19,34 +19,34 @@
 </svg>
 
 <header id="topbar">
-  <span class="brand">エージェントビルダー</span>
-  <input id="flow-name" class="inp tb-name" aria-label="流れの名前" placeholder="流れの名前" autocomplete="off" spellcheck="false">
-  <select id="flows-select" class="inp tb-flows" aria-label="保存した流れ" title="保存した流れ"></select>
-  <button id="btn-new" class="btn" type="button" title="三つの始め方から新しい流れを作る">新規</button>
+  <span class="brand">Agent builder</span>
+  <input id="flow-name" class="inp tb-name" aria-label="Flow name" placeholder="Flow name" autocomplete="off" spellcheck="false">
+  <select id="flows-select" class="inp tb-flows" aria-label="Saved flows" title="Saved flows"></select>
+  <button id="btn-new" class="btn" type="button" title="Create a new flow from one of three starting points">New</button>
   <span class="tb-spacer"></span>
-  <span id="save-state" class="save-state" role="status" aria-live="polite">保存しました</span>
+  <span id="save-state" class="save-state" role="status" aria-live="polite">Saved</span>
   <span class="tb-sep" aria-hidden="true"></span>
-  <button id="btn-undo" class="btn icon-btn" type="button" aria-label="元に戻す" title="元に戻す（Ctrl+Z）">↶</button>
-  <button id="btn-redo" class="btn icon-btn" type="button" aria-label="やり直す" title="やり直す（Ctrl+Shift+Z）">↷</button>
-  <button id="btn-import" class="btn" type="button" aria-label="JSONを読み込む" title="JSONを読み込む">JSONを読み込む</button>
-  <button id="btn-export" class="btn" type="button" aria-label="JSONを書き出す" title="JSONを書き出す">JSONを書き出す</button>
-  <button id="try-open" class="btn primary" type="button" title="この流れをその場で試す">試す</button>
+  <button id="btn-undo" class="btn icon-btn" type="button" aria-label="Undo" title="Undo (Ctrl+Z)">↶</button>
+  <button id="btn-redo" class="btn icon-btn" type="button" aria-label="Redo" title="Redo (Ctrl+Shift+Z)">↷</button>
+  <button id="btn-import" class="btn" type="button" aria-label="Import JSON" title="Import JSON">Import JSON</button>
+  <button id="btn-export" class="btn" type="button" aria-label="Export JSON" title="Export JSON">Export JSON</button>
+  <button id="try-open" class="btn primary" type="button" title="Try this flow here">Try it</button>
 </header>
 <div id="offline-banner" class="offline-banner" role="status" hidden></div>
 
 <div id="app">
-  <aside id="palette" aria-label="部品">
-    <div class="pal-title">部品</div>
-    <div class="fhint pal-hint">クリックで追加。ドラッグで好きな場所に置けます。</div>
-    <button class="pal-item" type="button" data-type="say"><svg class="ico" aria-hidden="true"><use href="#ic-say"></use></svg><span class="pal-text"><span class="pal-name">話す</span><span class="pal-desc">決まった文を読み上げる</span></span></button>
-    <button class="pal-item" type="button" data-type="listen"><svg class="ico" aria-hidden="true"><use href="#ic-listen"></use></svg><span class="pal-text"><span class="pal-name">聞く</span><span class="pal-desc">相手の言葉を待って受け取る</span></span></button>
-    <button class="pal-item" type="button" data-type="model"><svg class="ico" aria-hidden="true"><use href="#ic-model"></use></svg><span class="pal-text"><span class="pal-name">AIに任せる</span><span class="pal-desc">AIと会話し、出口を選ばせる</span></span></button>
-    <button class="pal-item" type="button" data-type="branch"><svg class="ico" aria-hidden="true"><use href="#ic-branch"></use></svg><span class="pal-text"><span class="pal-name">分ける</span><span class="pal-desc">値によって行き先を分ける</span></span></button>
-    <button class="pal-item" type="button" data-type="call"><svg class="ico" aria-hidden="true"><use href="#ic-call"></use></svg><span class="pal-text"><span class="pal-name">外部に問い合わせる</span><span class="pal-desc">APIを呼んで結果を受け取る</span></span></button>
-    <button class="pal-item" type="button" data-type="end"><svg class="ico" aria-hidden="true"><use href="#ic-end"></use></svg><span class="pal-text"><span class="pal-name">終わる</span><span class="pal-desc">話してから会話を終える</span></span></button>
+  <aside id="palette" aria-label="Nodes">
+    <div class="pal-title">Nodes</div>
+    <div class="fhint pal-hint">Click to add. Drag to place it anywhere.</div>
+    <button class="pal-item" type="button" data-type="say"><svg class="ico" aria-hidden="true"><use href="#ic-say"></use></svg><span class="pal-text"><span class="pal-name">Say</span><span class="pal-desc">Speak a fixed text</span></span></button>
+    <button class="pal-item" type="button" data-type="listen"><svg class="ico" aria-hidden="true"><use href="#ic-listen"></use></svg><span class="pal-text"><span class="pal-name">Listen</span><span class="pal-desc">Wait for the other side to speak and keep the words</span></span></button>
+    <button class="pal-item" type="button" data-type="model"><svg class="ico" aria-hidden="true"><use href="#ic-model"></use></svg><span class="pal-text"><span class="pal-name">Let AI handle it</span><span class="pal-desc">Talk with AI and let it choose an exit</span></span></button>
+    <button class="pal-item" type="button" data-type="branch"><svg class="ico" aria-hidden="true"><use href="#ic-branch"></use></svg><span class="pal-text"><span class="pal-name">Branch</span><span class="pal-desc">Choose where to go from a value</span></span></button>
+    <button class="pal-item" type="button" data-type="call"><svg class="ico" aria-hidden="true"><use href="#ic-call"></use></svg><span class="pal-text"><span class="pal-name">Call an API</span><span class="pal-desc">Call an API and keep the result</span></span></button>
+    <button class="pal-item" type="button" data-type="end"><svg class="ico" aria-hidden="true"><use href="#ic-end"></use></svg><span class="pal-text"><span class="pal-name">End</span><span class="pal-desc">Speak, then end the conversation</span></span></button>
   </aside>
 
-  <main id="canvas" tabindex="-1" aria-label="フローの図">
+  <main id="canvas" tabindex="-1" aria-label="Flow diagram">
     <svg id="grid" aria-hidden="true">
       <defs><pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.2"></circle></pattern></defs>
       <rect width="100%" height="100%" fill="url(#dots)"></rect>
@@ -60,25 +60,25 @@
       <path id="temp-edge" hidden></path>
     </svg>
     <div id="nodes"></div>
-    <div id="empty-hint" class="empty-hint" hidden>左の部品からノードを追加して、会話の流れを作りましょう。</div>
+    <div id="empty-hint" class="empty-hint" hidden>Add nodes from the palette on the left to build the conversation flow.</div>
     <div id="marquee" class="marquee" hidden></div>
-    <div id="phone-note" class="phone-note">スマートフォンでは閲覧のみです。編集は広い画面で行ってください。</div>
-    <div class="canvas-ui canvas-tools" role="group" aria-label="表示">
-      <button id="zoom-out" class="btn tiny" type="button" aria-label="縮小" title="縮小">−</button>
+    <div id="phone-note" class="phone-note">On a phone you can only view the flow. Edit it on a wider screen.</div>
+    <div class="canvas-ui canvas-tools" role="group" aria-label="View">
+      <button id="zoom-out" class="btn tiny" type="button" aria-label="Zoom out" title="Zoom out">−</button>
       <span id="zoom-label" class="zoom-label">100%</span>
-      <button id="zoom-in" class="btn tiny" type="button" aria-label="拡大" title="拡大">＋</button>
-      <button id="zoom-fit" class="btn tiny" type="button" title="全体を表示（Ctrl+0）">全体を表示</button>
+      <button id="zoom-in" class="btn tiny" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+      <button id="zoom-fit" class="btn tiny" type="button" title="Show all (Ctrl+0)">Show all</button>
     </div>
     <div class="canvas-ui canvas-problems">
-      <div id="problems-panel" class="problems-panel" role="region" aria-label="問題の一覧" hidden></div>
-      <button id="problems-btn" class="problems-btn" type="button" aria-expanded="false" hidden><span class="prob-bang" aria-hidden="true">!</span><span id="problems-chip">問題 0件</span></button>
+      <div id="problems-panel" class="problems-panel" role="region" aria-label="Problems list" hidden></div>
+      <button id="problems-btn" class="problems-btn" type="button" aria-expanded="false" hidden><span class="prob-bang" aria-hidden="true">!</span><span id="problems-chip">0 problems</span></button>
     </div>
 
-    <section id="try-panel" class="canvas-ui try-panel" hidden aria-label="試し運転">
+    <section id="try-panel" class="canvas-ui try-panel" hidden aria-label="Trial run">
       <header class="try-head">
-        <h2 class="try-title">試し運転</h2>
+        <h2 class="try-title">Trial run</h2>
         <span id="try-status" class="try-status" role="status" aria-live="polite"></span>
-        <button id="try-close" class="btn tiny" type="button" title="試し運転を閉じる">閉じる</button>
+        <button id="try-close" class="btn tiny" type="button" title="Close the trial run">Close</button>
       </header>
       <div id="try-setup" class="try-setup">
         <div id="try-errors" class="try-errors" hidden></div>
@@ -86,64 +86,64 @@
         <div id="try-model-note" class="fhint" hidden></div>
         <div id="try-real-wrap" class="check-row try-real">
           <input type="checkbox" id="try-real-calls">
-          <label for="try-real-calls">実際にAPIを呼ぶ<span class="fhint-inline">オフのときは、問い合わせの内容を見せて、成功・失敗をあなたが答えます。</span></label>
+          <label for="try-real-calls">Make real API calls<span class="fhint-inline">When off, the page shows the request and you answer whether it succeeded or failed.</span></label>
         </div>
-        <button id="try-start" class="btn primary wide" type="button">この内容で始める</button>
+        <button id="try-start" class="btn primary wide" type="button">Start with these values</button>
       </div>
       <div id="try-run" class="try-run" hidden>
-        <div id="try-chat" class="try-chat" role="log" aria-live="polite" aria-label="会話"></div>
+        <div id="try-chat" class="try-chat" role="log" aria-live="polite" aria-label="Conversation"></div>
         <div id="try-call" class="try-call" hidden></div>
-        <div id="try-vars" class="try-vars" aria-label="変数の値"></div>
+        <div id="try-vars" class="try-vars" aria-label="Variable values"></div>
         <div id="try-input-row" class="try-input-row" hidden>
-          <input id="try-text" class="inp" placeholder="言うことを文字で入力" aria-label="あなたの言葉" autocomplete="off">
-          <button id="try-send" class="btn" type="button">送る</button>
-          <button id="try-silence" class="btn" type="button" title="何も言わずに待つ">無言</button>
+          <input id="try-text" class="inp" placeholder="Type what you say" aria-label="Your words" autocomplete="off">
+          <button id="try-send" class="btn" type="button">Send</button>
+          <button id="try-silence" class="btn" type="button" title="Wait without saying anything">Silence</button>
         </div>
         <div class="try-voice">
-          <button id="try-mic" class="btn" type="button" aria-pressed="false">マイクで話す</button>
+          <button id="try-mic" class="btn" type="button" aria-pressed="false">Speak with microphone</button>
           <span id="try-voice-state" class="voice-state" role="status" aria-live="polite" hidden></span>
           <audio id="try-remote" autoplay playsinline hidden></audio>
         </div>
         <div class="try-foot">
-          <button id="try-again" class="btn primary" type="button" hidden>もう一度試す</button>
-          <button id="try-stop" class="btn" type="button">会話を終える</button>
+          <button id="try-again" class="btn primary" type="button" hidden>Try again</button>
+          <button id="try-stop" class="btn" type="button">End the conversation</button>
         </div>
       </div>
     </section>
   </main>
 
-  <aside id="inspector" aria-label="設定">
+  <aside id="inspector" aria-label="Settings">
     <div id="inspector-body"></div>
   </aside>
 </div>
 
-<div id="node-menu" class="node-menu" role="menu" aria-label="つなぎ先のノードを作る" hidden></div>
-<div id="varpop" class="popover" role="listbox" aria-label="変数の候補" hidden></div>
+<div id="node-menu" class="node-menu" role="menu" aria-label="Create a node to connect to" hidden></div>
+<div id="varpop" class="popover" role="listbox" aria-label="Variable suggestions" hidden></div>
 <div id="drag-ghost" class="drag-ghost" hidden></div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <dialog id="template-dialog" class="dlg" aria-labelledby="tpl-title">
-  <h2 id="tpl-title" class="dlg-title">新しい流れ</h2>
-  <p class="dlg-hint">どれかを選ぶと、その流れから始められます。あとから自由に変えられます。</p>
+  <h2 id="tpl-title" class="dlg-title">New flow</h2>
+  <p class="dlg-hint">Pick one to start from that flow. You can change it freely later.</p>
   <div id="template-list" class="tpl-list"></div>
-  <div class="dlg-foot"><button class="btn" type="button" data-close>やめる</button></div>
+  <div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button></div>
 </dialog>
 
 <dialog id="import-dialog" class="dlg" aria-labelledby="imp-title">
-  <h2 id="imp-title" class="dlg-title">JSONを読み込む</h2>
-  <p class="dlg-hint">書き出した流れのJSONを貼り付けるか、ファイルを選んでください。今開いている流れはそのまま残り、読み込んだ内容は新しい流れになります。</p>
-  <input id="import-file" type="file" accept=".json,application/json" class="inp file" aria-label="JSONファイルを選ぶ">
-  <textarea id="import-text" class="inp area mono" rows="10" placeholder="ここにJSONを貼り付け" aria-label="読み込むJSON" spellcheck="false"></textarea>
+  <h2 id="imp-title" class="dlg-title">Import JSON</h2>
+  <p class="dlg-hint">Paste an exported flow JSON or pick a file. The flow you have open stays as it is, and the imported content becomes a new flow.</p>
+  <input id="import-file" type="file" accept=".json,application/json" class="inp file" aria-label="Choose a JSON file">
+  <textarea id="import-text" class="inp area mono" rows="10" placeholder="Paste JSON here" aria-label="JSON to import" spellcheck="false"></textarea>
   <div id="import-error" class="form-error" role="alert"></div>
-  <div class="dlg-foot"><button class="btn" type="button" data-close>やめる</button><button id="import-run" class="btn primary" type="button">読み込む</button></div>
+  <div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button><button id="import-run" class="btn primary" type="button">Import</button></div>
 </dialog>
 
 <dialog id="export-dialog" class="dlg" aria-labelledby="exp-title">
-  <h2 id="exp-title" class="dlg-title">JSONで書き出す</h2>
-  <p class="dlg-hint">今の流れをそのままJSONにしました。ダウンロードするか、コピーして使えます。</p>
-  <textarea id="export-text" class="inp area mono" rows="12" readonly aria-label="書き出したJSON" spellcheck="false"></textarea>
+  <h2 id="exp-title" class="dlg-title">Export JSON</h2>
+  <p class="dlg-hint">The current flow as JSON. Download it or copy it.</p>
+  <textarea id="export-text" class="inp area mono" rows="12" readonly aria-label="Exported JSON" spellcheck="false"></textarea>
   <div id="export-msg" class="fhint" role="status"></div>
-  <div class="dlg-foot"><button class="btn" type="button" data-close>閉じる</button><button id="export-copy" class="btn" type="button">コピー</button><button id="export-download" class="btn primary" type="button">ダウンロード</button></div>
+  <div class="dlg-foot"><button class="btn" type="button" data-close>Close</button><button id="export-copy" class="btn" type="button">Copy</button><button id="export-download" class="btn primary" type="button">Download</button></div>
 </dialog>
 
 <!-- script -->

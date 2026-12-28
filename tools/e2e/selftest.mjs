@@ -682,6 +682,41 @@ test('browser clicks and types with real input events, awaits promises, reports 
   }
 });
 
+test('browser language option sets navigator.language and the Accept-Language header', async () => {
+  const headers = [];
+  const server = http.createServer((req, res) => {
+    if (req.url !== '/') { res.writeHead(204); res.end(); return; }
+    headers.push(req.headers['accept-language'] ?? '');
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><title>language</title><p id="ok">ok</p>');
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  try {
+    for (const [language, primary] of [['ja', 'ja'], ['en-US', 'en-US']]) {
+      headers.length = 0;
+      const browser = await launchBrowser({ language });
+      try {
+        const page = await browser.open(url);
+        const nav = await page.evaluate('navigator.language');
+        assert.ok(nav.toLowerCase().split('-')[0].startsWith(primary.split('-')[0]), `navigator.language for ${language} was ${nav}`);
+        if (primary === 'en-US') assert.equal(nav, 'en-US');
+        assert.equal(headers.length, 1, 'one request reached the server');
+        const first = headers[0].split(',')[0].trim().toLowerCase();
+        assert.ok(first.startsWith(primary.split('-')[0]), `Accept-Language for ${language} was ${headers[0]}`);
+        if (primary === 'en-US') assert.equal(first, 'en-us');
+      } finally {
+        await browser.close();
+      }
+    }
+  } finally {
+    await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); });
+  }
+});
+
 test('browser closes itself and removes its profile when the process receives SIGINT', async () => {
   const script = `
     import { launchBrowser } from './browser.mjs';

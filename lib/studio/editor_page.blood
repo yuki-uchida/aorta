@@ -5,12 +5,12 @@ namespace studio
 /// Returns the editor page. It loads nothing from the network and fits the page CSP.
 pub fn editor_html() -> str {
     r#####"<!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>エージェントビルダー</title>
+<title>Agent builder</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect x='2' y='4' width='11' height='8' rx='2' fill='%231f5fd0'/%3E%3Crect x='9' y='10' width='9' height='7' rx='2' fill='%23667'/%3E%3C/svg%3E">
 <style>
 :root {
@@ -521,32 +521,32 @@ body.try-open .canvas-tools { display: none; }
 <symbol id="ic-end" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><rect x="7.4" y="7.4" width="5.2" height="5.2" rx="0.6"/></symbol>
 </svg>
 <header id="topbar">
-<span class="brand">エージェントビルダー</span>
-<input id="flow-name" class="inp tb-name" aria-label="流れの名前" placeholder="流れの名前" autocomplete="off" spellcheck="false">
-<select id="flows-select" class="inp tb-flows" aria-label="保存した流れ" title="保存した流れ"></select>
-<button id="btn-new" class="btn" type="button" title="三つの始め方から新しい流れを作る">新規</button>
+<span class="brand">Agent builder</span>
+<input id="flow-name" class="inp tb-name" aria-label="Flow name" placeholder="Flow name" autocomplete="off" spellcheck="false">
+<select id="flows-select" class="inp tb-flows" aria-label="Saved flows" title="Saved flows"></select>
+<button id="btn-new" class="btn" type="button" title="Create a new flow from one of three starting points">New</button>
 <span class="tb-spacer"></span>
-<span id="save-state" class="save-state" role="status" aria-live="polite">保存しました</span>
+<span id="save-state" class="save-state" role="status" aria-live="polite">Saved</span>
 <span class="tb-sep" aria-hidden="true"></span>
-<button id="btn-undo" class="btn icon-btn" type="button" aria-label="元に戻す" title="元に戻す（Ctrl+Z）">↶</button>
-<button id="btn-redo" class="btn icon-btn" type="button" aria-label="やり直す" title="やり直す（Ctrl+Shift+Z）">↷</button>
-<button id="btn-import" class="btn" type="button" aria-label="JSONを読み込む" title="JSONを読み込む">JSONを読み込む</button>
-<button id="btn-export" class="btn" type="button" aria-label="JSONを書き出す" title="JSONを書き出す">JSONを書き出す</button>
-<button id="try-open" class="btn primary" type="button" title="この流れをその場で試す">試す</button>
+<button id="btn-undo" class="btn icon-btn" type="button" aria-label="Undo" title="Undo (Ctrl+Z)">↶</button>
+<button id="btn-redo" class="btn icon-btn" type="button" aria-label="Redo" title="Redo (Ctrl+Shift+Z)">↷</button>
+<button id="btn-import" class="btn" type="button" aria-label="Import JSON" title="Import JSON">Import JSON</button>
+<button id="btn-export" class="btn" type="button" aria-label="Export JSON" title="Export JSON">Export JSON</button>
+<button id="try-open" class="btn primary" type="button" title="Try this flow here">Try it</button>
 </header>
 <div id="offline-banner" class="offline-banner" role="status" hidden></div>
 <div id="app">
-<aside id="palette" aria-label="部品">
-<div class="pal-title">部品</div>
-<div class="fhint pal-hint">クリックで追加。ドラッグで好きな場所に置けます。</div>
-<button class="pal-item" type="button" data-type="say"><svg class="ico" aria-hidden="true"><use href="#ic-say"></use></svg><span class="pal-text"><span class="pal-name">話す</span><span class="pal-desc">決まった文を読み上げる</span></span></button>
-<button class="pal-item" type="button" data-type="listen"><svg class="ico" aria-hidden="true"><use href="#ic-listen"></use></svg><span class="pal-text"><span class="pal-name">聞く</span><span class="pal-desc">相手の言葉を待って受け取る</span></span></button>
-<button class="pal-item" type="button" data-type="model"><svg class="ico" aria-hidden="true"><use href="#ic-model"></use></svg><span class="pal-text"><span class="pal-name">AIに任せる</span><span class="pal-desc">AIと会話し、出口を選ばせる</span></span></button>
-<button class="pal-item" type="button" data-type="branch"><svg class="ico" aria-hidden="true"><use href="#ic-branch"></use></svg><span class="pal-text"><span class="pal-name">分ける</span><span class="pal-desc">値によって行き先を分ける</span></span></button>
-<button class="pal-item" type="button" data-type="call"><svg class="ico" aria-hidden="true"><use href="#ic-call"></use></svg><span class="pal-text"><span class="pal-name">外部に問い合わせる</span><span class="pal-desc">APIを呼んで結果を受け取る</span></span></button>
-<button class="pal-item" type="button" data-type="end"><svg class="ico" aria-hidden="true"><use href="#ic-end"></use></svg><span class="pal-text"><span class="pal-name">終わる</span><span class="pal-desc">話してから会話を終える</span></span></button>
+<aside id="palette" aria-label="Nodes">
+<div class="pal-title">Nodes</div>
+<div class="fhint pal-hint">Click to add. Drag to place it anywhere.</div>
+<button class="pal-item" type="button" data-type="say"><svg class="ico" aria-hidden="true"><use href="#ic-say"></use></svg><span class="pal-text"><span class="pal-name">Say</span><span class="pal-desc">Speak a fixed text</span></span></button>
+<button class="pal-item" type="button" data-type="listen"><svg class="ico" aria-hidden="true"><use href="#ic-listen"></use></svg><span class="pal-text"><span class="pal-name">Listen</span><span class="pal-desc">Wait for the other side to speak and keep the words</span></span></button>
+<button class="pal-item" type="button" data-type="model"><svg class="ico" aria-hidden="true"><use href="#ic-model"></use></svg><span class="pal-text"><span class="pal-name">Let AI handle it</span><span class="pal-desc">Talk with AI and let it choose an exit</span></span></button>
+<button class="pal-item" type="button" data-type="branch"><svg class="ico" aria-hidden="true"><use href="#ic-branch"></use></svg><span class="pal-text"><span class="pal-name">Branch</span><span class="pal-desc">Choose where to go from a value</span></span></button>
+<button class="pal-item" type="button" data-type="call"><svg class="ico" aria-hidden="true"><use href="#ic-call"></use></svg><span class="pal-text"><span class="pal-name">Call an API</span><span class="pal-desc">Call an API and keep the result</span></span></button>
+<button class="pal-item" type="button" data-type="end"><svg class="ico" aria-hidden="true"><use href="#ic-end"></use></svg><span class="pal-text"><span class="pal-name">End</span><span class="pal-desc">Speak, then end the conversation</span></span></button>
 </aside>
-<main id="canvas" tabindex="-1" aria-label="フローの図">
+<main id="canvas" tabindex="-1" aria-label="Flow diagram">
 <svg id="grid" aria-hidden="true">
 <defs><pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.2"></circle></pattern></defs>
 <rect width="100%" height="100%" fill="url(#dots)"></rect>
@@ -560,24 +560,24 @@ body.try-open .canvas-tools { display: none; }
 <path id="temp-edge" hidden></path>
 </svg>
 <div id="nodes"></div>
-<div id="empty-hint" class="empty-hint" hidden>左の部品からノードを追加して、会話の流れを作りましょう。</div>
+<div id="empty-hint" class="empty-hint" hidden>Add nodes from the palette on the left to build the conversation flow.</div>
 <div id="marquee" class="marquee" hidden></div>
-<div id="phone-note" class="phone-note">スマートフォンでは閲覧のみです。編集は広い画面で行ってください。</div>
-<div class="canvas-ui canvas-tools" role="group" aria-label="表示">
-<button id="zoom-out" class="btn tiny" type="button" aria-label="縮小" title="縮小">−</button>
+<div id="phone-note" class="phone-note">On a phone you can only view the flow. Edit it on a wider screen.</div>
+<div class="canvas-ui canvas-tools" role="group" aria-label="View">
+<button id="zoom-out" class="btn tiny" type="button" aria-label="Zoom out" title="Zoom out">−</button>
 <span id="zoom-label" class="zoom-label">100%</span>
-<button id="zoom-in" class="btn tiny" type="button" aria-label="拡大" title="拡大">＋</button>
-<button id="zoom-fit" class="btn tiny" type="button" title="全体を表示（Ctrl+0）">全体を表示</button>
+<button id="zoom-in" class="btn tiny" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+<button id="zoom-fit" class="btn tiny" type="button" title="Show all (Ctrl+0)">Show all</button>
 </div>
 <div class="canvas-ui canvas-problems">
-<div id="problems-panel" class="problems-panel" role="region" aria-label="問題の一覧" hidden></div>
-<button id="problems-btn" class="problems-btn" type="button" aria-expanded="false" hidden><span class="prob-bang" aria-hidden="true">!</span><span id="problems-chip">問題 0件</span></button>
+<div id="problems-panel" class="problems-panel" role="region" aria-label="Problems list" hidden></div>
+<button id="problems-btn" class="problems-btn" type="button" aria-expanded="false" hidden><span class="prob-bang" aria-hidden="true">!</span><span id="problems-chip">0 problems</span></button>
 </div>
-<section id="try-panel" class="canvas-ui try-panel" hidden aria-label="試し運転">
+<section id="try-panel" class="canvas-ui try-panel" hidden aria-label="Trial run">
 <header class="try-head">
-<h2 class="try-title">試し運転</h2>
+<h2 class="try-title">Trial run</h2>
 <span id="try-status" class="try-status" role="status" aria-live="polite"></span>
-<button id="try-close" class="btn tiny" type="button" title="試し運転を閉じる">閉じる</button>
+<button id="try-close" class="btn tiny" type="button" title="Close the trial run">Close</button>
 </header>
 <div id="try-setup" class="try-setup">
 <div id="try-errors" class="try-errors" hidden></div>
@@ -585,61 +585,169 @@ body.try-open .canvas-tools { display: none; }
 <div id="try-model-note" class="fhint" hidden></div>
 <div id="try-real-wrap" class="check-row try-real">
 <input type="checkbox" id="try-real-calls">
-<label for="try-real-calls">実際にAPIを呼ぶ<span class="fhint-inline">オフのときは、問い合わせの内容を見せて、成功・失敗をあなたが答えます。</span></label>
+<label for="try-real-calls">Make real API calls<span class="fhint-inline">When off, the page shows the request and you answer whether it succeeded or failed.</span></label>
 </div>
-<button id="try-start" class="btn primary wide" type="button">この内容で始める</button>
+<button id="try-start" class="btn primary wide" type="button">Start with these values</button>
 </div>
 <div id="try-run" class="try-run" hidden>
-<div id="try-chat" class="try-chat" role="log" aria-live="polite" aria-label="会話"></div>
+<div id="try-chat" class="try-chat" role="log" aria-live="polite" aria-label="Conversation"></div>
 <div id="try-call" class="try-call" hidden></div>
-<div id="try-vars" class="try-vars" aria-label="変数の値"></div>
+<div id="try-vars" class="try-vars" aria-label="Variable values"></div>
 <div id="try-input-row" class="try-input-row" hidden>
-<input id="try-text" class="inp" placeholder="言うことを文字で入力" aria-label="あなたの言葉" autocomplete="off">
-<button id="try-send" class="btn" type="button">送る</button>
-<button id="try-silence" class="btn" type="button" title="何も言わずに待つ">無言</button>
+<input id="try-text" class="inp" placeholder="Type what you say" aria-label="Your words" autocomplete="off">
+<button id="try-send" class="btn" type="button">Send</button>
+<button id="try-silence" class="btn" type="button" title="Wait without saying anything">Silence</button>
 </div>
 <div class="try-voice">
-<button id="try-mic" class="btn" type="button" aria-pressed="false">マイクで話す</button>
+<button id="try-mic" class="btn" type="button" aria-pressed="false">Speak with microphone</button>
 <span id="try-voice-state" class="voice-state" role="status" aria-live="polite" hidden></span>
 <audio id="try-remote" autoplay playsinline hidden></audio>
 </div>
 <div class="try-foot">
-<button id="try-again" class="btn primary" type="button" hidden>もう一度試す</button>
-<button id="try-stop" class="btn" type="button">会話を終える</button>
+<button id="try-again" class="btn primary" type="button" hidden>Try again</button>
+<button id="try-stop" class="btn" type="button">End the conversation</button>
 </div>
 </div>
 </section>
 </main>
-<aside id="inspector" aria-label="設定">
+<aside id="inspector" aria-label="Settings">
 <div id="inspector-body"></div>
 </aside>
 </div>
-<div id="node-menu" class="node-menu" role="menu" aria-label="つなぎ先のノードを作る" hidden></div>
-<div id="varpop" class="popover" role="listbox" aria-label="変数の候補" hidden></div>
+<div id="node-menu" class="node-menu" role="menu" aria-label="Create a node to connect to" hidden></div>
+<div id="varpop" class="popover" role="listbox" aria-label="Variable suggestions" hidden></div>
 <div id="drag-ghost" class="drag-ghost" hidden></div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <dialog id="template-dialog" class="dlg" aria-labelledby="tpl-title">
-<h2 id="tpl-title" class="dlg-title">新しい流れ</h2>
-<p class="dlg-hint">どれかを選ぶと、その流れから始められます。あとから自由に変えられます。</p>
+<h2 id="tpl-title" class="dlg-title">New flow</h2>
+<p class="dlg-hint">Pick one to start from that flow. You can change it freely later.</p>
 <div id="template-list" class="tpl-list"></div>
-<div class="dlg-foot"><button class="btn" type="button" data-close>やめる</button></div>
+<div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button></div>
 </dialog>
 <dialog id="import-dialog" class="dlg" aria-labelledby="imp-title">
-<h2 id="imp-title" class="dlg-title">JSONを読み込む</h2>
-<p class="dlg-hint">書き出した流れのJSONを貼り付けるか、ファイルを選んでください。今開いている流れはそのまま残り、読み込んだ内容は新しい流れになります。</p>
-<input id="import-file" type="file" accept=".json,application/json" class="inp file" aria-label="JSONファイルを選ぶ">
-<textarea id="import-text" class="inp area mono" rows="10" placeholder="ここにJSONを貼り付け" aria-label="読み込むJSON" spellcheck="false"></textarea>
+<h2 id="imp-title" class="dlg-title">Import JSON</h2>
+<p class="dlg-hint">Paste an exported flow JSON or pick a file. The flow you have open stays as it is, and the imported content becomes a new flow.</p>
+<input id="import-file" type="file" accept=".json,application/json" class="inp file" aria-label="Choose a JSON file">
+<textarea id="import-text" class="inp area mono" rows="10" placeholder="Paste JSON here" aria-label="JSON to import" spellcheck="false"></textarea>
 <div id="import-error" class="form-error" role="alert"></div>
-<div class="dlg-foot"><button class="btn" type="button" data-close>やめる</button><button id="import-run" class="btn primary" type="button">読み込む</button></div>
+<div class="dlg-foot"><button class="btn" type="button" data-close>Cancel</button><button id="import-run" class="btn primary" type="button">Import</button></div>
 </dialog>
 <dialog id="export-dialog" class="dlg" aria-labelledby="exp-title">
-<h2 id="exp-title" class="dlg-title">JSONで書き出す</h2>
-<p class="dlg-hint">今の流れをそのままJSONにしました。ダウンロードするか、コピーして使えます。</p>
-<textarea id="export-text" class="inp area mono" rows="12" readonly aria-label="書き出したJSON" spellcheck="false"></textarea>
+<h2 id="exp-title" class="dlg-title">Export JSON</h2>
+<p class="dlg-hint">The current flow as JSON. Download it or copy it.</p>
+<textarea id="export-text" class="inp area mono" rows="12" readonly aria-label="Exported JSON" spellcheck="false"></textarea>
 <div id="export-msg" class="fhint" role="status"></div>
-<div class="dlg-foot"><button class="btn" type="button" data-close>閉じる</button><button id="export-copy" class="btn" type="button">コピー</button><button id="export-download" class="btn primary" type="button">ダウンロード</button></div>
+<div class="dlg-foot"><button class="btn" type="button" data-close>Close</button><button id="export-copy" class="btn" type="button">Copy</button><button id="export-download" class="btn primary" type="button">Download</button></div>
 </dialog>
 <script>
+const LANG = (function () {
+const raw = typeof navigator !== 'undefined' && navigator.language ? String(navigator.language) : 'en';
+return raw.toLowerCase().split(/[-_]/)[0] === 'ja' ? 'ja' : 'en';
+})();
+function L(en, ja) {
+return LANG === 'ja' ? ja : en;
+}
+const HTML_JA = {
+'Agent builder': 'エージェントビルダー',
+'Flow name': '流れの名前',
+'Saved flows': '保存した流れ',
+'Create a new flow from one of three starting points': '三つの始め方から新しい流れを作る',
+'New': '新規',
+'Saved': '保存しました',
+'Undo': '元に戻す',
+'Undo (Ctrl+Z)': '元に戻す（Ctrl+Z）',
+'Redo': 'やり直す',
+'Redo (Ctrl+Shift+Z)': 'やり直す（Ctrl+Shift+Z）',
+'Import JSON': 'JSONを読み込む',
+'Export JSON': 'JSONを書き出す',
+'Try this flow here': 'この流れをその場で試す',
+'Try it': '試す',
+'Nodes': '部品',
+'Click to add. Drag to place it anywhere.': 'クリックで追加。ドラッグで好きな場所に置けます。',
+'Say': '話す',
+'Speak a fixed text': '決まった文を読み上げる',
+'Listen': '聞く',
+'Wait for the other side to speak and keep the words': '相手の言葉を待って受け取る',
+'Let AI handle it': 'AIに任せる',
+'Talk with AI and let it choose an exit': 'AIと会話し、出口を選ばせる',
+'Branch': '分ける',
+'Choose where to go from a value': '値によって行き先を分ける',
+'Call an API': '外部に問い合わせる',
+'Call an API and keep the result': 'APIを呼んで結果を受け取る',
+'End': '終わる',
+'Speak, then end the conversation': '話してから会話を終える',
+'Flow diagram': 'フローの図',
+'Add nodes from the palette on the left to build the conversation flow.': '左の部品からノードを追加して、会話の流れを作りましょう。',
+'On a phone you can only view the flow. Edit it on a wider screen.': 'スマートフォンでは閲覧のみです。編集は広い画面で行ってください。',
+'View': '表示',
+'Zoom out': '縮小',
+'Zoom in': '拡大',
+'Show all (Ctrl+0)': '全体を表示（Ctrl+0）',
+'Show all': '全体を表示',
+'Problems list': '問題の一覧',
+'0 problems': '問題 0件',
+'Trial run': '試し運転',
+'Close the trial run': '試し運転を閉じる',
+'Close': '閉じる',
+'Make real API calls': '実際にAPIを呼ぶ',
+'When off, the page shows the request and you answer whether it succeeded or failed.': 'オフのときは、問い合わせの内容を見せて、成功・失敗をあなたが答えます。',
+'Start with these values': 'この内容で始める',
+'Conversation': '会話',
+'Variable values': '変数の値',
+'Type what you say': '言うことを文字で入力',
+'Your words': 'あなたの言葉',
+'Send': '送る',
+'Wait without saying anything': '何も言わずに待つ',
+'Silence': '無言',
+'Speak with microphone': 'マイクで話す',
+'Try again': 'もう一度試す',
+'End the conversation': '会話を終える',
+'Settings': '設定',
+'Create a node to connect to': 'つなぎ先のノードを作る',
+'Variable suggestions': '変数の候補',
+'New flow': '新しい流れ',
+'Pick one to start from that flow. You can change it freely later.': 'どれかを選ぶと、その流れから始められます。あとから自由に変えられます。',
+'Cancel': 'やめる',
+'Paste an exported flow JSON or pick a file. The flow you have open stays as it is, and the imported content becomes a new flow.': '書き出した流れのJSONを貼り付けるか、ファイルを選んでください。今開いている流れはそのまま残り、読み込んだ内容は新しい流れになります。',
+'Choose a JSON file': 'JSONファイルを選ぶ',
+'Paste JSON here': 'ここにJSONを貼り付け',
+'JSON to import': '読み込むJSON',
+'Import': '読み込む',
+'The current flow as JSON. Download it or copy it.': '今の流れをそのままJSONにしました。ダウンロードするか、コピーして使えます。',
+'Exported JSON': '書き出したJSON',
+'Copy': 'コピー',
+'Download': 'ダウンロード',
+};
+function htmlText(text) {
+const key = text.trim();
+if (!key || !Object.prototype.hasOwnProperty.call(HTML_JA, key)) return text;
+return text.replace(key, HTML_JA[key]);
+}
+function translateStaticText() {
+if (LANG !== 'ja') return;
+if (document.title) document.title = htmlText(document.title);
+const skip = { SCRIPT: true, STYLE: true, TEXTAREA: true };
+const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+let node;
+while ((node = walker.nextNode())) {
+let parent = node.parentNode;
+let skipped = false;
+while (parent && parent !== document.body) {
+if (parent.nodeType === 1 && skip[parent.tagName]) { skipped = true; break; }
+parent = parent.parentNode;
+}
+if (!skipped && node.nodeValue) node.nodeValue = htmlText(node.nodeValue);
+}
+for (const el of document.querySelectorAll('[title], [aria-label], [placeholder]')) {
+for (const attr of ['title', 'aria-label', 'placeholder']) {
+if (el.hasAttribute(attr)) el.setAttribute(attr, htmlText(el.getAttribute(attr)));
+}
+}
+}
+if (typeof document !== 'undefined' && document.documentElement) {
+document.documentElement.lang = LANG;
+if (LANG === 'ja') translateStaticText();
+}
 const FLOW_VERSION = 1;
 const MAX_NODES = 500;
 const MAX_EDGES = 2000;
@@ -648,27 +756,27 @@ const MAX_LIST = 100;
 const VALID_METHODS = Object.create(null);
 for (const m of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']) VALID_METHODS[m] = 1;
 const TYPES = [
-{ type: 'say', name: '話す', desc: '決まった文を読み上げる', title: '話す' },
-{ type: 'listen', name: '聞く', desc: '相手の言葉を待って受け取る', title: '聞く' },
-{ type: 'model', name: 'AIに任せる', desc: 'AIと会話し、出口を選ばせる', title: 'AIに任せる' },
-{ type: 'branch', name: '分ける', desc: '値によって行き先を分ける', title: '分ける' },
-{ type: 'call', name: '外部に問い合わせる', desc: 'APIを呼んで結果を受け取る', title: '外部に問い合わせる' },
-{ type: 'end', name: '終わる', desc: '話してから会話を終える', title: '終わる' },
+{ type: 'say', name: L('Say', '話す'), desc: L('Speak a fixed text', '決まった文を読み上げる'), title: L('Say', '話す') },
+{ type: 'listen', name: L('Listen', '聞く'), desc: L('Wait for the other side to speak and keep the words', '相手の言葉を待って受け取る'), title: L('Listen', '聞く') },
+{ type: 'model', name: L('Let AI handle it', 'AIに任せる'), desc: L('Talk with AI and let it choose an exit', 'AIと会話し、出口を選ばせる'), title: L('Let AI handle it', 'AIに任せる') },
+{ type: 'branch', name: L('Branch', '分ける'), desc: L('Choose where to go from a value', '値によって行き先を分ける'), title: L('Branch', '分ける') },
+{ type: 'call', name: L('Call an API', '外部に問い合わせる'), desc: L('Call an API and keep the result', 'APIを呼んで結果を受け取る'), title: L('Call an API', '外部に問い合わせる') },
+{ type: 'end', name: L('End', '終わる'), desc: L('Speak, then end the conversation', '話してから会話を終える'), title: L('End', '終わる') },
 ];
 const TYPE_MAP = Object.create(null);
 for (const t of TYPES) TYPE_MAP[t.type] = t;
-const EXIT_NEXT = { port: 'next', label: '次へ' };
-const EXIT_SILENCE = { port: 'silence', label: '黙っていた' };
-const EXIT_FAILED = { port: 'failed', label: 'うまく行かなかった' };
-const EXIT_OK = { port: 'ok', label: '成功' };
-const EXIT_ELSE = { port: 'else', label: 'それ以外' };
+const EXIT_NEXT = { port: 'next', label: L('Next', '次へ') };
+const EXIT_SILENCE = { port: 'silence', label: L('Silence', '黙っていた') };
+const EXIT_FAILED = { port: 'failed', label: L('Failed', 'うまく行かなかった') };
+const EXIT_OK = { port: 'ok', label: L('OK', '成功') };
+const EXIT_ELSE = { port: 'else', label: L('Else', 'それ以外') };
 const TESTS = [
-{ id: 'equals', name: 'どれかと同じ', values: 'many' },
-{ id: 'contains', name: 'どれかを含む', values: 'many' },
-{ id: 'exists', name: '入力がある', values: 'none' },
-{ id: 'less', name: '小さい', values: 'one' },
-{ id: 'greater', name: '大きい', values: 'one' },
-{ id: 'visits', name: 'ここに来た回数', values: 'one' },
+{ id: 'equals', name: L('Equals one of', 'どれかと同じ'), values: 'many' },
+{ id: 'contains', name: L('Contains one of', 'どれかを含む'), values: 'many' },
+{ id: 'exists', name: L('Has a value', '入力がある'), values: 'none' },
+{ id: 'less', name: L('Is less than', '小さい'), values: 'one' },
+{ id: 'greater', name: L('Is greater than', '大きい'), values: 'one' },
+{ id: 'visits', name: L('Times reached', 'ここに来た回数'), values: 'one' },
 ];
 const TEST_MAP = Object.create(null);
 for (const t of TESTS) TEST_MAP[t.id] = t;
@@ -679,11 +787,11 @@ function bool(v, d) { return typeof v === 'boolean' ? v : d; }
 function int(v, d) { return Math.round(num(v, d)); }
 function list(v, what) {
 if (v === undefined || v === null) return [];
-if (!Array.isArray(v)) throw new Error(what + ' は一覧（配列）である必要があります。');
+if (!Array.isArray(v)) throw new Error(L(what + ' must be a list (array).', what + ' は一覧（配列）である必要があります。'));
 return v;
 }
 function blankFlow(name) {
-return { version: FLOW_VERSION, name: name || '新しい流れ', inputs: [], start: '', nodes: [], edges: [] };
+return { version: FLOW_VERSION, name: name || L('New flow', '新しい流れ'), inputs: [], start: '', nodes: [], edges: [] };
 }
 function newNodeId(nodes) {
 let max = 0;
@@ -744,13 +852,13 @@ case 'say': return [EXIT_NEXT];
 case 'listen': return [EXIT_NEXT, EXIT_SILENCE];
 case 'model': {
 const out = [];
-for (const e of node.exits) out.push({ port: e.port, label: e.label || '（名前なし）', custom: true });
+for (const e of node.exits) out.push({ port: e.port, label: e.label || L('(no name)', '（名前なし）'), custom: true });
 out.push(EXIT_SILENCE, EXIT_FAILED);
 return out;
 }
 case 'branch': {
 const out = [];
-for (const c of node.cases) out.push({ port: c.port, label: c.label || '（名前なし）', custom: true });
+for (const c of node.cases) out.push({ port: c.port, label: c.label || L('(no name)', '（名前なし）'), custom: true });
 out.push(EXIT_ELSE);
 return out;
 }
@@ -764,95 +872,102 @@ for (const _ of s) n += 1;
 return n;
 }
 function checkText(value, what) {
-if (typeof value !== 'string') throw new Error(what + ' は文字である必要があります。');
-if (charCount(value) > MAX_TEXT) throw new Error(what + ' が長すぎます（' + MAX_TEXT + '文字まで）。');
+if (typeof value !== 'string') throw new Error(L(what + ' must be text.', what + ' は文字である必要があります。'));
+if (charCount(value) > MAX_TEXT) throw new Error(L(what + ' is too long (at most ' + MAX_TEXT + ' characters).', what + ' が長すぎます（' + MAX_TEXT + '文字まで）。'));
 return value;
 }
 function checkList(arr, what) {
-if (arr.length > MAX_LIST) throw new Error(what + ' が多すぎます（' + MAX_LIST + '個まで）。');
+if (arr.length > MAX_LIST) throw new Error(L(what + ' has too many items (at most ' + MAX_LIST + ').', what + ' が多すぎます（' + MAX_LIST + '個まで）。'));
 return arr;
 }
 function normCase(raw) {
-if (!isObj(raw)) throw new Error('分けるノードの条件の形が正しくありません。');
-const rawValues = checkList(list(raw.values, '条件の値'), '条件の値');
+if (!isObj(raw)) throw new Error(L('A branch condition has the wrong shape.', '分けるノードの条件の形が正しくありません。'));
+const label = L('Condition values', '条件の値');
+const rawValues = checkList(list(raw.values, label), label);
 const values = rawValues.map(function (v) {
-if (typeof v !== 'string') throw new Error('条件の値は文字列である必要があります。');
-return checkText(v, '条件の値');
+if (typeof v !== 'string') throw new Error(L('A condition value must be a string.', '条件の値は文字列である必要があります。'));
+return checkText(v, label);
 });
 return { port: str(raw.port), label: str(raw.label), variable: str(raw.variable), test: str(raw.test), values: values };
 }
 function normExit(raw) {
-if (!isObj(raw)) throw new Error('AIに任せるノードの出口の形が正しくありません。');
-const rawVars = checkList(list(raw.variables, '出口の変数'), '出口の変数');
+if (!isObj(raw)) throw new Error(L('An exit of a model node has the wrong shape.', 'AIに任せるノードの出口の形が正しくありません。'));
+const varsLabel = L('Exit variables', '出口の変数');
+const rawVars = checkList(list(raw.variables, varsLabel), varsLabel);
 const vars = rawVars.map(function (v) {
-if (!isObj(v)) throw new Error('出口の変数の形が正しくありません。');
-return { name: str(v.name), description: checkText(str(v.description), '変数の説明') };
+if (!isObj(v)) throw new Error(L('An exit variable has the wrong shape.', '出口の変数の形が正しくありません。'));
+return { name: str(v.name), description: checkText(str(v.description), L('Variable description', '変数の説明')) };
 });
-return { port: str(raw.port), label: str(raw.label), description: checkText(str(raw.description), '出口の説明'), variables: vars };
+return { port: str(raw.port), label: str(raw.label), description: checkText(str(raw.description), L('Exit description', '出口の説明')), variables: vars };
 }
 function normNode(raw) {
-if (!isObj(raw)) throw new Error('ノードの形が正しくありません。');
+if (!isObj(raw)) throw new Error(L('A node has the wrong shape.', 'ノードの形が正しくありません。'));
 const type = str(raw.type);
-if (!TYPE_MAP[type]) throw new Error('知らないノードの種類です: ' + (type || '（空）'));
+if (!TYPE_MAP[type]) throw new Error(L('Unknown node type: ' + (type || '(empty)'), '知らないノードの種類です: ' + (type || '（空）')));
 const id = str(raw.id);
-if (!id) throw new Error('ノードに id がありません。');
+if (!id) throw new Error(L('A node has no id.', 'ノードに id がありません。'));
 const node = { id: id, type: type, title: str(raw.title), x: int(raw.x, 0), y: int(raw.y, 0) };
-if (type === 'say') { node.text = checkText(str(raw.text), '話す文'); node.barge_in = bool(raw.barge_in, true); }
+if (type === 'say') { node.text = checkText(str(raw.text), L('Text to say', '話す文')); node.barge_in = bool(raw.barge_in, true); }
 else if (type === 'listen') { node.variable = str(raw.variable); node.silence_ms = int(raw.silence_ms, 8000); }
 else if (type === 'model') {
-node.instructions = checkText(str(raw.instructions), 'AIへの指示');
+node.instructions = checkText(str(raw.instructions), L('Instructions for AI', 'AIへの指示'));
 node.silence_ms = int(raw.silence_ms, 10000);
 node.max_turns = int(raw.max_turns, 20);
-node.exits = checkList(list(raw.exits, '出口'), '出口').map(normExit);
+const exitsLabel = L('Exits', '出口');
+node.exits = checkList(list(raw.exits, exitsLabel), exitsLabel).map(normExit);
 }
 else if (type === 'branch') {
-node.cases = checkList(list(raw.cases, '条件'), '条件').map(normCase);
+const casesLabel = L('Conditions', '条件');
+node.cases = checkList(list(raw.cases, casesLabel), casesLabel).map(normCase);
 }
 else if (type === 'call') {
 node.method = str(raw.method);
 node.url = str(raw.url);
-node.headers = checkList(list(raw.headers, 'ヘッダー'), 'ヘッダー').map(function (h) {
-if (!isObj(h)) throw new Error('ヘッダーの形が正しくありません。');
+const headersLabel = L('Headers', 'ヘッダー');
+node.headers = checkList(list(raw.headers, headersLabel), headersLabel).map(function (h) {
+if (!isObj(h)) throw new Error(L('A header has the wrong shape.', 'ヘッダーの形が正しくありません。'));
 return { name: str(h.name), value: str(h.value) };
 });
-node.body = checkText(str(raw.body), '本文');
+node.body = checkText(str(raw.body), L('Body', '本文'));
 node.timeout_ms = int(raw.timeout_ms, 10000);
-node.save = checkList(list(raw.save, '保存する変数'), '保存する変数').map(function (s) {
-if (!isObj(s)) throw new Error('保存する変数の形が正しくありません。');
+const saveLabel = L('Variables to save', '保存する変数');
+node.save = checkList(list(raw.save, saveLabel), saveLabel).map(function (s) {
+if (!isObj(s)) throw new Error(L('A saved variable has the wrong shape.', '保存する変数の形が正しくありません。'));
 return { variable: str(s.variable), path: str(s.path) };
 });
 }
-else if (type === 'end') { node.text = checkText(str(raw.text), '終わりの文'); }
+else if (type === 'end') { node.text = checkText(str(raw.text), L('End text', '終わりの文')); }
 return node;
 }
 function normalizeFlow(raw) {
-if (!isObj(raw)) throw new Error('流れのJSONは {...} の形である必要があります。');
+if (!isObj(raw)) throw new Error(L('The flow JSON must have the shape {...}.', '流れのJSONは {...} の形である必要があります。'));
 const version = raw.version === undefined ? FLOW_VERSION : raw.version;
 if (typeof version !== 'number' || version !== FLOW_VERSION) {
-throw new Error('この流れは別の版（version ' + String(version) + '）なので開けません。');
+throw new Error(L('This flow is another version (version ' + String(version) + ') and cannot be opened.', 'この流れは別の版（version ' + String(version) + '）なので開けません。'));
 }
 const rawNodes = list(raw.nodes, 'nodes');
 const rawEdges = list(raw.edges, 'edges');
-if (rawNodes.length > MAX_NODES) throw new Error('ノードが多すぎます（' + MAX_NODES + '個まで）。');
-if (rawEdges.length > MAX_EDGES) throw new Error('線が多すぎます（' + MAX_EDGES + '本まで）。');
+if (rawNodes.length > MAX_NODES) throw new Error(L('Too many nodes (at most ' + MAX_NODES + ').', 'ノードが多すぎます（' + MAX_NODES + '個まで）。'));
+if (rawEdges.length > MAX_EDGES) throw new Error(L('Too many edges (at most ' + MAX_EDGES + ').', '線が多すぎます（' + MAX_EDGES + '本まで）。'));
 const nodes = rawNodes.map(normNode);
 const ids = new Set();
 for (const n of nodes) {
-if (ids.has(n.id)) throw new Error('ノードの id が重なっています: ' + n.id);
+if (ids.has(n.id)) throw new Error(L('Duplicate node id: ' + n.id, 'ノードの id が重なっています: ' + n.id));
 ids.add(n.id);
 }
 const inputs = list(raw.inputs, 'inputs').map(function (x) {
-if (!isObj(x)) throw new Error('inputs の形が正しくありません。');
+if (!isObj(x)) throw new Error(L('An input has the wrong shape.', 'inputs の形が正しくありません。'));
 return { name: str(x.name), example: str(x.example) };
 });
 const edges = rawEdges.map(function (e) {
-if (!isObj(e)) throw new Error('線の形が正しくありません。');
+if (!isObj(e)) throw new Error(L('An edge has the wrong shape.', '線の形が正しくありません。'));
 return { from: str(e.from), port: str(e.port), to: str(e.to) };
 });
 const start = str(raw.start);
+const fallback = L('Untitled flow', '名前のない流れ');
 return {
 version: FLOW_VERSION,
-name: str(raw.name, '名前のない流れ') || '名前のない流れ',
+name: str(raw.name, fallback) || fallback,
 inputs: inputs,
 start: start,
 nodes: nodes,
@@ -920,6 +1035,9 @@ return JSON.parse(hist.future.pop());
 }
 function histCanUndo() { return hist.past.length > 0; }
 function histCanRedo() { return hist.future.length > 0; }
+function words(en, ja) {
+return LANG === 'ja' ? ja : en;
+}
 function tSay(id, title, x, y, text, barge) {
 return { id: id, type: 'say', title: title, x: x, y: y, text: text, barge_in: barge !== false };
 }
@@ -954,110 +1072,127 @@ function tFlow(name, inputs, start, nodes, edges) {
 return normalizeFlow({ version: 1, name: name, inputs: inputs, start: start, nodes: nodes, edges: edges });
 }
 function templateClinic() {
+const pBook = words('booking', 'c1');
+const pChange = words('change', 'c2');
+const pCancel = words('cancel', 'c3');
 const nodes = [
-tSay('hello', 'あいさつ', 40, 470, 'お電話ありがとうございます。さくら診療所の予約受付です。'),
-tListen('ask', 'ご用件', 350, 460, 'wish', 8000),
-tBranch('sort', 'ご用件の振り分け', 660, 430, [
-tCase('c1', '予約', 'wish', 'contains', ['予約', '取りたい', '受診したい']),
-tCase('c2', '変更', 'wish', 'contains', ['変更', '変えたい', '日時を変え']),
-tCase('c3', 'キャンセル', 'wish', 'contains', ['キャンセル', 'やめたい', '取り消したい']),
+tSay('hello', L('Greeting', 'あいさつ'), 40, 470, L('Thank you for calling. This is the booking desk at Sakura Clinic.', 'お電話ありがとうございます。さくら診療所の予約受付です。')),
+tListen('ask', L('Reason for the call', 'ご用件'), 350, 460, 'wish', 8000),
+tBranch('sort', L('Sort by reason', 'ご用件の振り分け'), 660, 430, [
+tCase(pBook, L('Booking', '予約'), 'wish', 'contains', words(['book', 'make an appointment', 'see a doctor'], ['予約', '取りたい', '受診したい'])),
+tCase(pChange, L('Change', '変更'), 'wish', 'contains', words(['change', 'move', 'reschedule'], ['変更', '変えたい', '日時を変え'])),
+tCase(pCancel, L('Cancel', 'キャンセル'), 'wish', 'contains', words(['cancel', 'call it off', 'withdraw'], ['キャンセル', 'やめたい', '取り消したい'])),
 ]),
-tEnd('end_sorry', 'お話をうかがえなかった', 970, 1190, '恐れ入ります。ご用件をうかがえませんでした。またおかけ直しください。'),
-tSay('book_ask', '希望日時を聞く', 970, 30, 'ご希望の日時を「12月30日の午前10時」のようにお願いします。本日は{{today}}です。'),
-tListen('book_when', '希望日時', 1280, 20, 'when', 8000),
-tCall('book_call', '予約を登録', 1590, 20, 'http://localhost:9000/book', '{"when":"{{when}}"}', [{ variable: 'number', path: 'booking.id' }]),
-tSay('book_ok', '予約完了', 1900, 0, 'ご予約ありがとうございます。予約番号は{{number}}です。当日は保険証と診察券をお持ちください。'),
-tSay('book_sorry', '登録できなかった', 1900, 220, '申し訳ありません。ただいま予約を承れませんでした。お手数ですが、もう一度おかけ直しください。'),
-tEnd('book_end', '終わり', 2210, 20, 'それでは、お電話ありがとうございました。'),
-tSay('move_ask', '変更する予約', 970, 480, 'ご予約の変更ですね。今のご予約の日時と、新しいご希望の日時を教えてください。'),
-tListen('move_cur', '変更の内容', 1280, 470, 'change', 8000),
-tCall('move_call', '変更を依頼', 1590, 470, 'http://localhost:9000/move', '{"current":"{{change}}"}', [{ variable: 'number', path: 'booking.id' }]),
-tSay('move_ok', '変更完了', 1900, 450, 'ご予約を変更しました。新しい予約番号は{{number}}です。'),
-tSay('move_sorry', '変更できなかった', 1900, 670, '申し訳ありません。ただいま変更を承れませんでした。お手数ですが、もう一度おかけ直しください。'),
-tEnd('move_end', '終わり', 2210, 470, 'それでは、お電話ありがとうございました。'),
-tSay('cancel_ask', 'キャンセルする予約', 970, 930, 'ご予約のキャンセルですね。今のご予約の日時を教えてください。'),
-tListen('cancel_cur', '今の予約', 1280, 920, 'current_cancel', 8000),
-tCall('cancel_call', 'キャンセルを依頼', 1590, 920, 'http://localhost:9000/cancel', '{"current":"{{current_cancel}}"}', [{ variable: 'result', path: 'message' }]),
-tSay('cancel_ok', 'キャンセル完了', 1900, 900, 'ご予約をキャンセルしました。またのご利用をお待ちしております。'),
-tSay('cancel_sorry', 'キャンセルできなかった', 1900, 1120, '申し訳ありません。ただいまキャンセルを承れませんでした。お手数ですが、受付にお電話ください。'),
-tEnd('cancel_end', '終わり', 2210, 920, 'それでは、お電話ありがとうございました。'),
+tEnd('end_sorry', L("Couldn't understand", 'お話をうかがえなかった'), 970, 1190, L("I'm sorry. I couldn't understand what you need. Please call again.", '恐れ入ります。ご用件をうかがえませんでした。またおかけ直しください。')),
+tSay('book_ask', L('Ask for a date and time', '希望日時を聞く'), 970, 30, L('What date and time would you like, for example December 30 at 10 a.m.? Today is {{today}}.', 'ご希望の日時を「12月30日の午前10時」のようにお願いします。本日は{{today}}です。')),
+tListen('book_when', L('Wanted date and time', '希望日時'), 1280, 20, 'when', 8000),
+tCall('book_call', L('Book the appointment', '予約を登録'), 1590, 20, 'http://localhost:9000/book', '{"when":"{{when}}"}', [{ variable: 'number', path: 'booking.id' }]),
+tSay('book_ok', L('Booking done', '予約完了'), 1900, 0, L('Thank you for your booking. Your booking number is {{number}}. Please bring your insurance card and patient card on the day.', 'ご予約ありがとうございます。予約番号は{{number}}です。当日は保険証と診察券をお持ちください。')),
+tSay('book_sorry', L("Couldn't book", '登録できなかった'), 1900, 220, L("I'm sorry. I can't take the booking right now. Please call again.", '申し訳ありません。ただいま予約を承れませんでした。お手数ですが、もう一度おかけ直しください。')),
+tEnd('book_end', L('End', '終わり'), 2210, 20, L('Thank you for calling.', 'それでは、お電話ありがとうございました。')),
+tSay('move_ask', L('Appointment to change', '変更する予約'), 970, 480, L('You want to change an appointment. Please tell me the current date and the new date you would like.', 'ご予約の変更ですね。今のご予約の日時と、新しいご希望の日時を教えてください。')),
+tListen('move_cur', L('Change details', '変更の内容'), 1280, 470, 'change', 8000),
+tCall('move_call', L('Request the change', '変更を依頼'), 1590, 470, 'http://localhost:9000/move', '{"current":"{{change}}"}', [{ variable: 'number', path: 'booking.id' }]),
+tSay('move_ok', L('Change done', '変更完了'), 1900, 450, L('Your appointment has been changed. Your new booking number is {{number}}.', 'ご予約を変更しました。新しい予約番号は{{number}}です。')),
+tSay('move_sorry', L("Couldn't change", '変更できなかった'), 1900, 670, L("I'm sorry. I can't take the change right now. Please call again.", '申し訳ありません。ただいま変更を承れませんでした。お手数ですが、もう一度おかけ直しください。')),
+tEnd('move_end', L('End', '終わり'), 2210, 470, L('Thank you for calling.', 'それでは、お電話ありがとうございました。')),
+tSay('cancel_ask', L('Appointment to cancel', 'キャンセルする予約'), 970, 930, L('You want to cancel an appointment. Please tell me the current date of the appointment.', 'ご予約のキャンセルですね。今のご予約の日時を教えてください。')),
+tListen('cancel_cur', L('Current appointment', '今の予約'), 1280, 920, 'current_cancel', 8000),
+tCall('cancel_call', L('Request the cancellation', 'キャンセルを依頼'), 1590, 920, 'http://localhost:9000/cancel', '{"current":"{{current_cancel}}"}', [{ variable: 'result', path: 'message' }]),
+tSay('cancel_ok', L('Cancellation done', 'キャンセル完了'), 1900, 900, L('Your appointment has been cancelled. We look forward to seeing you again.', 'ご予約をキャンセルしました。またのご利用をお待ちしております。')),
+tSay('cancel_sorry', L("Couldn't cancel", 'キャンセルできなかった'), 1900, 1120, L("I'm sorry. I can't cancel it right now. Please call the desk.", '申し訳ありません。ただいまキャンセルを承れませんでした。お手数ですが、受付にお電話ください。')),
+tEnd('cancel_end', L('End', '終わり'), 2210, 920, L('Thank you for calling.', 'それでは、お電話ありがとうございました。')),
 ];
 const edges = [
 tE('hello', 'next', 'ask'), tE('ask', 'next', 'sort'),
 tE('ask', 'silence', 'end_sorry'), tE('sort', 'else', 'end_sorry'),
-tE('sort', 'c1', 'book_ask'), tE('book_ask', 'next', 'book_when'), tE('book_when', 'next', 'book_call'),
+tE('sort', pBook, 'book_ask'), tE('book_ask', 'next', 'book_when'), tE('book_when', 'next', 'book_call'),
 tE('book_when', 'silence', 'book_sorry'), tE('book_call', 'ok', 'book_ok'), tE('book_call', 'failed', 'book_sorry'),
 tE('book_ok', 'next', 'book_end'), tE('book_sorry', 'next', 'book_end'),
-tE('sort', 'c2', 'move_ask'), tE('move_ask', 'next', 'move_cur'), tE('move_cur', 'next', 'move_call'),
+tE('sort', pChange, 'move_ask'), tE('move_ask', 'next', 'move_cur'), tE('move_cur', 'next', 'move_call'),
 tE('move_cur', 'silence', 'move_sorry'), tE('move_call', 'ok', 'move_ok'), tE('move_call', 'failed', 'move_sorry'),
 tE('move_ok', 'next', 'move_end'), tE('move_sorry', 'next', 'move_end'),
-tE('sort', 'c3', 'cancel_ask'), tE('cancel_ask', 'next', 'cancel_cur'), tE('cancel_cur', 'next', 'cancel_call'),
+tE('sort', pCancel, 'cancel_ask'), tE('cancel_ask', 'next', 'cancel_cur'), tE('cancel_cur', 'next', 'cancel_call'),
 tE('cancel_cur', 'silence', 'cancel_sorry'), tE('cancel_call', 'ok', 'cancel_ok'), tE('cancel_call', 'failed', 'cancel_sorry'),
 tE('cancel_ok', 'next', 'cancel_end'), tE('cancel_sorry', 'next', 'cancel_end'),
 ];
-return tFlow('診療所の予約電話', [{ name: 'today', example: '12月28日' }], 'hello', nodes, edges);
+return tFlow(L('Clinic booking line', '診療所の予約電話'), [{ name: 'today', example: L('December 28', '12月28日') }], 'hello', nodes, edges);
 }
 function templateShop() {
-const instructions = [
+const instructions = words([
+'You are a clerk at Komorebi Books. Answer customers\' questions briefly and politely in English.',
+'Opening hours: 10:00 to 20:00 on weekdays. 9:00 to 19:00 on Saturdays, Sundays and public holidays.',
+'Closed: every Wednesday (open on a public holiday).',
+'Location: a 3-minute walk from the north exit of Chuo Station. Parking: 8 spaces behind the shop.',
+'For questions you can\'t answer, say "Let me check and call you back."',
+'Today is {{today}}.',
+].join('\n'), [
 'あなたは「こもれび書店」の店員です。お客さまの質問に、短く丁寧な日本語で答えてください。',
 '営業時間: 平日は10時から20時まで。土日祝は9時から19時まで。',
 '定休日: 毎週水曜日（祝日の場合は営業）。',
 '場所: 中央駅の北口から徒歩3分。駐車場: 店の裏に8台分。',
 '答えられない質問は「確認して、折り返しご連絡いたします」と伝えてください。',
 '今日は{{today}}です。',
-].join('\n');
+].join('\n'));
+const pAnswered = words('answered', 'e1');
+const pTransfer = words('transfer', 'e2');
 const nodes = [
-tSay('hello', 'あいさつ', 40, 210, 'お電話ありがとうございます。こもれび書店です。'),
-tModel('guide', 'ご案内', 350, 140, instructions, [
-tExit('e1', '答えられた', '質問に答え、お客さまがもう尋ねない', []),
-tExit('e2', '担当者に代わる', '答えられない質問で、店員から直接説明したほうがよい', []),
+tSay('hello', L('Greeting', 'あいさつ'), 40, 210, L('Thank you for calling. This is Komorebi Books.', 'お電話ありがとうございます。こもれび書店です。')),
+tModel('guide', L('Guidance', 'ご案内'), 350, 140, instructions, [
+tExit(pAnswered, L('Answered', '答えられた'), L('Answered the question and the customer has no more questions', '質問に答え、お客さまがもう尋ねない'), []),
+tExit(pTransfer, L('Transfer to a person', '担当者に代わる'), L('A question that cannot be answered and is better explained by a clerk directly', '答えられない質問で、店員から直接説明したほうがよい'), []),
 ]),
-tEnd('end_ok', 'お礼', 660, 40, 'お問い合わせありがとうございました。また何かありましたら、お気軽にお電話ください。'),
-tEnd('end_silence', '聞こえなかった', 660, 170, '恐れ入ります。お声がよく聞こえませんでした。またおかけ直しください。'),
-tSay('transfer', '担当者に代わる', 660, 300, '申し訳ありません。担当者に代わりますので、そのまま少々お待ちください。'),
-tEnd('end_transfer', '終わり', 970, 313, ''),
-tEnd('end_fail', 'ご案内できなかった', 660, 440, '申し訳ありません。ただいまご案内できませんでした。お手数ですが、もう一度おかけ直しください。'),
+tEnd('end_ok', L('Thanks', 'お礼'), 660, 40, L('Thank you for your question. Please call again if you need anything.', 'お問い合わせありがとうございました。また何かありましたら、お気軽にお電話ください。')),
+tEnd('end_silence', L("Didn't hear", '聞こえなかった'), 660, 170, L("I'm sorry. I couldn't hear you well. Please call again.", '恐れ入ります。お声がよく聞こえませんでした。またおかけ直しください。')),
+tSay('transfer', L('Transfer to a person', '担当者に代わる'), 660, 300, L("I'm sorry. I'll transfer you to a person. Please wait a moment.", '申し訳ありません。担当者に代わりますので、そのまま少々お待ちください。')),
+tEnd('end_transfer', L('End', '終わり'), 970, 313, ''),
+tEnd('end_fail', L("Couldn't help", 'ご案内できなかった'), 660, 440, L("I'm sorry. I can't help right now. Please call again.", '申し訳ありません。ただいまご案内できませんでした。お手数ですが、もう一度おかけ直しください。')),
 ];
 const edges = [
 tE('hello', 'next', 'guide'),
-tE('guide', 'e1', 'end_ok'), tE('guide', 'e2', 'transfer'), tE('guide', 'silence', 'end_silence'),
+tE('guide', pAnswered, 'end_ok'), tE('guide', pTransfer, 'transfer'), tE('guide', 'silence', 'end_silence'),
 tE('guide', 'failed', 'end_fail'), tE('transfer', 'next', 'end_transfer'),
 ];
-return tFlow('お店の営業時間の案内', [{ name: 'today', example: '12月28日' }], 'hello', nodes, edges);
+return tFlow(L('Shop hours information', 'お店の営業時間の案内'), [{ name: 'today', example: L('December 28', '12月28日') }], 'hello', nodes, edges);
 }
 function templateReminder() {
-const againText = '恐れ入ります。{{date}}の{{time}}からのご予約、ご来院いただけますか？「はい」か「いいえ」でお願いします。';
+const againText = L('I\'m sorry to ask again. Can you come to your appointment on {{date}} at {{time}}? Please answer yes or no.', '恐れ入ります。{{date}}の{{time}}からのご予約、ご来院いただけますか？「はい」か「いいえ」でお願いします。');
+const pNo = words('no', 'c1');
+const pYes = words('yes', 'c2');
+const pThird = words('third', 'c3');
 const nodes = [
-tSay('hello', 'あいさつ', 40, 330, 'こんにちは。みどり歯科の予約センターです。{{name}}さんのお電話でよろしいでしょうか。'),
-tSay('question', 'ご予約の確認', 350, 330, '{{date}}の{{time}}から、ご予約を承っております。ご来院いただけますか？「はい」か「いいえ」でお願いします。'),
-tListen('answer', 'お返事', 660, 351, 'answer', 8000),
-tBranch('check', 'お返事の確認', 970, 330, [
-tCase('c1', 'いいえ', 'answer', 'contains', ['いいえ', 'いや', '違います', 'やめ', '行けません', '無理', '結構です']),
-tCase('c2', 'はい', 'answer', 'contains', ['はい', 'ええ', 'お願いします', '大丈夫', '行きます', '参ります']),
-tCase('c3', '3回目', '', 'visits', ['3']),
+tSay('hello', L('Greeting', 'あいさつ'), 40, 330, L('Hello. This is the booking center at Midori Dental. Is this {{name}}?', 'こんにちは。みどり歯科の予約センターです。{{name}}さんのお電話でよろしいでしょうか。')),
+tSay('question', L('Confirm the appointment', 'ご予約の確認'), 350, 330, L('You have an appointment on {{date}} at {{time}}. Can you come? Please answer yes or no.', '{{date}}の{{time}}から、ご予約を承っております。ご来院いただけますか？「はい」か「いいえ」でお願いします。')),
+tListen('answer', L('Answer', 'お返事'), 660, 351, 'answer', 8000),
+tBranch('check', L('Check the answer', 'お返事の確認'), 970, 330, [
+tCase(pNo, L('No', 'いいえ'), 'answer', 'contains', words(['no', 'nope', 'cannot', "can't", 'not coming', 'cancel', 'no thanks'], ['いいえ', 'いや', '違います', 'やめ', '行けません', '無理', '結構です'])),
+tCase(pYes, L('Yes', 'はい'), 'answer', 'contains', words(['yes', 'yeah', 'sure', 'yes please', 'ok', 'okay', 'i will come', 'coming'], ['はい', 'ええ', 'お願いします', '大丈夫', '行きます', '参ります'])),
+tCase(pThird, L('Third visit', '3回目'), '', 'visits', ['3']),
 ]),
-tSay('thanks', 'お礼', 1280, 40, 'ありがとうございます。当日は保険証と診察券をお持ちください。お気をつけてお越しくださいませ。'),
-tSay('cancel', 'キャンセル', 1280, 160, 'かしこまりました。ご予約をキャンセルいたします。またのご連絡をお待ちしております。'),
-tSay('again', 'もう一度確認', 1280, 280, againText),
-tSay('giveup', '聞き取れなかった', 1280, 430, 'お返事をうかがえませんでした。担当者より改めてご連絡いたします。'),
-tEnd('end', '終わり', 1600, 225, 'お電話ありがとうございました。'),
+tSay('thanks', L('Thanks', 'お礼'), 1280, 40, L('Thank you. Please bring your insurance card and patient card on the day. Have a safe trip.', 'ありがとうございます。当日は保険証と診察券をお持ちください。お気をつけてお越しくださいませ。')),
+tSay('cancel', L('Cancellation', 'キャンセル'), 1280, 160, L('Understood. I will cancel your appointment. We look forward to hearing from you again.', 'かしこまりました。ご予約をキャンセルいたします。またのご連絡をお待ちしております。')),
+tSay('again', L('Ask again', 'もう一度確認'), 1280, 280, againText),
+tSay('giveup', L("Couldn't understand", '聞き取れなかった'), 1280, 430, L("I couldn't understand your answer. A person will call you back.", 'お返事をうかがえませんでした。担当者より改めてご連絡いたします。')),
+tEnd('end', L('End', '終わり'), 1600, 225, L('Thank you for calling.', 'お電話ありがとうございました。')),
 ];
 const edges = [
 tE('hello', 'next', 'question'), tE('question', 'next', 'answer'), tE('answer', 'next', 'check'),
-tE('check', 'c1', 'cancel'), tE('check', 'c2', 'thanks'), tE('check', 'c3', 'giveup'),
+tE('check', pNo, 'cancel'), tE('check', pYes, 'thanks'), tE('check', pThird, 'giveup'),
 tE('check', 'else', 'again'), tE('again', 'next', 'answer'),
 tE('answer', 'silence', 'giveup'),
 tE('thanks', 'next', 'end'), tE('cancel', 'next', 'end'), tE('giveup', 'next', 'end'),
 ];
 const inputs = [
-{ name: 'name', example: '山田' }, { name: 'date', example: '12月30日' }, { name: 'time', example: '午前10時' },
+{ name: 'name', example: L('Yamada', '山田') },
+{ name: 'date', example: L('December 30', '12月30日') },
+{ name: 'time', example: L('10 a.m.', '午前10時') },
 ];
-return tFlow('予約日の確認の電話', inputs, 'hello', nodes, edges);
+return tFlow(L('Appointment reminder call', '予約日の確認の電話'), inputs, 'hello', nodes, edges);
 }
 const TEMPLATES = [
-{ key: 'clinic', name: '診療所の予約電話', desc: '予約・変更・キャンセルを振り分け、APIの結果を伝えます。', build: templateClinic },
-{ key: 'shop', name: 'お店の営業時間の案内', desc: 'AIに会話を任せ、答えられないときは担当者に代わります。', build: templateShop },
-{ key: 'reminder', name: '予約日の確認の電話', desc: 'はい・いいえを確かめ、聞き取れないときは聞き直します。', build: templateReminder },
+{ key: 'clinic', name: L('Clinic booking line', '診療所の予約電話'), desc: L('Sorts bookings, changes and cancellations and tells the API result.', '予約・変更・キャンセルを振り分け、APIの結果を伝えます。'), build: templateClinic },
+{ key: 'shop', name: L('Shop hours information', 'お店の営業時間の案内'), desc: L('Lets AI hold the conversation and transfers to a person when it cannot answer.', 'AIに会話を任せ、答えられないときは担当者に代わります。'), build: templateShop },
+{ key: 'reminder', name: L('Appointment reminder call', '予約日の確認の電話'), desc: L('Checks yes or no and asks again when it cannot make out the answer.', 'はい・いいえを確かめ、聞き取れないときは聞き直します。'), build: templateReminder },
 ];
 function prob(node, field, port, text, severity) {
 return { node: node || '', field: field || '', port: port || '', text: text, severity: severity || 'error' };
@@ -1090,14 +1225,14 @@ if (parts.length > 64) return false;
 for (const p of parts) if (!p) return false;
 return true;
 }
-function checkTextLen(out, nodeId, field, port, value, what) {
+function checkTextLen(out, nodeId, field, port, value, enText, jaWhat) {
 if (charCount(String(value)) > MAX_TEXT) {
-out.push(prob(nodeId, field, port, what + 'が8000文字を超えています。'));
+out.push(prob(nodeId, field, port, L(enText, jaWhat + 'が8000文字を超えています。')));
 }
 }
-function nameProblem(out, n, field, port, name, what, emptyText) {
-if (!name) out.push(prob(n.id, field, port, emptyText));
-else if (!validName(name)) out.push(prob(n.id, field, port, what + '「' + name + '」は1〜64文字の英数字・日本語・_・-で書いてください。'));
+function nameProblem(out, n, field, port, name, jaWhat, enWhat, jaEmpty, enEmpty) {
+if (!name) out.push(prob(n.id, field, port, L(enEmpty, jaEmpty)));
+else if (!validName(name)) out.push(prob(n.id, field, port, L(enWhat + ' "' + name + '" must be 1 to 64 letters, digits, Japanese characters, _ or -.', jaWhat + '「' + name + '」は1〜64文字の英数字・日本語・_・-で書いてください。')));
 }
 function scanTemplate(text, nodeId, field, port, assigned, reported, out) {
 const s = String(text || '');
@@ -1111,15 +1246,15 @@ if (s[j] === '}' && s[j + 1] === '}') { closed = true; break; }
 j += 1;
 }
 if (!closed) {
-out.push(prob(nodeId, field, port, '{{ を閉じる }} がありません。'));
+out.push(prob(nodeId, field, port, L('A {{ is missing its closing }}.', '{{ を閉じる }} がありません。')));
 return;
 }
 const name = s.slice(i + 2, j);
 if (!validName(name)) {
-out.push(prob(nodeId, field, port, '変数{{' + name + '}}の名前が正しくありません。'));
+out.push(prob(nodeId, field, port, L('The variable name in {{' + name + '}} is not valid.', '変数{{' + name + '}}の名前が正しくありません。')));
 } else if (!assigned.has(name) && !reported.has(name)) {
 reported.add(name);
-out.push(prob(nodeId, field, port, '変数「' + name + '」はどこでも代入されません。'));
+out.push(prob(nodeId, field, port, L('Variable "' + name + '" is never assigned.', '変数「' + name + '」はどこでも代入されません。')));
 }
 i = j + 2;
 } else {
@@ -1149,7 +1284,7 @@ if (color[w] === 1) {
 const id = f.nodes[v].id;
 if (!reported.has(id)) {
 reported.add(id);
-out.push(prob(id, '', '', 'listenもmodelもcallも通らない輪があります。'));
+out.push(prob(id, '', '', L('There is a cycle without listen, model or call.', 'listenもmodelもcallも通らない輪があります。')));
 }
 } else if (color[w] === 0) {
 color[w] = 1;
@@ -1164,120 +1299,120 @@ stack.pop();
 }
 function localProblems(f) {
 const out = [];
-checkTextLen(out, '', 'name', '', f.name, '流れの名前');
-if (f.nodes.length > MAX_NODES) out.push(prob('', 'nodes', '', 'ノードは500個までです（今は' + f.nodes.length + '個）。'));
-if (f.edges.length > MAX_EDGES) out.push(prob('', 'edges', '', '線は2000本までです（今は' + f.edges.length + '本）。'));
+checkTextLen(out, '', 'name', '', f.name, 'The flow name is over 8000 characters.', '流れの名前');
+if (f.nodes.length > MAX_NODES) out.push(prob('', 'nodes', '', L('A flow can have at most 500 nodes (now ' + f.nodes.length + ').', 'ノードは500個までです（今は' + f.nodes.length + '個）。')));
+if (f.edges.length > MAX_EDGES) out.push(prob('', 'edges', '', L('A flow can have at most 2000 edges (now ' + f.edges.length + ').', '線は2000本までです（今は' + f.edges.length + '本）。')));
 const idToIndex = new Map();
 for (let i = 0; i < f.nodes.length; i += 1) {
 const n = f.nodes[i];
-if (!n.id) out.push(prob('', 'id', '', 'ノードにIDがありません。'));
-else if (idToIndex.has(n.id)) out.push(prob(n.id, 'id', '', 'ノードのID「' + n.id + '」が重なっています。'));
+if (!n.id) out.push(prob('', 'id', '', L('A node has no ID.', 'ノードにIDがありません。')));
+else if (idToIndex.has(n.id)) out.push(prob(n.id, 'id', '', L('Node ID "' + n.id + '" is used twice.', 'ノードのID「' + n.id + '」が重なっています。')));
 else idToIndex.set(n.id, i);
 }
-if (!f.start) out.push(prob('', 'start', '', '開始ノードが決まっていません。'));
-else if (!idToIndex.has(f.start)) out.push(prob('', 'start', '', '開始ノードが見つかりません。選び直してください。'));
+if (!f.start) out.push(prob('', 'start', '', L('The start node is not set.', '開始ノードが決まっていません。')));
+else if (!idToIndex.has(f.start)) out.push(prob('', 'start', '', L('The start node was not found. Pick it again.', '開始ノードが見つかりません。選び直してください。')));
 const inputNames = new Set();
 const assigned = new Set();
 for (const x of f.inputs) {
 const name = x.name;
-if (!name) out.push(prob('', 'inputs', '', '入力の名前が空です。'));
-else if (!validName(name)) out.push(prob('', 'inputs', '', '入力の名前「' + name + '」は1〜64文字の英数字・日本語・_・-で書いてください。'));
-else if (inputNames.has(name)) out.push(prob('', 'inputs', '', '入力「' + name + '」が重なっています。'));
+if (!name) out.push(prob('', 'inputs', '', L('An input name is empty.', '入力の名前が空です。')));
+else if (!validName(name)) out.push(prob('', 'inputs', '', L('Input name "' + name + '" must be 1 to 64 letters, digits, Japanese characters, _ or -.', '入力の名前「' + name + '」は1〜64文字の英数字・日本語・_・-で書いてください。')));
+else if (inputNames.has(name)) out.push(prob('', 'inputs', '', L('Input "' + name + '" is used twice.', '入力「' + name + '」が重なっています。')));
 else inputNames.add(name);
 if (name) assigned.add(name);
-checkTextLen(out, '', 'inputs', '', x.example, '入力の例');
+checkTextLen(out, '', 'inputs', '', x.example, 'An input example is over 8000 characters.', '入力の例');
 }
 for (const n of f.nodes) {
-checkTextLen(out, n.id, 'title', '', n.title, 'ノードの見出し');
+checkTextLen(out, n.id, 'title', '', n.title, 'The node title is over 8000 characters.', 'ノードの見出し');
 if (n.type === 'say') {
-if (!n.text) out.push(prob(n.id, 'text', '', '話す文が空です。'));
-checkTextLen(out, n.id, 'text', '', n.text, '話す文');
+if (!n.text) out.push(prob(n.id, 'text', '', L('The text to say is empty.', '話す文が空です。')));
+checkTextLen(out, n.id, 'text', '', n.text, 'The text is over 8000 characters.', '話す文');
 } else if (n.type === 'end') {
-checkTextLen(out, n.id, 'text', '', n.text, '終わりの文');
+checkTextLen(out, n.id, 'text', '', n.text, 'The text is over 8000 characters.', '終わりの文');
 } else if (n.type === 'listen') {
-nameProblem(out, n, 'variable', '', n.variable, '変数名', '聞いた言葉を入れる変数が空です。');
+nameProblem(out, n, 'variable', '', n.variable, '変数名', 'Variable name', '聞いた言葉を入れる変数が空です。', 'The variable that stores the heard words is empty.');
 if (n.variable) assigned.add(n.variable);
-if (n.silence_ms === 0) out.push(prob(n.id, 'silence_ms', '', '待つ時間が0です。'));
+if (n.silence_ms === 0) out.push(prob(n.id, 'silence_ms', '', L('The wait time is 0 milliseconds.', '待つ時間が0です。')));
 } else if (n.type === 'model') {
-if (!n.instructions) out.push(prob(n.id, 'instructions', '', 'AIへの指示が空です。'));
-checkTextLen(out, n.id, 'instructions', '', n.instructions, 'AIへの指示');
-if (n.silence_ms === 0) out.push(prob(n.id, 'silence_ms', '', '待つ時間が0です。'));
-if (n.max_turns === 0) out.push(prob(n.id, 'max_turns', '', 'やりとりの回数が0回です。'));
-if (n.exits.length > MAX_LIST) out.push(prob(n.id, 'exits', '', '出口は100個までです。'));
+if (!n.instructions) out.push(prob(n.id, 'instructions', '', L('The instructions for the language model are empty.', 'AIへの指示が空です。')));
+checkTextLen(out, n.id, 'instructions', '', n.instructions, 'The instructions are over 8000 characters.', 'AIへの指示');
+if (n.silence_ms === 0) out.push(prob(n.id, 'silence_ms', '', L('The wait time is 0 milliseconds.', '待つ時間が0です。')));
+if (n.max_turns === 0) out.push(prob(n.id, 'max_turns', '', L('The number of turns is 0.', 'やりとりの回数が0回です。')));
+if (n.exits.length > MAX_LIST) out.push(prob(n.id, 'exits', '', L('A model can have at most 100 exits.', '出口は100個までです。')));
 const ports = new Set(['silence', 'failed']);
 for (const ex of n.exits) {
 const ep = ex.port;
-if (!ep) out.push(prob(n.id, 'exits', '', '出口の名前が空です。'));
-else if (!validName(ep)) out.push(prob(n.id, 'exits', ep, '出口の名前「' + ep + '」は1〜64文字の英数字・日本語・_・-で書いてください。'));
-else if (ep === 'silence' || ep === 'failed') out.push(prob(n.id, 'exits', ep, '出口「' + ep + '」はモデルが最初から使う名前なので付けられません。'));
-else if (ports.has(ep)) out.push(prob(n.id, 'exits', ep, '出口「' + ep + '」が重なっています。'));
+if (!ep) out.push(prob(n.id, 'exits', '', L('An exit name is empty.', '出口の名前が空です。')));
+else if (!validName(ep)) out.push(prob(n.id, 'exits', ep, L('Exit name "' + ep + '" must be 1 to 64 letters, digits, Japanese characters, _ or -.', '出口の名前「' + ep + '」は1〜64文字の英数字・日本語・_・-で書いてください。')));
+else if (ep === 'silence' || ep === 'failed') out.push(prob(n.id, 'exits', ep, L('Exit "' + ep + '" is a reserved name the model uses, so it can\'t be used.', '出口「' + ep + '」はモデルが最初から使う名前なので付けられません。')));
+else if (ports.has(ep)) out.push(prob(n.id, 'exits', ep, L('Exit "' + ep + '" is used twice.', '出口「' + ep + '」が重なっています。')));
 else ports.add(ep);
-checkTextLen(out, n.id, 'label', ep, ex.label, '出口の見出し');
-checkTextLen(out, n.id, 'description', ep, ex.description, '出口の説明');
-if (ex.variables.length > MAX_LIST) out.push(prob(n.id, 'variables', ep, '出口の変数は100個までです。'));
+checkTextLen(out, n.id, 'label', ep, ex.label, 'The exit label is over 8000 characters.', '出口の見出し');
+checkTextLen(out, n.id, 'description', ep, ex.description, 'The exit description is over 8000 characters.', '出口の説明');
+if (ex.variables.length > MAX_LIST) out.push(prob(n.id, 'variables', ep, L('An exit can have at most 100 variables.', '出口の変数は100個までです。')));
 const seen = new Set();
 for (const v of ex.variables) {
 const name = v.name;
-if (!name) out.push(prob(n.id, 'variables', ep, 'モデルが埋める変数の名前が空です。'));
-else if (name === 'exit') out.push(prob(n.id, 'variables', ep, '変数名「exit」は出口を選ぶために使うので付けられません。'));
-else if (!validName(name)) out.push(prob(n.id, 'variables', ep, '変数名「' + name + '」は1〜64文字の英数字・日本語・_・-で書いてください。'));
-else if (seen.has(name)) out.push(prob(n.id, 'variables', ep, '変数「' + name + '」がこの出口に2回あります。'));
+if (!name) out.push(prob(n.id, 'variables', ep, L('A variable that the model fills in has no name.', 'モデルが埋める変数の名前が空です。')));
+else if (name === 'exit') out.push(prob(n.id, 'variables', ep, L('The variable name "exit" chooses the exit, so it can\'t be used.', '変数名「exit」は出口を選ぶために使うので付けられません。')));
+else if (!validName(name)) out.push(prob(n.id, 'variables', ep, L('Variable name "' + name + '" must be 1 to 64 letters, digits, Japanese characters, _ or -.', '変数名「' + name + '」は1〜64文字の英数字・日本語・_・-で書いてください。')));
+else if (seen.has(name)) out.push(prob(n.id, 'variables', ep, L('Variable "' + name + '" appears twice in this exit.', '変数「' + name + '」がこの出口に2回あります。')));
 if (name) { seen.add(name); assigned.add(name); }
-checkTextLen(out, n.id, 'variables', ep, v.description, '変数の説明');
+checkTextLen(out, n.id, 'variables', ep, v.description, 'A variable description is over 8000 characters.', '変数の説明');
 }
 }
 } else if (n.type === 'branch') {
-if (n.cases.length > MAX_LIST) out.push(prob(n.id, 'cases', '', '条件は100個までです。'));
+if (n.cases.length > MAX_LIST) out.push(prob(n.id, 'cases', '', L('A branch can have at most 100 conditions.', '条件は100個までです。')));
 const ports = new Set(['else']);
 for (const c of n.cases) {
 const cp = c.port;
-nameProblem(out, n, 'cases', cp, cp, '出口の名前', '条件の出口の名前が空です。');
-if (cp === 'else') out.push(prob(n.id, 'cases', cp, '出口「else」は条件に合わなかったときに使う名前なので付けられません。'));
-else if (cp && ports.has(cp)) out.push(prob(n.id, 'cases', cp, '出口「' + cp + '」が重なっています。'));
+nameProblem(out, n, 'cases', cp, cp, '出口の名前', 'Exit name', '条件の出口の名前が空です。', 'A condition exit has no name.');
+if (cp === 'else') out.push(prob(n.id, 'cases', cp, L('Exit "else" is reserved for when no condition matches, so it can\'t be used.', '出口「else」は条件に合わなかったときに使う名前なので付けられません。')));
+else if (cp && ports.has(cp)) out.push(prob(n.id, 'cases', cp, L('Exit "' + cp + '" is used twice.', '出口「' + cp + '」が重なっています。')));
 else if (cp) ports.add(cp);
-checkTextLen(out, n.id, 'label', cp, c.label, '条件の見出し');
+checkTextLen(out, n.id, 'label', cp, c.label, 'The condition label is over 8000 characters.', '条件の見出し');
 if (!TEST_MAP[c.test]) {
-out.push(prob(n.id, 'test', cp, '知らない比べ方「' + c.test + '」です。'));
+out.push(prob(n.id, 'test', cp, L('Unknown comparison "' + c.test + '".', '知らない比べ方「' + c.test + '」です。')));
 }
 const visit = c.test === 'visits';
-if (!visit || c.variable) nameProblem(out, n, 'variable', cp, c.variable, '変数名', '比べる変数が空です。');
+if (!visit || c.variable) nameProblem(out, n, 'variable', cp, c.variable, '変数名', 'Variable name', '比べる変数が空です。', 'The variable to compare is empty.');
 const v0 = c.values.length ? c.values[0] : '';
 if (visit || c.test === 'less' || c.test === 'greater') {
-if (!c.values.length) out.push(prob(n.id, 'values', cp, visit ? '何回目かの数がありません。' : '比べる値がありません。'));
-else if (!isNumberText(v0)) out.push(prob(n.id, 'values', cp, visit ? '何回目の値「' + v0 + '」が数ではありません。' : '比べる値「' + v0 + '」が数ではないので大小を比べられません。'));
+if (!c.values.length) out.push(prob(n.id, 'values', cp, visit ? L('The visit count is missing.', '何回目かの数がありません。') : L('There is no value to compare.', '比べる値がありません。')));
+else if (!isNumberText(v0)) out.push(prob(n.id, 'values', cp, visit ? L('The visit count "' + v0 + '" is not a number.', '何回目の値「' + v0 + '」が数ではありません。') : L('The value "' + v0 + '" is not a number, so less and greater can\'t compare it.', '比べる値「' + v0 + '」が数ではないので大小を比べられません。')));
 } else if (c.test !== 'exists' && TEST_MAP[c.test]) {
-if (!c.values.length) out.push(prob(n.id, 'values', cp, '比べる値がありません。'));
+if (!c.values.length) out.push(prob(n.id, 'values', cp, L('There is no value to compare.', '比べる値がありません。')));
 }
-if (c.values.length > MAX_LIST) out.push(prob(n.id, 'values', cp, '条件の値は100個までです。'));
-for (const val of c.values) checkTextLen(out, n.id, 'values', cp, val, '条件の値');
+if (c.values.length > MAX_LIST) out.push(prob(n.id, 'values', cp, L('A condition can have at most 100 values.', '条件の値は100個までです。')));
+for (const val of c.values) checkTextLen(out, n.id, 'values', cp, val, 'A condition value is over 8000 characters.', '条件の値');
 }
 } else if (n.type === 'call') {
-if (!n.method) out.push(prob(n.id, 'method', '', '呼び出し方（GETやPOST）が空です。'));
-else if (!VALID_METHODS[n.method]) out.push(prob(n.id, 'method', '', '呼び出し方「' + n.method + '」はGET・POST・PUT・PATCH・DELETEのどれかにしてください。'));
-checkTextLen(out, n.id, 'method', '', n.method, '呼び出し方');
-if (!n.url) out.push(prob(n.id, 'url', '', '呼び出す先のURLが空です。'));
+if (!n.method) out.push(prob(n.id, 'method', '', L('The HTTP method (such as GET or POST) is empty.', '呼び出し方（GETやPOST）が空です。')));
+else if (!VALID_METHODS[n.method]) out.push(prob(n.id, 'method', '', L('The HTTP method "' + n.method + '" must be GET, POST, PUT, PATCH or DELETE.', '呼び出し方「' + n.method + '」はGET・POST・PUT・PATCH・DELETEのどれかにしてください。')));
+checkTextLen(out, n.id, 'method', '', n.method, 'The HTTP method is over 8000 characters.', '呼び出し方');
+if (!n.url) out.push(prob(n.id, 'url', '', L('The URL to call is empty.', '呼び出す先のURLが空です。')));
 else {
-checkTextLen(out, n.id, 'url', '', n.url, 'URL');
-if (hasControl(n.url)) out.push(prob(n.id, 'url', '', 'URLに改行や制御文字が入っています。'));
-else if (!/^https?:\/\//.test(n.url)) out.push(prob(n.id, 'url', '', 'URLはhttp://またはhttps://で始めてください。'));
-else if (urlHostHasPlaceholder(n.url)) out.push(prob(n.id, 'url', '', 'URLの宛先部分に{{...}}は書けません。'));
+checkTextLen(out, n.id, 'url', '', n.url, 'The URL is over 8000 characters.', 'URL');
+if (hasControl(n.url)) out.push(prob(n.id, 'url', '', L('The URL contains a line break or control character.', 'URLに改行や制御文字が入っています。')));
+else if (!/^https?:\/\//.test(n.url)) out.push(prob(n.id, 'url', '', L('The URL must start with http:// or https://.', 'URLはhttp://またはhttps://で始めてください。')));
+else if (urlHostHasPlaceholder(n.url)) out.push(prob(n.id, 'url', '', L('The host part of the URL can\'t contain {{...}}.', 'URLの宛先部分に{{...}}は書けません。')));
 }
-if (n.headers.length > MAX_LIST) out.push(prob(n.id, 'headers', '', 'ヘッダーは100個までです。'));
+if (n.headers.length > MAX_LIST) out.push(prob(n.id, 'headers', '', L('A call can have at most 100 headers.', 'ヘッダーは100個までです。')));
 for (const h of n.headers) {
-if (!h.name) out.push(prob(n.id, 'headers', '', 'ヘッダーの名前が空です。'));
-checkTextLen(out, n.id, 'headers', '', h.name, 'ヘッダーの名前');
-if (hasControl(h.name) || hasControl(h.value)) out.push(prob(n.id, 'headers', '', 'ヘッダーに改行や制御文字が入っています。'));
-checkTextLen(out, n.id, 'headers', '', h.value, 'ヘッダーの値');
+if (!h.name) out.push(prob(n.id, 'headers', '', L('A header name is empty.', 'ヘッダーの名前が空です。')));
+checkTextLen(out, n.id, 'headers', '', h.name, 'A header name is over 8000 characters.', 'ヘッダーの名前');
+if (hasControl(h.name) || hasControl(h.value)) out.push(prob(n.id, 'headers', '', L('A header contains a line break or control character.', 'ヘッダーに改行や制御文字が入っています。')));
+checkTextLen(out, n.id, 'headers', '', h.value, 'A header value is over 8000 characters.', 'ヘッダーの値');
 }
-checkTextLen(out, n.id, 'body', '', n.body, '本文');
-if (!validJson(n.body)) out.push(prob(n.id, 'body', '', '本文がJSONとして読めません。'));
-if (n.timeout_ms === 0) out.push(prob(n.id, 'timeout_ms', '', '待ち時間が0です。'));
-if (n.save.length > MAX_LIST) out.push(prob(n.id, 'save', '', '保存先は100個までです。'));
+checkTextLen(out, n.id, 'body', '', n.body, 'The body is over 8000 characters.', '本文');
+if (!validJson(n.body)) out.push(prob(n.id, 'body', '', L('The body is not valid JSON.', '本文がJSONとして読めません。')));
+if (n.timeout_ms === 0) out.push(prob(n.id, 'timeout_ms', '', L('The timeout is 0 milliseconds.', '待ち時間が0です。')));
+if (n.save.length > MAX_LIST) out.push(prob(n.id, 'save', '', L('A call can have at most 100 saved variables.', '保存先は100個までです。')));
 for (const s of n.save) {
-nameProblem(out, n, 'save', '', s.variable, '変数名', '応答を入れる変数が空です。');
+nameProblem(out, n, 'save', '', s.variable, '変数名', 'Variable name', '応答を入れる変数が空です。', 'The variable that stores the response is empty.');
 if (s.variable) assigned.add(s.variable);
-checkTextLen(out, n.id, 'save', '', s.path, '応答の取り出し位置');
-if (!validSavePath(s.path)) out.push(prob(n.id, 'save', '', '応答の取り出し位置「' + s.path + '」が正しくありません。'));
+checkTextLen(out, n.id, 'save', '', s.path, 'The response path is over 8000 characters.', '応答の取り出し位置');
+if (!validSavePath(s.path)) out.push(prob(n.id, 'save', '', L('The response path "' + s.path + '" has an empty segment.', '応答の取り出し位置「' + s.path + '」が正しくありません。')));
 }
 }
 }
@@ -1287,32 +1422,38 @@ const seen = new Set();
 let missingSource = false;
 for (const e of f.edges) {
 if (e.port && !validName(e.port)) {
-out.push(prob(e.from, 'port', e.port, '出口の名前「' + e.port + '」は1〜64文字の英数字・日本語・_・-で書いてください。'));
+out.push(prob(e.from, 'port', e.port, L('Exit name "' + e.port + '" must be 1 to 64 letters, digits, Japanese characters, _ or -.', '出口の名前「' + e.port + '」は1〜64文字の英数字・日本語・_・-で書いてください。')));
 }
 const fi = idToIndex.get(e.from);
 const ti = idToIndex.get(e.to);
 const key = e.from + '\u0000' + e.port;
-if (seen.has(key)) out.push(prob(e.from, 'edges', e.port, '同じ出口から線が2本出ています。1本にしてください。'));
+if (seen.has(key)) out.push(prob(e.from, 'edges', e.port, L('There are two or more edges from exit "' + e.port + '".', '同じ出口から線が2本出ています。1本にしてください。')));
 seen.add(key);
 if (fi === undefined) { missingSource = true; continue; }
 const from = f.nodes[fi];
 const port = portsOf(from).find(function (p) { return p.port === e.port; });
-if (!port) out.push(prob(e.from, 'port', e.port, 'ない出口から線が出ています。'));
+if (!port) out.push(prob(e.from, 'port', e.port, L('Exit "' + e.port + '" does not exist.', 'ない出口から線が出ています。')));
 if (ti === undefined) {
-const label = port ? '出口「' + port.label + '」' : '出口';
-out.push(prob(e.from, 'to', e.port, label + 'の線の行き先がありません。つなぎ直してください。'));
+const msg = port
+? L('The edge from exit "' + port.label + '" has no target. Connect it again.', '出口「' + port.label + '」の線の行き先がありません。つなぎ直してください。')
+: L('An edge has no target. Connect it again.', '出口の線の行き先がありません。つなぎ直してください。');
+out.push(prob(e.from, 'to', e.port, msg));
 } else {
 adj[fi].push(ti);
 rev[ti].push(fi);
 }
 }
-if (missingSource) out.push(prob('', 'from', '', '存在しないノードから出ている線があります。読み込み直してください。'));
+if (missingSource) out.push(prob('', 'from', '', L('An edge starts from a node that does not exist. Load the flow again.', '存在しないノードから出ている線があります。読み込み直してください。')));
 for (const n of f.nodes) {
 const ports = portsOf(n);
 for (const p of ports) {
 if (!p.port) continue;
 if (!seen.has(n.id + '\u0000' + p.port)) {
-out.push(prob(n.id, '', p.port, '出口「' + p.label + '」に線がつながっていません。', isOpenPort(p.port) ? 'warning' : 'error'));
+const open = isOpenPort(p.port);
+const en = open
+? 'Exit "' + p.label + '" has no edge. Taking this exit ends the conversation.'
+: 'Exit "' + p.label + '" has no edge.';
+out.push(prob(n.id, '', p.port, L(en, '出口「' + p.label + '」に線がつながっていません。'), open ? 'warning' : 'error'));
 }
 }
 const reported = new Set();
@@ -1335,7 +1476,7 @@ if (!reach[next]) { reach[next] = true; queue.push(next); }
 }
 }
 for (let i = 0; i < f.nodes.length; i += 1) {
-if (!reach[i]) out.push(prob(f.nodes[i].id, '', '', '開始からたどり着けません。', 'warning'));
+if (!reach[i]) out.push(prob(f.nodes[i].id, '', '', L('This node cannot be reached from the start.', '開始からたどり着けません。'), 'warning'));
 }
 }
 const reachesEnd = new Array(f.nodes.length).fill(false);
@@ -1349,7 +1490,7 @@ if (!reachesEnd[prev]) { reachesEnd[prev] = true; endQueue.push(prev); }
 }
 }
 for (let i = 0; i < f.nodes.length; i += 1) {
-if (!reachesEnd[i]) out.push(prob(f.nodes[i].id, '', '', 'どこを通っても終わりに着きません。', 'warning'));
+if (!reachesEnd[i]) out.push(prob(f.nodes[i].id, '', '', L('No path from here reaches an end.', 'どこを通っても終わりに着きません。'), 'warning'));
 }
 checkCycles(f, adj, out);
 return out;
@@ -1358,7 +1499,7 @@ function cleanProblem(p) {
 if (!isObj(p)) return null;
 return {
 node: str(p.node), field: str(p.field), port: str(p.port),
-text: str(p.text, '問題が見つかりました。'),
+text: str(p.text, L('A problem was found.', '問題が見つかりました。')),
 severity: p.severity === 'warning' ? 'warning' : 'error',
 };
 }
@@ -1404,13 +1545,13 @@ return out;
 }
 function templateFields(n) {
 const out = [];
-if (n.type === 'say') out.push({ what: '話す文', field: 'text', text: n.text });
-else if (n.type === 'end') out.push({ what: '終わりの文', field: 'text', text: n.text });
-else if (n.type === 'model') out.push({ what: 'AIへの指示', field: 'instructions', text: n.instructions });
+if (n.type === 'say') out.push({ what: L('Text to say', '話す文'), field: 'text', text: n.text });
+else if (n.type === 'end') out.push({ what: L('End text', '終わりの文'), field: 'text', text: n.text });
+else if (n.type === 'model') out.push({ what: L('Instructions for AI', 'AIへの指示'), field: 'instructions', text: n.instructions });
 else if (n.type === 'call') {
 out.push({ what: 'URL', field: 'url', text: n.url });
-out.push({ what: '本文', field: 'body', text: n.body });
-for (const hd of n.headers || []) out.push({ what: 'ヘッダー', field: 'headers', text: hd.value });
+out.push({ what: L('Body', '本文'), field: 'body', text: n.body });
+for (const hd of n.headers || []) out.push({ what: L('Header', 'ヘッダー'), field: 'headers', text: hd.value });
 }
 return out;
 }
@@ -1426,26 +1567,26 @@ entry(x.name.trim()).input = x;
 }
 for (const n of f.nodes) {
 const title = n.title || TYPE_MAP[n.type].name;
-if (n.type === 'listen' && n.variable.trim()) entry(n.variable.trim()).defs.push({ node: n.id, what: '相手の言葉（' + title + '）' });
+if (n.type === 'listen' && n.variable.trim()) entry(n.variable.trim()).defs.push({ node: n.id, what: L('Heard words (' + title + ')', '相手の言葉（' + title + '）') });
 if (n.type === 'model') {
 for (const ex of n.exits) {
 for (const v of ex.variables) {
-if (v.name.trim()) entry(v.name.trim()).defs.push({ node: n.id, what: 'AIの出口「' + (ex.label || '名前なし') + '」' });
+if (v.name.trim()) entry(v.name.trim()).defs.push({ node: n.id, what: L('AI exit "' + (ex.label || '(no name)') + '"', 'AIの出口「' + (ex.label || '名前なし') + '」') });
 }
 }
 }
 if (n.type === 'call') {
 for (const s of n.save) {
-if (s.variable.trim()) entry(s.variable.trim()).defs.push({ node: n.id, what: '問い合わせの結果' + (s.path.trim() ? '（' + s.path.trim() + '）' : '（本文全体）') });
+if (s.variable.trim()) entry(s.variable.trim()).defs.push({ node: n.id, what: L('Call result' + (s.path.trim() ? ' (' + s.path.trim() + ')' : ' (whole body)'), '問い合わせの結果' + (s.path.trim() ? '（' + s.path.trim() + '）' : '（本文全体）')) });
 }
 }
 if (n.type === 'branch') {
 for (const c of n.cases) {
-if (c.test !== 'visits' && c.variable.trim()) entry(c.variable.trim()).uses.push({ node: n.id, what: '条件「' + (c.label || '名前なし') + '」' });
+if (c.test !== 'visits' && c.variable.trim()) entry(c.variable.trim()).uses.push({ node: n.id, what: L('Condition "' + (c.label || '(no name)') + '"', '条件「' + (c.label || '名前なし') + '」') });
 }
 }
 for (const tf of templateFields(n)) {
-for (const name of scanVars(tf.text)) entry(name).uses.push({ node: n.id, what: tf.what + '（' + title + '）' });
+for (const name of scanVars(tf.text)) entry(name).uses.push({ node: n.id, what: L(tf.what + ' (' + title + ')', tf.what + '（' + title + '）') });
 }
 }
 const out = [];
@@ -1470,8 +1611,8 @@ if (rep.state === 'missing') continue;
 if (seen.has(rep.name)) continue;
 seen.add(rep.name);
 let hint;
-if (rep.input) hint = '外から入る値' + (rep.input.example ? '　例: ' + rep.input.example : '');
-else hint = rep.defs.length ? '代入: ' + rep.defs[0].what : '';
+if (rep.input) hint = L('Input from outside' + (rep.input.example ? ', example: ' + rep.input.example : ''), '外から入る値' + (rep.input.example ? '　例: ' + rep.input.example : ''));
+else hint = rep.defs.length ? L('Set by: ' + rep.defs[0].what, '代入: ' + rep.defs[0].what) : '';
 out.push({ name: rep.name, hint: hint });
 }
 return out;
@@ -1499,7 +1640,7 @@ if (!varPop.field) return;
 if (!varPop.items.length) {
 const empty = document.createElement('div');
 empty.className = 'pop-empty';
-empty.textContent = '使える変数がありません。「聞く」や「AIに任せる」の出口で変数を作れます。';
+empty.textContent = L('No variables are available. Create one in a Listen node or an exit of a node handled by AI.', '使える変数がありません。「聞く」や「AIに任せる」の出口で変数を作れます。');
 pop.appendChild(empty);
 return;
 }
@@ -1923,38 +2064,42 @@ if (tryNodeId) revealNode(tryNodeId);
 }
 function secText(ms) {
 const v = Number(ms) || 0;
-return (v % 1000 === 0 ? String(v / 1000) : (v / 1000).toFixed(1)) + '秒';
+const number = v % 1000 === 0 ? String(v / 1000) : (v / 1000).toFixed(1);
+return number + L(v === 1 ? ' second' : ' seconds', '秒');
 }
 function caseSummary(c) {
 const v = c.variable.trim() || '?';
 const vals = c.values || [];
 const v0 = (vals[0] || '').trim() || '?';
-const many = vals.map(function (s) { return s.trim(); }).filter(Boolean).join('・') || '?';
-if (c.test === 'visits') return 'このノードに ' + v0 + ' 回以上来たとき';
-if (c.test === 'exists') return '「' + v + '」に値があるとき';
-if (c.test === 'equals') return '「' + v + '」が ' + many + ' のどれかと同じ';
-if (c.test === 'contains') return '「' + v + '」に ' + many + ' を含む';
-if (c.test === 'less') return '「' + v + '」が ' + v0 + ' より小さい';
-if (c.test === 'greater') return '「' + v + '」が ' + v0 + ' より大きい';
-return c.test ? '（知らない比べ方: ' + c.test + '）' : '';
+const many = vals.map(function (s) { return s.trim(); }).filter(Boolean).join(L(', ', '・')) || '?';
+if (c.test === 'visits') return L('Reached this node ' + v0 + ' or more times', 'このノードに ' + v0 + ' 回以上来たとき');
+if (c.test === 'exists') return L('"' + v + '" has a value', '「' + v + '」に値があるとき');
+if (c.test === 'equals') return L('"' + v + '" equals one of ' + many, '「' + v + '」が ' + many + ' のどれかと同じ');
+if (c.test === 'contains') return L('"' + v + '" contains ' + many, '「' + v + '」に ' + many + ' を含む');
+if (c.test === 'less') return L('"' + v + '" is less than ' + v0, '「' + v + '」が ' + v0 + ' より小さい');
+if (c.test === 'greater') return L('"' + v + '" is greater than ' + v0, '「' + v + '」が ' + v0 + ' より大きい');
+return c.test ? L('(unknown comparison: ' + c.test + ')', '（知らない比べ方: ' + c.test + '）') : '';
 }
 function previewOf(n) {
 switch (n.type) {
-case 'say': return { text: n.text.trim() ? n.text : '（話す文が空です）', muted: !n.text.trim() };
-case 'end': return { text: n.text.trim() ? n.text : '（何も言わずに終わる）', muted: !n.text.trim() };
-case 'listen': return { text: '「' + (n.variable.trim() || '（変数なし）') + '」に入れる ・ 黙って ' + secText(n.silence_ms), muted: !n.variable.trim() };
+case 'say': return { text: n.text.trim() ? n.text : L('(nothing to say)', '（話す文が空です）'), muted: !n.text.trim() };
+case 'end': return { text: n.text.trim() ? n.text : L('(ends without saying anything)', '（何も言わずに終わる）'), muted: !n.text.trim() };
+case 'listen': {
+const v = n.variable.trim() || L('(no variable)', '（変数なし）');
+return { text: L('Store in "' + v + '", silence after ' + secText(n.silence_ms), '「' + v + '」に入れる ・ 黙って ' + secText(n.silence_ms)), muted: !n.variable.trim() };
+}
 case 'model': {
 const t = n.instructions.replace(/\s+/g, ' ').trim();
-return { text: t || '（AIへの指示が空です）', muted: !t };
+return { text: t || L('(instructions for AI are empty)', '（AIへの指示が空です）'), muted: !t };
 }
 case 'branch': {
-if (!n.cases.length) return { text: '（条件がありません）', muted: true };
-const extra = n.cases.length > 1 ? '　ほか' + (n.cases.length - 1) + '件' : '';
+if (!n.cases.length) return { text: L('(no conditions)', '（条件がありません）'), muted: true };
+const extra = n.cases.length > 1 ? L(' and ' + (n.cases.length - 1) + ' more', '　ほか' + (n.cases.length - 1) + '件') : '';
 return { text: caseSummary(n.cases[0]) + extra, muted: false };
 }
 case 'call': {
 const url = n.url.trim();
-return { text: (n.method.trim() || '?') + ' ' + (url || '（URLが空です）'), muted: !url };
+return { text: (n.method.trim() || '?') + ' ' + (url || L('(URL is empty)', '（URLが空です）')), muted: !url };
 }
 default: return { text: '', muted: false };
 }
@@ -1987,9 +2132,9 @@ const title = el('span', 'node-title');
 const badge = el('span', 'node-badge');
 badge.hidden = true;
 const start = el('span', 'node-start');
-start.textContent = '開始';
+start.textContent = L('Start', '開始');
 const tryTag = el('span', 'try-tag');
-tryTag.textContent = '試し運転中';
+tryTag.textContent = L('Trial run active', '試し運転中');
 tryTag.hidden = true;
 head.appendChild(title);
 head.appendChild(tryTag);
@@ -2031,7 +2176,7 @@ rec.el.className = 'node type-' + n.type + (sel.has(n.id) ? ' sel' : '') + (n.id
 (tryNodeId === n.id ? ' try-current' : '');
 rec.el.dataset.id = n.id;
 rec.el.style.transform = 'translate(' + n.x + 'px,' + n.y + 'px)';
-rec.title.textContent = n.title || '（名前なし）';
+rec.title.textContent = n.title || L('(no name)', '（名前なし）');
 rec.title.classList.toggle('muted', !n.title.trim());
 const pv = previewOf(n);
 rec.prev.textContent = pv.text;
@@ -2043,17 +2188,19 @@ rec.badge.hidden = !sevNode;
 rec.badge.className = 'node-badge ' + (sevNode || '');
 rec.badge.textContent = '!';
 rec.badge.title = ps.map(function (p) { return p.text; }).join('\n');
-rec.el.setAttribute('aria-label', TYPE_MAP[n.type].name + '：' + (n.title || '名前なし') + (sevNode ? '（問題' + ps.length + '件）' : ''));
+const nodeTitle = n.title || L('(no name)', '名前なし');
+const sevText = sevNode ? L(' (' + ps.length + (ps.length === 1 ? ' problem' : ' problems') + ')', '（問題' + ps.length + '件）') : '';
+rec.el.setAttribute('aria-label', L(TYPE_MAP[n.type].name + ': ' + nodeTitle + sevText, TYPE_MAP[n.type].name + '：' + nodeTitle + (sevNode ? '（問題' + ps.length + '件）' : '')));
 for (const r of rec.rows) {
 const portProblems = ps.filter(function (p) { return p.port === r.port.port; });
 const connected = !!edgeTarget(flow, n.id, r.port.port);
 const sev = worstSeverity(portProblems) || (connected ? '' : (isOpenPort(r.port.port) ? 'warning' : 'error'));
 r.row.className = 'port-row' + (sev ? ' has-' + sev : '') + (connected ? ' connected' : ' unconnected');
 r.label.textContent = r.port.label;
-r.tag.textContent = !connected ? '未接続' : (portProblems.length ? '問題' : '');
+r.tag.textContent = !connected ? L('Not connected', '未接続') : (portProblems.length ? L('Problem', '問題') : '');
 r.tag.hidden = !r.tag.textContent;
-r.dot.title = connected ? 'ドラッグしてつなぎ先を変える' : 'ドラッグしてつなぐ';
-r.dot.setAttribute('aria-label', '出口「' + r.port.label + '」' + (connected ? '' : '（未接続）'));
+r.dot.title = connected ? L('Drag to change the target', 'ドラッグしてつなぎ先を変える') : L('Drag to connect', 'ドラッグしてつなぐ');
+r.dot.setAttribute('aria-label', L('Exit "' + r.port.label + '"' + (connected ? '' : ' (not connected)'), '出口「' + r.port.label + '」' + (connected ? '' : '（未接続）')));
 }
 }
 function renderNodes() {
@@ -2380,7 +2527,7 @@ selectOnly(d.from);
 }
 }
 function canAddEdge() {
-if (flow.edges.length >= MAX_EDGES) { notify('線は' + MAX_EDGES + '本までです。'); return false; }
+if (flow.edges.length >= MAX_EDGES) { notify(L('A flow can have at most ' + MAX_EDGES + ' edges.', '線は' + MAX_EDGES + '本までです。')); return false; }
 return true;
 }
 function setEdge(from, port, to) {
@@ -2399,12 +2546,13 @@ while (menu.firstChild) menu.removeChild(menu.firstChild);
 const node = nodeById(flow, from);
 const p = node ? portsOf(node).find(function (x) { return x.port === port; }) : null;
 const head = el('div', 'menu-title');
-head.textContent = '出口「' + (p ? p.label : '?') + '」のつなぎ先を作る';
+const label = p ? p.label : '?';
+head.textContent = L('Create a node to connect to exit "' + label + '"', '出口「' + label + '」のつなぎ先を作る');
 menu.appendChild(head);
 if (edgeFrom(flow, from, port)) {
 const del = el('button', 'menu-item danger');
 del.type = 'button';
-del.textContent = '線を消す';
+del.textContent = L('Delete the edge', '線を消す');
 del.addEventListener('click', function () {
 histBefore(flow, null);
 flow.edges = flow.edges.filter(function (e) { return !(e.from === from && e.port === port); });
@@ -2457,7 +2605,7 @@ return true;
 return false;
 }
 function canAddNode() {
-if (flow.nodes.length >= MAX_NODES) { notify('ノードは' + MAX_NODES + '個までです。'); return false; }
+if (flow.nodes.length >= MAX_NODES) { notify(L('A flow can have at most ' + MAX_NODES + ' nodes.', 'ノードは' + MAX_NODES + '個までです。')); return false; }
 return true;
 }
 function createConnectedNode(type, from, port, wx, wy) {
@@ -2567,7 +2715,7 @@ if (cls) e.className = cls;
 if (text !== undefined) e.textContent = text;
 return e;
 }
-function nodeLabel(n) { return (n.title || '（名前なし）') + ' — ' + TYPE_MAP[n.type].name; }
+function nodeLabel(n) { return (n.title || L('(no name)', '（名前なし）')) + ' — ' + TYPE_MAP[n.type].name; }
 function inp(value, ph, type) {
 const e = document.createElement('input');
 e.className = 'inp';
@@ -2605,7 +2753,7 @@ s.appendChild(op);
 if (value !== undefined && !options.some(function (o) { return o.value === value; })) {
 const op = document.createElement('option');
 op.value = value;
-op.textContent = value === '' ? '（つながっていない）' : value + '（見つかりません）';
+op.textContent = value === '' ? L('(not connected)', '（つながっていない）') : L(value + ' (not found)', value + '（見つかりません）');
 s.appendChild(op);
 }
 s.value = value === undefined ? '' : value;
@@ -2628,7 +2776,7 @@ if (vars) {
 control.addEventListener('focus', function () { control.dataset.focused = '1'; });
 const row = h('div', 'var-row');
 row.appendChild(control);
-const b = mkBtn('変数を入れる', 'var-btn', '使える変数の一覧から選んで入れる', function () { varPopInsert(control); });
+const b = mkBtn(L('Insert variable', '変数を入れる'), 'var-btn', L('Choose a variable from the list', '使える変数の一覧から選んで入れる'), function () { varPopInsert(control); });
 row.appendChild(b);
 wrap.appendChild(row);
 } else {
@@ -2675,10 +2823,10 @@ return markField(nodeId, key, c, label, hint, false);
 }
 function targetSelect(nodeId, port) {
 const cur = edgeFrom(flow, nodeId, port);
-const opts = [{ value: '', label: '（つながっていない）' }];
+const opts = [{ value: '', label: L('(not connected)', '（つながっていない）') }];
 for (const n of flow.nodes) opts.push({ value: n.id, label: nodeLabel(n) });
 const s = selectOf(opts, cur ? cur.to : '');
-s.setAttribute('aria-label', '出口の行き先');
+s.setAttribute('aria-label', L('Exit target', '出口の行き先'));
 s.dataset.target = port;
 s.addEventListener('change', function () {
 const old = edgeFrom(flow, nodeId, port);
@@ -2707,27 +2855,27 @@ function blockHead(title, list, idx, onMove, onRemove) {
 const head = h('div', 'block-head');
 head.appendChild(h('span', 'block-title', title));
 const tools = h('div', 'block-tools');
-const up = mkBtn('↑', 'tiny', '上へ移動', function () { onMove(idx, -1); });
+const up = mkBtn('↑', 'tiny', L('Move up', '上へ移動'), function () { onMove(idx, -1); });
 up.disabled = idx === 0;
-const down = mkBtn('↓', 'tiny', '下へ移動', function () { onMove(idx, 1); });
+const down = mkBtn('↓', 'tiny', L('Move down', '下へ移動'), function () { onMove(idx, 1); });
 down.disabled = idx === list.length - 1;
 tools.appendChild(up);
 tools.appendChild(down);
-tools.appendChild(mkBtn('×', 'tiny danger', '削除', function () { onRemove(idx); }));
+tools.appendChild(mkBtn('×', 'tiny danger', L('Delete', '削除'), function () { onRemove(idx); }));
 head.appendChild(tools);
 return head;
 }
 function nodeCommonFields(node) {
 const out = [];
-const title = inp(node.title, '例: あいさつ');
+const title = inp(node.title, L('Example: Greeting', '例: あいさつ'));
 editText(node.id, 'title', title, function (v) { node.title = v; });
-out.push(markField(node.id, 'title', title, 'ノードの名前', '図の中で見出しになります。', false));
+out.push(markField(node.id, 'title', title, L('Node name', 'ノードの名前'), L('Shown as the title on the canvas.', '図の中で見出しになります。'), false));
 return out;
 }
 function sayFields(node, body) {
-const text = ta(node.text, 4, '例: お電話ありがとうございます。');
+const text = ta(node.text, 4, L('Example: Thank you for calling.', '例: お電話ありがとうございます。'));
 editText(node.id, 'text', text, function (v) { node.text = v; }, true);
-body.appendChild(markField(node.id, 'text', text, '話す文', '相手に読み上げる文です。{{変数}} で値が入ります。', true));
+body.appendChild(markField(node.id, 'text', text, L('Text to say', '話す文'), L('Read aloud to the other side. {{variable}} inserts a value.', '相手に読み上げる文です。{{変数}} で値が入ります。'), true));
 const cb = document.createElement('input');
 cb.type = 'checkbox';
 cb.checked = node.barge_in !== false;
@@ -2738,22 +2886,22 @@ afterContentEdit();
 });
 const wrap = h('label', 'check-row');
 wrap.appendChild(cb);
-wrap.appendChild(h('span', '', '途中で話しかけられたら止まる'));
+wrap.appendChild(h('span', '', L('Stop when interrupted', '途中で話しかけられたら止まる')));
 const f = h('div', 'field');
 f.dataset.node = node.id;
 f.appendChild(wrap);
-f.appendChild(h('div', 'fhint', 'オフにすると、話し終えるまで相手の言葉を聞きません。'));
+f.appendChild(h('div', 'fhint', L("When off, the other side's words are ignored until the text is finished.", 'オフにすると、話し終えるまで相手の言葉を聞きません。')));
 body.appendChild(f);
 }
 function listenFields(node, body) {
-const v = inp(node.variable, '例: wish');
+const v = inp(node.variable, L('Example: wish', '例: wish'));
 v.classList.add('mono');
 editText(node.id, 'variable', v, function (val) { node.variable = val; });
-body.appendChild(markField(node.id, 'variable', v, '受け取る変数名', '相手が話した内容を入れる変数の名前です。', false));
-body.appendChild(clockField(node.id, node, 'silence_ms', 'silence_ms', '待つ時間（秒）', '相手が黙っていたら、この時間で打ち切ります。'));
-const add = mkBtn('はい／いいえの分岐を後ろに追加', 'wide', '聞いた言葉を「はい」「いいえ」に分ける分岐を作る', function () { addYesNoBranch(node); });
+body.appendChild(markField(node.id, 'variable', v, L('Variable to store the words', '受け取る変数名'), L('Name of the variable that holds what the other side said.', '相手が話した内容を入れる変数の名前です。'), false));
+body.appendChild(clockField(node.id, node, 'silence_ms', 'silence_ms', L('Wait time (seconds)', '待つ時間（秒）'), L('If the other side is silent for this long, stop waiting.', '相手が黙っていたら、この時間で打ち切ります。')));
+const add = mkBtn(L('Add a yes/no branch after this', 'はい／いいえの分岐を後ろに追加'), 'wide', L('Create a branch that splits the heard words into yes and no', '聞いた言葉を「はい」「いいえ」に分ける分岐を作る'), function () { addYesNoBranch(node); });
 body.appendChild(add);
-body.appendChild(h('div', 'fhint', '「はい」と「いいえ」の言い方だけで振り分ける分岐を作り、このノードの次につなぎます。'));
+body.appendChild(h('div', 'fhint', L('Create a branch that splits only on ways to say yes and no, and connect it after this node.', '「はい」と「いいえ」の言い方だけで振り分ける分岐を作り、このノードの次につなぎます。')));
 }
 function addYesNoBranch(listen) {
 if (!canAddNode()) return;
@@ -2761,11 +2909,13 @@ if (!canAddEdge()) return;
 const old = edgeFrom(flow, listen.id, 'next');
 histBefore(flow, null);
 const br = newNode('branch', listen.x + 310, Math.max(0, listen.y - 30), flow.nodes);
-br.title = 'はい／いいえ';
+br.title = L('Yes / No', 'はい／いいえ');
 const variable = listen.variable.trim();
+const yesValues = words(['yes', 'yeah', 'sure', 'yes please', 'ok', 'okay'], ['はい', 'ええ', 'お願いします', '大丈夫']);
+const noValues = words(['no', 'nope', 'no thanks', "can't", 'cancel'], ['いいえ', 'いや', '違います', 'やめ']);
 br.cases = [
-{ port: 'c1', label: 'はい', variable: variable, test: 'contains', values: ['はい', 'ええ', 'お願いします', '大丈夫'] },
-{ port: 'c2', label: 'いいえ', variable: variable, test: 'contains', values: ['いいえ', 'いや', '違います', 'やめ'] },
+{ port: 'c1', label: L('Yes', 'はい'), variable: variable, test: 'contains', values: yesValues },
+{ port: 'c2', label: L('No', 'いいえ'), variable: variable, test: 'contains', values: noValues },
 ];
 flow.nodes.push(br);
 flow.edges = flow.edges.filter(function (e) { return !(e.from === listen.id && e.port === 'next'); });
@@ -2773,61 +2923,61 @@ flow.edges.push({ from: listen.id, port: 'next', to: br.id });
 if (old && nodeById(flow, old.to)) flow.edges.push({ from: br.id, port: 'else', to: old.to });
 afterStructure();
 selectOnly(br.id);
-notify('はい／いいえの分岐を追加しました。');
+notify(L('Added a yes/no branch.', 'はい／いいえの分岐を追加しました。'));
 }
 function modelFields(node, body) {
-const ins = ta(node.instructions, 6, '例: 日付と人数を聞く。今日は{{today}}。');
+const ins = ta(node.instructions, 6, L('Example: Ask for the date and the number of people. Today is {{today}}.', '例: 日付と人数を聞く。今日は{{today}}。'));
 editText(node.id, 'instructions', ins, function (v) { node.instructions = v; }, true);
-body.appendChild(markField(node.id, 'instructions', ins, 'AIへの指示', 'AIに伝える役割と話し方です。{{変数}} で値が入ります。', true));
-body.appendChild(clockField(node.id, node, 'silence_ms', 'silence_ms', '黙っていたら終える時間（秒）', '相手がこの時間黙ると、会話を終えて「黙っていた」の出口に進みます。'));
+body.appendChild(markField(node.id, 'instructions', ins, L('Instructions for AI', 'AIへの指示'), L('The role and speaking style given to AI. {{variable}} inserts a value.', 'AIに伝える役割と話し方です。{{変数}} で値が入ります。'), true));
+body.appendChild(clockField(node.id, node, 'silence_ms', 'silence_ms', L('End after silence (seconds)', '黙っていたら終える時間（秒）'), L('If the other side is silent for this long, end the conversation and take the Silence exit.', '相手がこの時間黙ると、会話を終えて「黙っていた」の出口に進みます。')));
 const mt = numInp(node.max_turns, 1, 1);
 editNum(node.id, 'max_turns', mt, function (v) { node.max_turns = Math.max(0, Math.round(v)); });
 mt.addEventListener('change', function () { mt.value = node.max_turns; });
-body.appendChild(markField(node.id, 'max_turns', mt, 'やりとりの上限', 'AIが聞き返せる回数の上限です。例: 20', false));
-body.appendChild(h('div', 'sec-title', 'AIが選ぶ出口'));
-body.appendChild(h('div', 'fhint', 'AIは、下の説明を手がかりに出口を選びます。'));
+body.appendChild(markField(node.id, 'max_turns', mt, L('Turn limit', 'やりとりの上限'), L('The most turns AI may take. Example: 20', 'AIが聞き返せる回数の上限です。例: 20'), false));
+body.appendChild(h('div', 'sec-title', L('Exits AI chooses', 'AIが選ぶ出口')));
+body.appendChild(h('div', 'fhint', L('AI chooses an exit using the descriptions below.', 'AIは、下の説明を手がかりに出口を選びます。')));
 node.exits.forEach(function (ex, i) {
 const blk = h('div', 'block');
 blk.dataset.node = node.id;
 blk.dataset.field = '';
 blk.dataset.port = ex.port;
-blk.appendChild(blockHead('出口 ' + (i + 1), node.exits, i, function (idx, dir) { moveItem(node.exits, idx, dir); }, function (idx) { removeExit(node, idx); }));
-const lb = inp(ex.label, '例: 聞けた');
+blk.appendChild(blockHead(L('Exit ' + (i + 1), '出口 ' + (i + 1)), node.exits, i, function (idx, dir) { moveItem(node.exits, idx, dir); }, function (idx) { removeExit(node, idx); }));
+const lb = inp(ex.label, L('Example: Got the answer', '例: 聞けた'));
 editText(node.id, 'exit.label.' + ex.port, lb, function (v) { ex.label = v; });
-blk.appendChild(labField('出口の名前', lb, '図の中の出口に出す名前です。'));
-const de = ta(ex.description, 2, '例: 日付と人数がそろった');
+blk.appendChild(labField(L('Exit name', '出口の名前'), lb, L('Name shown on this exit in the diagram.', '図の中の出口に出す名前です。')));
+const de = ta(ex.description, 2, L('Example: The date and number of people are known', '例: 日付と人数がそろった'));
 editText(node.id, 'exit.desc.' + ex.port, de, function (v) { ex.description = v; });
-blk.appendChild(labField('どんなとき選ぶか', de, 'AIがこの出口を選ぶ手がかりになる説明です。'));
-blk.appendChild(h('div', 'sub-title', 'この出口で決まる変数'));
+blk.appendChild(labField(L('When AI should choose it', 'どんなとき選ぶか'), de, L('A description that helps AI choose this exit.', 'AIがこの出口を選ぶ手がかりになる説明です。')));
+blk.appendChild(h('div', 'sub-title', L('Variables set by this exit', 'この出口で決まる変数')));
 ex.variables.forEach(function (v, vi) {
 const vr = h('div', 'row3');
-const n1 = inp(v.name, '名前 例: date');
+const n1 = inp(v.name, L('Name, example: date', '名前 例: date'));
 n1.classList.add('mono');
 editText(node.id, 'exit.var.name.' + ex.port + '.' + vi, n1, function (val) { v.name = val; });
-const n2 = inp(v.description, '説明 例: 予約の日付');
+const n2 = inp(v.description, L('Description, example: Booking date', '説明 例: 予約の日付'));
 editText(node.id, 'exit.var.desc.' + ex.port + '.' + vi, n2, function (val) { v.description = val; });
 vr.appendChild(n1);
 vr.appendChild(n2);
-vr.appendChild(mkBtn('×', 'tiny danger', '変数を削除', function () {
+vr.appendChild(mkBtn('×', 'tiny danger', L('Delete variable', '変数を削除'), function () {
 histBefore(flow, null); ex.variables.splice(vi, 1); afterStructure(); renderInspector();
 }));
 blk.appendChild(vr);
 });
-blk.appendChild(mkBtn('変数を追加', 'small', 'この出口で決まる変数を増やす', function () {
+blk.appendChild(mkBtn(L('Add variable', '変数を追加'), 'small', L('Add a variable set by this exit', 'この出口で決まる変数を増やす'), function () {
 histBefore(flow, null); ex.variables.push({ name: '', description: '' }); afterStructure(); renderInspector();
 }));
 const tg = h('div', 'target-row');
-tg.appendChild(h('span', 'target-lab', '行き先'));
+tg.appendChild(h('span', 'target-lab', L('Target', '行き先')));
 tg.appendChild(targetSelect(node.id, ex.port));
 blk.appendChild(tg);
 blk.appendChild(h('div', 'field-msgs'));
 body.appendChild(blk);
 });
-body.appendChild(mkBtn('出口を追加', 'wide', 'AIが選ぶ出口を増やす', function () {
-if (node.exits.length >= 30) { notify('出口は30個までです。'); return; }
+body.appendChild(mkBtn(L('Add exit', '出口を追加'), 'wide', L('Add an exit AI can choose', 'AIが選ぶ出口を増やす'), function () {
+if (node.exits.length >= 30) { notify(L('A model can have at most 30 exits.', '出口は30個までです。')); return; }
 histBefore(flow, null); node.exits.push(newExit(node)); afterStructure(); renderInspector();
 }));
-body.appendChild(h('div', 'sec-title', '決まった出口'));
+body.appendChild(h('div', 'sec-title', L('Fixed exits', '決まった出口')));
 for (const p of [EXIT_SILENCE, EXIT_FAILED]) body.appendChild(portRowFixed(node, p));
 }
 function removeExit(node, idx) {
@@ -2847,17 +2997,17 @@ afterStructure();
 renderInspector();
 }
 function branchFields(node, body) {
-body.appendChild(h('div', 'sec-title', '上から順に調べる条件'));
-body.appendChild(h('div', 'fhint', '最初に合った条件の出口へ進みます。どれにも合わなければ「それ以外」へ進みます。'));
+body.appendChild(h('div', 'sec-title', L('Conditions checked from top to bottom', '上から順に調べる条件')));
+body.appendChild(h('div', 'fhint', L('Go to the exit of the first condition that matches. If none matches, go to Else.', '最初に合った条件の出口へ進みます。どれにも合わなければ「それ以外」へ進みます。')));
 node.cases.forEach(function (c, i) {
 const blk = h('div', 'block');
 blk.dataset.node = node.id;
 blk.dataset.field = '';
 blk.dataset.port = c.port;
-blk.appendChild(blockHead('条件 ' + (i + 1), node.cases, i, function (idx, dir) { moveItem(node.cases, idx, dir); }, function (idx) { removeCase(node, idx); }));
-const lb = inp(c.label, '例: 予約');
+blk.appendChild(blockHead(L('Condition ' + (i + 1), '条件 ' + (i + 1)), node.cases, i, function (idx, dir) { moveItem(node.cases, idx, dir); }, function (idx) { removeCase(node, idx); }));
+const lb = inp(c.label, L('Example: Booking', '例: 予約'));
 editText(node.id, 'case.label.' + c.port, lb, function (v) { c.label = v; });
-blk.appendChild(labField('条件の名前', lb, '図の中の出口に出す名前です。'));
+blk.appendChild(labField(L('Condition name', '条件の名前'), lb, L('Name shown on this exit in the diagram.', '図の中の出口に出す名前です。')));
 const test = selectOf(TESTS.map(function (t) { return { value: t.id, label: t.name }; }), c.test);
 test.addEventListener('change', function () {
 histBefore(flow, null);
@@ -2869,49 +3019,49 @@ else if (!c.values.length) c.values = [''];
 afterStructure();
 renderInspector();
 });
-blk.appendChild(labField('比べ方', test, '値が条件に合うかどうかの調べ方です。'));
+blk.appendChild(labField(L('Comparison', '比べ方'), test, L('How to check whether the value matches this condition.', '値が条件に合うかどうかの調べ方です。')));
 if (c.test !== 'visits') {
-const v = inp(c.variable, '例: wish');
+const v = inp(c.variable, L('Example: wish', '例: wish'));
 v.classList.add('mono');
 editText(node.id, 'case.variable.' + c.port, v, function (val) { c.variable = val; });
-blk.appendChild(labField('比べる変数', v, '値が入っている変数の名前です。'));
+blk.appendChild(labField(L('Variable to compare', '比べる変数'), v, L('Name of the variable that holds the value.', '値が入っている変数の名前です。')));
 }
 const meta = TEST_MAP[c.test];
 if (meta.values === 'many') {
-blk.appendChild(h('div', 'fhint', 'どれか1つに当てはまれば、この条件に合います。'));
+blk.appendChild(h('div', 'fhint', L('If any one value matches, this condition matches.', 'どれか1つに当てはまれば、この条件に合います。')));
 c.values.forEach(function (val, vi) {
 const r = h('div', 'row2');
-const inp1 = inp(val, '例: 予約');
+const inp1 = inp(val, L('Example: Booking', '例: 予約'));
 editText(node.id, 'case.value.' + c.port + '.' + vi, inp1, function (x) { c.values[vi] = x; });
 r.appendChild(inp1);
-const rm = mkBtn('×', 'tiny danger', '値を削除', function () {
+const rm = mkBtn('×', 'tiny danger', L('Delete value', '値を削除'), function () {
 histBefore(flow, null); c.values.splice(vi, 1); if (!c.values.length) c.values.push(''); afterStructure(); renderInspector();
 });
 rm.disabled = c.values.length <= 1;
 r.appendChild(rm);
 blk.appendChild(r);
 });
-blk.appendChild(mkBtn('値を追加', 'small', '比べる値を増やす', function () {
+blk.appendChild(mkBtn(L('Add value', '値を追加'), 'small', L('Add a value to compare', '比べる値を増やす'), function () {
 histBefore(flow, null); c.values.push(''); afterStructure(); renderInspector();
 }));
 } else if (meta.values === 'one') {
-const label = c.test === 'visits' ? '回数' : '比べる数';
-const hint = c.test === 'visits' ? 'このノードに来た回数が、この数以上なら合います。' : 'この数と比べます。';
-const inp1 = inp(c.values.length ? c.values[0] : '', c.test === 'visits' ? '例: 3' : '例: 5');
+const label = c.test === 'visits' ? L('Count', '回数') : L('Number to compare', '比べる数');
+const hint = c.test === 'visits' ? L('Matches when this node has been reached at least this many times.', 'このノードに来た回数が、この数以上なら合います。') : L('Compare with this number.', 'この数と比べます。');
+const inp1 = inp(c.values.length ? c.values[0] : '', c.test === 'visits' ? L('Example: 3', '例: 3') : L('Example: 5', '例: 5'));
 editText(node.id, 'case.value.' + c.port + '.0', inp1, function (x) { c.values = [x]; });
 blk.appendChild(labField(label, inp1, hint));
 }
 const tg = h('div', 'target-row');
-tg.appendChild(h('span', 'target-lab', '行き先'));
+tg.appendChild(h('span', 'target-lab', L('Target', '行き先')));
 tg.appendChild(targetSelect(node.id, c.port));
 blk.appendChild(tg);
 blk.appendChild(h('div', 'field-msgs'));
 body.appendChild(blk);
 });
-body.appendChild(mkBtn('条件を追加', 'wide', '条件を下に増やす', function () {
+body.appendChild(mkBtn(L('Add condition', '条件を追加'), 'wide', L('Add a condition below', '条件を下に増やす'), function () {
 histBefore(flow, null); node.cases.push(newCase(node.cases)); afterStructure(); renderInspector();
 }));
-body.appendChild(h('div', 'sec-title', '決まった出口'));
+body.appendChild(h('div', 'sec-title', L('Fixed exits', '決まった出口')));
 body.appendChild(portRowFixed(node, EXIT_ELSE));
 }
 function removeCase(node, idx) {
@@ -2928,47 +3078,47 @@ const msel = selectOf(methods.map(function (m) { return { value: m, label: m }; 
 msel.addEventListener('change', function () {
 histBefore(flow, null); node.method = msel.value; afterContentEdit();
 });
-body.appendChild(markField(node.id, 'method', msel, 'HTTPの方法', 'ふつうはGET（取り出す）かPOST（送る）です。', false));
-const url = inp(node.url, '例: http://localhost:9000/book');
+body.appendChild(markField(node.id, 'method', msel, L('HTTP method', 'HTTPの方法'), L('Usually GET (read) or POST (send).', 'ふつうはGET（取り出す）かPOST（送る）です。'), false));
+const url = inp(node.url, L('Example: http://localhost:9000/book', '例: http://localhost:9000/book'));
 url.classList.add('mono');
 editText(node.id, 'url', url, function (v) { node.url = v; }, true);
-body.appendChild(markField(node.id, 'url', url, 'URL', 'http:// で始まる宛先です。{{変数}} はURL用に変換されて入ります。', true));
-body.appendChild(h('div', 'sec-title', 'ヘッダー'));
+body.appendChild(markField(node.id, 'url', url, 'URL', L('An address starting with http://. {{variable}} is inserted encoded for a URL.', 'http:// で始まる宛先です。{{変数}} はURL用に変換されて入ります。'), true));
+body.appendChild(h('div', 'sec-title', L('Headers', 'ヘッダー')));
 const hdrRows = h('div', 'rows hdr-rows');
 body.appendChild(hdrRows);
 node.headers.forEach(function (hd, i) {
 const r = h('div', 'row3');
-const n1 = inp(hd.name, '名前 例: Content-Type');
+const n1 = inp(hd.name, L('Name, example: Content-Type', '名前 例: Content-Type'));
 editText(node.id, 'hdr.name.' + i, n1, function (v) { hd.name = v; });
-const n2 = inp(hd.value, '値 例: application/json');
+const n2 = inp(hd.value, L('Value, example: application/json', '値 例: application/json'));
 editText(node.id, 'hdr.val.' + i, n2, function (v) { hd.value = v; });
 r.appendChild(n1); r.appendChild(n2);
-r.appendChild(mkBtn('×', 'tiny danger', 'ヘッダーを削除', function () {
+r.appendChild(mkBtn('×', 'tiny danger', L('Delete header', 'ヘッダーを削除'), function () {
 histBefore(flow, null); node.headers.splice(i, 1); afterContentEdit(); renderInspector();
 }));
 hdrRows.appendChild(r);
 });
-body.appendChild(mkBtn('ヘッダーを追加', 'small', '送るヘッダーを増やす', function () {
+body.appendChild(mkBtn(L('Add header', 'ヘッダーを追加'), 'small', L('Add a header to send', '送るヘッダーを増やす'), function () {
 histBefore(flow, null); node.headers.push({ name: '', value: '' }); afterContentEdit(); renderInspector();
 }));
-const bd = ta(node.body, 3, '例: {"when":"{{when}}"}');
+const bd = ta(node.body, 3, L('Example: {"when":"{{when}}"}', '例: {"when":"{{when}}"}'));
 editText(node.id, 'body', bd, function (v) { node.body = v; }, true);
-body.appendChild(markField(node.id, 'body', bd, '送る本文', 'JSONなど。{{変数}} は文字列として安全に入ります。', true));
-body.appendChild(clockField(node.id, node, 'timeout_ms', 'timeout_ms', '待つ時間（秒）', '応答がないときは失敗として打ち切ります。'));
-body.appendChild(h('div', 'sec-title', '結果を入れる変数'));
-body.appendChild(h('div', 'fhint', '応答のJSONから取り出した値を、変数に入れます。取り出す場所が空なら、本文全体を入れます。'));
+body.appendChild(markField(node.id, 'body', bd, L('Body to send', '送る本文'), L('JSON and so on. {{variable}} is inserted safely as a string.', 'JSONなど。{{変数}} は文字列として安全に入ります。'), true));
+body.appendChild(clockField(node.id, node, 'timeout_ms', 'timeout_ms', L('Wait time (seconds)', '待つ時間（秒）'), L('If there is no response, stop waiting and take the failed exit.', '応答がないときは失敗として打ち切ります。')));
+body.appendChild(h('div', 'sec-title', L('Variables for the result', '結果を入れる変数')));
+body.appendChild(h('div', 'fhint', L('Values taken from the response JSON go into variables. If the path is empty, the whole body is stored.', '応答のJSONから取り出した値を、変数に入れます。取り出す場所が空なら、本文全体を入れます。')));
 const saveRows = h('div', 'rows save-rows');
 body.appendChild(saveRows);
 node.save.forEach(function (s, i) {
 const r = h('div', 'row3');
-const n1 = inp(s.variable, '変数 例: number');
+const n1 = inp(s.variable, L('Variable, example: number', '変数 例: number'));
 n1.classList.add('mono');
 editText(node.id, 'save.var.' + i, n1, function (v) { s.variable = v; });
-const n2 = inp(s.path, '取り出す場所 例: booking.id');
+const n2 = inp(s.path, L('Path, example: booking.id', '取り出す場所 例: booking.id'));
 n2.classList.add('mono');
 editText(node.id, 'save.path.' + i, n2, function (v) { s.path = v; });
 r.appendChild(n1); r.appendChild(n2);
-r.appendChild(mkBtn('×', 'tiny danger', '保存先を削除', function () {
+r.appendChild(mkBtn('×', 'tiny danger', L('Delete saved variable', '保存先を削除'), function () {
 histBefore(flow, null); node.save.splice(i, 1); afterContentEdit(); renderInspector();
 }));
 saveRows.appendChild(r);
@@ -2976,19 +3126,19 @@ saveRows.appendChild(r);
 const saveWrap = h('div', 'field');
 saveWrap.dataset.node = node.id;
 saveWrap.dataset.field = 'save';
-saveWrap.appendChild(mkBtn('保存先を追加', 'small', '結果を入れる変数を増やす', function () {
+saveWrap.appendChild(mkBtn(L('Add saved variable', '保存先を追加'), 'small', L('Add a variable for the result', '結果を入れる変数を増やす'), function () {
 histBefore(flow, null); node.save.push({ variable: '', path: '' }); afterContentEdit(); renderInspector();
 }));
 saveWrap.appendChild(h('div', 'field-msgs'));
 body.appendChild(saveWrap);
-body.appendChild(h('div', 'sec-title', '出口'));
+body.appendChild(h('div', 'sec-title', L('Exits', '出口')));
 body.appendChild(portRowFixed(node, EXIT_OK));
 body.appendChild(portRowFixed(node, EXIT_FAILED));
 }
 function endFields(node, body) {
-const text = ta(node.text, 3, '例: それでは、お電話ありがとうございました。');
+const text = ta(node.text, 3, L('Example: Thank you for calling.', '例: それでは、お電話ありがとうございました。'));
 editText(node.id, 'text', text, function (v) { node.text = v; }, true);
-body.appendChild(markField(node.id, 'text', text, '最後に話す文', '空なら何も言わずに終わります。{{変数}} で値が入ります。', true));
+body.appendChild(markField(node.id, 'text', text, L('Text to say at the end', '最後に話す文'), L('If empty, end without saying anything. {{variable}} inserts a value.', '空なら何も言わずに終わります。{{変数}} で値が入ります。'), true));
 }
 function renderNodeInspector(node, body) {
 const meta = TYPE_MAP[node.type];
@@ -3001,14 +3151,14 @@ head.appendChild(names);
 body.appendChild(head);
 const actions = h('div', 'insp-actions');
 if (flow.start === node.id) {
-actions.appendChild(h('span', 'start-flag', '開始ノード'));
+actions.appendChild(h('span', 'start-flag', L('Start node', '開始ノード')));
 } else {
-actions.appendChild(mkBtn('開始にする', 'small', 'このノードを開始にする', function () {
+actions.appendChild(mkBtn(L('Make start', '開始にする'), 'small', L('Make this node the start', 'このノードを開始にする'), function () {
 histBefore(flow, null); flow.start = node.id; afterStructure(); selectionChanged();
 }));
 }
-actions.appendChild(mkBtn('複製', 'small', 'このノードを複製', function () { duplicateSelection(); }));
-actions.appendChild(mkBtn('削除', 'small danger', 'このノードを削除', function () { deleteSelection(); }));
+actions.appendChild(mkBtn(L('Duplicate', '複製'), 'small', L('Duplicate this node', 'このノードを複製'), function () { duplicateSelection(); }));
+actions.appendChild(mkBtn(L('Delete', '削除'), 'small danger', L('Delete this node', 'このノードを削除'), function () { deleteSelection(); }));
 body.appendChild(actions);
 body.appendChild(problemBox('node-problems', node.id));
 for (const f of nodeCommonFields(node)) body.appendChild(f);
@@ -3019,7 +3169,7 @@ else if (node.type === 'branch') branchFields(node, body);
 else if (node.type === 'call') callFields(node, body);
 else if (node.type === 'end') endFields(node, body);
 if (node.type === 'say' || node.type === 'listen' || node.type === 'call') {
-const sec = h('div', 'sec-title', '出口の行き先');
+const sec = h('div', 'sec-title', L('Exit targets', '出口の行き先'));
 body.appendChild(sec);
 body.appendChild(portRowFixed(node, EXIT_NEXT));
 if (node.type === 'listen') body.appendChild(portRowFixed(node, EXIT_SILENCE));
@@ -3031,19 +3181,19 @@ const row = h('div', 'var-item');
 const top = h('div', 'var-top');
 const nm = h('span', 'var-name', '{{' + rep.name + '}}');
 top.appendChild(nm);
-const badges = { input: '外から入る値', missing: '代入されていません', unused: '使われていません', ok: '使えます' };
+const badges = { input: L('Input from outside', '外から入る値'), missing: L('Not assigned', '代入されていません'), unused: L('Not used', '使われていません'), ok: L('Usable', '使えます') };
 const cls = rep.state === 'missing' ? ' warning' : (rep.state === 'unused' ? ' dim' : '');
 top.appendChild(h('span', 'var-state' + cls, badges[rep.state]));
 row.appendChild(top);
-if (rep.input) row.appendChild(h('div', 'var-line', '例: ' + (rep.input.example || '（例なし）')));
-for (const d of rep.defs) row.appendChild(placeLine('代入', d));
-for (const u of rep.uses) row.appendChild(placeLine('使用', u));
+if (rep.input) row.appendChild(h('div', 'var-line', L('Example: ' + (rep.input.example || '(no example)'), '例: ' + (rep.input.example || '（例なし）'))));
+for (const d of rep.defs) row.appendChild(placeLine(L('Set', '代入'), d));
+for (const u of rep.uses) row.appendChild(placeLine(L('Used', '使用'), u));
 return row;
 }
 function placeLine(kind, place) {
 const line = h('div', 'var-line');
-line.appendChild(h('span', 'var-kind', kind + '：'));
-const b = mkBtn(place.what, 'place-link', 'このノードを選ぶ', function () {
+line.appendChild(h('span', 'var-kind', L(kind + ': ', kind + '：')));
+const b = mkBtn(place.what, 'place-link', L('Select this node', 'このノードを選ぶ'), function () {
 const n = nodeById(flow, place.node);
 if (n) { selectOnly(n.id); revealNode(n.id); const f = document.querySelector('#inspector-body input, #inspector-body textarea, #inspector-body select'); if (f) f.focus({ preventScroll: true }); }
 });
@@ -3053,51 +3203,51 @@ return line;
 function renderFlowInspector(body) {
 const head = h('div', 'insp-head');
 head.appendChild(h('div', 'insp-head-text'));
-head.firstChild.appendChild(h('div', 'insp-type', '流れの設定'));
-head.firstChild.appendChild(h('div', 'insp-desc', '何も選んでいないときは、流れ全体の設定です。'));
+head.firstChild.appendChild(h('div', 'insp-type', L('Flow settings', '流れの設定')));
+head.firstChild.appendChild(h('div', 'insp-desc', L('With nothing selected, these are the flow settings.', '何も選んでいないときは、流れ全体の設定です。')));
 body.appendChild(head);
 body.appendChild(problemBox('flow-problems', ''));
-const name = inp(flow.name, '例: 予約の受付');
+const name = inp(flow.name, L('Example: Booking desk', '例: 予約の受付'));
 editText('', 'name', name, function (v) { flow.name = v; });
-body.appendChild(markField('', 'name', name, '流れの名前', '保存した流れの一覧に出る名前です。', false));
-const startOpts = [{ value: '', label: '（決まっていません）' }];
+body.appendChild(markField('', 'name', name, L('Flow name', '流れの名前'), L('The name shown in the saved flows list.', '保存した流れの一覧に出る名前です。'), false));
+const startOpts = [{ value: '', label: L('(not set)', '（決まっていません）') }];
 for (const n of flow.nodes) startOpts.push({ value: n.id, label: nodeLabel(n) });
 const startSel = selectOf(startOpts, flow.start);
 startSel.addEventListener('change', function () {
 histBefore(flow, null); flow.start = startSel.value; afterStructure(); selectionChanged();
 });
-body.appendChild(markField('', 'start', startSel, '開始ノード', '電話がかかってきたとき、最初に動くノードです。', false));
-body.appendChild(h('div', 'sec-title', '外から入る値'));
-body.appendChild(h('div', 'fhint', '電話を始める前に決まっている値です。試し運転では「例」が最初に入り、変数のように {{名前}} で使えます。'));
+body.appendChild(markField('', 'start', startSel, L('Start node', '開始ノード'), L('The node that runs first when a call comes in.', '電話がかかってきたとき、最初に動くノードです。'), false));
+body.appendChild(h('div', 'sec-title', L('Inputs from outside', '外から入る値')));
+body.appendChild(h('div', 'fhint', L('Values known before the call starts. In a trial run the example is filled in first, and the value can be used as {{name}} like a variable.', '電話を始める前に決まっている値です。試し運転では「例」が最初に入り、変数のように {{名前}} で使えます。')));
 const inputRows = h('div', 'rows input-rows');
 body.appendChild(inputRows);
 flow.inputs.forEach(function (x, i) {
 const r = h('div', 'row3');
-const n1 = inp(x.name, '名前 例: today');
+const n1 = inp(x.name, L('Name, example: today', '名前 例: today'));
 n1.classList.add('mono');
 editText('', 'input.name.' + i, n1, function (v) { x.name = v; });
-const n2 = inp(x.example, '例 例: 12月28日');
+const n2 = inp(x.example, L('Example value: December 28', '例 例: 12月28日'));
 editText('', 'input.example.' + i, n2, function (v) { x.example = v; });
 r.appendChild(n1); r.appendChild(n2);
-r.appendChild(mkBtn('×', 'tiny danger', '入力を削除', function () {
+r.appendChild(mkBtn('×', 'tiny danger', L('Delete input', '入力を削除'), function () {
 histBefore(flow, null); flow.inputs.splice(i, 1); afterContentEdit(); renderInspector();
 }));
 inputRows.appendChild(r);
 });
-body.appendChild(mkBtn('入力を追加', 'small', '外から入る値を増やす', function () {
+body.appendChild(mkBtn(L('Add input', '入力を追加'), 'small', L('Add a value from outside', '外から入る値を増やす'), function () {
 histBefore(flow, null); flow.inputs.push(newInput(flow.inputs)); afterContentEdit(); renderInspector();
 }));
-body.appendChild(h('div', 'sec-title', '変数の一覧'));
-body.appendChild(h('div', 'fhint', 'どこで値が入り、どこで使われているかの一覧です。'));
+body.appendChild(h('div', 'sec-title', L('Variables', '変数の一覧')));
+body.appendChild(h('div', 'fhint', L('Where each value is set and where it is used.', 'どこで値が入り、どこで使われているかの一覧です。')));
 const reps = variableReport(flow);
-if (!reps.length) body.appendChild(h('div', 'fhint', 'まだ変数がありません。「聞く」ノードや「AIに任せる」の出口で作れます。'));
+if (!reps.length) body.appendChild(h('div', 'fhint', L('No variables yet. Create one in a Listen node or in an exit of a node handled by AI.', 'まだ変数がありません。「聞く」ノードや「AIに任せる」の出口で作れます。')));
 const list = h('div', 'var-list');
 for (const rep of reps) list.appendChild(variableRow(rep));
 body.appendChild(list);
-body.appendChild(h('div', 'sec-title', 'この流れのまとめ'));
-const sum = h('div', 'fhint', 'ノード ' + flow.nodes.length + '個 ・ 線 ' + flow.edges.length + '本 ・ 外から入る値 ' + flow.inputs.length + '個');
+body.appendChild(h('div', 'sec-title', L('Flow summary', 'この流れのまとめ')));
+const sum = h('div', 'fhint', L('Nodes: ' + flow.nodes.length + ', edges: ' + flow.edges.length + ', inputs: ' + flow.inputs.length, 'ノード ' + flow.nodes.length + '個 ・ 線 ' + flow.edges.length + '本 ・ 外から入る値 ' + flow.inputs.length + '個'));
 body.appendChild(sum);
-body.appendChild(h('div', 'fhint', '選んだノードをもう一度押すと、個別の設定が開きます。ドラッグで背景を移動、Ctrl＋ホイールで拡大・縮小、Shift＋ドラッグで範囲選択です。'));
+body.appendChild(h('div', 'fhint', L('Click a selected node again to open its settings. Drag the background to pan, Ctrl+wheel to zoom, Shift+drag to select a range.', '選んだノードをもう一度押すと、個別の設定が開きます。ドラッグで背景を移動、Ctrl＋ホイールで拡大・縮小、Shift＋ドラッグで範囲選択です。')));
 }
 function renderEdgeInspector(body) {
 const key = selEdge;
@@ -3105,46 +3255,47 @@ let edge = null;
 for (const e of flow.edges) if (edgeKey(e.from, e.port) === key) { edge = e; break; }
 const head = h('div', 'insp-head');
 head.appendChild(h('div', 'insp-head-text'));
-head.firstChild.appendChild(h('div', 'insp-type', 'つながり'));
-head.firstChild.appendChild(h('div', 'insp-desc', '2つのノードをつなぐ線を選んでいます。'));
+head.firstChild.appendChild(h('div', 'insp-type', L('Edge', 'つながり')));
+head.firstChild.appendChild(h('div', 'insp-desc', L('An edge connecting two nodes is selected.', '2つのノードをつなぐ線を選んでいます。')));
 body.appendChild(head);
-if (!edge) { body.appendChild(h('div', 'fhint', 'この線は見つかりません。')); return; }
+if (!edge) { body.appendChild(h('div', 'fhint', L('This edge was not found.', 'この線は見つかりません。'))); return; }
 const from = nodeById(flow, edge.from), to = nodeById(flow, edge.to);
 const p = from ? portsOf(from).find(function (x) { return x.port === edge.port; }) : null;
 const card = h('div', 'edge-card');
-card.appendChild(h('div', 'edge-from', (from ? (from.title || '名前なし') : '見つからないノード') + ' の出口「' + (p ? p.label : '?') + '」'));
+const fromName = from ? (from.title || L('(no name)', '名前なし')) : L('the missing node', '見つからないノード');
+card.appendChild(h('div', 'edge-from', L('Exit "' + (p ? p.label : '?') + '" of ' + fromName, fromName + ' の出口「' + (p ? p.label : '?') + '」')));
 card.appendChild(h('div', 'edge-arrow', '↓'));
-card.appendChild(h('div', 'edge-to', to ? (to.title || '名前なし') : '（行き先が見つかりません）'));
+card.appendChild(h('div', 'edge-to', to ? (to.title || L('(no name)', '名前なし')) : L('(target not found)', '（行き先が見つかりません）')));
 body.appendChild(card);
-body.appendChild(mkBtn('この線を削除', 'wide danger', '選んだ線を削除', function () {
+body.appendChild(mkBtn(L('Delete this edge', 'この線を削除'), 'wide danger', L('Delete the selected edge', '選んだ線を削除'), function () {
 histBefore(flow, null);
 flow.edges = flow.edges.filter(function (e) { return edgeKey(e.from, e.port) !== key; });
 selEdge = null;
 afterStructure();
 selectionChanged();
 }));
-if (from) body.appendChild(mkBtn('元のノードを開く', 'wide', '線の元のノードを選ぶ', function () { selectOnly(from.id); }));
-body.appendChild(h('div', 'fhint', 'Deleteキーでも削除できます。出口のハンドルからドラッグしてつなぎ直すと、この線は置き換わります。'));
+if (from) body.appendChild(mkBtn(L('Open the source node', '元のノードを開く'), 'wide', L('Select the edge source node', '線の元のノードを選ぶ'), function () { selectOnly(from.id); }));
+body.appendChild(h('div', 'fhint', L('You can also delete it with the Delete key. Drag from an exit handle to reconnect and replace this edge.', 'Deleteキーでも削除できます。出口のハンドルからドラッグしてつなぎ直すと、この線は置き換わります。')));
 }
 function renderMultiInspector(body) {
 const head = h('div', 'insp-head');
 head.appendChild(h('div', 'insp-head-text'));
-head.firstChild.appendChild(h('div', 'insp-type', sel.size + '個のノードを選んでいます'));
-head.firstChild.appendChild(h('div', 'insp-desc', 'まとめて動かす、複製する、削除することができます。'));
+head.firstChild.appendChild(h('div', 'insp-type', L(sel.size + (sel.size === 1 ? ' node selected' : ' nodes selected'), sel.size + '個のノードを選んでいます')));
+head.firstChild.appendChild(h('div', 'insp-desc', L('Move, duplicate or delete them together.', 'まとめて動かす、複製する、削除することができます。')));
 body.appendChild(head);
 const acts = h('div', 'insp-actions');
-acts.appendChild(mkBtn('まとめて複製', 'small', '選んだノードをまとめて複製', function () { duplicateSelection(); }));
-acts.appendChild(mkBtn('まとめて削除', 'small danger', '選んだノードをまとめて削除', function () { deleteSelection(); }));
+acts.appendChild(mkBtn(L('Duplicate together', 'まとめて複製'), 'small', L('Duplicate the selected nodes together', '選んだノードをまとめて複製'), function () { duplicateSelection(); }));
+acts.appendChild(mkBtn(L('Delete together', 'まとめて削除'), 'small danger', L('Delete the selected nodes together', '選んだノードをまとめて削除'), function () { deleteSelection(); }));
 body.appendChild(acts);
 const list = h('div', 'var-list');
 for (const n of flow.nodes) {
 if (!sel.has(n.id)) continue;
 const r = h('div', 'var-line');
-r.appendChild(mkBtn(nodeLabel(n), 'place-link', 'このノードだけを選ぶ', function () { selectOnly(n.id); revealNode(n.id); }));
+r.appendChild(mkBtn(nodeLabel(n), 'place-link', L('Select only this node', 'このノードだけを選ぶ'), function () { selectOnly(n.id); revealNode(n.id); }));
 list.appendChild(r);
 }
 body.appendChild(list);
-body.appendChild(h('div', 'fhint', '矢印キーで10ずつ、Shift＋矢印キーで50ずつ動きます。Shift＋ドラッグで範囲を足して選べます。'));
+body.appendChild(h('div', 'fhint', L('Arrow keys move by 10, Shift+arrow keys by 50. Shift+drag adds a range to the selection.', '矢印キーで10ずつ、Shift＋矢印キーで50ずつ動きます。Shift＋ドラッグで範囲を足して選べます。')));
 }
 function renderInspector() {
 const body = document.getElementById('inspector-body');
@@ -3260,7 +3411,7 @@ opt.headers['Content-Type'] = 'application/json';
 opt.body = typeof body === 'string' ? body : JSON.stringify(body);
 }
 const res = await fetch('/api/' + path, opt);
-if (!res.ok) throw new Error('サーバーが ' + res.status + ' を返しました');
+if (!res.ok) throw new Error(L('The server returned ' + res.status + '.', 'サーバーが ' + res.status + ' を返しました'));
 const text = await res.text();
 if (!text) return null;
 return JSON.parse(text);
@@ -3285,10 +3436,10 @@ if (!el) return;
 const dirty = isDirty();
 el.classList.toggle('dirty', dirty || saveFailed);
 el.classList.toggle('clean', !dirty && !saveFailed);
-if (saveFailed) el.textContent = 'サーバーに保存できませんでした（この端末に控えあり）';
-else if (dirty) el.textContent = '保存していません';
-else if (offline) el.textContent = '保存しました（この端末のみ）';
-else el.textContent = '保存しました';
+if (saveFailed) el.textContent = L('Could not save to the server (a copy is kept on this device).', 'サーバーに保存できませんでした（この端末に控えあり）');
+else if (dirty) el.textContent = L('Not saved', '保存していません');
+else if (offline) el.textContent = L('Saved (this device only)', '保存しました（この端末のみ）');
+else el.textContent = L('Saved', '保存しました');
 }
 function updateFlowsSelect() {
 const selEl = document.getElementById('flows-select');
@@ -3298,9 +3449,9 @@ let found = false;
 for (const f of flowsList) {
 const name = f.id === currentId ? flow.name : f.name;
 if (f.id === currentId) found = true;
-opts.push({ id: f.id, name: name || '名前のない流れ' });
+opts.push({ id: f.id, name: name || L('Untitled flow', '名前のない流れ') });
 }
-if (!found && currentId) opts.push({ id: currentId, name: flow.name || '名前のない流れ' });
+if (!found && currentId) opts.push({ id: currentId, name: flow.name || L('Untitled flow', '名前のない流れ') });
 while (selEl.firstChild) selEl.removeChild(selEl.firstChild);
 for (const o of opts) {
 const op = document.createElement('option');
@@ -3311,7 +3462,8 @@ selEl.appendChild(op);
 selEl.value = currentId;
 const topEl = document.getElementById('flow-name');
 if (topEl && document.activeElement !== topEl && topEl.value !== flow.name) topEl.value = flow.name;
-document.title = (flow.name || '流れ') + ' — エージェントビルダー';
+const titleName = flow.name || L('Flow', '流れ');
+document.title = L(titleName + ' — Agent builder', (flow.name || '流れ') + ' — エージェントビルダー');
 }
 function scheduleSave() {
 if (saveTimer) clearTimeout(saveTimer);
@@ -3340,7 +3492,7 @@ serverProblems = [];
 }
 updateSaveStatus();
 } else {
-notify('この端末に保存できませんでした（保存容量がいっぱいの可能性があります）。');
+notify(L('Could not save on this device (storage may be full).', 'この端末に保存できませんでした（保存容量がいっぱいの可能性があります）。'));
 updateSaveStatus();
 }
 return ok;
@@ -3357,7 +3509,10 @@ try {
 resp = await api('PUT', 'flows/' + encodeURIComponent(idAtSend), body);
 } catch (err) {
 saveFailed = true;
-showBanner('サーバーに保存できないため、この端末に控えを保存しました。次の保存でやり直します。' + (err && err.message ? '（' + err.message + '）' : ''));
+showBanner(L(
+'Could not save to the server, so a copy was kept on this device. The next save will try again.' + (err && err.message ? ' (' + err.message + ')' : ''),
+'サーバーに保存できないため、この端末に控えを保存しました。次の保存でやり直します。' + (err && err.message ? '（' + err.message + '）' : ''),
+));
 if (currentId === idAtSend) {
 saveLocally(true);
 recomputeProblems();
@@ -3404,7 +3559,7 @@ if (savePromise === p) savePromise = null;
 }
 }
 function flowNameOf(json) {
-try { return str(JSON.parse(json).name) || '名前のない流れ'; } catch (e) { return flow.name; }
+try { return str(JSON.parse(json).name) || L('Untitled flow', '名前のない流れ'); } catch (e) { return flow.name; }
 }
 function showFlow(f, id, saved) {
 stopTryout();
@@ -3431,13 +3586,13 @@ const seq = reqSeq === undefined ? ++loadSeq : reqSeq;
 let f;
 if (offline) {
 const entry = localDoc.flows.find(function (x) { return x.id === id; });
-if (!entry) throw new Error('この端末に保存されていません。');
+if (!entry) throw new Error(L('This flow is not saved on this device.', 'この端末に保存されていません。'));
 f = normalizeFlow(entry.flow);
 } else {
 const raw = await api('GET', 'flows/' + encodeURIComponent(id));
 if (seq !== loadSeq) return false;
 if (originId !== undefined && currentId === originId && serializeFlow(flow) !== originJson) {
-notify('読み込み中に編集したため、切り替えを止めました。');
+notify(L('Stopped switching because the flow was edited while loading.', '読み込み中に編集したため、切り替えを止めました。'));
 updateFlowsSelect();
 scheduleSave();
 return false;
@@ -3459,7 +3614,7 @@ const originJson = serializeFlow(flow);
 try { await openFlowById(id, originId, originJson, seq); }
 catch (err) {
 if (seq !== loadSeq) return;
-notify('流れを開けませんでした: ' + err.message);
+notify(L('Could not open the flow: ' + err.message, '流れを開けませんでした: ' + err.message));
 updateFlowsSelect();
 }
 }
@@ -3475,7 +3630,7 @@ showFlow(f, id, true);
 async function initStore() {
 loadLocalDoc();
 if (location.protocol === 'file:') {
-goOffline('ブラウザで直接開いているため、サーバーに接続できません。この端末（ブラウザ）に保存します。');
+goOffline(L('The page was opened directly in the browser, so it cannot reach the server. It saves on this device (browser) instead.', 'ブラウザで直接開いているため、サーバーに接続できません。この端末（ブラウザ）に保存します。'));
 if (localDoc.currentId && localDoc.flows.some(function (f) { return f.id === localDoc.currentId; })) {
 await openFlowById(localDoc.currentId);
 } else chooseInitialLocalFlow();
@@ -3483,11 +3638,14 @@ return;
 }
 try {
 const list = await api('GET', 'flows');
-if (!Array.isArray(list)) throw new Error('一覧の形が正しくありません');
+if (!Array.isArray(list)) throw new Error(L('The flow list has the wrong shape.', '一覧の形が正しくありません'));
 flowsList = list.filter(function (x) { return isObj(x) && typeof x.id === 'string'; })
-.map(function (x) { return { id: x.id, name: str(x.name) || '名前のない流れ' }; });
+.map(function (x) { return { id: x.id, name: str(x.name) || L('Untitled flow', '名前のない流れ') }; });
 } catch (err) {
-goOffline('サーバーに接続できないため、この端末（ブラウザ）に保存しています。' + (err && err.message ? '（' + err.message + '）' : ''));
+goOffline(L(
+'Cannot reach the server, so flows are saved on this device (browser) instead.' + (err && err.message ? ' (' + err.message + ')' : ''),
+'サーバーに接続できないため、この端末（ブラウザ）に保存しています。' + (err && err.message ? '（' + err.message + '）' : ''),
+));
 if (localDoc.currentId && localDoc.flows.some(function (f) { return f.id === localDoc.currentId; })) {
 await openFlowById(localDoc.currentId);
 } else chooseInitialLocalFlow();
@@ -3497,7 +3655,7 @@ const last = lsGet(LS_LAST);
 const pick = flowsList.find(function (f) { return f.id === last; }) || flowsList[0];
 if (pick) {
 try { await openFlowById(pick.id); return; }
-catch (err) { notify('保存された流れを開けませんでした: ' + err.message); }
+catch (err) { notify(L('Could not open the saved flow: ' + err.message, '保存された流れを開けませんでした: ' + err.message)); }
 }
 const f = TEMPLATES[0].build();
 const id = newFlowId();
@@ -3517,7 +3675,7 @@ b.dataset.template = t.key;
 const f = t.build();
 const nm = h('div', 'tpl-name', t.name);
 const ds = h('div', 'tpl-desc', t.desc);
-const meta = h('div', 'tpl-meta', 'ノード ' + f.nodes.length + '個 ・ 線 ' + f.edges.length + '本');
+const meta = h('div', 'tpl-meta', L('Nodes: ' + f.nodes.length + ', edges: ' + f.edges.length, 'ノード ' + f.nodes.length + '個 ・ 線 ' + f.edges.length + '本'));
 b.appendChild(nm); b.appendChild(ds); b.appendChild(meta);
 b.addEventListener('click', function () { dlg.close(); createFromTemplate(t.key); });
 list.appendChild(b);
@@ -3558,10 +3716,10 @@ btn.classList.toggle('has-errors', counts.errors > 0);
 btn.classList.toggle('has-warnings', counts.errors === 0 && counts.warnings > 0);
 btn.setAttribute('aria-expanded', problemsOpen ? 'true' : 'false');
 const badge = document.getElementById('problems-chip');
-let txt = '問題 ' + counts.total + '件';
-if (counts.errors && counts.warnings) txt += '（エラー ' + counts.errors + '・警告 ' + counts.warnings + '）';
-else if (counts.errors) txt += '（エラー）';
-else if (counts.warnings) txt += '（警告）';
+let txt = L(counts.total + (counts.total === 1 ? ' problem' : ' problems'), '問題 ' + counts.total + '件');
+if (counts.errors && counts.warnings) txt += L(' (errors: ' + counts.errors + ', warnings: ' + counts.warnings + ')', '（エラー ' + counts.errors + '・警告 ' + counts.warnings + '）');
+else if (counts.errors) txt += L(' (' + counts.errors + (counts.errors === 1 ? ' error' : ' errors') + ')', '（エラー）');
+else if (counts.warnings) txt += L(' (' + counts.warnings + (counts.warnings === 1 ? ' warning' : ' warnings') + ')', '（警告）');
 badge.textContent = txt;
 panel.hidden = !problemsOpen || counts.total === 0;
 if (!problemsOpen) return;
@@ -3575,7 +3733,7 @@ dot.className = 'prob-item-dot';
 dot.textContent = '!';
 const tx = document.createElement('span');
 tx.className = 'prob-item-text';
-tx.textContent = (p.severity === 'warning' ? '警告: ' : '') + p.text;
+tx.textContent = (p.severity === 'warning' ? L('Warning: ', '警告: ') : '') + p.text;
 b.appendChild(dot);
 b.appendChild(tx);
 const n = p.node ? nodeById(flow, p.node) : null;
@@ -3624,7 +3782,7 @@ document.body.appendChild(a);
 a.click();
 a.remove();
 setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
-document.getElementById('export-msg').textContent = 'ダウンロードを始めました。';
+document.getElementById('export-msg').textContent = L('Download started.', 'ダウンロードを始めました。');
 }
 async function copyExport() {
 const area = document.getElementById('export-text');
@@ -3636,7 +3794,7 @@ area.focus();
 area.select();
 try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
 }
-msg.textContent = ok ? 'コピーしました。' : 'コピーできませんでした。文章を選んで手でコピーしてください。';
+msg.textContent = ok ? L('Copied.', 'コピーしました。') : L('Could not copy. Select the text and copy it by hand.', 'コピーできませんでした。文章を選んで手でコピーしてください。');
 }
 function openImportDialog() {
 const dlg = document.getElementById('import-dialog');
@@ -3648,10 +3806,10 @@ dlg.showModal();
 async function importFromDialog() {
 const errEl = document.getElementById('import-error');
 const text = document.getElementById('import-text').value.trim();
-if (!text) { errEl.textContent = 'JSONが空です。貼り付けるか、ファイルを選んでください。'; return; }
+if (!text) { errEl.textContent = L('The JSON is empty. Paste it or choose a file.', 'JSONが空です。貼り付けるか、ファイルを選んでください。'); return; }
 let parsed;
 try { parsed = JSON.parse(text); }
-catch (e) { errEl.textContent = 'JSONとして読めませんでした: ' + e.message; return; }
+catch (e) { errEl.textContent = L('Could not read it as JSON: ' + e.message, 'JSONとして読めませんでした: ' + e.message); return; }
 let f;
 try { f = normalizeFlow(parsed); }
 catch (e) { errEl.textContent = e.message; return; }
@@ -3668,7 +3826,7 @@ showFlow(f, id, true);
 showFlow(f, id, false);
 }
 fitView();
-notify('読み込みました。' + (offline ? '' : '新しい流れとして保存します。'));
+notify(offline ? L('Imported.', '読み込みました。') : L('Imported. It will be saved as a new flow.', '読み込みました。新しい流れとして保存します。'));
 }
 function initFiles() {
 document.getElementById('flows-select').addEventListener('change', function (ev) { switchFlow(ev.target.value); });
@@ -3681,7 +3839,7 @@ const f = file.files && file.files[0];
 if (!f) return;
 const reader = new FileReader();
 reader.onload = function () { document.getElementById('import-text').value = String(reader.result || ''); document.getElementById('import-error').textContent = ''; };
-reader.onerror = function () { document.getElementById('import-error').textContent = 'ファイルを読めませんでした。'; };
+reader.onerror = function () { document.getElementById('import-error').textContent = L('Could not read the file.', 'ファイルを読めませんでした。'); };
 reader.readAsText(f);
 });
 }
@@ -3713,7 +3871,7 @@ tryChat().appendChild(row);
 scrollChat();
 }
 function chatError(text) {
-chatAdd('error', 'エラー', text);
+chatAdd('error', L('Error', 'エラー'), text);
 }
 function setTryStatus(text, cls) {
 const st = document.getElementById('try-status');
@@ -3723,14 +3881,14 @@ st.className = 'try-status' + (cls ? ' ' + cls : '');
 function setTryVars(values) {
 const box = document.getElementById('try-vars');
 while (box.firstChild) box.removeChild(box.firstChild);
-const head = h('div', 'try-vars-head', '変数の値');
+const head = h('div', 'try-vars-head', L('Variable values', '変数の値'));
 box.appendChild(head);
 if (!values || typeof values !== 'object') {
-box.appendChild(h('div', 'try-vars-empty', 'まだ値が入っていません。'));
+box.appendChild(h('div', 'try-vars-empty', L('No values yet.', 'まだ値が入っていません。')));
 return;
 }
 const keys = Object.keys(values);
-if (!keys.length) { box.appendChild(h('div', 'try-vars-empty', 'まだ値が入っていません。')); return; }
+if (!keys.length) { box.appendChild(h('div', 'try-vars-empty', L('No values yet.', 'まだ値が入っていません。'))); return; }
 for (const k of keys) {
 const row = h('div', 'try-var');
 row.appendChild(h('span', 'try-var-name', '{{' + k + '}}'));
@@ -3745,7 +3903,7 @@ const errBox = document.getElementById('try-errors');
 while (errBox.firstChild) errBox.removeChild(errBox.firstChild);
 errBox.hidden = errors.length === 0;
 if (errors.length) {
-errBox.appendChild(h('div', 'try-errors-title', 'エラーが ' + errors.length + '件あるため、試し運転できません。直してからもう一度開いてください。'));
+errBox.appendChild(h('div', 'try-errors-title', L(errors.length + (errors.length === 1 ? ' error prevents' : ' errors prevent') + ' a trial run. Fix them and open it again.', 'エラーが ' + errors.length + '件あるため、試し運転できません。直してからもう一度開いてください。')));
 for (const p of errors) {
 const row = h('div', 'try-error-row');
 row.appendChild(h('span', 'prob-dot', '!'));
@@ -3761,7 +3919,7 @@ const row = h('div', 'try-input-row');
 const id = 'try-in-' + (++uidSeq);
 const lab = h('label', 'try-input-lab', '{{' + (x.name || '?') + '}}');
 lab.htmlFor = id;
-const input = inp(tryInputsDraft[x.name] !== undefined ? tryInputsDraft[x.name] : x.example, '例: ' + (x.example || ''));
+const input = inp(tryInputsDraft[x.name] !== undefined ? tryInputsDraft[x.name] : x.example, L('Example: ' + (x.example || ''), '例: ' + (x.example || '')));
 input.id = id;
 input.dataset.input = x.name;
 row.appendChild(lab);
@@ -3773,13 +3931,13 @@ realWrap.hidden = errors.length > 0;
 const hasModel = flow.nodes.some(function (n) { return n.type === 'model'; });
 const modelNote = document.getElementById('try-model-note');
 modelNote.hidden = !hasModel || errors.length > 0;
-modelNote.textContent = hasModel ? 'この流れには「AIに任せる」があります。サーバー側で言語モデルの設定が必要です。' : '';
+modelNote.textContent = hasModel ? L('This flow uses Let AI handle it. The server needs a language model configured.', 'この流れには「AIに任せる」があります。サーバー側で言語モデルの設定が必要です。') : '';
 document.getElementById('try-start').hidden = errors.length > 0 || offline;
 if (offline) {
 errBox.hidden = false;
 realWrap.hidden = true;
 const row = h('div', 'try-error-row');
-row.appendChild(h('span', '', 'サーバーに接続できないため、試し運転はできません。'));
+row.appendChild(h('span', '', L("Can't reach the server, so a trial run can't start.", 'サーバーに接続できないため、試し運転はできません。')));
 errBox.appendChild(row);
 }
 }
@@ -3823,7 +3981,7 @@ stopTryout();
 showTrySetup(true);
 chatClear();
 setTryVars(null);
-setTryStatus('「この内容で始める」を押すと会話が始まります');
+setTryStatus(L('Press Start with these values to begin the conversation.', '「この内容で始める」を押すと会話が始まります'));
 renderTrySetup();
 }
 function collectTryInputs() {
@@ -3844,13 +4002,13 @@ const realCalls = document.getElementById('try-real-calls').checked;
 showTrySetup(false);
 chatClear();
 setTryVars(null);
-setTryStatus('接続しています…');
+setTryStatus(L('Connecting…', '接続しています…'));
 document.getElementById('try-again').hidden = true;
 document.getElementById('try-call').hidden = true;
 document.getElementById('try-input-row').hidden = true;
 if (offline) {
-setTryStatus('接続できません', 'err');
-chatError('サーバーに接続できないため、試し運転はできません。');
+setTryStatus(L('Could not connect', '接続できません'), 'err');
+chatError(L("Can't reach the server, so a trial run can't start.", 'サーバーに接続できないため、試し運転はできません。'));
 document.getElementById('try-again').hidden = false;
 return;
 }
@@ -3858,8 +4016,8 @@ const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.hos
 let ws;
 try { ws = new WebSocket(url); }
 catch (e) {
-setTryStatus('接続できません', 'err');
-chatError('試し運転の接続を作れませんでした。');
+setTryStatus(L('Could not connect', '接続できません'), 'err');
+chatError(L('Could not make the trial run connection.', '試し運転の接続を作れませんでした。'));
 document.getElementById('try-again').hidden = false;
 return;
 }
@@ -3869,7 +4027,7 @@ tryRun.sessionId = '';
 tryRun.nodeId = '';
 ws.onopen = function () {
 sendTry({ type: 'start', flow: cloneFlow(flow), inputs: inputs, real_calls: realCalls });
-setTryStatus('会話を始めています…');
+setTryStatus(L('Starting the conversation…', '会話を始めています…'));
 };
 ws.onmessage = function (ev) {
 let msg;
@@ -3877,7 +4035,7 @@ try { msg = JSON.parse(ev.data); } catch (e) { return; }
 if (isObj(msg)) onTryMessage(msg);
 };
 ws.onerror = function () {
-if (!tryRun.running) setTryStatus('接続できません', 'err');
+if (!tryRun.running) setTryStatus(L('Could not connect', '接続できません'), 'err');
 };
 ws.onclose = function () {
 if (tryRun.ws !== ws) return;
@@ -3886,8 +4044,10 @@ tryRun.ws = null;
 tryRun.running = false;
 if (typeof stopVoice === 'function') stopVoice();
 if (tryRun.intentional) return;
-setTryStatus('接続が切れました', 'err');
-chatError(wasRunning ? 'サーバーとの接続が切れました。もう一度試すには「もう一度試す」を押してください。' : 'サーバーに接続できませんでした。サーバーが動いているか確かめてください。');
+setTryStatus(L('Connection lost', '接続が切れました'), 'err');
+chatError(wasRunning
+? L('The connection to the server was lost. Press Try again to try once more.', 'サーバーとの接続が切れました。もう一度試すには「もう一度試す」を押してください。')
+: L('Could not connect to the server. Check that the server is running.', 'サーバーに接続できませんでした。サーバーが動いているか確かめてください。'));
 document.getElementById('try-input-row').hidden = true;
 document.getElementById('try-call').hidden = true;
 document.getElementById('try-again').hidden = false;
@@ -3920,7 +4080,7 @@ switch (msg.type) {
 case 'session':
 tryRun.sessionId = str(msg.id);
 tryRun.running = true;
-setTryStatus('会話中', 'live');
+setTryStatus(L('In conversation', '会話中'), 'live');
 document.getElementById('try-again').hidden = true;
 document.getElementById('try-input-row').hidden = false;
 break;
@@ -3929,21 +4089,21 @@ const id = str(msg.id);
 tryRun.nodeId = id;
 if (nodeById(flow, id)) {
 setTryNode(id);
-chatDivider('ノード：' + nodeNameOf(id));
+chatDivider(L('Node: ' + nodeNameOf(id), 'ノード：' + nodeNameOf(id)));
 }
 break;
 }
 case 'say':
-chatAdd('say', 'エージェント', str(msg.text));
-setTryStatus('エージェントが話しています…');
+chatAdd('say', L('Agent', 'エージェント'), str(msg.text));
+setTryStatus(L('The agent is speaking…', 'エージェントが話しています…'));
 if (typeof voiceTurn === 'function') voiceTurn('say');
 break;
 case 'user':
-chatAdd('user', 'あなた', str(msg.text));
+chatAdd('user', L('You', 'あなた'), str(msg.text));
 break;
 case 'listen':
 tryRun.awaiting = true;
-setTryStatus('あなたの番です（文字で送るか、「マイクで話す」か「無言」）', 'your-turn');
+setTryStatus(L('Your turn (type, use Speak with microphone, or press Silence)', 'あなたの番です（文字で送るか、「マイクで話す」か「無言」）'), 'your-turn');
 if (typeof voiceTurn === 'function') voiceTurn('listen');
 break;
 case 'variables':
@@ -3955,15 +4115,15 @@ if (typeof voiceTurn === 'function') voiceTurn('call');
 if (!document.getElementById('try-real-calls').checked) showCallCard(msg);
 else {
 tryRun.awaiting = true;
-setTryStatus('外部に問い合わせています…');
-chatAdd('call', '外部に問い合わせる', str(msg.method) + ' ' + str(msg.url));
+setTryStatus(L('Calling the outside service…', '外部に問い合わせています…'));
+chatAdd('call', L('Call an API', '外部に問い合わせる'), str(msg.method) + ' ' + str(msg.url));
 }
 break;
 case 'end':
 tryRun.running = false;
 tryRun.awaiting = false;
-chatDivider('会話を終えました');
-setTryStatus('終わりました', 'done');
+chatDivider(L('The conversation ended', '会話を終えました'));
+setTryStatus(L('Finished', '終わりました'), 'done');
 document.getElementById('try-input-row').hidden = true;
 document.getElementById('try-call').hidden = true;
 document.getElementById('try-again').hidden = false;
@@ -3972,9 +4132,9 @@ stopTryout();
 break;
 case 'error': {
 const nid = str(msg.node);
-chatError(str(msg.text, 'エラーが起きました。'));
+chatError(str(msg.text, L('An error occurred.', 'エラーが起きました。')));
 if (nid && nodeById(flow, nid)) setTryNode(nid);
-setTryStatus('エラーで止まりました', 'err');
+setTryStatus(L('Stopped on an error', 'エラーで止まりました'), 'err');
 break;
 }
 default:
@@ -4009,7 +4169,7 @@ if (!node || !node.save || !node.save.length) return '{}';
 for (const s of node.save) {
 if (!s.variable.trim()) continue;
 const path = s.path.trim();
-const made = setPathValue(root, path, '（' + (s.variable.trim()) + 'の値）');
+const made = setPathValue(root, path, L('(' + s.variable.trim() + ' value)', '（' + s.variable.trim() + 'の値）'));
 if (typeof made === 'string') return JSON.stringify(made);
 }
 return JSON.stringify(root, null, 2);
@@ -4019,17 +4179,17 @@ const box = document.getElementById('try-call');
 while (box.firstChild) box.removeChild(box.firstChild);
 const node = callNodeFor(msg);
 const card = h('div', 'call-card');
-card.appendChild(h('div', 'call-title', '外部に問い合わせる代わりに答えます（実際には呼びません）'));
+card.appendChild(h('div', 'call-title', L('Answer instead of calling the API (no real call is made)', '外部に問い合わせる代わりに答えます（実際には呼びません）')));
 const line = h('div', 'call-line');
 line.appendChild(h('span', 'call-method', str(msg.method)));
 line.appendChild(h('span', 'call-url', str(msg.url)));
 card.appendChild(line);
-const reqHead = h('div', 'call-lab', '送る内容');
+const reqHead = h('div', 'call-lab', L('Request', '送る内容'));
 card.appendChild(reqHead);
-const req = h('pre', 'call-pre', str(msg.body, '（本文なし）'));
+const req = h('pre', 'call-pre', str(msg.body, L('(no body)', '（本文なし）')));
 card.appendChild(req);
 const scope = h('div', 'call-scope');
-const lab = h('label', 'call-lab', '成功したときの応答（書き換えられます）');
+const lab = h('label', 'call-lab', L('Response when it succeeds (you can edit it)', '成功したときの応答（書き換えられます）'));
 lab.htmlFor = 'call-ok-body';
 scope.appendChild(lab);
 const area = ta('', 3);
@@ -4038,20 +4198,20 @@ area.value = defaultCallBody(node);
 scope.appendChild(area);
 card.appendChild(scope);
 const btns = h('div', 'call-btns');
-const ok = mkBtn('成功', 'primary', '成功したことにする', function () {
+const ok = mkBtn(L('Succeed', '成功'), 'primary', L('Answer as succeeded', '成功したことにする'), function () {
 sendTry({ type: 'call_result', status: 200, body: area.value });
-finishCall(area.value, '成功として答えました。');
+finishCall(area.value, L('Answered as succeeded.', '成功として答えました。'));
 });
-const ng = mkBtn('失敗', 'danger', '失敗したことにする', function () {
+const ng = mkBtn(L('Fail', '失敗'), 'danger', L('Answer as failed', '失敗したことにする'), function () {
 sendTry({ type: 'call_result', status: 500, body: '' });
-finishCall('（失敗）', '失敗として答えました。');
+finishCall(L('(failed)', '（失敗）'), L('Answered as failed.', '失敗として答えました。'));
 });
 btns.appendChild(ng);
 btns.appendChild(ok);
 card.appendChild(btns);
 box.appendChild(card);
 box.hidden = false;
-setTryStatus('問い合わせの結果を「成功」か「失敗」で答えてください', 'your-turn');
+setTryStatus(L('Answer whether the call succeeded or failed', '問い合わせの結果を「成功」か「失敗」で答えてください'), 'your-turn');
 if (ok.focus) ok.focus({ preventScroll: true });
 scrollChat();
 }
@@ -4060,8 +4220,10 @@ const box = document.getElementById('try-call');
 const area = box.querySelector('textarea');
 if (area) area.disabled = true;
 for (const b of box.querySelectorAll('button')) b.disabled = true;
-chatAdd('call', 'あなた（代わりに回答）', note + (bodyText && bodyText !== '（失敗）' ? ' 応答: ' + bodyText : ''));
-setTryStatus('外部からの返事を待っています…');
+const failedText = L('(failed)', '（失敗）');
+const bodyPart = bodyText && bodyText !== failedText ? L(' Response: ' + bodyText, ' 応答: ' + bodyText) : '';
+chatAdd('call', L('You (answered for the API)', 'あなた（代わりに回答）'), note + bodyPart);
+setTryStatus(L('Waiting for the response from the outside service…', '外部からの返事を待っています…'));
 }
 function sendTypedText() {
 const field = document.getElementById('try-text');
@@ -4071,24 +4233,24 @@ if (!text.trim()) return;
 if (sendTry({ type: 'text', text: text })) {
 field.value = '';
 tryRun.awaiting = false;
-setTryStatus('エージェントに届けました…');
+setTryStatus(L('Sent to the agent…', 'エージェントに届けました…'));
 }
 }
 function sendSilence() {
 if (!tryRun.running || !tryRun.ws) return;
 if (sendTry({ type: 'silence' })) {
 tryRun.awaiting = false;
-setTryStatus('無言を伝えました…');
-chatDivider('（無言）');
+setTryStatus(L('Sent silence…', '無言を伝えました…'));
+chatDivider(L('(silence)', '（無言）'));
 }
 }
 const voice = { pc: null, stream: null, active: false, starting: false, gen: 0, mode: '' };
 const VOICE_TEXTS = {
-mic: 'マイクを準備しています…',
-connecting: 'サーバーと接続しています…',
-listening: '通話中：聞き取り中です。どうぞ話してください。',
-talking: '通話中：エージェントが話しています。',
-busy: '通話中：外部に問い合わせています。',
+mic: L('Getting the microphone ready…', 'マイクを準備しています…'),
+connecting: L('Connecting to the server…', 'サーバーと接続しています…'),
+listening: L('In a call: listening. Please speak.', '通話中：聞き取り中です。どうぞ話してください。'),
+talking: L('In a call: the agent is speaking.', '通話中：エージェントが話しています。'),
+busy: L('In a call: calling the outside service.', '通話中：外部に問い合わせています。'),
 error: '',
 };
 function voiceSupported() {
@@ -4132,7 +4294,7 @@ voice.gen += 1;
 voice.active = false;
 voice.starting = false;
 voiceRelease();
-voiceSetButton('マイクで話す', false, false);
+voiceSetButton(L('Speak with microphone', 'マイクで話す'), false, false);
 voiceSetText('', '');
 }
 function preferVoiceCodecs(transceiver) {
@@ -4179,16 +4341,16 @@ return text;
 async function startVoice() {
 if (voice.starting || voice.active) return;
 if (!tryRun.running || !tryRun.ws) {
-voiceSetText('error', '先に「この内容で始める」で会話を始めてから、マイクを使ってください。');
+voiceSetText('error', L('Start the conversation with Start with these values before using the microphone.', '先に「この内容で始める」で会話を始めてから、マイクを使ってください。'));
 return;
 }
 if (!voiceSupported()) {
-voiceSetText('error', 'このブラウザではマイク通話を使えません。文字で入力してください。');
+voiceSetText('error', L("This browser can't make microphone calls. Type instead.", 'このブラウザではマイク通話を使えません。文字で入力してください。'));
 return;
 }
 const gen = ++voice.gen;
 voice.starting = true;
-voiceSetButton('準備中…', false, true);
+voiceSetButton(L('Preparing…', '準備中…'), false, true);
 voiceSetText('mic');
 let stream;
 try {
@@ -4198,8 +4360,8 @@ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
 } catch (err) {
 if (voice.gen !== gen) return;
 voice.starting = false;
-voiceSetButton('マイクで話す', false, false);
-voiceSetText('error', 'マイクを使えません。ブラウザのアドレスバーの左にあるマイクの印から、このページのマイク使用を「許可」にしてください。');
+voiceSetButton(L('Speak with microphone', 'マイクで話す'), false, false);
+voiceSetText('error', L("Can't use the microphone. In the browser, use the microphone icon at the left of the address bar to allow microphone use for this page.", 'マイクを使えません。ブラウザのアドレスバーの左にあるマイクの印から、このページのマイク使用を「許可」にしてください。'));
 return;
 }
 if (voice.gen !== gen || !tryRun.running || !tryRun.sessionId) {
@@ -4213,8 +4375,8 @@ try { pc = new RTCPeerConnection({ iceServers: [] }); }
 catch (e) {
 voice.starting = false;
 voiceRelease();
-voiceSetButton('マイクで話す', false, false);
-voiceSetText('error', 'このブラウザでは通話を始められません。文字で入力してください。');
+voiceSetButton(L('Speak with microphone', 'マイクで話す'), false, false);
+voiceSetText('error', L("This browser can't start a call. Type instead.", 'このブラウザでは通話を始められません。文字で入力してください。'));
 return;
 }
 voice.pc = pc;
@@ -4231,8 +4393,8 @@ const st = pc.connectionState;
 if (st === 'failed' || st === 'disconnected' || st === 'closed') {
 voice.active = false;
 voiceRelease();
-voiceSetButton('マイクで話す', false, false);
-voiceSetText('error', '通話が切れました。もう一度「マイクで話す」を押してください。');
+voiceSetButton(L('Speak with microphone', 'マイクで話す'), false, false);
+voiceSetText('error', L('The call ended. Press Speak with microphone again.', '通話が切れました。もう一度「マイクで話す」を押してください。'));
 }
 };
 try {
@@ -4250,22 +4412,22 @@ method: 'POST',
 headers: { 'Content-Type': 'application/sdp', 'X-Session': tryRun.sessionId },
 body: sdp,
 });
-if (!res.ok) throw new Error('サーバーが ' + res.status + ' を返しました');
+if (!res.ok) throw new Error(L('The server returned ' + res.status + '.', 'サーバーが ' + res.status + ' を返しました'));
 const answer = parseAnswer(await res.text());
 if (voice.gen !== gen) return;
 await pc.setRemoteDescription({ type: 'answer', sdp: answer });
 if (voice.gen !== gen) return;
 voice.starting = false;
 voice.active = true;
-voiceSetButton('通話を終える', true, false);
+voiceSetButton(L('End the call', '通話を終える'), true, false);
 voiceTurn(tryRun.awaiting ? 'listen' : 'say');
 } catch (err) {
 if (voice.gen !== gen) return;
 voice.starting = false;
 voice.active = false;
 voiceRelease();
-voiceSetButton('マイクで話す', false, false);
-voiceSetText('error', '通話を始められませんでした。サーバーがWebRTCに対応しているか確かめてください。');
+voiceSetButton(L('Speak with microphone', 'マイクで話す'), false, false);
+voiceSetText('error', L('Could not start the call. Check that the server supports WebRTC.', '通話を始められませんでした。サーバーがWebRTCに対応しているか確かめてください。'));
 }
 }
 function toggleVoice() {
@@ -4315,7 +4477,7 @@ else if (key === 'x') cutSelection();
 else if (key === 'v') pasteSelection();
 else if (key === 'd') duplicateSelection();
 else if (key === 'a') selectAllNodes();
-else if (key === 's') { e.preventDefault(); flushSave(); notify('保存を試みました。'); return; }
+else if (key === 's') { e.preventDefault(); flushSave(); notify(L('Tried to save.', '保存を試みました。')); return; }
 else if (key === '=' || key === '+') zoomBy(1.2);
 else if (key === '-' || key === '_') zoomBy(1 / 1.2);
 else if (key === '0') fitView();
@@ -4347,7 +4509,7 @@ return;
 function initKeys() {
 window.addEventListener('keydown', onKeyDown);
 }
-let flow = blankFlow('新しい流れ');
+let flow = blankFlow(L('New flow', '新しい流れ'));
 let view = { x: 40, y: 40, k: 1 };
 let sel = new Set();
 let selEdge = null;
@@ -4478,7 +4640,7 @@ pastes: 0,
 }
 function insertCopies(clip, dx, dy) {
 if (!clip || !clip.nodes.length) return;
-if (flow.nodes.length + clip.nodes.length > MAX_NODES) { notify('ノードは' + MAX_NODES + '個までです。'); return; }
+if (flow.nodes.length + clip.nodes.length > MAX_NODES) { notify(L('A flow can have at most ' + MAX_NODES + ' nodes.', 'ノードは' + MAX_NODES + '個までです。')); return; }
 histBefore(flow, null);
 const map = new Map();
 const fresh = [];
@@ -4513,7 +4675,8 @@ if (readOnly) return;
 const clip = selectionClipboard();
 if (!clip) return;
 clipboard = clip;
-notify(clip.nodes.length + '個のノードをコピーしました。');
+const n = clip.nodes.length;
+notify(L('Copied ' + n + (n === 1 ? ' node.' : ' nodes.'), n + '個のノードをコピーしました。'));
 }
 function cutSelection() {
 if (readOnly) return;
