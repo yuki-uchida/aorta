@@ -1,0 +1,813 @@
+/// Runs the voice loop over a conversation: speech recognition, sentences, speech and tools.
+///
+/// Every reply has a number from `Agent`, and every `say` or `ask` ends with exactly one
+/// `Finished` or `GaveUp`.
+namespace voice
+
+priv const TRANSCRIPT_TIMEOUT_NS: u64 = 10_000_000_000
+priv const SENTENCE_MAX_CHARS: u64 = 200
+priv const HISTORY_MAX_MESSAGES: u64 = 64
+priv const HISTORY_MAX_CHARS: u64 = 16_000
+priv const MAX_UTTERANCES: u64 = 16
+priv const MAX_QUEUE: u64 = 256
+priv const MAX_PARTS: u64 = 256
+priv const MAX_CALLS_PER_ROUND: u64 = 64
+priv const MAX_TOOL_ROUNDS: u64 = 8
+/// The next sentence is synthesized once less than this is left to hear, so a long reply neither piles
+/// up audio nor pays for speech that an interruption throws away.
+priv const MAX_SECONDS_AHEAD: u64 = 20
+
+/// Timeouts and the sample rate of the audio counts the agent receives.
+@derive(Copy, Eq, Hash, Show)
+pub struct Config {
+    /// Sample rate of the audio counts passed to the agent, used to estimate unheard text.
+    pub sample_rate: u64 = 16_000,
+    /// From the end of the user's speech, or the start of a reply, to its first audio.
+    pub reply_timeout_ns: u64 = 10_000_000_000,
+    /// Between two signs of progress while a reply plays: new audio, or more of it heard.
+    pub stall_timeout_ns: u64 = 3_000_000_000,
+}
+
+/// What to ask the model: the instructions and the tools it can call.
+@derive(Eq, Show)
+pub struct Prompt {
+    pub instructions: str,
+    pub tools: Vec<Tool>,
+}
+
+/// What the caller tells the agent.
+@derive(Eq, Show)
+pub enum Input {
+    SpeechStarted,
+    SpeechStopped,
+    Transcript { reply: u64, text: str },
+    Delta { reply: u64, text: str },
+    ToolCall { reply: u64, name: str, arguments: str },
+    ModelDone { reply: u64 },
+    ToolResult { id: str, content: str, go_on: bool },
+    PartDone { reply: u64, part: u64 },
+    Played { reply: u64, samples: u64 },
+    Failed { reply: u64 },
+    Tick,
+}
+
+/// What the agent asks the caller to do.
+@derive(Eq, Show)
+pub enum Action {
+    Transcribe { reply: u64 },
+    UserSaid { reply: u64, text: str },
+    Ask { reply: u64, messages: Vec<Message>, tools: Vec<Tool> },
+    CallTool { reply: u64, id: str, name: str, arguments: str },
+    Speak { reply: u64, part: u64, text: str },
+    /// Stop the work under this number: the model and the speech of a reply, or a transcription that
+    /// took too long.
+    Cancel { reply: u64 },
+    Flush { reply: u64 },
+    Finished { reply: u64, heard: str, complete: bool },
+    GaveUp { reply: u64, why: str },
+    Silence,
+}
+
+priv struct Utterance {
+    priv reply: u64,
+    priv text: str,
+    priv done: bool,
+    priv unusable: bool,
+    priv deadline: u64,
+}
+
+priv struct Part {
+    priv text: str,
+    priv samples: u64,
+    priv done: bool,
+    priv round: u64,
+}
+
+priv struct Queued {
+    priv text: str,
+    priv round: u64,
+}
+
+@derive(Eq, Show)
+priv struct Call {
+    priv id: str,
+    priv name: str,
+    priv arguments: str,
+    priv content: Option<str>,
+    priv go_on: bool,
+    priv done: bool,
+}
+
+@derive(Eq, Show)
+priv struct Round {
+    priv calls: Vec<Call>,
+    priv dispatched: bool,
+    priv recorded: bool,
+}
+
+priv struct Reply {
+    priv id: u64,
+    priv barge_in: bool,
+    /// True when the current speech began while this barge_in false reply was already playing.
+    priv speech_in_reply: bool,
+    priv instructions: str,
+    priv tools: Vec<Tool>,
+    priv round: u64,
+    priv sentences: Sentences,
+    priv model_done: bool,
+    priv parts: Vec<Part>,
+    priv queue: Vec<Queued>,
+    priv speaking_part: Option<u64>,
+    priv sent: u64,
+    priv played: u64,
+    priv deadline: Option<u64>,
+    priv rounds: Vec<Round>,
+}
+
+/// A conversation agent. It takes time, events and audio counts, and returns actions.
+pub struct Agent {
+    priv config: Config,
+    priv last_reply: u64,
+    priv next_call: u64,
+    priv history: History,
+    priv user_talking: bool,
+    priv utterances: Vec<Utterance>,
+    priv await_reply: Option<u64>,
+    priv await_deadline: Option<u64>,
+    priv await_unusable: bool,
+    priv has_reply: bool,
+    priv reply: Reply,
+    priv expect_ns: Option<u64>,
+    priv expect_deadline: Option<u64>,
+    priv finished_samples: u64,
+    priv finished_chars: u64,
+}
+
+/// A new agent with an empty history.
+pub fn Agent.new(config: Config) -> Agent requires config.sample_rate > 0 {
+    Agent {
+        config,
+        last_reply: 0,
+        next_call: 0,
+        history: History.new(HISTORY_MAX_MESSAGES, HISTORY_MAX_CHARS),
+        user_talking: false,
+        utterances: [],
+        await_reply: .None,
+        await_deadline: .None,
+        await_unusable: false,
+        has_reply: false,
+        reply: empty_reply(),
+        expect_ns: .None,
+        expect_deadline: .None,
+        finished_samples: 0,
+        finished_chars: 0,
+    }
+}
+
+/// Applies `input` at `now` and appends what the caller has to do to `out`.
+pub fn Agent.handle(mut a: Agent, now: u64, input: Input, mut out: Vec<Action>) {
+    match input {
+        .SpeechStarted => a.speech_started(now, mut out),
+        .SpeechStopped => a.speech_stopped(now, mut out),
+        .Transcript { reply, text } => a.transcript(now, reply, text, mut out),
+        .Delta { reply, text } => a.delta(now, reply, text, mut out),
+        .ToolCall { reply, name, arguments } => a.tool_call(now, reply, name, arguments),
+        .ModelDone { reply } => a.model_done(now, reply, mut out),
+        .ToolResult { id, content, go_on } => a.tool_result(now, id, content, go_on, mut out),
+        .PartDone { reply, part } => a.part_done(now, reply, part, mut out),
+        .Played { reply, samples } => a.played_input(now, reply, samples, mut out),
+        .Failed { reply } => a.failed(now, reply, mut out),
+        .Tick => a.tick(now, mut out),
+    }
+    a.refresh_expect(now)
+}
+
+/// Accepts `samples` of synthesized audio for `part` of `reply`. Returns false for a reply or
+/// part that is not being synthesized now.
+pub fn Agent.audio(mut a: Agent, now: u64, reply: u64, part: u64, samples: u64) -> bool {
+    if !a.has_reply || a.reply.id != reply { return false }
+    if !(a.reply.speaking_part is .Some(current)) || current != part { return false }
+    if part >= a.reply.parts.len() || a.reply.parts[part].done { return false }
+    if samples > 0 {
+        a.reply.parts[part].samples = a.reply.parts[part].samples.saturating_add(samples)
+        a.reply.sent = a.reply.sent.saturating_add(samples)
+        a.reply.deadline = .Some(now.saturating_add(a.config.stall_timeout_ns))
+    }
+    true
+}
+
+/// Speaks a fixed text without asking the model, starting a reply if needed.
+pub fn Agent.say(mut a: Agent, now: u64, text: str, barge_in: bool, mut out: Vec<Action>) {
+    if a.has_reply { a.cut_reply(now, mut out) }
+    let reply = a.take_reply_number()
+    a.reply = new_reply(reply, false, barge_in, now, a.config)
+    a.has_reply = true
+    a.reply.model_done = true
+    let pieces: Vec<str> = []
+    a.reply.sentences.push(text, mut pieces)
+    a.reply.sentences.finish(mut pieces)
+    a.enqueue_pieces(pieces)
+    a.send_next_speak(now, mut out)
+    a.touch(now)
+    a.finish_if_done(now, mut out)
+    a.refresh_expect(now)
+}
+
+/// Asks the model to answer with `prompt`, starting a reply if needed.
+pub fn Agent.ask(mut a: Agent, now: u64, prompt: Prompt, mut out: Vec<Action>) {
+    if a.has_reply { a.cut_reply(now, mut out) }
+    let reply = a.take_reply_number()
+    a.reply = new_reply(reply, true, true, now, a.config)
+    a.has_reply = true
+    a.reply.instructions = prompt.instructions.clone()
+    a.reply.tools = prompt.tools.clone()
+    let messages = a.history.messages(prompt.instructions)
+    out.push(.Ask { reply, messages, tools: a.reply.tools.clone() })
+    a.touch(now)
+    a.refresh_expect(now)
+}
+
+/// Answers nothing and waits for the next utterance.
+pub fn Agent.pass(mut a: Agent, now: u64) {
+    if a.await_reply is .Some(_) {
+        a.await_reply = .None
+        a.await_deadline = .None
+        a.await_unusable = false
+    }
+    a.refresh_expect(now)
+}
+
+/// Sets a one-shot silence timer that runs while nobody talks and nothing is pending.
+pub fn Agent.expect(mut a: Agent, now: u64, silence_ns: u64) {
+    a.expect_ns = .Some(silence_ns)
+    a.expect_deadline = .None
+    a.refresh_expect(now)
+}
+
+/// Ends the silence timer.
+pub fn Agent.stop_expecting(mut a: Agent) {
+    a.expect_ns = .None
+    a.expect_deadline = .None
+}
+
+/// When to send `.Tick`, if nothing else happens first.
+pub fn Agent.deadline(a: Agent) -> Option<u64> {
+    let best: Option<u64> = .None
+    if a.has_reply && a.reply.deadline is .Some(at) { best = min_at(best, at) }
+    for u in a.utterances {
+        if !u.done { best = min_at(best, u.deadline) }
+    }
+    if a.await_reply is .Some(_) && a.await_deadline is .Some(at) { best = min_at(best, at) }
+    if a.expect_deadline is .Some(at) { best = min_at(best, at) }
+    best
+}
+
+priv fn empty_reply() -> Reply {
+    Reply {
+        id: 0,
+        barge_in: true,
+        speech_in_reply: false,
+        instructions: "",
+        tools: [],
+        round: 0,
+        sentences: Sentences.new(SENTENCE_MAX_CHARS),
+        model_done: false,
+        parts: [],
+        queue: [],
+        speaking_part: .None,
+        sent: 0,
+        played: 0,
+        deadline: .None,
+        rounds: [],
+    }
+}
+
+priv fn new_reply(id: u64, ask: bool, barge_in: bool, now: u64, config: Config) -> Reply {
+    let rounds: Vec<Round> = []
+    if ask { rounds.push(Round { calls: [], dispatched: false, recorded: false }) }
+    Reply {
+        id,
+        barge_in,
+        speech_in_reply: false,
+        instructions: "",
+        tools: [],
+        round: if ask { 1 } else { 0 },
+        sentences: Sentences.new(SENTENCE_MAX_CHARS),
+        model_done: false,
+        parts: [],
+        queue: [],
+        speaking_part: .None,
+        sent: 0,
+        played: 0,
+        deadline: .Some(now.saturating_add(config.reply_timeout_ns)),
+        rounds,
+    }
+}
+
+priv fn Agent.speech_started(mut a: Agent, now: u64, mut out: Vec<Action>) {
+    a.user_talking = true
+    a.expect_deadline = .None
+    if a.has_reply {
+        if a.reply.barge_in {
+            a.cut_reply(now, mut out)
+            a.await_reply = .None
+            a.await_deadline = .None
+            a.await_unusable = false
+        } else {
+            a.reply.speech_in_reply = true
+        }
+        return
+    }
+    if a.await_reply is .Some(_) {
+        a.await_reply = .None
+        a.await_deadline = .None
+        a.await_unusable = false
+    }
+}
+
+priv fn Agent.speech_stopped(mut a: Agent, now: u64, mut out: Vec<Action>) {
+    a.user_talking = false
+    let started_in_reply = a.has_reply && !a.reply.barge_in && a.reply.speech_in_reply
+    if a.has_reply && !a.reply.barge_in { a.reply.speech_in_reply = false }
+    let dropped = started_in_reply || a.utterances.len() >= MAX_UTTERANCES
+    if dropped {
+        a.resolve_utterances(now, mut out)
+        return
+    }
+    a.last_reply += 1
+    let reply = a.last_reply
+    a.utterances.push(Utterance { reply, text: "", done: false, unusable: false, deadline: now.saturating_add(TRANSCRIPT_TIMEOUT_NS) })
+    out.push(.Transcribe { reply })
+}
+
+priv fn Agent.transcript(mut a: Agent, now: u64, reply: u64, text: str, mut out: Vec<Action>) {
+    let found = a.find_utterance(reply)
+    let .Some(index) = found else { return }
+    let stored: str = if text.trim().is_empty() { "" } else { text.clone() }
+    a.utterances[index].text = stored
+    a.utterances[index].done = true
+    a.resolve_utterances(now, mut out)
+}
+
+priv fn Agent.find_utterance(a: Agent, reply: u64) -> Option<u64> {
+    for i in 0..a.utterances.len() {
+        if a.utterances[i].reply == reply && !a.utterances[i].done { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Agent.resolve_utterances(mut a: Agent, now: u64, mut out: Vec<Action>) {
+    if a.user_talking { return }
+    for u in a.utterances {
+        if !u.done { return }
+    }
+    if a.utterances.is_empty() { return }
+    let text: str = ""
+    let latest = a.utterances[0].reply
+    let unusable = false
+    for u in a.utterances {
+        latest = u.reply
+        unusable = u.unusable
+        if !u.text.is_empty() { append_text(mut text, u.text) }
+    }
+    a.utterances.clear()
+    if text.is_empty() { return }
+    a.expect_ns = .None
+    a.expect_deadline = .None
+    a.history.user(text)
+    out.push(.UserSaid { reply: latest, text: text.clone() })
+    a.await_reply = .Some(latest)
+    a.await_deadline = .Some(now.saturating_add(a.config.reply_timeout_ns))
+    a.await_unusable = unusable
+}
+
+priv fn Agent.delta(mut a: Agent, now: u64, reply: u64, text: str, mut out: Vec<Action>) {
+    if !a.has_reply || a.reply.id != reply || a.reply.model_done { return }
+    let pieces: Vec<str> = []
+    a.reply.sentences.push(text, mut pieces)
+    a.enqueue_pieces(pieces)
+    a.touch(now)
+    a.send_next_speak(now, mut out)
+}
+
+priv fn Agent.tool_call(mut a: Agent, now: u64, reply: u64, name: str, arguments: str) {
+    if !a.has_reply || a.reply.id != reply || a.reply.model_done { return }
+    let last = a.reply.rounds.len()
+    if last == 0 { return }
+    let index = last - 1
+    if a.reply.rounds[index].calls.len() >= MAX_CALLS_PER_ROUND { return }
+    a.next_call += 1
+    let id = "call_${a.next_call}"
+    a.reply.rounds[index].calls.push(Call {
+        id,
+        name: name.clone(),
+        arguments: arguments.clone(),
+        content: .None,
+        go_on: false,
+        done: false,
+    })
+    a.touch(now)
+}
+
+priv fn Agent.model_done(mut a: Agent, now: u64, reply: u64, mut out: Vec<Action>) {
+    if !a.has_reply || a.reply.id != reply || a.reply.model_done { return }
+    a.reply.model_done = true
+    let pieces: Vec<str> = []
+    a.reply.sentences.finish(mut pieces)
+    a.enqueue_pieces(pieces)
+    a.send_next_speak(now, mut out)
+    let last = a.reply.rounds.len()
+    if last > 0 {
+        let index = last - 1
+        let has_calls = a.reply.rounds[index].calls.len() > 0
+        if has_calls {
+            a.reply.rounds[index].dispatched = true
+            for i in 0..a.reply.rounds[index].calls.len() {
+                let id = a.reply.rounds[index].calls[i].id.clone()
+                let name = a.reply.rounds[index].calls[i].name.clone()
+                let args = a.reply.rounds[index].calls[i].arguments.clone()
+                out.push(.CallTool { reply, id, name, arguments: args })
+            }
+        }
+    }
+    a.touch(now)
+    a.finish_if_done(now, mut out)
+}
+
+priv fn Agent.tool_result(mut a: Agent, now: u64, id: str, content: str, go_on: bool, mut out: Vec<Action>) {
+    a.history.result(id, content)
+    if !a.has_reply || a.reply.rounds.len() == 0 { return }
+    let last = a.reply.rounds.len()
+    let index = last - 1
+    let hit = false
+    for i in 0..a.reply.rounds[index].calls.len() {
+        if a.reply.rounds[index].calls[i].id == id && !a.reply.rounds[index].calls[i].done {
+            a.reply.rounds[index].calls[i].content = .Some(content.clone())
+            a.reply.rounds[index].calls[i].go_on = go_on
+            a.reply.rounds[index].calls[i].done = true
+            hit = true
+        }
+    }
+    if !hit { return }
+    a.touch(now)
+    let all_done = true
+    let any_go_on = false
+    for c in a.reply.rounds[index].calls {
+        if !c.done { all_done = false }
+        if c.done && c.go_on { any_go_on = true }
+    }
+    if !all_done { return }
+    if any_go_on && a.reply.round < MAX_TOOL_ROUNDS {
+        a.record_rounds(false)
+        let messages = a.history.messages(a.reply.instructions)
+        let reply = a.reply.id
+        a.reply.round += 1
+        a.reply.rounds.push(Round { calls: [], dispatched: false, recorded: false })
+        a.reply.model_done = false
+        out.push(.Ask { reply, messages, tools: a.reply.tools.clone() })
+        a.touch(now)
+        return
+    }
+    a.finish_if_done(now, mut out)
+}
+
+priv fn Agent.part_done(mut a: Agent, now: u64, reply: u64, part: u64, mut out: Vec<Action>) {
+    if !a.has_reply || a.reply.id != reply { return }
+    if !(a.reply.speaking_part is .Some(current)) || current != part { return }
+    if part >= a.reply.parts.len() || a.reply.parts[part].done { return }
+    a.reply.parts[part].done = true
+    a.reply.speaking_part = .None
+    let samples = a.reply.parts[part].samples
+    let chars = char_count(a.reply.parts[part].text)
+    if samples > 0 && chars > 0 {
+        a.finished_samples = a.finished_samples.saturating_add(samples)
+        a.finished_chars = a.finished_chars.saturating_add(chars)
+    }
+    a.touch(now)
+    a.send_next_speak(now, mut out)
+    a.finish_if_done(now, mut out)
+}
+
+priv fn Agent.played_input(mut a: Agent, now: u64, reply: u64, samples: u64, mut out: Vec<Action>) {
+    if !a.has_reply || a.reply.id != reply { return }
+    let heard = if samples < a.reply.sent { samples } else { a.reply.sent }
+    if heard <= a.reply.played { return }
+    a.reply.played = heard
+    if a.reply.played < a.reply.sent {
+        a.reply.deadline = .Some(now.saturating_add(a.config.stall_timeout_ns))
+    } else {
+        a.reply.deadline = .Some(now.saturating_add(a.config.reply_timeout_ns))
+    }
+    a.send_next_speak(now, mut out)
+    a.finish_if_done(now, mut out)
+}
+
+priv fn Agent.failed(mut a: Agent, now: u64, reply: u64, mut out: Vec<Action>) {
+    let found = a.find_utterance(reply)
+    if found is .Some(index) {
+        a.utterances[index].text = ""
+        a.utterances[index].done = true
+        a.utterances[index].unusable = true
+        a.resolve_utterances(now, mut out)
+        return
+    }
+    if !a.has_reply || a.reply.id != reply { return }
+    let heard = a.heard(.None)
+    a.record_history(heard)
+    let r = a.reply.id
+    out.push(.Cancel { reply: r })
+    if a.reply.sent > a.reply.played { out.push(.Flush { reply: r }) }
+    out.push(.GaveUp { reply: r, why: "failed" })
+    a.end_active(now)
+}
+
+priv fn Agent.tick(mut a: Agent, now: u64, mut out: Vec<Action>) {
+    if a.expect_deadline is .Some(due) && now >= due {
+        a.expect_ns = .None
+        a.expect_deadline = .None
+        out.push(.Silence)
+    }
+    a.tick_utterances(now, mut out)
+    if a.await_reply is .Some(_) {
+        if a.await_deadline is .Some(due) && now >= due {
+            a.await_reply = .None
+            a.await_deadline = .None
+            a.await_unusable = false
+        }
+    }
+    if a.has_reply {
+        if a.reply.deadline is .Some(due) && now >= due {
+            let heard = a.heard(.None)
+            a.record_history(heard)
+            let r = a.reply.id
+            out.push(.Cancel { reply: r })
+            if a.reply.sent > a.reply.played { out.push(.Flush { reply: r }) }
+            out.push(.GaveUp { reply: r, why: "timeout" })
+            a.end_active(now)
+        }
+    }
+}
+
+priv fn Agent.tick_utterances(mut a: Agent, now: u64, mut out: Vec<Action>) {
+    if a.utterances.is_empty() { return }
+    let changed = false
+    for i in 0..a.utterances.len() {
+        if !a.utterances[i].done && a.utterances[i].deadline <= now {
+            a.utterances[i].text = ""
+            a.utterances[i].done = true
+            a.utterances[i].unusable = true
+            out.push(.Cancel { reply: a.utterances[i].reply })
+            changed = true
+        }
+    }
+    if changed { a.resolve_utterances(now, mut out) }
+}
+
+priv fn Agent.take_reply_number(mut a: Agent) -> u64 {
+    if a.await_reply is .Some(reply) {
+        let reuse = reply == a.last_reply && !a.await_unusable
+        a.await_reply = .None
+        a.await_deadline = .None
+        a.await_unusable = false
+        if reuse { return reply }
+    }
+    a.last_reply += 1
+    a.last_reply
+}
+
+priv fn Agent.end_active(mut a: Agent, now: u64) {
+    a.has_reply = false
+    a.reply = empty_reply()
+    a.refresh_expect(now)
+}
+
+priv fn Agent.touch(mut a: Agent, now: u64) {
+    if !a.has_reply { return }
+    if a.reply.sent <= a.reply.played {
+        a.reply.deadline = .Some(now.saturating_add(a.config.reply_timeout_ns))
+    }
+}
+
+priv fn Agent.enqueue_pieces(mut a: Agent, pieces: Vec<str>) {
+    for piece in pieces {
+        if a.reply.queue.len() < MAX_QUEUE && a.reply.parts.len() + a.reply.queue.len() < MAX_PARTS {
+            a.reply.queue.push(Queued { text: piece.clone(), round: a.reply.round })
+        }
+    }
+}
+
+priv fn Agent.send_next_speak(mut a: Agent, now: u64, mut out: Vec<Action>) {
+    if !a.has_reply || a.reply.speaking_part is .Some(_) || a.reply.queue.is_empty() { return }
+    let unheard = a.reply.sent.saturating_sub(a.reply.played)
+    if unheard >= a.config.sample_rate.saturating_mul(MAX_SECONDS_AHEAD) { return }
+    let text = a.reply.queue[0].text.clone()
+    let round = a.reply.queue[0].round
+    a.reply.queue.drop_front(1)
+    let reply = a.reply.id
+    a.push_part_and_speak(reply, text, round, mut out)
+    a.touch(now)
+}
+
+priv fn Agent.push_part_and_speak(mut a: Agent, reply: u64, text: str, round: u64, mut out: Vec<Action>) {
+    let part = a.reply.parts.len()
+    a.reply.parts.push(Part { text: text.clone(), samples: 0, done: false, round })
+    a.reply.speaking_part = .Some(part)
+    out.push(.Speak { reply, part, text: text.clone() })
+}
+
+priv fn Agent.calls_pending(a: Agent) -> bool {
+    if a.reply.rounds.is_empty() { return false }
+    let last = a.reply.rounds.len() - 1
+    if !a.reply.rounds[last].dispatched { return false }
+    for c in a.reply.rounds[last].calls {
+        if !c.done { return true }
+    }
+    false
+}
+
+priv fn Agent.finish_if_done(mut a: Agent, now: u64, mut out: Vec<Action>) {
+    if !a.has_reply || !a.reply.model_done { return }
+    if !a.reply.queue.is_empty() || a.reply.speaking_part is .Some(_) { return }
+    if a.reply.played < a.reply.sent { return }
+    if a.calls_pending() { return }
+    let heard = a.heard(.None)
+    let r = a.reply.id
+    a.record_history(heard)
+    out.push(.Finished { reply: r, heard, complete: true })
+    a.end_active(now)
+}
+
+priv fn Agent.record_history(mut a: Agent, whole_heard: str) {
+    if a.reply.rounds.is_empty() {
+        if !whole_heard.is_empty() { a.history.assistant(whole_heard) }
+        return
+    }
+    a.record_rounds(true)
+    let last = a.reply.rounds.len() - 1
+    if !a.reply.rounds[last].dispatched {
+        let text = a.heard(.Some(last + 1))
+        if !text.is_empty() { a.history.assistant(text) }
+    }
+}
+
+priv fn Agent.record_rounds(mut a: Agent, refresh_text: bool) {
+    let n = a.reply.rounds.len()
+    for i in 0..n {
+        if a.reply.rounds[i].dispatched && (!a.reply.rounds[i].recorded || refresh_text) {
+            let text = a.heard(.Some(i + 1))
+            a.record_round(i, text)
+        }
+    }
+}
+
+priv fn Agent.record_round(mut a: Agent, index: u64, text: str) {
+    if a.reply.rounds[index].recorded {
+        if a.reply.rounds[index].calls.len() > 0 {
+            let id = a.reply.rounds[index].calls[0].id.clone()
+            a.history.calls_text(id, text)
+        }
+        return
+    }
+    let wire: Vec<ToolCall> = []
+    for c in a.reply.rounds[index].calls {
+        wire.push(ToolCall { id: c.id.clone(), name: c.name.clone(), arguments: c.arguments.clone() })
+    }
+    a.history.calls(text, wire)
+    a.reply.rounds[index].recorded = true
+    let settled: Vec<(str, str)> = []
+    for c in a.reply.rounds[index].calls {
+        if c.content is .Some(content) { settled.push((c.id.clone(), content.clone())) }
+    }
+    for pair in settled {
+        a.history.result(pair.0, pair.1)
+    }
+}
+
+priv fn Agent.heard(a: Agent, only: Option<u64>) -> str {
+    let out: str = ""
+    let remaining = a.reply.played
+    for i in 0..a.reply.parts.len() {
+        let part = a.reply.parts[i]
+        let include = match only {
+            .Some(round) => part.round == round,
+            .None => true,
+        }
+        if part.done {
+            if part.samples == 0 { continue }
+            if remaining >= part.samples {
+                if include { append_text(mut out, part.text) }
+                remaining -= part.samples
+            } else {
+                if remaining > 0 && include {
+                    let chars = char_count(part.text)
+                    let wanted = chars.saturating_mul(remaining) / part.samples
+                    let piece = cut_prefix(part.text, wanted)
+                    append_text(mut out, piece)
+                }
+                break
+            }
+        } else {
+            if remaining == 0 || part.samples == 0 { break }
+            if include {
+                let chars = char_count(part.text)
+                let wanted = a.estimate_chars(part.text, remaining, chars)
+                let piece = cut_prefix(part.text, wanted)
+                append_text(mut out, piece)
+            }
+            break
+        }
+    }
+    out
+}
+
+priv fn Agent.estimate_chars(a: Agent, text: str, samples: u64, chars: u64) -> u64 {
+    let wanted = if a.finished_samples > 0 && a.finished_chars > 0 {
+        samples.saturating_mul(a.finished_chars) / a.finished_samples
+    } else {
+        let rate = if has_cjk_text(text) { 6 } else { 14 }
+        samples.saturating_mul(rate) / a.config.sample_rate
+    }
+    if wanted < chars { wanted } else { chars }
+}
+
+priv fn Agent.cut_reply(mut a: Agent, now: u64, mut out: Vec<Action>) {
+    if !a.has_reply { return }
+    let heard = a.heard(.None)
+    a.record_history(heard)
+    let r = a.reply.id
+    out.push(.Cancel { reply: r })
+    if a.reply.sent > a.reply.played { out.push(.Flush { reply: r }) }
+    out.push(.Finished { reply: r, heard, complete: false })
+    a.end_active(now)
+}
+
+priv fn Agent.refresh_expect(mut a: Agent, now: u64) {
+    if a.expect_ns is .None { return }
+    let clean = !a.user_talking && !a.has_reply && a.utterances.is_empty() && a.await_reply is .None
+    if a.expect_deadline is .Some(_) && !clean {
+        a.expect_deadline = .None
+    } else if a.expect_deadline is .None && clean {
+        let ns = a.expect_ns ?? 0
+        a.expect_deadline = .Some(now.saturating_add(ns))
+    }
+}
+
+priv fn min_at(best: Option<u64>, at: u64) -> Option<u64> {
+    match best {
+        .Some(old) if old <= at => .Some(old),
+        _ => .Some(at),
+    }
+}
+
+priv fn has_cjk_text(s: str) -> bool {
+    for c in s.chars() {
+        if (c >= 0x3040u32 && c <= 0x30FFu32) || (c >= 0x3400u32 && c <= 0x4DBFu32)
+            || (c >= 0x4E00u32 && c <= 0x9FFFu32) || (c >= 0x20000u32 && c <= 0x2FA1Fu32) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn append_text(mut out: str, piece: str) {
+    if piece.is_empty() { return }
+    if !out.is_empty() && needs_space(out, piece) { out.push(" ") }
+    out.push(piece)
+}
+
+priv fn cut_prefix(text: str, wanted: u64) -> str {
+    if wanted == 0 || text.is_empty() { return "" }
+    let jp = has_cjk_text(text)
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < text.len() && count < wanted {
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        count += 1
+    }
+    if at >= text.len() { return text.clone() }
+    if jp { return text[0..at].clone() }
+    let next_d = std.text.decode_char(text, at)
+    let prev_start = std.text.char_start_before(text, at)
+    let prev_d = std.text.decode_char(text, prev_start)
+    let end = at
+    if is_word_char(prev_d.c) && is_word_char(next_d.c) {
+        while end > 0 {
+            let s = std.text.char_start_before(text, end)
+            let d = std.text.decode_char(text, s)
+            if !is_word_char(d.c) { break }
+            end = s
+        }
+    }
+    while end > 0 {
+        let s = std.text.char_start_before(text, end)
+        let d = std.text.decode_char(text, s)
+        if !std.text.is_whitespace(d.c) { break }
+        end = s
+    }
+    text[0..end].clone()
+}
+
+priv fn is_word_char(c: std.text.Char) -> bool {
+    std.text.is_alphanumeric(c)
+}

@@ -1,0 +1,288 @@
+/// What was said so far, kept within limits for the next request to the model.
+namespace voice
+
+/// One request from the model to run a tool. `arguments` is the tool call's raw JSON text.
+@derive(Eq, Show)
+pub struct ToolCall {
+    pub id: str,
+    pub name: str,
+    pub arguments: str,
+}
+
+/// One message of a chat completions request.
+@derive(Eq, Show)
+pub enum Message {
+    System(str),
+    User(str),
+    Assistant { text: str, calls: Vec<ToolCall> },
+    ToolResult { id: str, content: str },
+}
+
+/// A call in the history and its result, if it has arrived.
+priv struct CallSlot {
+    priv id: str,
+    priv name: str,
+    priv arguments: str,
+    priv result: Option<str>,
+}
+
+/// One stored turn: a user or assistant message, or an assistant message with tool calls.
+priv enum Entry {
+    User(str),
+    Assistant(str),
+    Calls { text: str, calls: Vec<CallSlot> },
+}
+
+/// The text a call without a result yet reads as when the history is handed to the model.
+priv const PENDING_RESULT: str = "not finished yet"
+
+/// Turns said so far. Old messages are dropped first, a tool call together with its results.
+pub struct History {
+    priv max_messages: u64,
+    priv max_chars: u64,
+    priv entries: Vec<Entry>,
+}
+
+/// An empty history that keeps at most `max_messages` messages and `max_chars` characters.
+pub fn History.new(max_messages: u64, max_chars: u64) -> History {
+    History { max_messages, max_chars, entries: [] }
+}
+
+/// Records what the user said. A message right after another user message joins it; long user
+/// text keeps the end of what was said.
+pub fn History.user(mut h: History, text: str) {
+    if text.is_empty() { return }
+    let cap: u64 = h.max_chars / 4
+    let last = h.entries.len()
+    if last > 0 {
+        let joined: Option<str> = match h.entries[last - 1] {
+            Entry.User(old) => {
+                let s: str = old.clone()
+                if needs_space(old, text) { s.push(" ") }
+                s.push(text)
+                .Some(clip_tail(s, cap))
+            },
+            _ => .None,
+        }
+        match joined {
+            .Some(s) => {
+                h.entries[last - 1] = Entry.User(s)
+                h.trim()
+                return
+            },
+            .None => {},
+        }
+    }
+    h.entries.push(Entry.User(clip_tail(text, cap)))
+    h.trim()
+}
+
+/// Records a plain assistant reply; long text keeps its beginning.
+pub fn History.assistant(mut h: History, text: str) {
+    let cap: u64 = h.max_chars / 4
+    h.entries.push(Entry.Assistant(clip_head(text, cap)))
+    h.trim()
+}
+
+/// Records an assistant reply that asks for `calls`. Long text keeps its beginning and long
+/// arguments become `{}`.
+pub fn History.calls(mut h: History, text: str, calls: [ToolCall]) {
+    if calls.len() == 0 {
+        h.assistant(text)
+        return
+    }
+    let cap: u64 = h.max_chars / 4
+    let slots: Vec<CallSlot> = []
+    for c in calls {
+        let args: str = if char_count(c.arguments) > cap { "{}" } else { c.arguments.clone() }
+        slots.push(CallSlot {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            arguments: args,
+            result: .None,
+        })
+    }
+    h.entries.push(Entry.Calls { text: clip_head(text, cap), calls: slots })
+    h.trim()
+}
+
+/// Replaces the spoken text of the newest recorded call `id`, keeping its beginning.
+pub fn History.calls_text(mut h: History, call_id: str, text: str) {
+    let cap: u64 = h.max_chars / 4
+    let n = h.entries.len()
+    let i: u64 = n
+    while i > 0 {
+        i -= 1
+        let entry = h.entries[i].clone()
+        match entry {
+            Entry.Calls { calls, .. } => {
+                if last_call_index(calls, call_id) is .Some(_) {
+                    h.entries[i] = Entry.Calls { text: clip_head(text, cap), calls }
+                    h.trim()
+                    return
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+/// Fills in or replaces the result of the newest call `id`, keeping its beginning. Ignored once
+/// that call has been dropped.
+pub fn History.result(mut h: History, id: str, content: str) {
+    let cap: u64 = h.max_chars / 4
+    let clipped: str = clip_head(content, cap)
+    let n = h.entries.len()
+    let i: u64 = n
+    while i > 0 {
+        i -= 1
+        let entry = h.entries[i].clone()
+        match entry {
+            Entry.Calls { text, calls } => {
+                let hit: Option<u64> = last_call_index(calls, id)
+                if hit is .Some(k) {
+                    let updated: Vec<CallSlot> = []
+                    for j in 0..calls.len() {
+                        let slot = calls[j].clone()
+                        if j == k { slot.result = .Some(clipped.clone()) }
+                        updated.push(slot)
+                    }
+                    h.entries[i] = Entry.Calls { text, calls: updated }
+                    h.trim()
+                    return
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn last_call_index(calls: [CallSlot], id: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..calls.len() {
+        if calls[i].id == id { found = .Some(i) }
+    }
+    found
+}
+
+/// The instructions as a system message, then every remaining message in order.
+pub fn History.messages(h: History, instructions: str) -> Vec<Message> {
+    let out: Vec<Message> = [Message.System(instructions.clone())]
+    for entry in h.entries {
+        match entry {
+            Entry.User(t) => out.push(Message.User(t.clone())),
+            Entry.Assistant(t) => out.push(Message.Assistant { text: t.clone(), calls: [] }),
+            Entry.Calls { text, calls } => {
+                let wire: Vec<ToolCall> = []
+                for c in calls {
+                    wire.push(ToolCall {
+                        id: c.id.clone(),
+                        name: c.name.clone(),
+                        arguments: c.arguments.clone(),
+                    })
+                }
+                out.push(Message.Assistant { text: text.clone(), calls: wire })
+                for c in calls {
+                    let content: str = match c.result {
+                        .Some(r) => r.clone(),
+                        .None => PENDING_RESULT.clone(),
+                    }
+                    out.push(Message.ToolResult { id: c.id.clone(), content })
+                }
+            },
+        }
+    }
+    out
+}
+
+/// Drops the oldest entries until the history fits its limits, always keeping the newest one.
+priv fn History.trim(mut h: History) {
+    let n = h.entries.len()
+    if n == 0 { return }
+    let (first_m, first_c) = entry_weight(h.entries[n - 1])
+    let kept_messages: u64 = first_m
+    let kept_chars: u64 = first_c
+    let keep_from: u64 = n - 1
+    let i: u64 = n - 1
+    while i > 0 {
+        i -= 1
+        let (m, c) = entry_weight(h.entries[i])
+        if kept_messages.saturating_add(m) > h.max_messages || kept_chars.saturating_add(c) > h.max_chars {
+            break
+        }
+        kept_messages += m
+        kept_chars += c
+        keep_from = i
+    }
+    if keep_from == 0 { return }
+    let kept: Vec<Entry> = []
+    for j in keep_from..n {
+        kept.push(h.entries[j].clone())
+    }
+    h.entries = kept
+}
+
+/// The first `limit` characters of `s`.
+priv fn clip_head(s: str, limit: u64) -> str {
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < s.len() && count < limit {
+        let d = std.text.decode_char(s, at)
+        at += d.len
+        count += 1
+    }
+    s[0..at].clone()
+}
+
+/// The last `limit` characters of `s`.
+priv fn clip_tail(s: str, limit: u64) -> str {
+    let total: u64 = char_count(s)
+    if total <= limit { return s.clone() }
+    let skip: u64 = total - limit
+    let at: u64 = 0
+    let seen: u64 = 0
+    while at < s.len() && seen < skip {
+        let d = std.text.decode_char(s, at)
+        at += d.len
+        seen += 1
+    }
+    s[at..].clone()
+}
+
+priv fn entry_weight(e: Entry) -> (u64, u64) {
+    match e {
+        Entry.User(t) | Entry.Assistant(t) => (1, char_count(t)),
+        Entry.Calls { text, calls } => {
+            let chars: u64 = char_count(text)
+            for c in calls {
+                chars = chars.saturating_add(char_count(c.id))
+                chars = chars.saturating_add(char_count(c.name))
+                chars = chars.saturating_add(char_count(c.arguments))
+                let result_len: u64 = match c.result {
+                    .Some(r) => char_count(r),
+                    .None => char_count(PENDING_RESULT),
+                }
+                chars = chars.saturating_add(char_count(c.id)).saturating_add(result_len)
+            }
+            (1 + calls.len(), chars)
+        },
+    }
+}
+
+priv fn needs_space(left: str, right: str) -> bool {
+    if left.is_empty() || right.is_empty() { return false }
+    let ls = std.text.char_start_before(left, left.len())
+    let lc = std.text.decode_char(left, ls).c
+    let rc = std.text.decode_char(right, 0).c
+    !(is_cjk(lc) || is_cjk(rc))
+}
+
+priv fn is_cjk(c: std.text.Char) -> bool {
+    (c >= 0x3000u32 && c <= 0x30FFu32)
+        || (c >= 0x31F0u32 && c <= 0x31FFu32)
+        || (c >= 0x3400u32 && c <= 0x4DBFu32)
+        || (c >= 0x4E00u32 && c <= 0x9FFFu32)
+        || (c >= 0xF900u32 && c <= 0xFAFFu32)
+        || (c >= 0xFF00u32 && c <= 0xFFEFu32)
+        || (c >= 0x20000u32 && c <= 0x2FA1Fu32)
+}

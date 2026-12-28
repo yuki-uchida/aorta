@@ -1,0 +1,125 @@
+namespace voice
+
+priv fn astep(x: u64) -> u64 {
+    std.u64.wrapping_add(std.u64.wrapping_mul(x, 6364136223846793005), 1442695040888963407)
+}
+
+test "speech_request escapes text and keeps quotes, line breaks and controls" {
+    let text: str = "He said \"hi\"\n\ttab\\slash "
+    text.push_char(std.text.Char(1))
+    text.push("日本語")
+    let body = speech_request(SpeechModel { model: "tts-1", voice: "alloy" }, text, .Pcm)
+    let c = std.json.Cursor.new(body)
+    let doc = c.next_doc()? ?? fail BadTranscript { message: "no doc" }
+    assert c.at_end()
+    assert doc.opt_str("model")? == .Some("tts-1")
+    assert doc.opt_str("voice")? == .Some("alloy")
+    assert doc.opt_str("response_format")? == .Some("pcm")
+    let got = doc.opt_str("input")? ?? ""
+    assert got == text
+    let body2 = speech_request(SpeechModel { model: "tts-1", voice: "alloy" }, "ok", .Wav)
+    let c2 = std.json.Cursor.new(body2)
+    let doc2 = c2.next_doc()? ?? fail BadTranscript { message: "no doc" }
+    assert doc2.opt_str("response_format")? == .Some("wav")
+}
+
+test "boundary is limited to letters, digits and hyphens" {
+    assert is_plain_boundary("abc-123")
+    assert is_plain_boundary("A")
+    assert !is_plain_boundary("a(b")
+    assert !is_plain_boundary("a/b")
+    assert !is_plain_boundary("a:b")
+    assert !is_plain_boundary("a=b")
+    assert !is_plain_boundary("a?b")
+    assert !is_plain_boundary("a,b")
+    assert !is_plain_boundary("a_b")
+    assert !is_plain_boundary("a b")
+    assert !is_plain_boundary("")
+}
+
+test "multipart_type and transcription_request build the exact body" {
+    let boundary = "b-123-X"
+    assert multipart_type(boundary) == "multipart/form-data; boundary=b-123-X"
+    let wav: Vec<u8> = [0x52, 0x49, 0x00, 0xff, 0x80, 0x0a]
+    let out = std.bytes.Bytes.new()
+    transcription_request("whisper-1", .Some("ja"), wav, boundary, mut out)
+    let expected = std.bytes.Bytes.new()
+    expected.push_str("--b-123-X\r\n")
+    expected.push_str("Content-Disposition: form-data; name=\"model\"\r\n\r\n")
+    expected.push_str("whisper-1\r\n")
+    expected.push_str("--b-123-X\r\n")
+    expected.push_str("Content-Disposition: form-data; name=\"language\"\r\n\r\n")
+    expected.push_str("ja\r\n")
+    expected.push_str("--b-123-X\r\n")
+    expected.push_str("Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n")
+    expected.push_str("Content-Type: audio/wav\r\n\r\n")
+    expected.push_bytes(wav)
+    expected.push_str("\r\n--b-123-X--\r\n")
+    assert std.bytes.eq(out.view_of(), expected.view_of())
+}
+
+test "transcription_request without a language leaves that part out" {
+    let wav: Vec<u8> = [1, 2, 3]
+    let out = std.bytes.Bytes.new()
+    transcription_request("m", .None, wav, "xyz", mut out)
+    let body = out.view_of()
+    assert std.bytes.find(body, 0, body.len(), b"name=\"language\"") == body.len()
+    assert std.bytes.find(body, 0, body.len(), b"name=\"model\"") < body.len()
+    assert std.bytes.find(body, 0, body.len(), b"\r\n--xyz--\r\n") < body.len()
+}
+
+test "transcription_response returns escaped text unchanged" {
+    let text: str = "Quote \" here\nand\ttab soft "
+    text.push_char(std.text.Char(1))
+    text.push("日本語")
+    let encoded = std.json.encode<str>(text)
+    let body = "{\"text\":$encoded,\"extra\":{\"ignored\":[1,2]}}"
+    let got = transcription_response(body)?
+    assert got == text
+}
+
+test "transcription_response fails on bad bodies" {
+    let failed = try { let _ = transcription_response("{")?; false } catch { BadTranscript { .. } => true }
+    assert failed
+    let list = try { let _ = transcription_response("[]")?; false } catch { BadTranscript { .. } => true }
+    assert list
+    let missing = try { let _ = transcription_response("{}")?; false } catch { BadTranscript { .. } => true }
+    assert missing
+    let nulled = try { let _ = transcription_response("{\"text\":null}")?; false } catch { BadTranscript { .. } => true }
+    assert nulled
+    let number = try { let _ = transcription_response("{\"text\":5}")?; false } catch { BadTranscript { .. } => true }
+    assert number
+    let trailing = try { let _ = transcription_response("{\"text\":\"ok\"} x")?; false } catch { BadTranscript { .. } => true }
+    assert trailing
+}
+
+test "random transcript bodies never trap" (seed: u64) {
+    let pool: Vec<str> = ["{", "}", "[", "]", "\"", "\\", ":", ",", "text", "null", "1", "\n", " ", "abc"]
+    let x: u64 = seed
+    let processed: u64 = 0
+    for _i in 0..80 {
+        x = astep(x)
+        let body: str = ""
+        let len: u64 = x % 40
+        let y: u64 = x
+        for _j in 0..len {
+            let z = astep(y)
+            body.push(pool[z % 14])
+            y = z
+        }
+        let ok = try { let _ = transcription_response(body)?; true } catch { BadTranscript { .. } => false }
+        if ok || !ok { processed += 1 }
+    }
+    assert processed == 80
+}
+
+test "deeply nested transcript JSON fails without trapping" {
+    let deep: str = ""
+    for _i in 0..300 { deep.push("[") }
+    for _i in 0..300 { deep.push("]") }
+    let failed = try { let _ = transcription_response(deep)?; false } catch { BadTranscript { .. } => true }
+    assert failed
+    let body = "{\"text\":\"ok\",\"extra\":$deep}"
+    let failed2 = try { let _ = transcription_response(body)?; false } catch { BadTranscript { .. } => true }
+    assert failed2
+}

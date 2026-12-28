@@ -1,0 +1,154 @@
+namespace voice
+
+priv fn call(id: str, name: str) -> ToolCall {
+    ToolCall { id: id.clone(), name: name.clone(), arguments: "{}" }
+}
+
+test "user messages join with a space in Latin text" {
+    let h = History.new(100, 1000)
+    h.user("Hello")
+    h.user("world")
+    let msgs = h.messages("be brief")
+    assert msgs == [Message.System("be brief"), Message.User("Hello world")]
+}
+
+test "user messages join without a space at Japanese and Chinese borders" {
+    let h = History.new(100, 1000)
+    h.user("こんにちは")
+    h.user("世界")
+    h.user("Hello")
+    let msgs = h.messages("")
+    assert msgs == [Message.System(""), Message.User("こんにちは世界Hello")]
+}
+
+test "instructions come first and messages keep their order" {
+    let h = History.new(100, 1000)
+    h.user("hi")
+    h.assistant("hello")
+    h.user("bye")
+    let msgs = h.messages("sys")
+    assert msgs == [
+        Message.System("sys"),
+        Message.User("hi"),
+        Message.Assistant { text: "hello", calls: [] },
+        Message.User("bye"),
+    ]
+}
+
+test "a call without a result reads as not finished yet" {
+    let h = History.new(100, 1000)
+    h.user("weather?")
+    h.calls("checking", [call("c1", "weather")])
+    let msgs = h.messages("")
+    assert msgs == [
+        Message.System(""),
+        Message.User("weather?"),
+        Message.Assistant { text: "checking", calls: [call("c1", "weather")] },
+        Message.ToolResult { id: "c1", content: "not finished yet" },
+    ]
+}
+
+test "results fill in and replace where the call stands" {
+    let h = History.new(100, 1000)
+    h.calls("", [call("c1", "a"), call("c2", "b")])
+    h.result("c2", "second")
+    h.result("c1", "first")
+    h.result("c1", "replaced")
+    let msgs = h.messages("")
+    assert msgs == [
+        Message.System(""),
+        Message.Assistant { text: "", calls: [call("c1", "a"), call("c2", "b")] },
+        Message.ToolResult { id: "c1", content: "replaced" },
+        Message.ToolResult { id: "c2", content: "second" },
+    ]
+}
+
+test "a result for a dropped call is ignored" {
+    let h = History.new(2, 1000)
+    h.user("u")
+    h.calls("", [call("c1", "a")])
+    h.result("c1", "late")
+    let msgs = h.messages("")
+    assert msgs == [Message.System(""), Message.Assistant { text: "", calls: [call("c1", "a")] }, Message.ToolResult { id: "c1", content: "late" }]
+    let h2 = History.new(2, 1000)
+    h2.calls("", [call("c1", "a")])
+    h2.user("newest")
+    h2.result("c1", "late")
+    assert h2.messages("") == [Message.System(""), Message.User("newest")]
+}
+
+test "limits drop the oldest and keep a call with its results" {
+    // One assistant message with two calls and two results is three messages.
+    let h2 = History.new(3, 1000)
+    h2.user("old")
+    h2.calls("", [call("c1", "a"), call("c2", "b")])
+    let msgs = h2.messages("")
+    assert msgs.len() == 4
+    assert msgs[1] == Message.Assistant { text: "", calls: [call("c1", "a"), call("c2", "b")] }
+    assert msgs[2] == Message.ToolResult { id: "c1", content: "not finished yet" }
+    assert msgs[3] == Message.ToolResult { id: "c2", content: "not finished yet" }
+}
+
+test "long texts are bounded at the door and joined user text keeps its end" {
+    let h = History.new(100, 20)
+    h.user("abcdefghij")
+    assert h.messages("") == [Message.System(""), Message.User("fghij")]
+    h.user("uvwxyz")
+    assert h.messages("") == [Message.System(""), Message.User("vwxyz")]
+    h.user("12345")
+    assert h.messages("") == [Message.System(""), Message.User("12345")]
+    let h2 = History.new(100, 20)
+    h2.assistant("abcdefghij")
+    assert h2.messages("") == [Message.System(""), Message.Assistant { text: "abcde", calls: [] }]
+    let h3 = History.new(100, 20)
+    h3.calls("assistantlongtext", [ToolCall { id: "c", name: "f", arguments: "{\"a\":123456}" }])
+    let msgs3 = h3.messages("")
+    assert msgs3.len() == 3
+    assert msgs3[1] == Message.Assistant {
+        text: "assis",
+        calls: [ToolCall { id: "c", name: "f", arguments: "{}" }],
+    }
+    h3.result("c", "resultlongtext")
+    let msgs4 = h3.messages("")
+    assert msgs4[2] == Message.ToolResult { id: "c", content: "resul" }
+}
+
+test "the newest entry stays even when it alone exceeds the limits" {
+    let h = History.new(100, 2)
+    h.user("abcde")
+    assert h.messages("") == [Message.System(""), Message.User("")]
+    let h2 = History.new(1, 2)
+    h2.calls("", [call("c", "f")])
+    let msgs = h2.messages("")
+    assert msgs.len() == 3
+    assert msgs[1] == Message.Assistant {
+        text: "",
+        calls: [ToolCall { id: "c", name: "f", arguments: "{}" }],
+    }
+}
+
+test "result updates only the newest call with that id" {
+    let h = History.new(100, 1000)
+    h.calls("", [call("dup", "f")])
+    h.user("between")
+    h.calls("", [call("dup", "f")])
+    h.result("dup", "new")
+    let msgs = h.messages("")
+    assert msgs[2] == Message.ToolResult { id: "dup", content: "not finished yet" }
+    assert msgs[5] == Message.ToolResult { id: "dup", content: "new" }
+}
+
+test "the list never starts with a tool result and the char limit drops whole groups" {
+    let h = History.new(100, 20)
+    h.user("first message")
+    h.calls("", [call("c1", "x")])
+    h.result("c1", "result")
+    let msgs = h.messages("i")
+    assert msgs[0] == Message.System("i")
+    if msgs.len() > 1 {
+        assert !(msgs[1] is .ToolResult { .. })
+    }
+    let h2 = History.new(100, 0)
+    h2.user("anything")
+    assert h2.messages("") == [Message.System(""), Message.User("")]
+}

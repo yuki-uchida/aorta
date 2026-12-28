@@ -1,0 +1,210 @@
+/// Holds the audio of replies and hands it out in 20 ms frames, paced by the clock.
+///
+/// Only `latency_ns` (100 ms by default) of audio is ever out of the player before it is reported
+/// as played, so a flush stops a reply at once and the caller knows how much was heard.
+namespace voice
+
+priv const FRAME_NS: u64 = 20_000_000
+priv const LATENCY_NS: u64 = 100_000_000
+priv const MAX_CATCH_UP: u64 = 5
+priv const MAX_PENDING: u64 = 32
+priv const MAX_SECONDS: u64 = 120
+
+/// Samples of `reply` that have been played so far.
+@derive(Copy, Eq, Hash, Show)
+pub struct Played {
+    pub reply: u64,
+    pub samples: u64,
+}
+
+@derive(Copy)
+priv struct Pending {
+    priv at: u64,
+    priv samples: u64,
+}
+
+/// The queue of one reply's audio, paced in frames of 20 ms.
+pub struct Player {
+    priv frame_samples: u64,
+    priv capacity: u64,
+    priv latency_ns: u64,
+    priv active: bool,
+    priv reply: u64,
+    /// The largest reply accepted so far; older audio is never accepted again.
+    priv last_reply: Option<u64>,
+    priv buffer: std.VecDeque<f32>,
+    priv released: u64,
+    priv reported: u64,
+    priv next_at: Option<u64>,
+    priv partial_since: Option<u64>,
+    priv partial_len: u64,
+    /// Frames whose time to be heard has not passed, oldest first, with their real samples.
+    priv pending: Vec<Pending>,
+}
+
+pub fn Player.new(sample_rate: u64) -> Player requires sample_rate >= 50 && sample_rate <= 1_000_000_000 {
+    Player {
+        frame_samples: sample_rate / 50,
+        capacity: sample_rate.saturating_mul(MAX_SECONDS),
+        latency_ns: LATENCY_NS,
+        active: false,
+        reply: 0,
+        last_reply: .None,
+        buffer: std.VecDeque.new(),
+        released: 0,
+        reported: 0,
+        next_at: .None,
+        partial_since: .None,
+        partial_len: 0,
+        pending: [],
+    }
+}
+
+/// Queues `samples` for `reply`. Returns false when they don't fit or are for a reply that is not
+/// the active one. A reply stays active until `flush`, so a later sentence of it can still come.
+pub fn Player.push(mut p: Player, now: u64, reply: u64, samples: [f32]) -> bool {
+    if p.active {
+        if reply != p.reply { return false }
+    } else {
+        if p.last_reply is .Some(last) && reply <= last { return false }
+    }
+    let used = if p.active { p.buffer.len() } else { 0 }
+    if samples.len() > p.capacity - used { return false }
+    if samples.is_empty() { return true }
+    if !p.active { p.start(reply) }
+    for sample in samples { p.buffer.push_back(sample) }
+    if p.next_at is .None { p.next_at = .Some(now) }
+    true
+}
+
+/// Returns the next 20 ms frame of the current reply in `frame`, or None when none is due.
+///
+/// A partial frame is padded after 20 ms without more samples. Late calls catch up by at most five
+/// frames, and a pause starts again from the current time.
+pub fn Player.next(mut p: Player, now: u64, mut frame: Vec<f32>) -> Option<u64> {
+    if !p.active { return .None }
+    p.release(now)
+    let .Some(due) = p.next_at else { return .None }
+    if now < due { return .None }
+    let len = p.buffer.len()
+    if len < p.frame_samples {
+        if p.partial_since is .Some(since) && p.partial_len == len && now >= since.saturating_add(FRAME_NS) {
+            // The frame waited a whole frame for more and got none.
+        } else {
+            p.partial_since = .Some(now)
+            p.partial_len = len
+            p.next_at = .Some(now.saturating_add(FRAME_NS))
+            return .None
+        }
+    }
+    if now > due {
+        let behind = (now - due) / FRAME_NS + 1
+        if behind > MAX_CATCH_UP { due = now.saturating_sub((MAX_CATCH_UP - 1) * FRAME_NS) }
+    }
+    frame.clear()
+    let real = std.num.min(len, p.frame_samples)
+    for _ in 0..p.frame_samples { frame.push(p.buffer.pop_front() ?? 0.0) }
+    p.emit_due(due, real)
+    p.next_at = .Some(due.saturating_add(FRAME_NS))
+    if p.buffer.is_empty() {
+        p.next_at = .None
+        p.partial_since = .None
+        p.partial_len = 0
+    } else if p.buffer.len() < p.frame_samples {
+        p.partial_since = .Some(now)
+        p.partial_len = p.buffer.len()
+    } else {
+        p.partial_since = .None
+        p.partial_len = 0
+    }
+    .Some(p.reply)
+}
+
+/// Ends `reply`: drops its audio that has not been played yet, refuses more of it, and makes room
+/// for the next reply.
+pub fn Player.flush(mut p: Player, reply: u64) {
+    if p.active && p.reply == reply { p.reset() }
+}
+
+/// Counts all queued audio as played, for a listener who reads the words instead. The reply stays
+/// active, and `played` reports the samples at once.
+pub fn Player.skip(mut p: Player) {
+    if !p.active { return }
+    for frame in p.pending { p.released = p.released.saturating_add(frame.samples) }
+    p.released = p.released.saturating_add(p.buffer.len())
+    p.pending.clear()
+    p.buffer.clear()
+    p.next_at = .None
+    p.partial_since = .None
+    p.partial_len = 0
+}
+
+/// Reports samples of the current reply whose time to be heard has passed, once for each advance.
+pub fn Player.played(mut p: Player, now: u64) -> Option<Played> {
+    if !p.active { return .None }
+    p.release(now)
+    if p.released > p.reported {
+        p.reported = p.released
+        return .Some(Played { reply: p.reply, samples: p.released })
+    }
+    .None
+}
+
+/// When to call `next` and `played` again, if anything is waiting on the clock.
+pub fn Player.deadline(p: Player) -> Option<u64> {
+    if !p.active { return .None }
+    let best = p.next_at
+    if p.pending.len() > 0 {
+        let release = p.pending[0].at
+        best = match best {
+            .Some(at) if at <= release => .Some(at),
+            _ => .Some(release),
+        }
+    }
+    best
+}
+
+priv fn Player.start(mut p: Player, reply: u64) {
+    p.reset()
+    p.active = true
+    p.reply = reply
+    p.last_reply = .Some(reply)
+}
+
+priv fn Player.reset(mut p: Player) {
+    p.active = false
+    p.reply = 0
+    p.buffer.clear()
+    p.pending.clear()
+    p.released = 0
+    p.reported = 0
+    p.next_at = .None
+    p.partial_since = .None
+    p.partial_len = 0
+}
+
+priv fn Player.emit_due(mut p: Player, due: u64, samples: u64) {
+    if p.pending.len() >= MAX_PENDING {
+        let stale = p.pending[0]
+        p.pending.drop_front(1)
+        p.released = p.released.saturating_add(stale.samples)
+    }
+    p.pending.push(Pending { at: due.saturating_add(p.latency_ns), samples })
+}
+
+priv fn Player.release(mut p: Player, now: u64) {
+    let ready = 0
+    let heard: u64 = 0
+    while ready < p.pending.len() {
+        if p.pending[ready].at <= now {
+            heard = heard.saturating_add(p.pending[ready].samples)
+            ready += 1
+        } else {
+            break
+        }
+    }
+    if ready > 0 {
+        p.released = p.released.saturating_add(heard)
+        p.pending.drop_front(ready)
+    }
+}

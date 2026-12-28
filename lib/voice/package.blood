@@ -1,0 +1,7 @@
+/// `voice`: the turn-taking core of a voice agent. No I/O, no clock, no threads.
+Package {
+    name: "voice"
+    version: "0.1.0"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

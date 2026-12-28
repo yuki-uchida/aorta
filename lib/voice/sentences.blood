@@ -1,0 +1,256 @@
+/// Cuts streamed model text into pieces that a synthesizer can read one at a time.
+namespace voice
+
+/// Text waiting for its next boundary, never longer than `max_len` outside a pending end mark.
+pub struct Sentences {
+    priv max_len: u64,
+    priv buf: str,
+    priv emitted_any: bool,
+}
+
+/// A piece that ends at `end` (in the buffer) and resumes at `next` after any skipped line break.
+@derive(Copy)
+priv struct Cut {
+    priv end: u64,
+    priv next: u64,
+}
+
+/// A splitter that emits pieces of at most `max_len` characters. `max_len` of zero acts as one.
+pub fn Sentences.new(max_len: u64) -> Sentences {
+    Sentences {
+        max_len: if max_len == 0 { 1 } else { max_len },
+        buf: "",
+        emitted_any: false,
+    }
+}
+
+/// Adds streamed `text` and appends every piece that is complete now to `out`.
+pub fn Sentences.push(mut s: Sentences, text: str, mut out: Vec<str>) {
+    if !text.is_empty() { s.buf.push(text) }
+    s.drain(false, mut out)
+}
+
+/// Ends the stream: whatever is left becomes the last piece.
+pub fn Sentences.finish(mut s: Sentences, mut out: Vec<str>) {
+    s.drain(true, mut out)
+}
+
+priv fn Sentences.drain(mut s: Sentences, finish: bool, mut out: Vec<str>) {
+    let at: u64 = 0
+    let n = s.buf.len()
+    loop {
+        if at >= n { break }
+        let boundary = find_boundary(s.buf, at, s.emitted_any)
+        let fits: bool = match boundary {
+            .Some(c) => char_count(s.buf[at..c.end]) <= s.max_len,
+            .None => false,
+        }
+        if fits {
+            let .Some(c) = boundary else { break }
+            let raw = s.buf[at..c.end].clone()
+            at = c.next
+            s.emit_piece(raw, mut out)
+            continue
+        }
+        let cut = cut_point(s.buf, at, s.max_len)
+        let .Some(to) = cut else { break }
+        let raw = s.buf[at..to].clone()
+        at = to
+        s.emit_piece(raw, mut out)
+    }
+    if finish && at < n {
+        let raw = s.buf[at..].clone()
+        at = n
+        s.emit_piece(raw, mut out)
+    }
+    if at > 0 {
+        if at >= n {
+            s.buf = ""
+        } else {
+            s.buf = s.buf[at..].clone()
+        }
+    }
+}
+
+/// Splits one sentence piece by `max_len`, strips marks and drops pieces with nothing to say.
+priv fn Sentences.emit_piece(mut s: Sentences, raw: str, mut out: Vec<str>) {
+    let from: u64 = 0
+    while from < raw.len() {
+        let to: u64 = match cut_point(raw, from, s.max_len) {
+            .Some(p) => p,
+            .None => raw.len(),
+        }
+        let cleaned: str = clean_piece(raw[from..to])
+        if has_alnum(cleaned) {
+            out.push(cleaned)
+            s.emitted_any = true
+        }
+        from = to
+    }
+}
+
+/// If `s` has more than `limit` characters starting at `from`, where to cut: after the last
+/// comma or space within the first `limit`, or after those `limit` characters.
+priv fn cut_point(s: str, from: u64, limit: u64) -> Option<u64> {
+    let at: u64 = from
+    let count: u64 = 0
+    let last_break: Option<u64> = .None
+    while at < s.len() && count < limit {
+        let d = std.text.decode_char(s, at)
+        let next = at + d.len
+        count += 1
+        if is_commaish(d.c) || std.text.is_whitespace(d.c) { last_break = .Some(next) }
+        at = next
+    }
+    if at >= s.len() { return .None }
+    match last_break {
+        .Some(p) if p > from => .Some(p),
+        _ => .Some(at),
+    }
+}
+
+/// Finds the first complete sentence boundary in `buf` at or after `start`. `.None` means more
+/// text is needed (or no boundary is complete yet).
+priv fn find_boundary(buf: str, start: u64, first_done: bool) -> Option<Cut> {
+    let n: u64 = buf.len()
+    let at: u64 = start
+    while at < n {
+        let d = std.text.decode_char(buf, at)
+        let c = d.c
+        let next: u64 = at + d.len
+        if c == '\n' || c == '\r' {
+            let after: u64 = if c == '\r' && next < n && buf.byte(next) == '\n' { next + 1 } else { next }
+            return .Some(Cut { end: at, next: after })
+        }
+        if is_endmark(c) {
+            let j: u64 = next
+            while j < n {
+                let dj = std.text.decode_char(buf, j)
+                if !(is_endmark(dj.c) || is_closer(dj.c)) { break }
+                j += dj.len
+            }
+            if j >= n { return .None }
+            return .Some(Cut { end: j, next: j })
+        }
+        if c == '.' {
+            let j: u64 = next
+            while j < n {
+                let dj = std.text.decode_char(buf, j)
+                if !is_closer(dj.c) { break }
+                j += dj.len
+            }
+            if j >= n { return .None }
+            let dj = std.text.decode_char(buf, j)
+            if std.text.is_whitespace(dj.c) && !is_abbreviation(buf, at, start) {
+                return .Some(Cut { end: j, next: j })
+            }
+        }
+        if !first_done && is_commaish(c) && trimmed_char_count(buf[start..next]) >= 12 {
+            return .Some(Cut { end: next, next })
+        }
+        at = next
+    }
+    .None
+}
+
+priv fn is_endmark(c: std.text.Char) -> bool {
+    c == 0x3002u32 || c == 0xFF01u32 || c == 0xFF1Fu32 || c == '!' || c == '?'
+}
+
+priv fn is_closer(c: std.text.Char) -> bool {
+    c == 0x300Du32 || c == 0x300Fu32 || c == 0xFF09u32 || c == ')' || c == '"' || c == '\''
+}
+
+priv fn is_commaish(c: std.text.Char) -> bool {
+    c == ',' || c == 0xFF0Cu32 || c == 0x3001u32 || c == ';' || c == 0xFF1Bu32
+}
+
+/// Whether the word ending just before the full stop at `dot` is an abbreviation or an initial.
+priv fn is_abbreviation(buf: str, dot: u64, floor: u64) -> bool {
+    let start: u64 = dot
+    while start > floor {
+        let b: u8 = buf.byte(start - 1)
+        if !(std.text.is_ascii_alpha(b)) { break }
+        start -= 1
+    }
+    let word: str = buf[start..dot]
+    if word.is_empty() { return false }
+    if word.len() == 1 { return true }
+    std.text.eq_ignore_ascii_case(word, "mr")
+        || std.text.eq_ignore_ascii_case(word, "mrs")
+        || std.text.eq_ignore_ascii_case(word, "dr")
+        || std.text.eq_ignore_ascii_case(word, "st")
+        || std.text.eq_ignore_ascii_case(word, "vs")
+        || std.text.eq_ignore_ascii_case(word, "etc")
+        || std.text.eq_ignore_ascii_case(word, "ms")
+        || std.text.eq_ignore_ascii_case(word, "prof")
+        || std.text.eq_ignore_ascii_case(word, "jr")
+        || std.text.eq_ignore_ascii_case(word, "sr")
+}
+
+/// Trims white space, removes speakable markdown marks, and trims again.
+priv fn clean_piece(s: str) -> str {
+    let (start, end) = trim_range(s)
+    let inner: str = s[start..end]
+    let stripped: str = strip_markdown(inner)
+    let (s2, e2) = trim_range(stripped)
+    stripped[s2..e2].clone()
+}
+
+priv fn trim_range(s: str) -> (u64, u64) {
+    let start: u64 = 0
+    let end: u64 = 0
+    let seen: bool = false
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let next = at + d.len
+        if !std.text.is_whitespace(d.c) {
+            if !seen { start = at; seen = true }
+            end = next
+        }
+        at = next
+    }
+    if !seen { (0, 0) } else { (start, end) }
+}
+
+priv fn trimmed_char_count(s: str) -> u64 {
+    let (start, end) = trim_range(s)
+    char_count(s[start..end])
+}
+
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _c in s.chars() { n += 1 }
+    n
+}
+
+/// Removes markdown marks: `*`, `_` and backticks everywhere, and `#` at the start of a line.
+priv fn strip_markdown(s: str) -> str {
+    let out: str = ""
+    let line_start: bool = true
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c = d.c
+        let next = at + d.len
+        if c == '*' || c == '_' || c == '`' {
+            // Dropped.
+        } else if c == '#' && line_start {
+            // Heading mark.
+        } else {
+            out.push(s[at..next])
+            if c != ' ' && c != '\t' && c != '#' { line_start = c == '\n' || c == '\r' }
+        }
+        if c == '\n' || c == '\r' { line_start = true }
+        at = next
+    }
+    out
+}
+
+priv fn has_alnum(s: str) -> bool {
+    for c in s.chars() {
+        if std.text.is_alphanumeric(c) { return true }
+    }
+    false
+}

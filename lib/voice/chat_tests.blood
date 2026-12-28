@@ -1,0 +1,207 @@
+namespace voice
+
+priv fn rstep(x: u64) -> u64 {
+    std.u64.wrapping_add(std.u64.wrapping_mul(x, 6364136223846793005), 1442695040888963407)
+}
+
+priv fn read_one(mut r: ChatReader, data: str) -> Vec<ChatEvent> fails { BadChat } {
+    let out: Vec<ChatEvent> = []
+    r.receive(data, mut out)?
+    out
+}
+
+test "chat_request encodes messages, tools and stream" {
+    let msgs: Vec<Message> = [
+        Message.System("be \"brief\"\n"),
+        Message.User("hi"),
+        Message.Assistant {
+            text: "calling",
+            calls: [ToolCall { id: "c1", name: "f", arguments: "{\"a\":1}" }],
+        },
+        Message.ToolResult { id: "c1", content: "ok" },
+    ]
+    let tools: Vec<Tool> = [Tool { name: "f", description: "does f", parameters: "{\"type\":\"object\"}" }]
+    let body = chat_request("m1", msgs, tools)?
+    let c = std.json.Cursor.new(body)
+    let doc = c.next_doc()? ?? fail BadChat { message: "no doc" }
+    assert c.at_end()
+    assert doc.opt_str("model")? == .Some("m1")
+    assert doc.opt_bool("stream")? == .Some(true)
+    let choices = doc.opt_field("messages")? ?? fail BadChat { message: "no messages" }
+    assert choices.kind()? is .Array
+    let iter = choices
+    let first = iter.next_elem()? ?? fail BadChat { message: "empty" }
+    assert first.opt_str("role")? == .Some("system")
+    assert first.opt_str("content")? == .Some("be \"brief\"\n")
+    let ts = doc.opt_field("tools")? ?? fail BadChat { message: "no tools" }
+    let titer = ts
+    let tool = titer.next_elem()? ?? fail BadChat { message: "no tool" }
+    assert tool.opt_str("type")? == .Some("function")
+    let fnc = tool.opt_field("function")? ?? fail BadChat { message: "no function" }
+    assert fnc.opt_str("name")? == .Some("f")
+    let params_raw_ok = fnc.opt_field("parameters")?.is_some()
+    assert params_raw_ok
+}
+
+test "chat_request fails on invalid tool parameters and omits tools when empty" {
+    let bad: Vec<Tool> = [Tool { name: "broken", description: "", parameters: "{bad" }]
+    let failed = try {
+        let _ = chat_request("m", [], bad)?
+        false
+    } catch { BadTool { name } => name == "broken" }
+    assert failed
+    let body = chat_request("m", [], [])?
+    assert !body.contains("\"tools\"")
+    assert body.contains("\"stream\":true")
+}
+
+test "chat stream emits text deltas and Done exactly once" {
+    let r = ChatReader.new(1000)
+    let e1 = read_one(mut r, "{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Hel\"}}]}")?
+    assert e1 == [ChatEvent.Text("Hel")]
+    let e2 = read_one(mut r, r#"{"choices":[{"delta":{"content":"lo","reasoning_content":"ignored","x":null},"finish_reason":null}]}"#)?
+    assert e2 == [ChatEvent.Text("lo")]
+    let e3 = read_one(mut r, "[DONE]")?
+    assert e3 == [ChatEvent.Done]
+    let e4 = read_one(mut r, "[DONE]")?
+    assert e4 == []
+}
+
+test "finish reason flushes calls in index order and Done comes once" {
+    let r = ChatReader.new(1000)
+    let a = read_one(mut r, r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"second","arguments":"{\"b\":"}}]},"finish_reason":null}]}"#)?
+    assert a == []
+    let b = read_one(mut r, r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"first","arguments":"{\"a\":1}"}}]}}]}"#)?
+    assert b == []
+    let c = read_one(mut r, r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"second","arguments":"2}"}}]},"finish_reason":"tool_calls"}]}"#)?
+    assert c == [
+        ChatEvent.Call(ToolCall { id: "b", name: "second", arguments: "{\"b\":2}" }),
+        ChatEvent.Call(ToolCall { id: "a", name: "first", arguments: "{\"a\":1}" }),
+        ChatEvent.Done,
+    ]
+    let d = read_one(mut r, "[DONE]")?
+    assert d == []
+}
+
+test "fragments with different ids start separate calls even at the same index" {
+    let r = ChatReader.new(1000)
+    let e1 = read_one(mut r, r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"fa","arguments":"{\"a\":"}}]}}]}"#)?
+    assert e1 == []
+    let e2 = read_one(mut r, r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"fb","arguments":"{\"b\":"}}]}}]}"#)?
+    assert e2 == []
+    let e3 = read_one(mut r, r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"fb","arguments":"1}"}}]}}]}"#)?
+    assert e3 == []
+    let e4 = read_one(mut r, r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#)?
+    assert e4 == [
+        ChatEvent.Call(ToolCall { id: "a", name: "fa", arguments: "{\"a\":" }),
+        ChatEvent.Call(ToolCall { id: "b", name: "fb", arguments: "{\"b\":1}" }),
+        ChatEvent.Done,
+    ]
+    let r2 = ChatReader.new(1000)
+    let f1 = read_one(mut r2, r#"{"choices":[{"delta":{"tool_calls":[{"id":"x","function":{"name":"fx","arguments":"{}"}}]}}]}"#)?
+    assert f1 == []
+    let f2 = read_one(mut r2, r#"{"choices":[{"delta":{"tool_calls":[{"id":"y","function":{"name":"fy","arguments":"{}"}}]}}]}"#)?
+    assert f2 == []
+    let f3 = read_one(mut r2, r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#)?
+    assert f3 == [
+        ChatEvent.Call(ToolCall { id: "x", name: "fx", arguments: "{}" }),
+        ChatEvent.Call(ToolCall { id: "y", name: "fy", arguments: "{}" }),
+        ChatEvent.Done,
+    ]
+}
+
+test "a whole call without an id gets one from its index" {
+    let r = ChatReader.new(1000)
+    let got = read_one(mut r, r#"{"choices":[{"delta":{"tool_calls":[{"index":2,"function":{"name":"weather","arguments":"{}"}}]},"finish_reason":"stop"}]}"#)?
+    assert got == [
+        ChatEvent.Call(ToolCall { id: "call_2", name: "weather", arguments: "{}" }),
+        ChatEvent.Done,
+    ]
+}
+
+test "an error object in the stream fails with its message" {
+    let r = ChatReader.new(1000)
+    let out: Vec<ChatEvent> = []
+    let failed = try {
+        r.receive(r#"{"error":{"message":"rate limited","type":"x"}}"#, mut out)?
+        false
+    } catch { BadChat { message } => message == "rate limited" }
+    assert failed
+    assert out == []
+}
+
+test "content null and unknown fields produce nothing" {
+    let r = ChatReader.new(1000)
+    let got = read_one(mut r, r#"{"id":"1","choices":[{"delta":{"content":null,"reasoning_content":"think"},"index":0}],"usage":{"total_tokens":3}}"#)?
+    assert got == []
+}
+
+test "the reader enforces the call and character limits" {
+    let r = ChatReader.new(1000)
+    let many: str = "{\"choices\":[{\"delta\":{\"tool_calls\":["
+    for i in 0..33 {
+        if i > 0 { many.push(",") }
+        many.push("{\"index\":")
+        many.push_u64(i)
+        many.push(",\"id\":\"c\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}")
+    }
+    many.push("]}}]}")
+    let out: Vec<ChatEvent> = []
+    let too_many = try { r.receive(many, mut out)?; false } catch { BadChat { .. } => true }
+    assert too_many
+    let small = ChatReader.new(5)
+    let e1 = read_one(mut small, r#"{"choices":[{"delta":{"content":"hello"}}]}"#)?
+    assert e1 == [ChatEvent.Text("hello")]
+    let out2: Vec<ChatEvent> = []
+    let too_big = try { small.receive(r#"{"choices":[{"delta":{"content":"!"}}]}"#, mut out2)?; false } catch { BadChat { .. } => true }
+    assert too_big
+}
+
+test "random chat input never traps" (seed: u64) {
+    let pool: Vec<str> = ["{", "}", "[", "]", "\"", "\\", ":", ",", "choices", "delta", "content", "tool_calls", "error", "message", "null", "1", "\n", " ", "abc", "é", "あ"]
+    let r = ChatReader.new(500)
+    let x: u64 = seed
+    let ran: u64 = 0
+    for _i in 0..80 {
+        x = rstep(x)
+        let data: str = ""
+        let len: u64 = x % 40
+        let y: u64 = x
+        for _j in 0..len {
+            let z = rstep(y)
+            data.push(pool[z % 21])
+            y = z
+        }
+        let out: Vec<ChatEvent> = []
+        let _ok = try { r.receive(data, mut out)?; true } catch { BadChat { .. } => false }
+        ran += 1
+    }
+    assert ran == 80
+}
+
+test "deeply nested chat JSON fails without trapping" {
+    let deep: str = ""
+    for _i in 0..300 { deep.push("[") }
+    for _i in 0..300 { deep.push("]") }
+    let nested: str = "{\"choices\":[{\"delta\":{\"reasoning_content\":$deep}}]}"
+    let r = ChatReader.new(100)
+    let out: Vec<ChatEvent> = []
+    let failed2 = try { r.receive(nested, mut out)?; false } catch { BadChat { .. } => true }
+    assert failed2
+}
+
+priv fn argument_bytes(n: u64) -> u64 fails { BadChat } {
+    let r = ChatReader.new(1_000_000)
+    let out: Vec<ChatEvent> = []
+    let before = std.perf.heap_bytes()
+    for _ in 0..n {
+        r.receive("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"aaaa\"}}]}}]}", mut out)?
+    }
+    std.perf.heap_bytes() - before
+}
+
+test "collecting streamed arguments costs linear memory" {
+    let small = argument_bytes(2_000)?
+    let large = argument_bytes(8_000)?
+    assert large < small * 6
+}

@@ -1,0 +1,148 @@
+namespace voice
+
+priv fn step(x: u64) -> u64 {
+    std.u64.wrapping_add(std.u64.wrapping_mul(x, 6364136223846793005), 1442695040888963407)
+}
+
+priv fn collect_all(max_len: u64, text: str) -> Vec<str> {
+    let s = Sentences.new(max_len)
+    let out: Vec<str> = []
+    s.push(text, mut out)
+    s.finish(mut out)
+    out
+}
+
+priv fn collect_split(max_len: u64, text: str, seed0: u64) -> Vec<str> {
+    let s = Sentences.new(max_len)
+    let out: Vec<str> = []
+    let seed: u64 = seed0
+    let at: u64 = 0
+    while at < text.len() {
+        seed = step(seed)
+        let want: u64 = (seed % 5) + 1
+        let pos: u64 = at
+        let taken: u64 = 0
+        while pos < text.len() && taken < want {
+            let d = std.text.decode_char(text, pos)
+            pos += d.len
+            taken += 1
+        }
+        s.push(text[at..pos].clone(), mut out)
+        at = pos
+    }
+    s.finish(mut out)
+    out
+}
+
+test "pieces end at sentence punctuation and keep closing quotes" {
+    let got = collect_all(100, "Hello! 「え？」 He said \"Stop.\" Then left.")
+    assert got == ["Hello!", "「え？」", "He said \"Stop.\"", "Then left."]
+}
+
+test "decimals, domains and abbreviations stay whole" {
+    let got = collect_all(100, "It costs 3.14 at example.com for Mr. Dr. e.g. v0.0.25 users.")
+    assert got == ["It costs 3.14 at example.com for Mr. Dr. e.g. v0.0.25 users."]
+}
+
+test "No. ends a sentence like any other word" {
+    let got = collect_all(100, "He said no. Then he left. No. 5 is next.")
+    assert got == ["He said no.", "Then he left.", "No.", "5 is next."]
+}
+
+test "single initials do not end a sentence" {
+    let got = collect_all(100, "J. K. Rowling wrote it. Next one.")
+    assert got == ["J. K. Rowling wrote it.", "Next one."]
+}
+
+test "runs of end marks and closers stay together" {
+    let got = collect_all(100, "What?! Fine!!） Done.")
+    assert got == ["What?!", "Fine!!）", "Done."]
+}
+
+test "line breaks end a piece" {
+    let got = collect_all(100, "one\ntwo\r\nthree")
+    assert got == ["one", "two", "three"]
+}
+
+test "the first piece can end at a long comma" {
+    let got = collect_all(100, "今日はとてもいい天気ですね、明日は晴れるでしょう。次です。")
+    assert got == ["今日はとてもいい天気ですね、", "明日は晴れるでしょう。", "次です。"]
+    let got2 = collect_all(100, "short, then a long sentence continues here.")
+    assert got2 == ["short, then a long sentence continues here."]
+}
+
+test "long pieces split at the last comma or space, never inside a UTF-8 character" {
+    let got = collect_all(10, "alpha beta gamma delta.")
+    assert got == ["alpha", "beta", "gamma", "delta."]
+    let jp = collect_all(4, "あいうえおかきくけこ")
+    assert jp == ["あいうえ", "おかきく", "けこ"]
+}
+
+test "pieces with no letter or digit are dropped" {
+    let got = collect_all(100, "!!!\n***\n123")
+    assert got == ["123"]
+}
+
+test "markdown marks are not read aloud" {
+    let got = collect_all(100, "# **Hello** _world_ `code`")
+    assert got == ["Hello world code"]
+}
+
+test "white space around a piece is removed" {
+    let got = collect_all(100, "  hello  \n  world  ")
+    assert got == ["hello", "world"]
+}
+
+test "however text is cut into pushes the pieces are the same" (seed: u64) {
+    let tokens: Vec<str> = [
+        "Hello", " world", "。", "！", "?", ".", "Dr.", " e.g. ", "3.14", "\n",
+        ",", "、", "、", "**bold**", "`code`", "# Head", "日本語", "です", "！",
+        "  ", "abc", "v0.0.25", "example.com", "」", "!!", "Mr. ", "100",
+    ]
+    let x: u64 = seed
+    let text: str = ""
+    for _i in 0..35 {
+        x = step(x)
+        let idx: u64 = x % 28
+        if idx < tokens.len() { text.push(tokens[idx]) }
+    }
+    for max_len in 4..20 {
+        let whole = collect_all(max_len, text)
+        let cut = collect_split(max_len, text, x + max_len)
+        assert cut == whole
+    }
+}
+
+test "cutting at every boundary gives the same pieces" {
+    let text = "Hello, world. Dr. Smith?! 「日本語。」 3.14 ok."
+    let whole = collect_all(12, text)
+    assert whole.len() > 0
+    let at: u64 = 0
+    while at <= text.len() {
+        if text.is_char_boundary(at) {
+            let s = Sentences.new(12)
+            let out: Vec<str> = []
+            s.push(text[0..at].clone(), mut out)
+            s.push(text[at..].clone(), mut out)
+            s.finish(mut out)
+            assert out == whole
+        }
+        at += 1
+    }
+}
+
+priv fn sentence_bytes(n: u64) -> u64 {
+    let text: str = ""
+    for _ in 0..n { text.push("word ") }
+    let s = Sentences.new(200)
+    let out: Vec<str> = []
+    let before = std.perf.heap_bytes()
+    s.push(text, mut out)
+    std.perf.heap_bytes() - before
+}
+
+test "splitting a long text costs linear memory" {
+    let small = sentence_bytes(4_000)
+    let large = sentence_bytes(16_000)
+    assert large < small * 6
+}

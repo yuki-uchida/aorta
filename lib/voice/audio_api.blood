@@ -1,0 +1,108 @@
+/// Bodies for the OpenAI-compatible speech, transcription and multipart endpoints, without HTTP.
+namespace voice
+
+/// A transcription response that does not hold the expected `text`.
+@derive(Eq, Show)
+pub struct BadTranscript {
+    pub message: str,
+}
+
+/// Which synthesis model speaks, and with which of its voices.
+@derive(Eq, Show)
+pub struct SpeechModel {
+    pub model: str,
+    pub voice: str,
+}
+
+/// How the service sends the audio. `Pcm` is 16-bit little-endian without a header, so it can be
+/// played while it arrives.
+@derive(Copy, Eq, Show)
+pub enum AudioFormat {
+    Pcm,
+    Wav,
+}
+
+/// The JSON body for `/v1/audio/speech`.
+pub fn speech_request(speaker: SpeechModel, text: str, format: AudioFormat) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"model\":")
+    std.json.push_str(mut out, speaker.model)
+    out.push_str(",\"voice\":")
+    std.json.push_str(mut out, speaker.voice)
+    out.push_str(",\"input\":")
+    std.json.push_str(mut out, text)
+    out.push_str(",\"response_format\":")
+    std.json.push_str(mut out, match format { .Pcm => "pcm", .Wav => "wav" })
+    out.push_str("}")
+    out.into_str() ?? ""
+}
+
+/// The `Content-Type` value for a multipart body with `boundary`.
+pub fn multipart_type(boundary: str) -> str requires is_plain_boundary(boundary) {
+    "multipart/form-data; boundary=$boundary"
+}
+
+/// Appends a multipart/form-data body for `/v1/audio/transcriptions` to `out`.
+pub fn transcription_request(
+    model: str,
+    language: Option<str>,
+    wav: [u8],
+    boundary: str,
+    mut out: std.bytes.Bytes,
+) requires is_plain_boundary(boundary) {
+    out.push_str("--$boundary\r\n")
+    out.push_str("Content-Disposition: form-data; name=\"model\"\r\n\r\n")
+    out.push_str(model)
+    out.push_str("\r\n")
+    match language {
+        .Some(lang) => {
+            out.push_str("--$boundary\r\n")
+            out.push_str("Content-Disposition: form-data; name=\"language\"\r\n\r\n")
+            out.push_str(lang)
+            out.push_str("\r\n")
+        },
+        .None => {},
+    }
+    out.push_str("--$boundary\r\n")
+    out.push_str("Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n")
+    out.push_str("Content-Type: audio/wav\r\n\r\n")
+    out.push_bytes(wav)
+    out.push_str("\r\n--$boundary--\r\n")
+}
+
+priv fn is_plain_boundary(b: str) -> bool {
+    if b.len() < 1 || b.len() > 70 { return false }
+    for i in 0..b.len() {
+        let c: u8 = b.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '-') { return false }
+    }
+    true
+}
+
+/// The `text` of a `/v1/audio/transcriptions` JSON response.
+pub fn transcription_response(body: str) -> str fails { BadTranscript } {
+    try {
+        transcription_response_parsed(body)?
+    } catch {
+        std.json.Bad { .. } => fail BadTranscript { message: "invalid JSON" },
+        _ => ?,
+    }
+}
+
+priv fn transcription_response_parsed(body: str) -> str fails { BadTranscript, std.json.Bad } {
+    let outer = std.json.Cursor.new(body)
+    let doc = outer.next_doc()?
+    let .Some(root) = doc else { fail BadTranscript { message: "empty response" } }
+    if !outer.at_end() { fail BadTranscript { message: "trailing text after JSON" } }
+    if !(root.kind()? is .Object) { fail BadTranscript { message: "expected a JSON object" } }
+    match root.opt_field("text")? {
+        .Some(t) => {
+            if t.kind()? is .Str {
+                t.as_str()?
+            } else {
+                fail BadTranscript { message: "text is not a string" }
+            }
+        },
+        .None => fail BadTranscript { message: "missing text" },
+    }
+}

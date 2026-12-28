@@ -1,0 +1,191 @@
+namespace voice
+
+priv const PLAY_MS: u64 = 1_000_000
+priv const PLAY_FRAME: u64 = 20 * PLAY_MS
+
+test "push fills frames of 20 ms and next follows the clock" {
+    let p = Player.new(16_000)
+    let one: [f32; 640] = [0.25; 640]
+    assert p.push(0, 1, one)
+    let frame: Vec<f32> = []
+    assert p.next(0, mut frame) == Option.Some(1)
+    assert frame.len() == 320 && frame[0] == 0.25 && frame[319] == 0.25
+    assert p.next(0, mut frame) == Option.None
+    assert p.next(10 * PLAY_MS, mut frame) == Option.None
+    assert p.deadline() == Option.Some(20 * PLAY_MS)
+    assert p.next(20 * PLAY_MS, mut frame) == Option.Some(1)
+    assert frame.len() == 320
+}
+
+test "audio after silence asks to be played at once, and only until it is" {
+    let p = Player.new(16_000)
+    let one: [f32; 320] = [0.25; 320]
+    let frame: Vec<f32> = []
+    assert p.deadline() == Option.None
+    assert p.push(500 * PLAY_MS, 1, one)
+    assert p.deadline() == Option.Some(500 * PLAY_MS)
+    assert p.next(500 * PLAY_MS, mut frame) == Option.Some(1)
+    assert p.deadline() == Option.Some(600 * PLAY_MS)
+    assert p.push(550 * PLAY_MS, 1, one)
+    assert p.deadline() == Option.Some(550 * PLAY_MS)
+}
+
+test "a partial frame waits 20 ms for more, then pads" {
+    let p = Player.new(16_000)
+    let head: [f32; 100] = [0.25; 100]
+    assert p.push(0, 1, head)
+    let frame: Vec<f32> = []
+    assert p.next(0, mut frame) == Option.None
+    assert p.deadline() == Option.Some(20 * PLAY_MS)
+    assert p.next(20 * PLAY_MS, mut frame) == Option.Some(1)
+    assert frame.len() == 320 && frame[99] == 0.25 && frame[100] == 0.0
+    assert p.deadline() == Option.Some(120 * PLAY_MS)
+}
+
+test "more samples during the wait delay the padding" {
+    let p = Player.new(16_000)
+    let first: [f32; 100] = [0.25; 100]
+    let second: [f32; 50] = [0.5; 50]
+    assert p.push(0, 1, first)
+    let frame: Vec<f32> = []
+    assert p.next(0, mut frame) == Option.None
+    assert p.push(0, 1, second)
+    assert p.next(20 * PLAY_MS, mut frame) == Option.None
+    assert p.deadline() == Option.Some(40 * PLAY_MS)
+    assert p.next(40 * PLAY_MS, mut frame) == Option.Some(1)
+    assert frame.len() == 320 && frame[0] == 0.25 && frame[100] == 0.5 && frame[150] == 0.0
+}
+
+test "samples are reported played only after the 100 ms latency" {
+    let p = Player.new(16_000)
+    let one: [f32; 640] = [0.25; 640]
+    assert p.push(0, 1, one)
+    let frame: Vec<f32> = []
+    assert p.next(0, mut frame) == Option.Some(1)
+    assert p.next(20 * PLAY_MS, mut frame) == Option.Some(1)
+    assert p.played(99 * PLAY_MS) == Option.None
+    assert p.played(100 * PLAY_MS) == Option.Some(Played { reply: 1, samples: 320 })
+    assert p.played(100 * PLAY_MS) == Option.None
+    assert p.played(120 * PLAY_MS) == Option.Some(Played { reply: 1, samples: 640 })
+    assert p.deadline() == Option.None
+}
+
+test "skipped audio counts as played at once, and the reply goes on" {
+    let p = Player.new(16_000)
+    let audio: [f32; 800] = [0.25; 800]
+    assert p.push(0, 1, audio)
+    let frame: Vec<f32> = []
+    assert p.next(0, mut frame) == Option.Some(1)
+    p.skip()
+    assert p.played(0) == Option.Some(Played { reply: 1, samples: 800 })
+    assert p.next(20 * PLAY_MS, mut frame) == Option.None
+    assert p.deadline() == Option.None
+    assert p.push(20 * PLAY_MS, 1, audio)
+    assert p.next(20 * PLAY_MS, mut frame) == Option.Some(1)
+    assert p.played(120 * PLAY_MS) == Option.Some(Played { reply: 1, samples: 1120 })
+}
+
+test "the queue refuses audio past 120 seconds" {
+    let p = Player.new(1_000)
+    let max = Vec.filled<f32>(120_000, 0.0)
+    assert p.push(0, 1, max.view_of())
+    let extra: [f32; 1] = [0.0]
+    assert !p.push(0, 1, extra)
+    assert p.push(0, 1, [])
+    let frame: Vec<f32> = []
+    assert p.next(0, mut frame) == Option.Some(1)
+    assert p.push(0, 1, extra)
+}
+
+test "flush drops the reply at once and refuses its late audio" {
+    let p = Player.new(16_000)
+    let one: [f32; 960] = [0.25; 960]
+    assert p.push(0, 1, one)
+    let frame: Vec<f32> = []
+    assert p.next(0, mut frame) == Option.Some(1)
+    p.flush(1)
+    assert p.next(20 * PLAY_MS, mut frame) == Option.None
+    assert p.played(200 * PLAY_MS) == Option.None
+    assert p.deadline() == Option.None
+    assert !p.push(0, 1, one)
+    assert p.push(300 * PLAY_MS, 2, one)
+    assert p.next(300 * PLAY_MS, mut frame) == Option.Some(2)
+}
+
+test "after a pause the audio starts again without a burst" {
+    let p = Player.new(16_000)
+    let one: [f32; 320] = [0.25; 320]
+    assert p.push(0, 1, one)
+    let frame: Vec<f32> = []
+    assert p.next(0, mut frame) == Option.Some(1)
+    assert p.next(1_000 * PLAY_MS, mut frame) == Option.None
+    let two: [f32; 640] = [0.5; 640]
+    assert p.push(1_000 * PLAY_MS, 1, two)
+    assert p.next(1_000 * PLAY_MS, mut frame) == Option.Some(1)
+    assert frame[0] == 0.5
+    assert p.next(1_000 * PLAY_MS, mut frame) == Option.None
+    assert p.next(1_020 * PLAY_MS, mut frame) == Option.Some(1)
+}
+
+test "a late wake-up catches up by at most five frames" {
+    let p = Player.new(16_000)
+    let many: Vec<f32> = []
+    for _ in 0..40 { for _ in 0..320 { many.push(0.25) } }
+    assert p.push(0, 1, many.view_of())
+    let frame: Vec<f32> = []
+    assert p.next(0, mut frame) == Option.Some(1)
+    let got: u64 = 0
+    while p.next(600 * PLAY_MS, mut frame) is .Some(_) { got += 1 }
+    assert got == 5
+    assert p.deadline() == Option.Some(620 * PLAY_MS)
+    assert p.played(600 * PLAY_MS) == Option.Some(Played { reply: 1, samples: 320 })
+    assert p.played(620 * PLAY_MS) == Option.Some(Played { reply: 1, samples: 640 })
+}
+
+test "audio of another reply is refused until the current one is flushed" {
+    let p = Player.new(16_000)
+    let one: [f32; 320] = [0.25; 320]
+    assert p.push(0, 2, one)
+    assert !p.push(0, 1, one)
+    assert !p.push(0, 3, one)
+    p.flush(1)
+    assert !p.push(0, 3, one)
+    p.flush(2)
+    assert !p.push(0, 2, one)
+    assert p.push(0, 3, one)
+}
+
+test "1000 frames follow the clock for 20 seconds with no drift" {
+    let p = Player.new(16_000)
+    let many = Vec.filled<f32>(320_000, 0.25)
+    assert p.push(0, 1, many.view_of())
+    let frame: Vec<f32> = []
+    let t: u64 = 0
+    assert p.next(t, mut frame) == Option.Some(1)
+    let done: u64 = 1
+    while done < 1000 {
+        let .Some(due) = p.deadline() else { assert false; return }
+        t = due
+        assert p.next(t, mut frame) == Option.Some(1)
+        done += 1
+    }
+    assert t == 999 * PLAY_FRAME
+    assert p.deadline() == Option.Some(1000 * PLAY_FRAME)
+}
+
+test "played never counts the silence that fills a frame" {
+    let p = Player.new(16_000)
+    let piece: [f32; 100] = [0.5; 100]
+    let frame: Vec<f32> = []
+    assert p.push(0, 1, piece)
+    let _ = p.next(0, mut frame)
+    let _ = p.next(20 * PLAY_MS, mut frame)
+    assert p.played(120 * PLAY_MS) == Option.Some(Played { reply: 1, samples: 100 })
+}
+
+test "the player asks to be woken for audio that was just pushed" {
+    let p = Player.new(16_000)
+    let one: [f32; 320] = [0.25; 320]
+    assert p.push(0, 1, one)
+    assert p.deadline().is_some()
+}

@@ -1,0 +1,701 @@
+namespace voice
+
+priv const AG_MS: u64 = 1_000_000
+
+priv fn step_agent(mut a: Agent, now: u64, input: Input) -> Vec<Action> {
+    let out: Vec<Action> = []
+    a.handle(now, input, mut out)
+    out
+}
+
+test "an utterance is transcribed and its transcript is reported once" {
+    let a = Agent.new(Config {})
+    assert step_agent(mut a, 0, .SpeechStarted) == []
+    assert step_agent(mut a, 10 * AG_MS, .SpeechStopped) == [Action.Transcribe { reply: 1 }]
+    assert step_agent(mut a, 20 * AG_MS, .Transcript { reply: 1, text: "hello" }) == [Action.UserSaid { reply: 1, text: "hello" }]
+}
+
+test "an empty transcript is noise and returns to idle" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStarted)
+    let _ = step_agent(mut a, 10 * AG_MS, .SpeechStopped)
+    assert step_agent(mut a, 20 * AG_MS, .Transcript { reply: 1, text: "" }) == []
+    assert a.deadline() == Option.None
+}
+
+test "a say speaks and finishes once the audio was played" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "Hello.", true, mut out)
+    assert out == [Action.Speak { reply: 1, part: 0, text: "Hello." }]
+    assert !a.audio(0, 2, 0, 320)
+    assert !a.audio(0, 1, 1, 320)
+    assert a.audio(0, 1, 0, 320)
+    assert step_agent(mut a, 1 * AG_MS, .Played { reply: 1, samples: 320 }) == []
+    assert step_agent(mut a, 2 * AG_MS, .PartDone { reply: 1, part: 0 }) == [Action.Finished { reply: 1, heard: "Hello.", complete: true }]
+    assert a.deadline() == Option.None
+}
+
+test "an ask streams sentences and speaks them one at a time" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.ask(0, Prompt { instructions: "be brief", tools: [] }, mut out)
+    assert out == [Action.Ask { reply: 1, messages: [Message.System("be brief")], tools: [] }]
+    assert step_agent(mut a, 10 * AG_MS, .Delta { reply: 1, text: "Hello. World" }) == [Action.Speak { reply: 1, part: 0, text: "Hello." }]
+    assert step_agent(mut a, 20 * AG_MS, .Delta { reply: 1, text: "." }) == []
+    assert step_agent(mut a, 30 * AG_MS, .ModelDone { reply: 1 }) == []
+    assert a.audio(30 * AG_MS, 1, 0, 320)
+    assert step_agent(mut a, 31 * AG_MS, .PartDone { reply: 1, part: 0 }) == [Action.Speak { reply: 1, part: 1, text: "World." }]
+    assert a.audio(31 * AG_MS, 1, 1, 320)
+    assert step_agent(mut a, 32 * AG_MS, .Played { reply: 1, samples: 640 }) == []
+    assert step_agent(mut a, 33 * AG_MS, .PartDone { reply: 1, part: 1 }) == [Action.Finished { reply: 1, heard: "Hello. World.", complete: true }]
+}
+
+test "an ask with no speech finishes with empty heard" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.ask(0, Prompt { instructions: "", tools: [] }, mut out)
+    assert step_agent(mut a, 10 * AG_MS, .ModelDone { reply: 1 }) == [Action.Finished { reply: 1, heard: "", complete: true }]
+}
+
+test "an empty say finishes at once" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "", true, mut out)
+    assert out == [Action.Finished { reply: 1, heard: "", complete: true }]
+}
+
+test "say ignores model output and pass waits for the next utterance" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "Hi.", true, mut out)
+    assert step_agent(mut a, 1 * AG_MS, .Delta { reply: 1, text: "ignored." }) == []
+    let _ = step_agent(mut a, 2 * AG_MS, .Played { reply: 1, samples: 0 })
+    assert a.audio(2 * AG_MS, 1, 0, 10)
+    assert step_agent(mut a, 3 * AG_MS, .Played { reply: 1, samples: 10 }) == []
+    assert step_agent(mut a, 4 * AG_MS, .PartDone { reply: 1, part: 0 }) == [Action.Finished { reply: 1, heard: "Hi.", complete: true }]
+    let _ = step_agent(mut a, 5 * AG_MS, .SpeechStarted)
+    let _ = step_agent(mut a, 6 * AG_MS, .SpeechStopped)
+    assert step_agent(mut a, 7 * AG_MS, .Transcript { reply: 2, text: "again" }) == [Action.UserSaid { reply: 2, text: "again" }]
+    a.pass(8 * AG_MS)
+    let _ = step_agent(mut a, 9 * AG_MS, .SpeechStarted)
+    let _ = step_agent(mut a, 10 * AG_MS, .SpeechStopped)
+    assert a.deadline() == Option.Some(10_010 * AG_MS)
+    assert step_agent(mut a, 11 * AG_MS, .Transcript { reply: 3, text: "ok" }) == [Action.UserSaid { reply: 3, text: "ok" }]
+}
+
+test "history keeps the user words and the assistant words that were heard" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStarted)
+    let _ = step_agent(mut a, 1 * AG_MS, .SpeechStopped)
+    let _ = step_agent(mut a, 2 * AG_MS, .Transcript { reply: 1, text: "hi" })
+    let out: Vec<Action> = []
+    a.ask(3 * AG_MS, Prompt { instructions: "sys", tools: [] }, mut out)
+    let _ = step_agent(mut a, 4 * AG_MS, .Delta { reply: 1, text: "hello." })
+    let _ = step_agent(mut a, 5 * AG_MS, .ModelDone { reply: 1 })
+    assert a.audio(5 * AG_MS, 1, 0, 100)
+    assert step_agent(mut a, 6 * AG_MS, .Played { reply: 1, samples: 100 }) == []
+    assert step_agent(mut a, 7 * AG_MS, .PartDone { reply: 1, part: 0 }) == [Action.Finished { reply: 1, heard: "hello.", complete: true }]
+    let _ = step_agent(mut a, 8 * AG_MS, .SpeechStarted)
+    let _ = step_agent(mut a, 9 * AG_MS, .SpeechStopped)
+    let _ = step_agent(mut a, 10 * AG_MS, .Transcript { reply: 2, text: "bye" })
+    let out2: Vec<Action> = []
+    a.ask(11 * AG_MS, Prompt { instructions: "sys", tools: [] }, mut out2)
+    assert out2 == [Action.Ask { reply: 2, messages: [
+        Message.System("sys"),
+        Message.User("hi"),
+        Message.Assistant { text: "hello.", calls: [] },
+        Message.User("bye"),
+    ], tools: [] }]
+}
+
+test "a partly heard reply reports only the heard words" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "hello world", true, mut out)
+    assert a.audio(0, 1, 0, 100)
+    assert step_agent(mut a, 1 * AG_MS, .Played { reply: 1, samples: 60 }) == []
+    assert step_agent(mut a, 2 * AG_MS, .PartDone { reply: 1, part: 0 }) == []
+    let cut = step_agent(mut a, 3 * AG_MS, .SpeechStarted)
+    assert cut == [
+        Action.Cancel { reply: 1 },
+        Action.Flush { reply: 1 },
+        Action.Finished { reply: 1, heard: "hello", complete: false },
+    ]
+}
+
+test "a Japanese partial reply cuts at a character border" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "こんにちは世界", true, mut out)
+    assert a.audio(0, 1, 0, 100)
+    assert step_agent(mut a, 1 * AG_MS, .Played { reply: 1, samples: 50 }) == []
+    assert step_agent(mut a, 2 * AG_MS, .PartDone { reply: 1, part: 0 }) == []
+    let cut = step_agent(mut a, 3 * AG_MS, .SpeechStarted)
+    assert cut[2] == Action.Finished { reply: 1, heard: "こんに", complete: false }
+}
+
+test "a transcript that never arrives times out as empty after 10 seconds" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStarted)
+    let _ = step_agent(mut a, 0, .SpeechStopped)
+    assert a.deadline() == Option.Some(10_000 * AG_MS)
+    assert step_agent(mut a, 10_000 * AG_MS, .Tick) == [Action.Cancel { reply: 1 }]
+    assert a.deadline() == Option.None
+}
+
+test "a reply that never makes audio times out with GaveUp" {
+    let a = Agent.new(Config { reply_timeout_ns: 100 * AG_MS })
+    let out: Vec<Action> = []
+    a.ask(0, Prompt { instructions: "", tools: [] }, mut out)
+    assert a.deadline() == Option.Some(100 * AG_MS)
+    assert step_agent(mut a, 100 * AG_MS, .Tick) == [Action.Cancel { reply: 1 }, Action.GaveUp { reply: 1, why: "timeout" }]
+    assert a.deadline() == Option.None
+}
+
+test "a failed transcription counts as empty and a failed reply gives up after Cancel" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStarted)
+    let _ = step_agent(mut a, 0, .SpeechStopped)
+    assert step_agent(mut a, 1 * AG_MS, .Failed { reply: 1 }) == []
+    assert a.deadline() == Option.None
+    let out: Vec<Action> = []
+    a.say(2 * AG_MS, "Hello.", true, mut out)
+    assert step_agent(mut a, 3 * AG_MS, .Failed { reply: 2 }) == [Action.Cancel { reply: 2 }, Action.GaveUp { reply: 2, why: "failed" }]
+}
+
+test "expect gives Silence once after the reply has ended" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "Hi.", true, mut out)
+    a.expect(1 * AG_MS, 50 * AG_MS)
+    assert a.deadline() == Option.Some(10_000 * AG_MS)
+    assert a.audio(1 * AG_MS, 1, 0, 10)
+    assert step_agent(mut a, 2 * AG_MS, .Played { reply: 1, samples: 10 }) == []
+    assert step_agent(mut a, 3 * AG_MS, .PartDone { reply: 1, part: 0 }) == [Action.Finished { reply: 1, heard: "Hi.", complete: true }]
+    assert a.deadline() == Option.Some(53 * AG_MS)
+    assert step_agent(mut a, 52 * AG_MS, .Tick) == []
+    assert step_agent(mut a, 53 * AG_MS, .Tick) == [Action.Silence]
+    assert step_agent(mut a, 54 * AG_MS, .Tick) == []
+    assert a.deadline() == Option.None
+}
+
+test "speech pauses expect and noise starts the full time again" {
+    let a = Agent.new(Config {})
+    a.expect(0, 100 * AG_MS)
+    assert a.deadline() == Option.Some(100 * AG_MS)
+    let _ = step_agent(mut a, 10 * AG_MS, .SpeechStarted)
+    assert a.deadline() == Option.None
+    let _ = step_agent(mut a, 20 * AG_MS, .SpeechStopped)
+    assert step_agent(mut a, 30 * AG_MS, .Transcript { reply: 1, text: "" }) == []
+    assert a.deadline() == Option.Some(130 * AG_MS)
+    assert step_agent(mut a, 129 * AG_MS, .Tick) == []
+    assert step_agent(mut a, 130 * AG_MS, .Tick) == [Action.Silence]
+    assert a.deadline() == Option.None
+}
+
+test "UserSaid clears expect so real words never lead to Silence" {
+    let a = Agent.new(Config {})
+    a.expect(0, 100 * AG_MS)
+    let _ = step_agent(mut a, 10 * AG_MS, .SpeechStarted)
+    let _ = step_agent(mut a, 20 * AG_MS, .SpeechStopped)
+    assert step_agent(mut a, 30 * AG_MS, .Transcript { reply: 1, text: "hi" }) == [Action.UserSaid { reply: 1, text: "hi" }]
+    a.pass(40 * AG_MS)
+    assert a.deadline() == Option.None
+    assert step_agent(mut a, 200 * AG_MS, .Tick) == []
+}
+
+test "two utterances before UserSaid join in speaking order" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStarted)
+    assert step_agent(mut a, 1 * AG_MS, .SpeechStopped) == [Action.Transcribe { reply: 1 }]
+    let _ = step_agent(mut a, 2 * AG_MS, .SpeechStarted)
+    assert step_agent(mut a, 3 * AG_MS, .SpeechStopped) == [Action.Transcribe { reply: 2 }]
+    assert step_agent(mut a, 4 * AG_MS, .Transcript { reply: 2, text: "second" }) == []
+    assert step_agent(mut a, 5 * AG_MS, .Transcript { reply: 1, text: "first" }) == [Action.UserSaid { reply: 2, text: "first second" }]
+}
+
+test "Japanese utterances join without a space" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStarted)
+    let _ = step_agent(mut a, 1 * AG_MS, .SpeechStopped)
+    let _ = step_agent(mut a, 2 * AG_MS, .SpeechStarted)
+    let _ = step_agent(mut a, 3 * AG_MS, .SpeechStopped)
+    let _ = step_agent(mut a, 4 * AG_MS, .Transcript { reply: 2, text: "こんにちは" })
+    assert step_agent(mut a, 5 * AG_MS, .Transcript { reply: 1, text: "世界" }) == [Action.UserSaid { reply: 2, text: "世界こんにちは" }]
+}
+
+test "an earlier transcript times out after 10 seconds while the next one waits" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStarted)
+    let _ = step_agent(mut a, 1 * AG_MS, .SpeechStopped)
+    let _ = step_agent(mut a, 2 * AG_MS, .SpeechStarted)
+    let _ = step_agent(mut a, 3 * AG_MS, .SpeechStopped)
+    assert step_agent(mut a, 4 * AG_MS, .Transcript { reply: 2, text: "second" }) == []
+    assert step_agent(mut a, 10_001 * AG_MS, .Tick) == [Action.Cancel { reply: 1 }, Action.UserSaid { reply: 2, text: "second" }]
+    assert a.deadline() == Option.Some(20_001 * AG_MS)
+}
+
+test "an ask cancelled before any answer audio is heard joins the next user words in history" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStarted)
+    let _ = step_agent(mut a, 1 * AG_MS, .SpeechStopped)
+    let _ = step_agent(mut a, 2 * AG_MS, .Transcript { reply: 1, text: "first" })
+    let out: Vec<Action> = []
+    a.ask(3 * AG_MS, Prompt { instructions: "sys", tools: [] }, mut out)
+    assert step_agent(mut a, 4 * AG_MS, .SpeechStarted) == [
+        Action.Cancel { reply: 1 },
+        Action.Finished { reply: 1, heard: "", complete: false },
+    ]
+    assert step_agent(mut a, 5 * AG_MS, .SpeechStopped) == [Action.Transcribe { reply: 2 }]
+    assert step_agent(mut a, 6 * AG_MS, .Transcript { reply: 2, text: "second" }) == [Action.UserSaid { reply: 2, text: "second" }]
+    let out2: Vec<Action> = []
+    a.ask(7 * AG_MS, Prompt { instructions: "sys", tools: [] }, mut out2)
+    assert out2 == [Action.Ask { reply: 2, messages: [Message.System("sys"), Message.User("first second")], tools: [] }]
+}
+
+test "a Transcript that arrives while the user talks again waits for the new utterance" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStarted)
+    let _ = step_agent(mut a, 1 * AG_MS, .SpeechStopped)
+    let _ = step_agent(mut a, 2 * AG_MS, .SpeechStarted)
+    assert step_agent(mut a, 3 * AG_MS, .Transcript { reply: 1, text: "first" }) == []
+    let _ = step_agent(mut a, 4 * AG_MS, .SpeechStopped)
+    assert step_agent(mut a, 5 * AG_MS, .Transcript { reply: 2, text: "second" }) == [Action.UserSaid { reply: 2, text: "first second" }]
+}
+
+test "a tool round calls the tool and asks again with the result in history" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.ask(0, Prompt { instructions: "sys", tools: [] }, mut out)
+    assert step_agent(mut a, 1 * AG_MS, .Delta { reply: 1, text: "Let me check. " }) == [Action.Speak { reply: 1, part: 0, text: "Let me check." }]
+    assert step_agent(mut a, 2 * AG_MS, .ToolCall { reply: 1, name: "weather", arguments: "{}" }) == []
+    assert step_agent(mut a, 3 * AG_MS, .ModelDone { reply: 1 }) == [Action.CallTool { reply: 1, id: "call_1", name: "weather", arguments: "{}" }]
+    assert a.audio(3 * AG_MS, 1, 0, 100)
+    assert step_agent(mut a, 4 * AG_MS, .Played { reply: 1, samples: 100 }) == []
+    assert step_agent(mut a, 5 * AG_MS, .PartDone { reply: 1, part: 0 }) == []
+    let retry = step_agent(mut a, 6 * AG_MS, .ToolResult { id: "call_1", content: "sunny", go_on: true })
+    assert retry == [Action.Ask { reply: 1, messages: [
+        Message.System("sys"),
+        Message.Assistant { text: "Let me check.", calls: [ToolCall { id: "call_1", name: "weather", arguments: "{}" }] },
+        Message.ToolResult { id: "call_1", content: "sunny" },
+    ], tools: [] }]
+    assert step_agent(mut a, 7 * AG_MS, .Delta { reply: 1, text: "It is sunny. " }) == [Action.Speak { reply: 1, part: 1, text: "It is sunny." }]
+    assert step_agent(mut a, 8 * AG_MS, .ModelDone { reply: 1 }) == []
+    assert a.audio(8 * AG_MS, 1, 1, 100)
+    assert step_agent(mut a, 9 * AG_MS, .Played { reply: 1, samples: 200 }) == []
+    assert step_agent(mut a, 10 * AG_MS, .PartDone { reply: 1, part: 1 }) == [Action.Finished { reply: 1, heard: "Let me check. It is sunny.", complete: true }]
+}
+
+test "a tool result with go_on false ends the reply after its text without another Ask" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.ask(0, Prompt { instructions: "sys", tools: [] }, mut out)
+    let _ = step_agent(mut a, 1 * AG_MS, .Delta { reply: 1, text: "Done. " })
+    let _ = step_agent(mut a, 2 * AG_MS, .ToolCall { reply: 1, name: "pick", arguments: "{}" })
+    assert step_agent(mut a, 3 * AG_MS, .ModelDone { reply: 1 }) == [Action.CallTool { reply: 1, id: "call_1", name: "pick", arguments: "{}" }]
+    assert a.audio(3 * AG_MS, 1, 0, 100)
+    assert step_agent(mut a, 4 * AG_MS, .Played { reply: 1, samples: 100 }) == []
+    assert step_agent(mut a, 5 * AG_MS, .PartDone { reply: 1, part: 0 }) == []
+    let done = step_agent(mut a, 6 * AG_MS, .ToolResult { id: "call_1", content: "next", go_on: false })
+    assert done == [Action.Finished { reply: 1, heard: "Done.", complete: true }]
+    assert a.deadline() == Option.None
+}
+
+test "a model that calls tools without text still ends with empty heard after go_on false" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.ask(0, Prompt { instructions: "", tools: [] }, mut out)
+    let _ = step_agent(mut a, 1 * AG_MS, .ToolCall { reply: 1, name: "go", arguments: "{}" })
+    assert step_agent(mut a, 2 * AG_MS, .ModelDone { reply: 1 }) == [Action.CallTool { reply: 1, id: "call_1", name: "go", arguments: "{}" }]
+    assert step_agent(mut a, 3 * AG_MS, .ToolResult { id: "call_1", content: "ok", go_on: false }) == [Action.Finished { reply: 1, heard: "", complete: true }]
+}
+
+test "a tool result gives the waiting reply more time" {
+    let a = Agent.new(Config { reply_timeout_ns: 100 * AG_MS })
+    let out: Vec<Action> = []
+    a.ask(0, Prompt { instructions: "", tools: [] }, mut out)
+    let _ = step_agent(mut a, 10 * AG_MS, .ToolCall { reply: 1, name: "a", arguments: "{}" })
+    let _ = step_agent(mut a, 10 * AG_MS, .ToolCall { reply: 1, name: "b", arguments: "{}" })
+    let _ = step_agent(mut a, 10 * AG_MS, .ModelDone { reply: 1 })
+    assert a.deadline() == Option.Some(110 * AG_MS)
+    assert step_agent(mut a, 100 * AG_MS, .ToolResult { id: "call_1", content: "one", go_on: true }) == []
+    assert a.deadline() == Option.Some(200 * AG_MS)
+    assert step_agent(mut a, 110 * AG_MS, .Tick) == []
+    let retry = step_agent(mut a, 150 * AG_MS, .ToolResult { id: "call_2", content: "two", go_on: true })
+    assert retry == [Action.Ask { reply: 1, messages: [
+        Message.System(""),
+        Message.Assistant { text: "", calls: [
+            ToolCall { id: "call_1", name: "a", arguments: "{}" },
+            ToolCall { id: "call_2", name: "b", arguments: "{}" },
+        ] },
+        Message.ToolResult { id: "call_1", content: "one" },
+        Message.ToolResult { id: "call_2", content: "two" },
+    ], tools: [] }]
+    assert a.deadline() == Option.Some(250 * AG_MS)
+}
+
+test "tool calls get a new id in every round and stop after eight rounds" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.ask(0, Prompt { instructions: "", tools: [] }, mut out)
+    let asks: u64 = 1
+    let calls: u64 = 0
+    let last_call_id: str = ""
+    loop (round: u64 = 1) {
+        if round > 8 { break }
+        let _ = step_agent(mut a, 1 * AG_MS, .ToolCall { reply: 1, name: "tool", arguments: "{}" })
+        let done = step_agent(mut a, 2 * AG_MS, .ModelDone { reply: 1 })
+        if done.len() == 1 && done[0] is .CallTool { id, .. } {
+            last_call_id = id.clone()
+            calls += 1
+        }
+        let result = step_agent(mut a, 3 * AG_MS, .ToolResult { id: last_call_id.clone(), content: "ok", go_on: true })
+        if result.is_empty() {
+            // Last round: no more Ask; the next ToolResult would finish.
+        }
+        if result.len() == 1 && result[0] is .Ask { .. } {
+            asks += 1
+        }
+        if round == 8 {
+            assert result == [Action.Finished { reply: 1, heard: "", complete: true }]
+        }
+        continue(round + 1)
+    }
+    assert asks == 8
+    assert calls == 8
+    assert last_call_id == "call_8"
+    assert a.deadline() == Option.None
+}
+
+test "interrupting while tools run keeps the calls and a late result still reaches history" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.ask(0, Prompt { instructions: "sys", tools: [] }, mut out)
+    let _ = step_agent(mut a, 1 * AG_MS, .ToolCall { reply: 1, name: "book", arguments: "{}" })
+    assert step_agent(mut a, 2 * AG_MS, .ModelDone { reply: 1 }) == [Action.CallTool { reply: 1, id: "call_1", name: "book", arguments: "{}" }]
+    assert step_agent(mut a, 3 * AG_MS, .SpeechStarted) == [
+        Action.Cancel { reply: 1 },
+        Action.Finished { reply: 1, heard: "", complete: false },
+    ]
+    assert step_agent(mut a, 4 * AG_MS, .SpeechStopped) == [Action.Transcribe { reply: 2 }]
+    let _ = step_agent(mut a, 5 * AG_MS, .Transcript { reply: 2, text: "thanks" })
+    assert step_agent(mut a, 6 * AG_MS, .ToolResult { id: "call_1", content: "booked", go_on: true }) == []
+    let out2: Vec<Action> = []
+    a.ask(7 * AG_MS, Prompt { instructions: "sys", tools: [] }, mut out2)
+    assert out2 == [Action.Ask { reply: 2, messages: [
+        Message.System("sys"),
+        Message.Assistant { text: "", calls: [ToolCall { id: "call_1", name: "book", arguments: "{}" }] },
+        Message.ToolResult { id: "call_1", content: "booked" },
+        Message.User("thanks"),
+    ], tools: [] }]
+}
+
+test "speech during a barge_in false reply is dropped if it ends before the reply" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "Wait.", false, mut out)
+    assert step_agent(mut a, 1 * AG_MS, .SpeechStarted) == []
+    assert step_agent(mut a, 2 * AG_MS, .SpeechStopped) == []
+    assert a.audio(2 * AG_MS, 1, 0, 10)
+    assert step_agent(mut a, 3 * AG_MS, .Played { reply: 1, samples: 10 }) == []
+    assert step_agent(mut a, 4 * AG_MS, .PartDone { reply: 1, part: 0 }) == [Action.Finished { reply: 1, heard: "Wait.", complete: true }]
+    assert a.deadline() == Option.None
+    let _ = step_agent(mut a, 5 * AG_MS, .SpeechStarted)
+    assert step_agent(mut a, 6 * AG_MS, .SpeechStopped) == [Action.Transcribe { reply: 2 }]
+}
+
+test "speech that began before a barge_in false reply is transcribed" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStopped)
+    assert step_agent(mut a, 1 * AG_MS, .SpeechStarted) == []
+    assert step_agent(mut a, 2 * AG_MS, .Transcript { reply: 1, text: "yes" }) == []
+    let out: Vec<Action> = []
+    a.say(3 * AG_MS, "Wait.", false, mut out)
+    assert step_agent(mut a, 4 * AG_MS, .SpeechStopped) == [Action.Transcribe { reply: 3 }]
+}
+
+test "speech started before a barge_in false reply is transcribed when it stops" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStarted)
+    let out: Vec<Action> = []
+    a.say(1 * AG_MS, "Wait.", false, mut out)
+    assert step_agent(mut a, 2 * AG_MS, .SpeechStopped) == [Action.Transcribe { reply: 2 }]
+}
+
+test "speech still going when a barge_in false reply ends starts listening then" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "Wait.", false, mut out)
+    assert step_agent(mut a, 1 * AG_MS, .SpeechStarted) == []
+    assert a.audio(1 * AG_MS, 1, 0, 10)
+    assert step_agent(mut a, 2 * AG_MS, .Played { reply: 1, samples: 10 }) == []
+    assert step_agent(mut a, 3 * AG_MS, .PartDone { reply: 1, part: 0 }) == [Action.Finished { reply: 1, heard: "Wait.", complete: true }]
+    assert a.deadline() == Option.None
+    assert step_agent(mut a, 4 * AG_MS, .SpeechStopped) == [Action.Transcribe { reply: 2 }]
+}
+
+test "a failed reply records what was heard and gives up after Cancel" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "hello world", true, mut out)
+    assert a.audio(0, 1, 0, 100)
+    assert step_agent(mut a, 1 * AG_MS, .Played { reply: 1, samples: 60 }) == []
+    assert step_agent(mut a, 2 * AG_MS, .PartDone { reply: 1, part: 0 }) == []
+    assert step_agent(mut a, 3 * AG_MS, .Failed { reply: 1 }) == [
+        Action.Cancel { reply: 1 },
+        Action.Flush { reply: 1 },
+        Action.GaveUp { reply: 1, why: "failed" },
+    ]
+    let _ = step_agent(mut a, 4 * AG_MS, .SpeechStarted)
+    let _ = step_agent(mut a, 5 * AG_MS, .SpeechStopped)
+    let _ = step_agent(mut a, 6 * AG_MS, .Transcript { reply: 2, text: "next" })
+    let out2: Vec<Action> = []
+    a.ask(7 * AG_MS, Prompt { instructions: "sys", tools: [] }, mut out2)
+    assert out2 == [Action.Ask { reply: 2, messages: [
+        Message.System("sys"),
+        Message.Assistant { text: "hello", calls: [] },
+        Message.User("next"),
+    ], tools: [] }]
+}
+
+test "a finished part's samples per character estimate an unfinished part" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.ask(0, Prompt { instructions: "", tools: [] }, mut out)
+    let _ = step_agent(mut a, 1 * AG_MS, .Delta { reply: 1, text: "Done. alpha beta gamma" })
+    assert step_agent(mut a, 2 * AG_MS, .ModelDone { reply: 1 }) == []
+    assert a.audio(2 * AG_MS, 1, 0, 500)
+    assert step_agent(mut a, 3 * AG_MS, .Played { reply: 1, samples: 500 }) == []
+    assert step_agent(mut a, 4 * AG_MS, .PartDone { reply: 1, part: 0 }) == [Action.Speak { reply: 1, part: 1, text: "alpha beta gamma" }]
+    assert a.audio(4 * AG_MS, 1, 1, 500)
+    assert step_agent(mut a, 5 * AG_MS, .Played { reply: 1, samples: 1000 }) == []
+    let cut = step_agent(mut a, 6 * AG_MS, .SpeechStarted)
+    assert cut == [
+        Action.Cancel { reply: 1 },
+        Action.Finished { reply: 1, heard: "Done. alpha", complete: false },
+    ]
+}
+
+test "unfinished Japanese and English parts use default characters per second" {
+    let jp = Agent.new(Config { sample_rate: 1_000 })
+    let out: Vec<Action> = []
+    jp.say(0, "こんにちは世界", true, mut out)
+    assert jp.audio(0, 1, 0, 500)
+    assert step_agent(mut jp, 1 * AG_MS, .Played { reply: 1, samples: 500 }) == []
+    let jcut = step_agent(mut jp, 2 * AG_MS, .SpeechStarted)
+    assert jcut[1] == Action.Finished { reply: 1, heard: "こんに", complete: false }
+
+    let en = Agent.new(Config { sample_rate: 1_000 })
+    let out2: Vec<Action> = []
+    en.say(0, "hello world again", true, mut out2)
+    assert en.audio(0, 1, 0, 500)
+    assert step_agent(mut en, 1 * AG_MS, .Played { reply: 1, samples: 500 }) == []
+    let ecut = step_agent(mut en, 2 * AG_MS, .SpeechStarted)
+    assert ecut[1] == Action.Finished { reply: 1, heard: "hello", complete: false }
+}
+
+test "a part with zero samples is heard as nothing and never divides by zero" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "silent", true, mut out)
+    assert step_agent(mut a, 1 * AG_MS, .PartDone { reply: 1, part: 0 }) == [Action.Finished { reply: 1, heard: "", complete: true }]
+}
+
+test "inputs for an old reply are ignored" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "Hi.", true, mut out)
+    assert a.audio(0, 1, 0, 10)
+    assert step_agent(mut a, 1 * AG_MS, .Played { reply: 1, samples: 10 }) == []
+    assert step_agent(mut a, 2 * AG_MS, .PartDone { reply: 1, part: 0 }) == [Action.Finished { reply: 1, heard: "Hi.", complete: true }]
+    assert !a.audio(3 * AG_MS, 1, 0, 10)
+    assert step_agent(mut a, 3 * AG_MS, .Delta { reply: 1, text: "late." }) == []
+    assert step_agent(mut a, 3 * AG_MS, .PartDone { reply: 1, part: 0 }) == []
+    assert step_agent(mut a, 3 * AG_MS, .Played { reply: 1, samples: 10 }) == []
+    assert step_agent(mut a, 3 * AG_MS, .Failed { reply: 1 }) == []
+    assert step_agent(mut a, 3 * AG_MS, .Transcript { reply: 1, text: "late" }) == []
+    let out2: Vec<Action> = []
+    a.say(4 * AG_MS, "Next.", true, mut out2)
+    assert step_agent(mut a, 5 * AG_MS, .Delta { reply: 1, text: "old." }) == []
+    assert !a.audio(5 * AG_MS, 1, 0, 10)
+}
+
+test "a say made while an utterance is transcribed does not reuse its reply number" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStarted)
+    assert step_agent(mut a, 1 * AG_MS, .SpeechStopped) == [Action.Transcribe { reply: 1 }]
+    let out: Vec<Action> = []
+    a.say(2 * AG_MS, "one", true, mut out)
+    assert out == [Action.Speak { reply: 2, part: 0, text: "one" }]
+    assert a.audio(2 * AG_MS, 2, 0, 10)
+    assert step_agent(mut a, 3 * AG_MS, .Played { reply: 2, samples: 10 }) == []
+    assert step_agent(mut a, 4 * AG_MS, .PartDone { reply: 2, part: 0 }) == [Action.Finished { reply: 2, heard: "one", complete: true }]
+    assert step_agent(mut a, 5 * AG_MS, .Transcript { reply: 1, text: "hi" }) == [Action.UserSaid { reply: 1, text: "hi" }]
+    let out2: Vec<Action> = []
+    a.say(6 * AG_MS, "two", true, mut out2)
+    assert out2 == [Action.Speak { reply: 3, part: 0, text: "two" }]
+}
+
+test "words spoken while a barge_in true reply is active are still transcribed" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStarted)
+    let out: Vec<Action> = []
+    a.say(1 * AG_MS, "Wait.", true, mut out)
+    assert out == [Action.Speak { reply: 1, part: 0, text: "Wait." }]
+    assert step_agent(mut a, 2 * AG_MS, .SpeechStopped) == [Action.Transcribe { reply: 2 }]
+    assert step_agent(mut a, 3 * AG_MS, .Transcript { reply: 2, text: "hello" }) == [Action.UserSaid { reply: 2, text: "hello" }]
+    assert a.audio(3 * AG_MS, 1, 0, 10)
+    assert step_agent(mut a, 4 * AG_MS, .Played { reply: 1, samples: 10 }) == []
+    assert step_agent(mut a, 5 * AG_MS, .PartDone { reply: 1, part: 0 }) == [Action.Finished { reply: 1, heard: "Wait.", complete: true }]
+}
+
+test "a failed reply does not flush audio that was all played" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "Hi.", true, mut out)
+    assert a.audio(0, 1, 0, 10)
+    assert step_agent(mut a, 1 * AG_MS, .Played { reply: 1, samples: 10 }) == []
+    assert step_agent(mut a, 2 * AG_MS, .Failed { reply: 1 }) == [Action.Cancel { reply: 1 }, Action.GaveUp { reply: 1, why: "failed" }]
+}
+
+test "a say splits its text through Sentences like the model's text" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "First. Second.", true, mut out)
+    assert out == [Action.Speak { reply: 1, part: 0, text: "First." }]
+    assert a.audio(0, 1, 0, 10)
+    assert step_agent(mut a, 1 * AG_MS, .Played { reply: 1, samples: 10 }) == []
+    assert step_agent(mut a, 2 * AG_MS, .PartDone { reply: 1, part: 0 }) == [Action.Speak { reply: 1, part: 1, text: "Second." }]
+    assert a.audio(2 * AG_MS, 1, 1, 10)
+    assert step_agent(mut a, 3 * AG_MS, .Played { reply: 1, samples: 20 }) == []
+    assert step_agent(mut a, 4 * AG_MS, .PartDone { reply: 1, part: 1 }) == [Action.Finished { reply: 1, heard: "First. Second.", complete: true }]
+}
+
+test "the agent does not finish while the player still holds audio" {
+    let a = Agent.new(Config {})
+    let p = Player.new(16_000)
+    let out: Vec<Action> = []
+    a.say(0, "Hello there.", true, mut out)
+    let piece: [f32; 100] = [0.5; 100]
+    let frame: Vec<f32> = []
+    let now: u64 = 0
+    for _ in 0..12 {
+        assert a.audio(now, 1, 0, 100)
+        assert p.push(now, 1, piece)
+        let _ = p.next(now, mut frame)
+        let _ = p.next(now + 20 * AG_MS, mut frame)
+        now += 60 * AG_MS
+    }
+    let tail = Vec.filled<f32>(6_400, 0.5)
+    assert a.audio(now, 1, 0, 6_400)
+    assert p.push(now, 1, tail.view_of())
+    let _ = step_agent(mut a, now, .PartDone { reply: 1, part: 0 })
+    let finished = false
+    for _ in 0..100 {
+        while p.next(now, mut frame) is .Some(_) {}
+        if p.played(now) is .Some(got) {
+            for action in step_agent(mut a, now, .Played { reply: got.reply, samples: got.samples }) {
+                if action is .Finished { .. } { finished = true }
+            }
+        }
+        if finished { break }
+        now += 20 * AG_MS
+    }
+    assert finished
+    assert p.buffer.len() == 0
+}
+
+test "a tool that never answers after some words ends in GaveUp" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.ask(0, Prompt { instructions: "sys", tools: [] }, mut out)
+    let _ = step_agent(mut a, 1 * AG_MS, .Delta { reply: 1, text: "Let me check. " })
+    let _ = step_agent(mut a, 2 * AG_MS, .ToolCall { reply: 1, name: "weather", arguments: "{}" })
+    let _ = step_agent(mut a, 3 * AG_MS, .ModelDone { reply: 1 })
+    assert a.audio(4 * AG_MS, 1, 0, 100)
+    let _ = step_agent(mut a, 5 * AG_MS, .PartDone { reply: 1, part: 0 })
+    let _ = step_agent(mut a, 6 * AG_MS, .Played { reply: 1, samples: 100 })
+    let .Some(due) = a.deadline() else { assert false; return }
+    let out2 = step_agent(mut a, due, .Tick)
+    assert out2[out2.len() - 1] == Action.GaveUp { reply: 1, why: "timeout" }
+}
+
+test "a timeout with sound left cancels, flushes, then gives up" {
+    let a = Agent.new(Config { stall_timeout_ns: 100 * AG_MS })
+    let out: Vec<Action> = []
+    a.say(0, "Hello there.", true, mut out)
+    assert a.audio(0, 1, 0, 100)
+    let _ = step_agent(mut a, 1 * AG_MS, .Played { reply: 1, samples: 40 })
+    let .Some(due) = a.deadline() else { assert false; return }
+    assert step_agent(mut a, due, .Tick) == [
+        Action.Cancel { reply: 1 },
+        Action.Flush { reply: 1 },
+        Action.GaveUp { reply: 1, why: "timeout" },
+    ]
+}
+
+test "a stream that dies in the middle of a sentence ends in GaveUp" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.say(0, "Hello there.", true, mut out)
+    assert a.audio(0, 1, 0, 100)
+    let _ = step_agent(mut a, 1 * AG_MS, .Played { reply: 1, samples: 100 })
+    let .Some(due) = a.deadline() else { assert false; return }
+    let last = step_agent(mut a, due, .Tick)
+    assert last[last.len() - 1] == Action.GaveUp { reply: 1, why: "timeout" }
+}
+
+test "words spoken around a fast tool stay in the history" {
+    let a = Agent.new(Config {})
+    let out: Vec<Action> = []
+    a.ask(0, Prompt { instructions: "sys", tools: [] }, mut out)
+    let _ = step_agent(mut a, 1 * AG_MS, .Delta { reply: 1, text: "Let me check. " })
+    let _ = step_agent(mut a, 2 * AG_MS, .ToolCall { reply: 1, name: "weather", arguments: "{}" })
+    let _ = step_agent(mut a, 3 * AG_MS, .ModelDone { reply: 1 })
+    let _ = step_agent(mut a, 4 * AG_MS, .ToolResult { id: "call_1", content: "sunny", go_on: true })
+    assert a.audio(5 * AG_MS, 1, 0, 100)
+    let _ = step_agent(mut a, 6 * AG_MS, .PartDone { reply: 1, part: 0 })
+    let _ = step_agent(mut a, 7 * AG_MS, .Delta { reply: 1, text: "It is sunny." })
+    let _ = step_agent(mut a, 8 * AG_MS, .ModelDone { reply: 1 })
+    assert a.audio(9 * AG_MS, 1, 1, 100)
+    let _ = step_agent(mut a, 10 * AG_MS, .PartDone { reply: 1, part: 1 })
+    let done = step_agent(mut a, 11 * AG_MS, .Played { reply: 1, samples: 200 })
+    assert done == [Action.Finished { reply: 1, heard: "Let me check. It is sunny.", complete: true }]
+    assert a.history.messages("sys") == [
+        Message.System("sys"),
+        Message.Assistant { text: "Let me check.", calls: [ToolCall { id: "call_1", name: "weather", arguments: "{}" }] },
+        Message.ToolResult { id: "call_1", content: "sunny" },
+        Message.Assistant { text: "It is sunny.", calls: [] },
+    ]
+}
+
+test "a late transcription failure does not end the answer" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStopped)
+    let _ = step_agent(mut a, 1 * AG_MS, .SpeechStopped)
+    let _ = step_agent(mut a, 2 * AG_MS, .Transcript { reply: 1, text: "hello" })
+    assert step_agent(mut a, 10_001 * AG_MS, .Tick) == [Action.Cancel { reply: 2 }, Action.UserSaid { reply: 2, text: "hello" }]
+    let out: Vec<Action> = []
+    a.ask(10_002 * AG_MS, Prompt { instructions: "sys", tools: [] }, mut out)
+    assert out[0] is .Ask { reply: 3, .. }
+    assert step_agent(mut a, 10_003 * AG_MS, .Failed { reply: 2 }) == []
+}
+
+test "a transcript of only white space is noise" {
+    let a = Agent.new(Config {})
+    let _ = step_agent(mut a, 0, .SpeechStopped)
+    assert step_agent(mut a, 1 * AG_MS, .Transcript { reply: 1, text: " \n" }) == []
+    assert a.deadline() == Option.None
+}
+
+test "the next sentence is synthesized once less than 20 seconds are left to hear" {
+    let a = Agent.new(Config { sample_rate: 1000 })
+    let out: Vec<Action> = []
+    a.say(0, "One. Two.", true, mut out)
+    assert a.audio(0, 1, 0, 30_000)
+    assert step_agent(mut a, 1 * AG_MS, .PartDone { reply: 1, part: 0 }) == []
+    assert step_agent(mut a, 2 * AG_MS, .Played { reply: 1, samples: 10_000 }) == []
+    assert step_agent(mut a, 3 * AG_MS, .Played { reply: 1, samples: 10_001 }) == [Action.Speak { reply: 1, part: 1, text: "Two." }]
+    assert step_agent(mut a, 4 * AG_MS, .Played { reply: 1, samples: 10_002 }) == []
+}

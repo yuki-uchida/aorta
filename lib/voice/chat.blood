@@ -1,0 +1,390 @@
+/// The bodies of OpenAI-compatible chat completions requests and responses, without HTTP.
+namespace voice
+
+/// A tool whose `parameters` are not valid JSON, so it cannot be sent in a request.
+@derive(Eq, Show)
+pub struct BadTool {
+    pub name: str,
+}
+
+/// A chat response or stream event that cannot be read.
+@derive(Eq, Show)
+pub struct BadChat {
+    pub message: str,
+}
+
+/// A tool the model may call. `parameters` is a JSON schema as text.
+@derive(Eq, Show)
+pub struct Tool {
+    pub name: str,
+    pub description: str,
+    pub parameters: str,
+}
+
+/// One thing a streamed chat completion delivered.
+@derive(Eq, Show)
+pub enum ChatEvent {
+    Text(str),
+    Call(ToolCall),
+    Done,
+}
+
+priv const MAX_CALLS: u64 = 32
+priv const MAX_RESPONSE_CHARS: u64 = 1_048_576
+
+/// The JSON body for a streaming chat completions request. Fails if a tool's `parameters` are
+/// not valid JSON. An empty `tools` list leaves the field out.
+pub fn chat_request(model: str, messages: [Message], tools: [Tool]) -> str fails { BadTool } {
+    for t in tools {
+        if !valid_json_text(t.parameters) {
+            fail BadTool { name: t.name.clone() }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"model\":")
+    std.json.push_str(mut out, model)
+    out.push_str(",\"messages\":[")
+    for i in 0..messages.len() {
+        if i > 0 { out.push_str(",") }
+        push_message(mut out, messages[i])
+    }
+    out.push_str("]")
+    if tools.len() > 0 {
+        out.push_str(",\"tools\":[")
+        for i in 0..tools.len() {
+            if i > 0 { out.push_str(",") }
+            let t = tools[i]
+            out.push_str("{\"type\":\"function\",\"function\":{\"name\":")
+            std.json.push_str(mut out, t.name)
+            out.push_str(",\"description\":")
+            std.json.push_str(mut out, t.description)
+            out.push_str(",\"parameters\":")
+            out.push_str(t.parameters)
+            out.push_str("}}")
+        }
+        out.push_str("]")
+    }
+    out.push_str(",\"stream\":true}")
+    out.into_str() ?? ""
+}
+
+priv fn push_message(mut out: std.bytes.Bytes, m: Message) {
+    match m {
+        Message.System(text) => push_role_text(mut out, "system", text),
+        Message.User(text) => push_role_text(mut out, "user", text),
+        Message.Assistant { text, calls } => {
+            if calls.len() == 0 {
+                push_role_text(mut out, "assistant", text)
+            } else {
+                out.push_str("{\"role\":\"assistant\",\"content\":")
+                if text.is_empty() {
+                    out.push_str("null")
+                } else {
+                    std.json.push_str(mut out, text)
+                }
+                out.push_str(",\"tool_calls\":[")
+                for i in 0..calls.len() {
+                    if i > 0 { out.push_str(",") }
+                    let c = calls[i]
+                    out.push_str("{\"id\":")
+                    std.json.push_str(mut out, c.id)
+                    out.push_str(",\"type\":\"function\",\"function\":{\"name\":")
+                    std.json.push_str(mut out, c.name)
+                    out.push_str(",\"arguments\":")
+                    std.json.push_str(mut out, c.arguments)
+                    out.push_str("}}")
+                }
+                out.push_str("]}")
+            }
+        },
+        Message.ToolResult { id, content } => {
+            out.push_str("{\"role\":\"tool\",\"tool_call_id\":")
+            std.json.push_str(mut out, id)
+            out.push_str(",\"content\":")
+            std.json.push_str(mut out, content)
+            out.push_str("}")
+        },
+    }
+}
+
+priv fn push_role_text(mut out: std.bytes.Bytes, role: str, text: str) {
+    out.push_str("{\"role\":")
+    std.json.push_str(mut out, role)
+    out.push_str(",\"content\":")
+    std.json.push_str(mut out, text)
+    out.push_str("}")
+}
+
+priv fn valid_json_text(text: str) -> bool {
+    let cursor = std.json.Cursor.new(text)
+    try {
+        cursor.skip_value()?
+        cursor.at_end()
+    } catch { std.json.Bad { .. } => false }
+}
+
+/// One tool call being assembled from streaming fragments.
+priv struct PartialCall {
+    priv index: u64,
+    priv id: str,
+    priv name: str,
+    priv arguments: str,
+}
+
+/// Reads the server-sent event bodies of a streamed chat completion.
+pub struct ChatReader {
+    priv max_chars: u64,
+    priv size: u64,
+    priv calls: Vec<PartialCall>,
+    priv done: bool,
+}
+
+/// A reader that keeps at most `max_chars` characters of content and tool call text.
+pub fn ChatReader.new(max_chars: u64) -> ChatReader {
+    ChatReader { max_chars, size: 0, calls: [], done: false }
+}
+
+/// Reads one SSE event's data. `[DONE]` flushes pending calls and emits `Done` once.
+pub fn ChatReader.receive(mut r: ChatReader, data: str, mut out: Vec<ChatEvent>) fails { BadChat } {
+    let payload: str = sse_payload(data)
+    if payload.is_empty() { return }
+    if r.done { return }
+    let events: Vec<ChatEvent> = []
+    if payload == "[DONE]" {
+        r.finish_stream(mut events)?
+    } else {
+        r.consume_json(payload, mut events)?
+    }
+    out.append_move(move events)
+}
+
+priv fn sse_payload(data: str) -> str {
+    let line: str = data.trim()
+    if line.is_empty() { return "" }
+    if line.starts_with(":") || line.starts_with("event:") || line.starts_with("id:") || line.starts_with("retry:") {
+        return ""
+    }
+    line.clone()
+}
+
+priv fn ChatReader.consume_json(mut r: ChatReader, payload: str, mut events: Vec<ChatEvent>) fails { BadChat } {
+    try {
+        r.consume_parsed(payload, mut events)?
+    } catch {
+        std.json.Bad { .. } => fail BadChat { message: "invalid JSON" },
+        _ => ?,
+    }
+}
+
+priv fn ChatReader.consume_parsed(mut r: ChatReader, payload: str, mut events: Vec<ChatEvent>) fails { BadChat, std.json.Bad } {
+    let outer = std.json.Cursor.new(payload)
+    let doc = outer.next_doc()?
+    let .Some(root) = doc else { fail BadChat { message: "empty JSON" } }
+    if !outer.at_end() { fail BadChat { message: "trailing text after JSON" } }
+    if !(root.kind()? is .Object) { fail BadChat { message: "expected a JSON object" } }
+    fail_on_error(root)?
+    match root.opt_field("choices")? {
+        .None => {},
+        .Some(choices) => {
+            if !(choices.kind()? is .Array) { fail BadChat { message: "choices is not a list" } }
+            let iter = choices
+            loop {
+                match iter.next_elem()? {
+                    .Some(choice) => r.handle_choice(choice, mut events)?,
+                    .None => break,
+                }
+            }
+        },
+    }
+}
+
+priv fn ChatReader.handle_choice(mut r: ChatReader, choice: std.json.Cursor, mut events: Vec<ChatEvent>) fails { BadChat, std.json.Bad } {
+    if !(choice.kind()? is .Object) { fail BadChat { message: "choice is not an object" } }
+    match choice.opt_field("delta")? {
+        .Some(delta) => r.handle_delta(delta, mut events)?,
+        .None => {},
+    }
+    match choice.opt_field("finish_reason")? {
+        .Some(fr) => {
+            if fr.kind()? is .Str {
+                let reason = fr.as_str()?
+                if !reason.is_empty() { r.finish_stream(mut events)? }
+            }
+        },
+        .None => {},
+    }
+}
+
+priv fn ChatReader.handle_delta(mut r: ChatReader, delta: std.json.Cursor, mut events: Vec<ChatEvent>) fails { BadChat, std.json.Bad } {
+    if !(delta.kind()? is .Object) { fail BadChat { message: "delta is not an object" } }
+    match delta.opt_field("content")? {
+        .Some(content) => {
+            let k = content.kind()?
+            if k is .Str {
+                let text = content.as_str()?
+                r.add_text(text, mut events)?
+            } else if k is .Null {
+                // Nothing to say.
+            } else {
+                fail BadChat { message: "content is not a string" }
+            }
+        },
+        .None => {},
+    }
+    match delta.opt_field("tool_calls")? {
+        .Some(tc) => {
+            if !(tc.kind()? is .Array) { fail BadChat { message: "tool_calls is not a list" } }
+            let iter = tc
+            let pos: u64 = 0
+            loop {
+                match iter.next_elem()? {
+                    .Some(el) => {
+                        r.add_call_fragment(el, pos)?
+                        pos += 1
+                    },
+                    .None => break,
+                }
+            }
+        },
+        .None => {},
+    }
+}
+
+priv fn ChatReader.add_text(mut r: ChatReader, text: str, mut events: Vec<ChatEvent>) fails { BadChat } {
+    if text.is_empty() { return }
+    let n: u64 = char_count(text)
+    if n > r.max_chars - r.size { fail BadChat { message: "response too large" } }
+    r.size += n
+    events.push(ChatEvent.Text(text.clone()))
+}
+
+priv fn ChatReader.add_call_fragment(
+    mut r: ChatReader,
+    el: std.json.Cursor,
+    pos: u64,
+) fails { BadChat, std.json.Bad } {
+    if !(el.kind()? is .Object) { fail BadChat { message: "tool call is not an object" } }
+    let idx: u64 = match el.opt_u64("index")? {
+        .Some(v) => v,
+        .None => pos,
+    }
+    let incoming: str = match el.opt_str("id")? {
+        .Some(v) => v,
+        .None => "",
+    }
+    let found: Option<u64> = find_call(r.calls, idx)
+    let slot: u64 = match found {
+        .Some(s) if !(!incoming.is_empty() && !r.calls[s].id.is_empty() && r.calls[s].id != incoming) => s,
+        _ => {
+            if r.calls.len() >= MAX_CALLS { fail BadChat { message: "too many tool calls" } }
+            r.calls.push(PartialCall { index: idx, id: "", name: "", arguments: "" })
+            r.calls.len() - 1
+        },
+    }
+    if !incoming.is_empty() && r.calls[slot].id.is_empty() {
+        let n: u64 = char_count(incoming)
+        if n > r.max_chars - r.size { fail BadChat { message: "response too large" } }
+        r.size += n
+        r.calls[slot].id = incoming
+    }
+    match el.opt_field("function")? {
+        .Some(func) => {
+            if func.kind()? is .Object {
+                match func.opt_str("name")? {
+                    .Some(name) => {
+                        if r.calls[slot].name.is_empty() && !name.is_empty() {
+                            let n: u64 = char_count(name)
+                            if n > r.max_chars - r.size { fail BadChat { message: "response too large" } }
+                            r.size += n
+                            r.calls[slot].name = name
+                        }
+                    },
+                    .None => {},
+                }
+                match func.opt_field("arguments")? {
+                    .Some(args) => {
+                        let k = args.kind()?
+                        if k is .Str {
+                            let arg = args.as_str()?
+                            r.append_arguments(slot, arg)?
+                        } else if k is .Null {
+                            // No arguments yet.
+                        } else {
+                            let raw = args.raw()?
+                            let arg: str = std.bytes.to_str(raw) ?? ""
+                            r.append_arguments(slot, arg)?
+                        }
+                    },
+                    .None => {},
+                }
+            } else if !(func.kind()? is .Null) {
+                fail BadChat { message: "function is not an object" }
+            }
+        },
+        .None => {},
+    }
+}
+
+priv fn ChatReader.append_arguments(mut r: ChatReader, slot: u64, arg: str) fails { BadChat } {
+    if arg.is_empty() { return }
+    let n: u64 = char_count(arg)
+    if n > r.max_chars - r.size { fail BadChat { message: "response too large" } }
+    r.size += n
+    r.calls[slot].arguments.push(arg)
+}
+
+priv fn find_call(calls: Vec<PartialCall>, index: u64) -> Option<u64> {
+    let i: u64 = calls.len()
+    while i > 0 {
+        i -= 1
+        if calls[i].index == index { return .Some(i) }
+    }
+    .None
+}
+
+priv fn ChatReader.finish_stream(mut r: ChatReader, mut events: Vec<ChatEvent>) fails { BadChat } {
+    if r.done { return }
+    for i in 0..r.calls.len() {
+        let synthetic: bool = r.calls[i].id.is_empty()
+        let id: str = if synthetic {
+            let made: str = "call_"
+            made.push_u64(r.calls[i].index)
+            made
+        } else {
+            r.calls[i].id.clone()
+        }
+        if synthetic {
+            let n: u64 = char_count(id)
+            if n > r.max_chars - r.size { fail BadChat { message: "response too large" } }
+            r.size += n
+        }
+        let call = ToolCall {
+            id: id,
+            name: r.calls[i].name.clone(),
+            arguments: r.calls[i].arguments.clone(),
+        }
+        events.push(ChatEvent.Call(call))
+    }
+    r.done = true
+    events.push(ChatEvent.Done)
+}
+
+priv fn fail_on_error(root: std.json.Cursor) fails { BadChat, std.json.Bad } {
+    match root.opt_field("error")? {
+        .None => {},
+        .Some(err) => {
+            let message: str = if err.kind()? is .Object {
+                match err.opt_field("message")? {
+                    .Some(mc) => if mc.kind()? is .Str { mc.as_str()? } else { "error" },
+                    .None => "error",
+                }
+            } else if err.kind()? is .Str {
+                err.as_str()?
+            } else {
+                "error"
+            }
+            fail BadChat { message }
+        },
+    }
+}
+

@@ -1,0 +1,285 @@
+/// AgentChecks many random short orders of inputs against the promises of `voice.Agent`.
+namespace voice
+
+priv const MODEL_MS: u64 = 1_000_000
+priv const TRIALS: u64 = 120
+priv const STEPS: u64 = 45
+
+@derive(Copy, Eq, Show)
+priv enum AgentBroken {
+    None,
+    EndedTwice,
+    MissingEnd,
+    ReusedReply,
+    SpeakOverlap,
+    AudioForOld,
+    AudioWithoutSpeak,
+    DuplicateCallId,
+    ResultWithoutCall,
+    Stuck,
+}
+
+priv struct AgentCheck {
+    priv agent: Agent,
+    priv now: u64,
+    priv opened: Vec<u64>,
+    priv ended: Vec<u64>,
+    priv seen_replies: Vec<u64>,
+    priv max_reply: u64,
+    priv speak: Option<(u64, u64)>,
+    priv call_ids: Vec<str>,
+    priv transcripts: Vec<u64>,
+    priv ask_reply: Option<u64>,
+    priv expect_wanted: bool,
+    priv broken: AgentBroken,
+}
+
+priv fn AgentCheck.new() -> AgentCheck {
+    AgentCheck {
+        agent: Agent.new(Config { reply_timeout_ns: 500 * MODEL_MS, stall_timeout_ns: 200 * MODEL_MS }),
+        now: 0,
+        opened: [],
+        ended: [],
+        seen_replies: [],
+        max_reply: 0,
+        speak: .None,
+        call_ids: [],
+        transcripts: [],
+        ask_reply: .None,
+        expect_wanted: false,
+        broken: .None,
+    }
+}
+
+priv fn AgentCheck.mark(mut c: AgentCheck, why: AgentBroken) {
+    if c.broken == .None { c.broken = why }
+}
+
+priv fn AgentCheck.see(mut c: AgentCheck, reply: u64) {
+    if c.seen_replies.contains(reply) { return }
+    if reply <= c.max_reply { c.mark(.ReusedReply) }
+    c.seen_replies.push(reply)
+    if reply > c.max_reply { c.max_reply = reply }
+}
+
+priv fn AgentCheck.start(mut c: AgentCheck, reply: u64) {
+    let fresh = !c.opened.contains(reply)
+    if fresh && reply < c.max_reply { c.mark(.ReusedReply) }
+    if c.ended.contains(reply) { c.mark(.ReusedReply) }
+    c.see(reply)
+    if !fresh { return }
+    c.opened.push(reply)
+}
+
+priv fn AgentCheck.note(mut c: AgentCheck, actions: Vec<Action>) {
+    for action in actions {
+        match action {
+            .Transcribe { reply } => {
+                c.see(reply)
+                if c.transcripts.len() < 24 { c.transcripts.push(reply) }
+            },
+            .UserSaid { reply, .. } => {
+                c.see(reply)
+                c.expect_wanted = false
+            },
+            .Ask { reply, .. } => {
+                c.start(reply)
+                c.ask_reply = .Some(reply)
+            },
+            .CallTool { reply, id, .. } => {
+                c.start(reply)
+                if c.call_ids.contains(id) { c.mark(.DuplicateCallId) }
+                else if c.call_ids.len() < 128 { c.call_ids.push(id.clone()) }
+            },
+            .Speak { reply, part, .. } => {
+                c.start(reply)
+                if c.speak is .Some(_) { c.mark(.SpeakOverlap) }
+                c.speak = .Some((reply, part))
+            },
+            .Cancel { reply } => {
+                c.see(reply)
+                if c.speak is .Some((r, _)) && r == reply { c.speak = .None }
+            },
+            .Finished { reply, .. } | .GaveUp { reply, .. } => {
+                c.start(reply)
+                if c.ended.contains(reply) { c.mark(.EndedTwice) }
+                else { c.ended.push(reply) }
+                if c.speak is .Some((r, _)) && r == reply { c.speak = .None }
+            },
+            .Flush { reply } => { c.see(reply) },
+            .Silence => { c.expect_wanted = false },
+        }
+    }
+}
+
+priv fn AgentCheck.check_history(mut c: AgentCheck) {
+    let msgs = c.agent.history.messages("")
+    let calls: Vec<str> = []
+    let bad = false
+    for m in msgs {
+        match m {
+            .Assistant { calls: list, .. } => {
+                calls.clear()
+                for tc in list { calls.push(tc.id.clone()) }
+            },
+            .ToolResult { id, .. } => {
+                if !calls.contains(id) { bad = true }
+            },
+            _ => {},
+        }
+    }
+    if bad { c.mark(.ResultWithoutCall) }
+}
+
+priv fn AgentCheck.check_deadline(mut c: AgentCheck) {
+    let d = c.agent.deadline()
+    let work = c.agent.has_reply || c.agent.await_reply is .Some(_)
+    let pending_utterance = false
+    if !work {
+        for u in c.agent.utterances {
+            if !u.done { pending_utterance = true }
+        }
+    }
+    if (work || pending_utterance) && d is .None { c.mark(.Stuck) }
+    if !work && !pending_utterance && c.expect_wanted && !c.agent.user_talking && d is .None {
+        c.mark(.Stuck)
+    }
+}
+
+priv fn AgentCheck.after(mut c: AgentCheck, actions: Vec<Action>) {
+    c.note(actions)
+    c.check_history()
+    c.check_deadline()
+}
+
+priv fn AgentCheck.handle(mut c: AgentCheck, now: u64, input: Input) {
+    let out: Vec<Action> = []
+    c.agent.handle(now, input, mut out)
+    c.after(out)
+}
+
+priv fn AgentCheck.say(mut c: AgentCheck, now: u64, text: str, barge_in: bool) {
+    let out: Vec<Action> = []
+    c.agent.say(now, text, barge_in, mut out)
+    c.after(out)
+}
+
+priv fn AgentCheck.ask(mut c: AgentCheck, now: u64, prompt: Prompt) {
+    let out: Vec<Action> = []
+    c.agent.ask(now, prompt, mut out)
+    c.after(out)
+}
+
+priv fn AgentCheck.pass(mut c: AgentCheck, now: u64) {
+    c.agent.pass(now)
+    c.check_deadline()
+}
+
+priv fn AgentCheck.expect(mut c: AgentCheck, now: u64, ns: u64) {
+    c.expect_wanted = true
+    c.agent.expect(now, ns)
+    c.check_deadline()
+}
+
+priv fn AgentCheck.audio(mut c: AgentCheck, now: u64, reply: u64, part: u64, samples: u64) {
+    let ok = c.agent.audio(now, reply, part, samples)
+    if !ok { return }
+    if c.ended.contains(reply) { c.mark(.AudioForOld) }
+    if !(c.speak is .Some((r, p)) && r == reply && p == part) { c.mark(.AudioWithoutSpeak) }
+}
+
+priv fn AgentCheck.drain(mut c: AgentCheck) {
+    let far = c.now.saturating_add(100_000 * MODEL_MS)
+    c.handle(far, .Tick)
+    for reply in c.opened {
+        if !c.ended.contains(reply) { c.mark(.MissingEnd) }
+    }
+    if c.broken == .None { assert true } else {
+        dbg(c.broken)
+        assert false
+    }
+}
+
+test "no short order of inputs breaks an agent promise" {
+    verify.property(seed: 20261228, trials: TRIALS) { mut t =>
+        let c = AgentCheck.new()
+        for _ in 0..STEPS {
+            let jump = t.pick(4)
+            if jump == 0 { c.now += 1 * MODEL_MS } else if jump == 1 { c.now += 10 * MODEL_MS }
+            else if jump == 2 { c.now += 100 * MODEL_MS } else { c.now += 1_500 * MODEL_MS }
+            let kind = t.pick(16)
+            if kind == 0 {
+                c.handle(c.now, .SpeechStarted)
+            } else if kind == 1 {
+                c.handle(c.now, .SpeechStopped)
+            } else if kind == 2 {
+                let reply = if !c.transcripts.is_empty() && t.pick(3) != 0 {
+                    c.transcripts[t.pick(c.transcripts.len())]
+                } else { t.pick(8) + 1 }
+                let idx = t.pick(4)
+                let text = if idx == 0 { "" } else if idx == 1 { "hello" } else if idx == 2 { "こんにちは" } else { "second" }
+                c.handle(c.now, .Transcript { reply, text })
+            } else if kind == 3 {
+                let reply = if c.ask_reply is .Some(r) && t.pick(4) != 0 { r } else { t.pick(8) + 1 }
+                let idx = t.pick(6)
+                let text = if idx == 0 { "Hello. " } else if idx == 1 { "World! " } else if idx == 2 { "こんにちは。" }
+                    else if idx == 3 { "" } else if idx == 4 { "alpha beta " } else { "Done. " }
+                c.handle(c.now, .Delta { reply, text })
+            } else if kind == 4 {
+                let reply = if c.ask_reply is .Some(r) { r } else { t.pick(8) + 1 }
+                if t.pick(4) == 0 {
+                    c.handle(c.now, .ToolCall { reply, name: "tool", arguments: "{\"x\":1}" })
+                } else {
+                    c.handle(c.now, .ToolCall { reply: reply + 1, name: "old", arguments: "{}" })
+                }
+            } else if kind == 5 {
+                let reply = if c.ask_reply is .Some(r) && t.pick(5) != 0 { r } else { t.pick(8) + 1 }
+                c.handle(c.now, .ModelDone { reply })
+            } else if kind == 6 {
+                let id = if !c.call_ids.is_empty() && t.pick(4) != 0 {
+                    c.call_ids[t.pick(c.call_ids.len())].clone()
+                } else { "call_0" }
+                let idx = t.pick(3)
+                let content = if idx == 0 { "ok" } else if idx == 1 { "done" } else { "" }
+                c.handle(c.now, .ToolResult { id, content, go_on: t.pick(2) == 0 })
+            } else if kind == 7 {
+                if c.speak is .Some((r, p)) && t.pick(5) != 0 {
+                    c.speak = .None
+                    c.handle(c.now, .PartDone { reply: r, part: p })
+                } else {
+                    c.handle(c.now, .PartDone { reply: t.pick(8) + 1, part: t.pick(3) })
+                }
+            } else if kind == 8 {
+                let reply = if !c.opened.is_empty() && t.pick(4) != 0 {
+                    c.opened[t.pick(c.opened.len())]
+                } else { t.pick(8) + 1 }
+                let samples = (t.pick(4) + 1) * 1_000
+                c.handle(c.now, .Played { reply, samples })
+            } else if kind == 9 {
+                let reply = if c.ask_reply is .Some(r) && t.pick(3) != 0 { r } else { t.pick(8) + 1 }
+                c.handle(c.now, .Failed { reply })
+            } else if kind == 10 {
+                c.handle(c.now, .Tick)
+            } else if kind == 11 {
+                let idx = t.pick(4)
+                let text = if idx == 0 { "" } else if idx == 1 { "Hi." } else if idx == 2 { "hello world" } else { "こんにちは世界" }
+                c.say(c.now, text, t.pick(4) != 0)
+            } else if kind == 12 {
+                c.ask(c.now, Prompt { instructions: "sys", tools: [] })
+            } else if kind == 13 {
+                if t.pick(2) == 0 { c.pass(c.now) } else { c.expect(c.now, t.pick(5) * 20 * MODEL_MS) }
+            } else if kind == 14 {
+                if c.speak is .Some((r, p)) && t.pick(3) != 0 {
+                    c.audio(c.now, r, p, (t.pick(3) + 1) * 100)
+                } else {
+                    c.audio(c.now, t.pick(8) + 1, t.pick(3), 100)
+                }
+            } else {
+                let n = t.pick(4)
+                c.handle(c.now, .ToolResult { id: "call_0", content: "old", go_on: n == 0 })
+            }
+        }
+        c.drain()
+        true
+    }
+}
