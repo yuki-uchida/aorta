@@ -1,0 +1,77 @@
+/// Application data between the two sides of a DTLS connection.
+namespace rtc
+
+priv struct DtlsEnd {
+    identity: Identity,
+    dtls: Dtls,
+    heard: Vec<Vec<u8>>,
+}
+
+/// Gives `datagrams` to one end and returns its answers.
+priv fn DtlsEnd.take(mut e: DtlsEnd, datagrams: [Vec<u8>]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let from = Addr { ip: [9; 16], port: 9 }
+    for datagram in datagrams {
+        let dtls = std.mem.replace<Dtls>(mut e.dtls, .Waiting)
+        let (after, _) = dtls.receive(1, e.identity, from, datagram, mut out, mut e.heard)
+        e.dtls = after
+    }
+    out
+}
+
+priv fn DtlsEnd.say(mut e: DtlsEnd, data: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let dtls = std.mem.replace<Dtls>(mut e.dtls, .Waiting)
+    e.dtls = dtls.send(data, mut out)
+    out
+}
+
+/// A client and a server that have not spoken yet.
+priv fn dtls_ends() -> (DtlsEnd, DtlsEnd) {
+    let client = Identity.new([1; 32], 1_700_000_000)
+    let server = Identity.new([2; 32], 1_700_000_000)
+    let to_server = DtlsClient.new(std.crypto.sha256(Identity.certificate(server)), [3; 32], 0)
+    let to_client = DtlsServer.new(std.crypto.sha256(Identity.certificate(client)), [4; 32], 0)
+    (
+        DtlsEnd { identity: client, dtls: .Client(to_server), heard: [] },
+        DtlsEnd { identity: server, dtls: .Server(to_client), heard: [] },
+    )
+}
+
+priv fn dtls_connect(mut client: DtlsEnd, mut server: DtlsEnd) {
+    let hello: Vec<Vec<u8>> = []
+    let dtls = std.mem.replace<Dtls>(mut client.dtls, .Waiting)
+    let (after, _) = dtls.tick(0, mut hello)
+    client.dtls = after
+    for _ in 0..4 {
+        let answer = server.take(hello)
+        hello = client.take(answer)
+    }
+}
+
+test "application data goes both ways once connected, each record once" {
+    let (client, server) = dtls_ends()
+    assert client.say(b"early").is_empty() && server.say(b"early").is_empty()
+    dtls_connect(mut client, mut server)
+    let up = client.say(b"to the server")
+    assert up.len() == 1 && server.take(up).is_empty()
+    let _ = server.take(up)
+    assert server.heard == [b"to the server".to_vec()]
+    let down = server.say(b"to the client")
+    let _ = client.take(down)
+    assert client.heard == [b"to the client".to_vec()]
+}
+
+test "damaged application data is dropped" {
+    let (client, server) = dtls_ends()
+    dtls_connect(mut client, mut server)
+    let wire = client.say(b"hello")
+    for i in 0..wire[0].len() {
+        let damaged = wire[0].clone()
+        damaged[i] ^= 1
+        let _ = server.take([damaged])
+    }
+    assert server.heard.is_empty()
+    let _ = server.take(wire)
+    assert server.heard.len() == 1
+}

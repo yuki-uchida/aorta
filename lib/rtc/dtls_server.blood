@@ -24,6 +24,8 @@ pub struct DtlsServer {
     priv master: [u8; 48],
     priv client_keys: RecordKeys,
     priv server_keys: RecordKeys,
+    /// Application data that nobody took yet.
+    priv inbox: Vec<Vec<u8>>,
 }
 
 @derive(Copy, Eq)
@@ -56,7 +58,7 @@ pub fn DtlsServer.new(peer_fingerprint: [u8; 32], entropy: [u8; 32], now: u64) -
         early: dtls_early_new(), group: .X25519,
         private: ecdhe_key_generate(.X25519, [0u8; 32]), peer_public: [0u8; 65],
         master: [0u8; 48], client_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]),
-        server_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]),
+        server_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]), inbox: [],
     }
 }
 
@@ -77,6 +79,14 @@ pub fn DtlsServer.srtp_keys(s: DtlsServer) -> Option<SrtpKeys> {
         _ => .None,
     }
 }
+
+/// Appends `data` as one encrypted record. Appends nothing unless connected.
+pub fn DtlsServer.send(mut s: DtlsServer, data: [u8], mut out: Vec<Vec<u8>>) requires data.len <= MAX_PLAINTEXT_RECORD {
+    if dtls_connected(s.state) { dtls_seal_data(mut s.server_keys, data, mut out) }
+}
+
+/// The application data that came since the last call.
+pub fn DtlsServer.take_data(mut s: DtlsServer) -> Vec<Vec<u8>> { std.mem.replace<Vec<Vec<u8>>>(mut s.inbox, []) }
 
 /// Closes the connection, sends close_notify when connected, and wipes secrets.
 pub fn DtlsServer.close(mut s: DtlsServer, mut out: Vec<Vec<u8>>) {
@@ -400,6 +410,7 @@ priv fn dtls_record_when_connected(
         if plain[1] == ALERT_CLOSE_NOTIFY { return dtls_finish(mut s, false) }
         if plain[0] == ALERT_LEVEL_FATAL { return dtls_finish(mut s, true) }
     }
+    if record.kind == CONTENT_APPLICATION_DATA { s.inbox.push(plain); return .Nothing }
     if record.kind == CONTENT_HANDSHAKE {
         let messages: Vec<Message> = []
         // The client repeats its last flight when ours got lost (RFC 6347, section 4.2.4).

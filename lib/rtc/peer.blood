@@ -315,8 +315,9 @@ pub fn Peer.receive(
         if p.ice.has(from) {
             p.ice.heard_from(now, from)
             let dtls_out: Vec<Vec<u8>> = []
+            let data: Vec<Vec<u8>> = []
             let dtls = std.mem.replace<Dtls>(mut p.dtls, .Waiting)
-            let (after, progress) = dtls.receive(now, identity, from, datagram, mut dtls_out)
+            let (after, progress) = dtls.receive(now, identity, from, datagram, mut dtls_out, mut data)
             p.dtls = after
             if p.dtls_addr is .None || dtls_out.len() > 0 || progress != .Nothing {
                 p.dtls_addr = .Some(from)

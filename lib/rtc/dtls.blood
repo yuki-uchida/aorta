@@ -9,20 +9,31 @@ pub enum Dtls {
     Client(DtlsClient),
 }
 
-/// Reads a datagram as `DtlsServer.receive` does.
+/// Reads a datagram as `DtlsServer.receive` does. Application data goes to `data`.
 pub fn Dtls.receive(
-    move d: Dtls, now: u64, identity: Identity, from: Addr, datagram: [u8], mut out: Vec<Vec<u8>>,
+    move d: Dtls, now: u64, identity: Identity, from: Addr, datagram: [u8], mut out: Vec<Vec<u8>>, mut data: Vec<Vec<u8>>,
 ) -> (Dtls, DtlsProgress) {
     match move d {
         .Waiting => (.Waiting, .Nothing),
         .Server(s) => {
             let progress = s.receive(now, identity, from, datagram, mut out)
+            for part in move s.take_data() { data.push(part) }
             (.Server(s), progress)
         },
         .Client(c) => {
             let progress = c.receive(now, identity, datagram, mut out)
+            for part in move c.take_data() { data.push(part) }
             (.Client(c), progress)
         },
+    }
+}
+
+/// Encrypts application data for the other side. Appends nothing unless connected.
+pub fn Dtls.send(move d: Dtls, data: [u8], mut out: Vec<Vec<u8>>) -> Dtls requires data.len <= MAX_PLAINTEXT_RECORD {
+    match move d {
+        .Waiting => .Waiting,
+        .Server(s) => { s.send(data, mut out); .Server(s) },
+        .Client(c) => { c.send(data, mut out); .Client(c) },
     }
 }
 

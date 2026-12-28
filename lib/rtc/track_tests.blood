@@ -115,8 +115,10 @@ test "a missing packet is lost after 60 ms" {
 
 test "after a goodbye another source is heard at once, and the old one is only late" {
     let t = Track.new(tt_agreed(.Opus, 111), .None, 5)
-    t.receive(0, tt_packet(1, 10, 111))
+    t.receive(0, tt_packet(1, 9, 111))
     t.source_left(0, 2)
+    t.receive(0, tt_packet(1, 10, 111))
+    assert tt_heard(mut t, 0) == [9, 10]
     t.source_left(0, 1)
     t.receive(0, tt_packet(2, 90, 111))
     t.receive(0, tt_packet(1, 11, 111))

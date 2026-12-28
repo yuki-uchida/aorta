@@ -152,6 +152,14 @@ priv fn dtls_open_quiet(mut keys: RecordKeys, record: Record) -> Option<Vec<u8>>
     .Some(plain)
 }
 
+/// Appends one record of application data, or nothing once the sequence numbers are used up.
+priv fn dtls_seal_data(mut keys: RecordKeys, data: [u8], mut out: Vec<Vec<u8>>) requires data.len <= MAX_PLAINTEXT_RECORD {
+    out.push(keys.seal(CONTENT_APPLICATION_DATA, data) catch {
+        SealError.SequenceExhausted => return,
+        SealError.Crypto => return,
+    })
+}
+
 /// Derives the epoch-1 AES-128-GCM write keys of both directions from `master`.
 priv fn dtls_record_keys(
     master: [u8],
