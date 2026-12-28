@@ -1,0 +1,148 @@
+/// Our place on a TURN server (RFC 8656), shared by all calls of an app.
+namespace lines
+
+/// How long to wait before asking a TURN server again that refused us or went away.
+priv const RELAY_RETRY_NS: u64 = 5_000_000_000
+
+/// A TURN server and how to reach it.
+@derive(Eq, Show)
+pub struct RelayServer {
+    pub at: std.sys.SocketAddr,
+    /// For networks that let no UDP out.
+    pub over_tcp: bool = false,
+    pub login: rtc.TurnLogin,
+}
+
+/// How our messages get to the server.
+@derive(Copy, Eq)
+pub enum Way {
+    Datagrams { to: std.sys.SocketAddr },
+    Stream { conn: u64 },
+}
+
+/// One allocation on the server.
+priv struct Link {
+    turn: rtc.Turn,
+    way: Way,
+    frames: rtc.Deframer,
+}
+
+/// Does nothing if the app has no TURN server.
+pub struct Relay {
+    priv server: Option<RelayServer>,
+    priv seed: [u8; 32],
+    priv tries: u64,
+    priv link: Option<Link>,
+    /// When to ask again while there is no link.
+    priv start_at: u64,
+}
+
+pub fn Relay.new(server: Option<RelayServer>, seed: [u8; 32]) -> Relay {
+    Relay { server: server.clone(), seed, tries: 0, link: .None, start_at: 0 }
+}
+
+pub fn Relay.address(r: Relay) -> Option<rtc.Addr> {
+    let .Some(link) = r.link else { return .None }
+    let .Some(at) = link.turn.relayed() else { return .None }
+    .Some(routed(at, .Relay))
+}
+
+/// Our UDP address as the server sees it.
+pub fn Relay.mapped(r: Relay) -> Option<rtc.Addr> {
+    let .Some(link) = r.link else { return .None }
+    if link.way is .Datagrams { .. } { link.turn.mapped() } else { .None }
+}
+
+pub fn Relay.uses(r: Relay, way: Way) -> bool {
+    let .Some(link) = r.link else { return false }
+    link.way == way
+}
+
+pub fn Relay.deadline(r: Relay) -> Option<u64> {
+    if r.server is .None { return .None }
+    let .Some(link) = r.link else { return .Some(r.start_at) }
+    link.turn.deadline()
+}
+
+pub fn Relay.tick(mut r: Relay, mut io: evloop.Io) {
+    if r.link is .None {
+        let .Some(server) = r.server else { return }
+        if io.now < r.start_at { return }
+        r.link = .Some(open_link(server, r.next_entropy(), mut io))
+    }
+    let .Some(link) = std.mem.replace<Option<Link>>(mut r.link, .None) else { return }
+    let packets: Vec<Vec<u8>> = []
+    link.turn.tick(io.now, mut packets)
+    r.settle(move link, packets, mut io)
+}
+
+/// Fresh randomness for every allocation, out of one seed.
+priv fn Relay.next_entropy(mut r: Relay) -> [u8; 32] {
+    let count = [0u8; 8]
+    std.bytes.store_u64_be_slice(mut count, 0, r.tries)
+    r.tries += 1
+    std.crypto.hmac_sha256(r.seed, count)
+}
+
+priv fn open_link(server: RelayServer, entropy: [u8; 32], mut io: evloop.Io) -> Link {
+    Link {
+        turn: rtc.Turn.new(server.login, server.over_tcp, .V4, entropy, io.now),
+        way: if server.over_tcp { .Stream { conn: io.connect(server.at) } } else { .Datagrams { to: server.at } },
+        frames: rtc.Deframer.new(.Turn),
+    }
+}
+
+pub fn Relay.send(mut r: Relay, to: rtc.Addr, bytes: [u8], mut io: evloop.Io) {
+    let .Some(link) = std.mem.replace<Option<Link>>(mut r.link, .None) else { return }
+    let packets: Vec<Vec<u8>> = []
+    link.turn.send(io.now, to, bytes, mut packets)
+    r.settle(move link, packets, mut io)
+}
+
+/// Reads one datagram of the server.
+pub fn Relay.datagram(mut r: Relay, bytes: [u8], mut io: evloop.Io, mut arrived: Vec<Arrival>) {
+    let .Some(link) = std.mem.replace<Option<Link>>(mut r.link, .None) else { return }
+    let packets: Vec<Vec<u8>> = []
+    link.read(bytes, io.now, mut packets, mut arrived)
+    r.settle(move link, packets, mut io)
+}
+
+/// Reads bytes of the TCP connection to the server.
+pub fn Relay.stream(mut r: Relay, bytes: [u8], mut io: evloop.Io, mut arrived: Vec<Arrival>) {
+    let .Some(link) = std.mem.replace<Option<Link>>(mut r.link, .None) else { return }
+    let messages: Vec<Vec<u8>> = []
+    let packets: Vec<Vec<u8>> = []
+    let fine = true
+    link.frames.push(bytes, mut messages) catch { rtc.BadFraming { .. } => fine = false }
+    for message in messages { link.read(message, io.now, mut packets, mut arrived) }
+    if fine { r.settle(move link, packets, mut io) } else { r.give_up(link.way, mut io) }
+}
+
+/// Sends `packets` to the server and keeps `link` unless the server has ended it.
+priv fn Relay.settle(mut r: Relay, move link: Link, packets: [Vec<u8>], mut io: evloop.Io) {
+    for packet in packets {
+        match link.way {
+            .Datagrams { to } => io.send_to(to, packet),
+            .Stream { conn } => io.send(conn, packet),
+        }
+    }
+    if link.turn.deadline() is .None { r.give_up(link.way, mut io) } else { r.link = .Some(move link) }
+}
+
+priv fn Relay.give_up(mut r: Relay, way: Way, mut io: evloop.Io) {
+    if way is .Stream { conn } { io.abort(conn) }
+    r.lose(io.now)
+}
+
+/// The link is gone. Another try comes later.
+pub fn Relay.lose(mut r: Relay, now: u64) {
+    r.link = .None
+    r.start_at = now.saturating_add(RELAY_RETRY_NS)
+}
+
+priv fn Link.read(mut l: Link, message: [u8], now: u64, mut packets: Vec<Vec<u8>>, mut arrived: Vec<Arrival>) {
+    match l.turn.receive(now, message, mut packets) {
+        .Data { from, bytes } => arrived.push(Arrival { from: routed(from, .Relay), bytes }),
+        _ => {},
+    }
+}

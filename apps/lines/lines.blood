@@ -1,0 +1,138 @@
+/// The ways datagrams of WebRTC calls get in and out: one UDP port, TCP connections (RFC 6544) and a
+/// TURN server. An app tells its `Lines` what the loop tells it, hands what has arrived to its calls and
+/// sends what they answer.
+namespace lines
+
+/// How long a connection may stay open that belongs to no call, or whose call has gone quiet.
+priv const UNCLAIMED_NS: u64 = 10_000_000_000
+priv const QUIET_NS: u64 = 30_000_000_000
+priv const MAX_STREAMS: u64 = 64
+
+/// A datagram that came in.
+@derive(Eq, Show)
+pub struct Arrival {
+    pub from: rtc.Addr,
+    pub bytes: Vec<u8>,
+}
+
+/// A TCP connection that carries datagrams, each with its length before it (RFC 4571).
+priv struct Stream {
+    conn: u64,
+    /// What the calls know the other end by.
+    peer: rtc.Addr,
+    frames: rtc.Deframer,
+    ends_at: u64,
+}
+
+/// All ways in and out of one app.
+pub struct Lines {
+    priv udp: rtc.Addr,
+    priv tcp: Option<rtc.Addr>,
+    priv relay: Relay,
+    priv streams: Vec<Stream>,
+}
+
+/// Lines with our UDP address, the address we take TCP connections at, and a TURN server. `seed` is random.
+pub fn Lines.new(udp: std.sys.SocketAddr, tcp: Option<std.sys.SocketAddr>, relay: Option<RelayServer>, seed: [u8; 32]) -> Lines {
+    Lines {
+        udp: rtc_address(udp, .Udp),
+        tcp: match tcp { .Some(at) => .Some(rtc_address(at, .Tcp)), .None => .None },
+        relay: Relay.new(relay, seed),
+        streams: [],
+    }
+}
+
+/// Where others can reach us now. It names the TURN server's address once the server has given us one.
+pub fn Lines.reach(l: Lines) -> rtc.Reach {
+    rtc.Reach { udp: l.udp, mapped: l.relay.mapped(), tcp: l.tcp, relay: l.relay.address() }
+}
+
+/// A client connected to our TCP address.
+pub fn Lines.accepted(mut l: Lines, conn: u64, mut io: evloop.Io) {
+    if l.streams.len() >= MAX_STREAMS { io.abort(conn); return }
+    l.open(conn, stand_in(conn), io.now)
+}
+
+/// Reads bytes of a connection. Returns false if the connection is not one of these lines.
+pub fn Lines.received(mut l: Lines, conn: u64, bytes: [u8], mut io: evloop.Io, mut arrived: Vec<Arrival>) -> bool {
+    if l.relay.uses(.Stream { conn }) {
+        l.relay.stream(bytes, mut io, mut arrived)
+        return true
+    }
+    let .Some(i) = l.streams.find_index(|s| s.conn == conn) else { return false }
+    let packets: Vec<Vec<u8>> = []
+    l.streams[i].frames.push(bytes, mut packets) catch { rtc.BadFraming { .. } => io.abort(conn) }
+    let from = l.streams[i].peer
+    for packet in move packets { arrived.push(Arrival { from, bytes: packet }) }
+    true
+}
+
+/// A connection is gone. Returns the address no call can use any more, if it was one of a call.
+pub fn Lines.closed(mut l: Lines, conn: u64, now: u64) -> Option<rtc.Addr> {
+    if l.relay.uses(.Stream { conn }) { l.relay.lose(now) }
+    let .Some(i) = l.streams.find_index(|s| s.conn == conn) else { return .None }
+    let gone = l.streams.try_remove(i) ?? return .None
+    .Some(gone.peer)
+}
+
+/// Reads a datagram of the UDP port.
+pub fn Lines.datagram(mut l: Lines, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io, mut arrived: Vec<Arrival>) {
+    if l.relay.uses(.Datagrams { to: from }) {
+        l.relay.datagram(bytes, mut io, mut arrived)
+        return
+    }
+    arrived.push(Arrival { from: rtc_address(from, .Udp), bytes: std.slice.to_vec(bytes) })
+}
+
+/// A call took a datagram from `from`, so its connection may stay open for another while.
+pub fn Lines.claimed(mut l: Lines, from: rtc.Addr, now: u64) {
+    let .Some(i) = l.streams.find_index(|s| s.peer == from) else { return }
+    l.streams[i].ends_at = now.saturating_add(QUIET_NS)
+}
+
+/// Sends what the calls want to send, each datagram the way its address says. An address over TCP that
+/// has no connection yet gets one.
+pub fn Lines.send(mut l: Lines, out: [rtc.Transmit], mut io: evloop.Io) {
+    for item in out {
+        match item.to.via {
+            .Udp => io.send_to(socket_address(item.to), item.bytes),
+            .Tcp => l.send_stream(item.to, item.bytes, mut io),
+            .Relay => l.relay.send(item.to, item.bytes, mut io),
+        }
+    }
+}
+
+/// When to call `tick`.
+pub fn Lines.deadline(l: Lines) -> Option<u64> {
+    let best: Option<u64> = l.relay.deadline()
+    for stream in l.streams {
+        best = .Some(match best { .Some(at) => std.num.min(at, stream.ends_at), .None => stream.ends_at })
+    }
+    best
+}
+
+/// Ends quiet connections and talks to the TURN server when it is time.
+pub fn Lines.tick(mut l: Lines, mut io: evloop.Io) {
+    for stream in l.streams {
+        if io.now >= stream.ends_at { io.abort(stream.conn) }
+    }
+    l.relay.tick(mut io)
+}
+
+priv fn Lines.open(mut l: Lines, conn: u64, peer: rtc.Addr, now: u64) {
+    let frames = rtc.Deframer.new(.LengthPrefix)
+    l.streams.push(Stream { conn, peer, frames, ends_at: now.saturating_add(UNCLAIMED_NS) })
+}
+
+priv fn Lines.send_stream(mut l: Lines, to: rtc.Addr, bytes: [u8], mut io: evloop.Io) {
+    let framed: Vec<u8> = []
+    rtc.frame(bytes, mut framed)
+    if l.streams.find_index(|s| s.peer == to) is .Some(i) {
+        io.send(l.streams[i].conn, framed)
+        return
+    }
+    if is_stand_in(to) || l.streams.len() >= MAX_STREAMS { return }
+    let conn = io.connect(socket_address(to))
+    l.open(conn, to, io.now)
+    io.send(conn, framed)
+}

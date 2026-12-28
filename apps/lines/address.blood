@@ -1,0 +1,39 @@
+/// Addresses as sockets and as calls write them.
+namespace lines
+
+/// `at` as a call knows it when datagrams go there `via`.
+pub fn rtc_address(at: std.sys.SocketAddr, via: rtc.Via) -> rtc.Addr {
+    match at {
+        .V4 { ip, port } => {
+            let octets = ip.octets()
+            let raw = [0u8; 16]
+            for i in 0..4 { raw[i] = octets[i] }
+            rtc.Addr { via, ip: raw, port }
+        },
+        .V6 { ip, port, .. } => rtc.Addr { via, is_v6: true, ip: ip.octets(), port },
+    }
+}
+
+priv fn socket_address(a: rtc.Addr) -> std.sys.SocketAddr {
+    if a.is_v6 { return std.sys.SocketAddr.v6(std.sys.Ipv6Addr.from_octets(a.ip), a.port) }
+    let octets: [u8; 4] = [a.ip[0], a.ip[1], a.ip[2], a.ip[3]]
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets(octets), a.port)
+}
+
+priv fn routed(a: rtc.Addr, via: rtc.Via) -> rtc.Addr {
+    rtc.Addr { via, is_v6: a.is_v6, ip: a.ip, port: a.port }
+}
+
+/// An address for the other end of a connection we accepted, because the loop can't tell the real one.
+/// It is in 100::/64, which leads nowhere (RFC 6666), and has the port of TCP candidates that can't be
+/// connected to (RFC 6544, section 4.5).
+priv fn stand_in(conn: u64) -> rtc.Addr {
+    let raw = [0u8; 16]
+    raw[0] = 1
+    std.bytes.store_u64_be_slice(mut raw, 8, conn)
+    rtc.Addr { via: .Tcp, is_v6: true, ip: raw, port: 9 }
+}
+
+priv fn is_stand_in(a: rtc.Addr) -> bool {
+    a.is_v6 && a.ip[0] == 1 && std.bytes.load_u64_be(a.ip, 0) == 1u64 << 56
+}

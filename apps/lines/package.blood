@@ -1,0 +1,10 @@
+/// `lines`: how the datagrams of WebRTC calls get in and out. Used by the call apps.
+Package {
+    name: "lines"
+    version: "0.1.0"
+    caps: [.Clock, .Net]
+    deps: [
+        Dep { name: "evloop", caps: [.Clock, .Net] }
+        Dep { name: "rtc" }
+    ]
+}

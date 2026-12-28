@@ -1,0 +1,151 @@
+namespace lines
+
+priv const SECOND: u64 = 1_000_000_000
+
+priv fn socket(last: u8, port: u16) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 0, 2, last]), port)
+}
+
+priv fn plain_lines() -> Lines {
+    Lines.new(socket(1, 4000), .Some(socket(1, 4001)), .None, [7; 32])
+}
+
+priv fn relay_lines(over_tcp: bool) -> Lines {
+    let login = rtc.TurnLogin { username: "user", password: "pass" }
+    Lines.new(socket(1, 4000), .None, .Some(RelayServer { at: socket(9, 3478), over_tcp, login }), [7; 32])
+}
+
+test "a datagram goes out by UDP and one that comes in names its sender" {
+    let l = plain_lines()
+    let io = evloop.Io.for_test(0)
+    let arrived: Vec<Arrival> = []
+    l.datagram(socket(5, 99), b"in", mut io, mut arrived)
+    assert arrived == [Arrival { from: rtc_address(socket(5, 99), .Udp), bytes: [105, 110] }]
+    l.send([rtc.Transmit { to: arrived[0].from, bytes: [111] }], mut io)
+    assert io.take_requests() == [evloop.Request.SendTo { addr: socket(5, 99), bytes: [111] }]
+}
+
+test "a datagram over TCP is put together from pieces and answered on the same connection" {
+    let l = plain_lines()
+    let io = evloop.Io.for_test(0)
+    let arrived: Vec<Arrival> = []
+    l.accepted(77, mut io)
+    assert l.received(77, [0, 3, 1, 2], mut io, mut arrived)
+    assert arrived.is_empty()
+    assert l.received(77, [3, 0, 1, 9], mut io, mut arrived)
+    assert arrived.len() == 2
+    assert arrived[0].bytes == [1, 2, 3]
+    assert arrived[1].bytes == [9]
+    assert arrived[0].from.via == .Tcp
+    l.send([rtc.Transmit { to: arrived[0].from, bytes: [5, 6] }], mut io)
+    assert io.take_requests() == [evloop.Request.Send { conn: 77, bytes: [0, 2, 5, 6] }]
+}
+
+test "two connections are two addresses, and one that closed is not dialed" {
+    let l = plain_lines()
+    let io = evloop.Io.for_test(0)
+    let arrived: Vec<Arrival> = []
+    l.accepted(77, mut io)
+    l.accepted(78, mut io)
+    assert l.received(77, [0, 1, 1], mut io, mut arrived)
+    assert l.received(78, [0, 1, 1], mut io, mut arrived)
+    assert arrived[0].from != arrived[1].from
+    assert l.closed(77, 0) == .Some(arrived[0].from)
+    l.send([rtc.Transmit { to: arrived[0].from, bytes: [5] }], mut io)
+    assert io.take_requests().is_empty()
+    assert !l.received(77, [0, 1, 1], mut io, mut arrived)
+    assert l.closed(77, 0) is .None
+}
+
+test "an address over TCP without a connection gets one" {
+    let l = plain_lines()
+    let io = evloop.Io.for_test(0)
+    let to = rtc_address(socket(5, 443), .Tcp)
+    l.send([rtc.Transmit { to, bytes: [5] }, rtc.Transmit { to, bytes: [6] }], mut io)
+    let asked = io.take_requests()
+    assert asked.len() == 3
+    let .Connect { conn, addr } = asked[0] else { assert false; return }
+    assert addr == socket(5, 443)
+    assert asked[1] == .Send { conn, bytes: [0, 1, 5] }
+    assert asked[2] == .Send { conn, bytes: [0, 1, 6] }
+    let arrived: Vec<Arrival> = []
+    assert l.received(conn, [0, 1, 7], mut io, mut arrived)
+    assert arrived == [Arrival { from: to, bytes: [7] }]
+}
+
+test "a connection no call takes ends after ten seconds, and one a call uses stays" {
+    let l = plain_lines()
+    let io = evloop.Io.for_test(0)
+    let arrived: Vec<Arrival> = []
+    l.accepted(77, mut io)
+    l.accepted(78, mut io)
+    assert l.received(78, [0, 1, 1], mut io, mut arrived)
+    l.claimed(arrived[0].from, 5 * SECOND)
+    assert l.deadline() == .Some(10 * SECOND)
+    io.now = 10 * SECOND
+    l.tick(mut io)
+    assert io.take_requests() == [evloop.Request.Abort { conn: 77 }]
+    assert l.closed(77, io.now) is .Some(_)
+    assert l.deadline() == .Some(35 * SECOND)
+    io.now = 35 * SECOND
+    l.tick(mut io)
+    assert io.take_requests() == [evloop.Request.Abort { conn: 78 }]
+}
+
+test "there is a limit to the connections" {
+    let l = plain_lines()
+    let io = evloop.Io.for_test(0)
+    for conn in 1..=64 { l.accepted(conn, mut io) }
+    assert io.take_requests().is_empty()
+    l.accepted(65, mut io)
+    assert io.take_requests() == [evloop.Request.Abort { conn: 65 }]
+    l.send([rtc.Transmit { to: rtc_address(socket(5, 443), .Tcp), bytes: [5] }], mut io)
+    assert io.take_requests().is_empty()
+}
+
+test "what the TURN server says is not for the calls" {
+    let l = relay_lines(false)
+    let io = evloop.Io.for_test(0)
+    let arrived: Vec<Arrival> = []
+    assert l.deadline() == .Some(0)
+    l.tick(mut io)
+    let asked = io.take_requests()
+    assert asked.len() == 1
+    let .SendTo { addr, .. } = asked[0] else { assert false; return }
+    assert addr == socket(9, 3478)
+    l.datagram(socket(9, 3478), b"junk", mut io, mut arrived)
+    assert arrived.is_empty()
+    l.datagram(socket(9, 3479), b"junk", mut io, mut arrived)
+    assert arrived.len() == 1
+    assert l.reach() == rtc.Reach { udp: rtc_address(socket(1, 4000), .Udp) }
+}
+
+test "a TURN server that goes away is asked again five seconds later" {
+    let l = relay_lines(true)
+    let io = evloop.Io.for_test(0)
+    l.tick(mut io)
+    let asked = io.take_requests()
+    assert asked.len() == 2
+    let .Connect { conn, .. } = asked[0] else { assert false; return }
+    let .Send { bytes: first, .. } = asked[1] else { assert false; return }
+    assert l.closed(conn, 2 * SECOND) is .None
+    assert l.deadline() == .Some(7 * SECOND)
+    io.now = 7 * SECOND
+    l.tick(mut io)
+    let again = io.take_requests()
+    assert again.len() == 2
+    let .Send { bytes: second, .. } = again[1] else { assert false; return }
+    assert first != second
+}
+
+test "a TURN server that sends nonsense over TCP is left alone for five seconds" {
+    let l = relay_lines(true)
+    let io = evloop.Io.for_test(0)
+    let arrived: Vec<Arrival> = []
+    l.tick(mut io)
+    let asked = io.take_requests()
+    let .Connect { conn, .. } = asked[0] else { assert false; return }
+    assert l.received(conn, [0xff, 0xff, 0xff, 0xff], mut io, mut arrived)
+    assert io.take_requests() == [evloop.Request.Abort { conn }]
+    assert l.deadline() == .Some(5 * SECOND)
+}
