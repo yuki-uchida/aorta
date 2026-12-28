@@ -5,11 +5,20 @@ namespace rtc
 priv const MAX_EARLY: u64 = 16
 /// How long a call without any agent waits for the answer to a restart.
 priv const RESTART_NS: u64 = 30_000_000_000
+/// How long datagrams may still arrive from where the peer was before a restart. An agent waits as long before it frees
+/// the candidates it doesn't use (RFC 8445, section 8.3.1).
+priv const FORMER_NS: u64 = 3_000_000_000
 
 /// A candidate that came apart from the SDP, and the login of the peer that it belongs to if it says so.
 priv struct Trickled {
     addr: Addr,
     ufrag: Option<str>,
+}
+
+/// An agent that another one has replaced.
+priv struct Former {
+    ice: Ice,
+    ends_at: u64,
 }
 
 pub struct Paths {
@@ -20,6 +29,7 @@ pub struct Paths {
     priv is_v6: bool,
     /// The one in use, and the one after it.
     priv agents: Vec<Ice>,
+    priv former: Option<Former>,
     /// Candidates that came before the login they belong to.
     priv early: Vec<Trickled>,
     /// How long to wait for a new agent when there is none.
@@ -28,8 +38,8 @@ pub struct Paths {
 
 pub fn Paths.new(secret: [u8; 32], reach: Reach) -> Paths {
     Paths {
-        secret, started: 0, has_relay: reach.relay is .Some(_), is_v6: reach.udp.is_v6, agents: [], early: [],
-        waits_until: u64.MAX,
+        secret, started: 0, has_relay: reach.relay is .Some(_), is_v6: reach.udp.is_v6, agents: [], former: .None,
+        early: [], waits_until: u64.MAX,
     }
 }
 
@@ -82,7 +92,9 @@ pub fn Paths.target(p: Paths, now: u64) -> Option<Addr> {
 }
 
 /// Whether `from` has proven that it belongs to the peer.
-pub fn Paths.has(p: Paths, from: Addr) -> bool { p.agents.any(|a| a.has(from)) }
+pub fn Paths.has(p: Paths, from: Addr) -> bool {
+    p.agents.any(|a| a.has(from)) || (p.former is .Some(former) && former.ice.has(from))
+}
 
 /// Whether `datagram` belongs to this call: a request that names it, an answer to a request of ours, or
 /// anything else from a proven address.
@@ -116,7 +128,7 @@ pub fn Paths.lost(p: Paths, now: u64) -> bool { p.agents.all(|a| a.expired(now))
 
 pub fn Paths.deadline(p: Paths) -> Option<u64> {
     if p.agents.is_empty() { return if p.waits_until == u64.MAX { .None } else { .Some(p.waits_until) } }
-    let best: Option<u64> = .None
+    let best: Option<u64> = if p.former is .Some(former) { .Some(former.ends_at) } else { .None }
     for agent in p.agents { best = sooner(best, agent.deadline()) }
     best
 }
@@ -124,7 +136,10 @@ pub fn Paths.deadline(p: Paths) -> Option<u64> {
 /// Lets go of an agent that has expired, and of the old one once the new one has an address.
 priv fn Paths.advance(mut p: Paths, now: u64) {
     p.agents.retain(|a| !a.expired(now))
-    if p.agents.len() == 2 && p.agents[1].selected() is .Some(_) { let _ = p.agents.try_remove(0) }
+    if p.former is .Some(former) && now >= former.ends_at { p.former = .None }
+    if p.agents.len() == 2 && p.agents[1].selected() is .Some(_) {
+        if p.agents.try_remove(0) is .Some(ice) { p.former = .Some(Former { ice, ends_at: now.saturating_add(FORMER_NS) }) }
+    }
 }
 
 priv fn Paths.agent_for(p: Paths, from: Addr, datagram: [u8]) -> Option<u64> {

@@ -63,6 +63,21 @@ test "media keeps its address during a restart until the new login has one" {
     assert !answerer.agents.any(|a| a.names("b1"))
 }
 
+test "what is still on its way from the old address counts for three seconds after the new login has one" {
+    let caller = pa_caller()
+    let answerer = pa_answerer()
+    pa_agree(mut caller, mut answerer, 0, "a1", "b1")
+    pa_run(mut caller, mut answerer, 0, PA_SEC)
+    let (old, new) = (it_addr(2, 5000), it_addr(3, 5000))
+    caller.follow(PA_SEC, .Controlling, pa_login("a2"), pa_login("b2"), [new], false)
+    answerer.follow(PA_SEC, .Lite, pa_login("b2"), pa_login("a2"), [], false)
+    pa_run(mut caller, mut answerer, PA_SEC, 2 * PA_SEC)
+    assert caller.target(2 * PA_SEC) == .Some(new)
+    assert caller.has(new) && caller.claims(old, [0x80, 0, 1])
+    pa_run(mut caller, mut answerer, 2 * PA_SEC, 6 * PA_SEC)
+    assert caller.has(new) && !caller.has(old)
+}
+
 test "the same login again is the same agent, and another one that finds no address gives way" {
     let caller = pa_caller()
     let answerer = pa_answerer()
