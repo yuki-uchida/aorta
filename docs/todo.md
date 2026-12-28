@@ -33,6 +33,9 @@ Weak points that design discussions and reviews found and that we put off. The o
 - SCTP keeps its congestion window while a data channel is silent, so the first burst afterwards may be too big for a network that has changed (RFC 9260, section 7.2.1, wants it to shrink).
 - Until DTLS has its keys, data that forges the peer's address and port can't be told from the real data. The peer's retransmission repairs a forged `ClientHello` or early `Finished`, but if something like a forged certificate arrives first, the call fails to start. Wait for the real retransmission instead of failing.
 
+## sound
+- The first 5 ms after a change between SILK and CELT without a bridge are made up, and in about a third of the cases they differ from what libopus 1.6.1 makes up. Find out which sounds better. Tested with random packets only.
+
 ## Everything
 - TLS for outgoing connections.
 - An audit of the cryptography.

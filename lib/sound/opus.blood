@@ -113,11 +113,13 @@ priv fn OpusDecoder.decode_speech(mut d: OpusDecoder, mut r: RangeDecoder, kind:
     let from: Vec<f32> = []
     if found is .Some(b) && b.at_start {
         bridge_range = d.decode_bridge(kind, frame[frame.len - b.bytes..frame.len], mut from)
+        // It leads on from CELT. If the packets with CELT were lost, it doesn't fit what was heard last.
+        if d.last == .Some(.Silk) && !d.led_over { from.clear() }
     } else if found is .None && after_music {
         d.celt.conceal(2 * OPUS_FADE, mut from)
     }
     let start = out.len()
-    if kind.mode == .Hybrid && d.has_treble() {
+    if kind.mode == .Hybrid && d.hears_celt() {
         d.decode_treble(mut r, kind, mut out)
     } else {
         d.end_treble(kind, found, mut out)
@@ -138,6 +140,10 @@ priv fn OpusDecoder.decode_speech(mut d: OpusDecoder, mut r: RangeDecoder, kind:
 /// Whether the CELT layer of a hybrid frame can be heard. It begins at 8 kHz.
 priv fn OpusDecoder.has_treble(d: OpusDecoder) -> bool { d.step == 1 }
 
+/// Whether the CELT decoder still has something to say in a hybrid frame or after one. The end of a bridge goes
+/// on into the next frame, and has lower sounds too.
+priv fn OpusDecoder.hears_celt(d: OpusDecoder) -> bool { d.has_treble() || d.led_over }
+
 /// Values in one fade.
 priv fn OpusDecoder.fade_len(d: OpusDecoder) -> u64 { OPUS_FADE / d.step * d.channels }
 
@@ -151,7 +157,7 @@ priv fn OpusDecoder.decode_treble(mut d: OpusDecoder, mut r: RangeDecoder, kind:
 priv fn OpusDecoder.end_treble(mut d: OpusDecoder, kind: OpusKind, found: Option<OpusBridge>, mut out: Vec<f32>) {
     let end = out.len() + kind.samples / d.step * d.channels
     let bridged = d.led_over && found is .Some(b) && b.at_start
-    if d.last == .Some(.Hybrid) && d.has_treble() && !bridged {
+    if d.last == .Some(.Hybrid) && d.hears_celt() && !bridged {
         let r = RangeDecoder.new([255, 255])
         d.celt.decode(mut r, OpusKind { mode: .Celt, band: kind.band, stereo: kind.stereo, samples: OPUS_FADE }, mut out)
     }

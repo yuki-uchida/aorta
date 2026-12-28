@@ -76,3 +76,80 @@ test "of music up to 20 kHz, 16 kHz gives what lies below 8 kHz" {
     assert direct > 0.0
     assert std.f32.abs(direct - resampled) < 0.05 * resampled
 }
+
+/// A stream, and eight samples of what libopus 1.6.1 makes of it at 16 kHz, times 32768.
+priv struct LibopusSays {
+    packets: Vec<str>,
+    from: u64,
+    step: u64,
+    samples: [i64; 8],
+}
+
+test "at 16 kHz a stream gives the samples that libopus gives, also where the mode changes" {
+    // Bytes made at random, with the first one chosen for the mode.
+    let cases = [
+        // CELT up to 20 kHz.
+        LibopusSays {
+            packets: ["f83753c9bdfa0ff0169dc9575674066676cfb0b4eb8902c44269da1cf6ba66"],
+            from: 100, step: 23, samples: [-2275, 1439, -1348, 744, -2399, 1077, -925, 882],
+        },
+        // SILK at 8 and at 12 kHz.
+        LibopusSays {
+            packets: ["0869dd63fc35c797ff08a6cd90095066a745addb6d"],
+            from: 40, step: 31, samples: [-4, 3, 4, -4, -16, 3050, 3967, -2551],
+        },
+        LibopusSays {
+            packets: ["2882568b96e8a4fef23a0c9fc5afd7608437816bdd0a7309cb"],
+            from: 40, step: 31, samples: [245, -1125, 1964, -1118, 816, 83, -290, 16],
+        },
+        // CELT, then SILK that begins with a bridge.
+        LibopusSays {
+            packets: [
+                "f81b6752a9f1e10d281139fa834715b9280598b1262be8c3699fc677f9cc30273abbded4e322649af5d83c55be535a4ca7fdad",
+                "48840256029f3d38f9f7267dd296b6755c001ba0ef9ce1e2c84880b9ae44dd2a495a92be65b32f27ce5ba8bea759990b0a2db7",
+            ],
+            from: 360, step: 5, samples: [469, 737, 1073, 1734, 1274, 321, -5, -131],
+        },
+        // SILK that ends in a bridge, then a hybrid frame without one.
+        LibopusSays {
+            packets: [
+                "48299976c098459a47983d99336ae1cc320fcaf40396f0f0bc5c6bf4667346dd65bafb74187d3ab922156cdda9",
+                "68d0e6e2ebe5be1468844237d466a734027265c4639b9ebf770e7f8e9c5c3a07b24fc7fbe93973b31f2a7b5765",
+            ],
+            from: 320, step: 3, samples: [-88, -333, 99, 489, 640, 174, -736, -3380],
+        },
+        // A hybrid frame that ends in a bridge, then SILK without one.
+        LibopusSays {
+            packets: [
+                "680e6ae8f09f2d9b7715c4f2fe82083a2c7b194f8cdd930f0f975e8407f9e6ed39c23a41f3c55179f824a0ea86c6cba96b90901ef3d94c8172bc47b7d912c72579ec910f67b90a",
+                "4882b70eee7f1a5039bef07ec2347f066ed08f5dc7512447e3",
+            ],
+            from: 320, step: 3, samples: [2029, 1459, 27, -2103, -2936, -3094, -3710, -3861],
+        },
+        // SILK twice, and the second one has a bridge from a CELT frame that never arrived.
+        LibopusSays {
+            packets: [
+                "48a76a1ac5a922de8f3b36ad4498ad894de4fbacc7f5bae7a6daecacbe97fabe52a6abd0470584a63390c89233",
+                "48303170d270190ee2781f48f2fc43a48fd0f4bb7ed4ac1326f8379b414c9facdf8940e786cd351a6b776a1eb4",
+            ],
+            from: 320, step: 7, samples: [387, -197, 79, 43, 32, 22, 9, 25],
+        },
+        // SILK twice, and both have a bridge where they meet.
+        LibopusSays {
+            packets: [
+                "4885e212c8936f7cc3c2366e062e269a6c0ef920bf54aab9e70dfcd3dd9ae004986a15c0d331423e4174cb0358",
+                "4888b6fcf82a93ec7ac3d809b6f1fbc24b5baedb0071bb118a9c7ca688f72d1796cad754edfeed63b88b71f2aa",
+            ],
+            from: 320, step: 7, samples: [323, 633, 1072, 1796, 207, 296, 1215, 1248],
+        },
+    ]
+    for one in cases {
+        let decoder = OpusDecoder.new(1, 16000)
+        let out: Vec<f32> = []
+        for hex in one.packets { decoder.decode(conceal_packet(hex)?, mut out)? }
+        for i in 0..8 {
+            let off = out[one.from + i * one.step] * 32768.0 - one.samples[i].to_f32()
+            assert std.f32.abs(off) < 2.0
+        }
+    }
+}
