@@ -1,98 +1,91 @@
 /// CELT band shapes, pulse pyramids and theta on the encoding side (RFC 6716, section 4.3.4).
 namespace sound
 
-/// Writes which of all vectors of `n` whole numbers with `k` pulses `y` is (RFC 6716, section 4.3.4.2).
-priv fn encode_pulses(mut rc: RangeEncoder, y: [i64], n: u64, k: u64) {
-    // `u` counts the vectors of a growing tail of `y` that start with a pulse, for each number of pulses.
-    let u: [u64; 136] = [0; 136]
-    for i in 1..(k + 2) { u[i] = 2 * i - 1 }
-    let pulses = y[n - 1].unsigned_abs()
-    let index: u64 = if y[n - 1] < 0 { 1 } else { 0 }
-    let j = n - 1
-    while j > 0 {
-        j -= 1
-        if j + 2 < n { celt_unext(mut u, 0, k + 2, 0) }
-        index += u[pulses]
-        pulses += y[j].unsigned_abs()
-        if y[j] < 0 { index += u[pulses + 1] }
+/// The lines of the widest band that is sent.
+priv const ENC_BAND_LINES: u64 = 48
+
+/// Writes which of all vectors with `k` pulses `y` is (RFC 6716, section 4.3.4.2).
+priv fn encode_pulses(mut rc: RangeEncoder, y: [i64], k: u64) {
+    let index: u64 = 0
+    let pulses: u64 = 0
+    for tail in 1..y.len() + 1 {
+        let v = y[y.len() - tail]
+        index += celt_tails(tail, pulses)
+        pulses += v.unsigned_abs()
+        if v < 0 { index += celt_tails(tail, pulses + 1) }
     }
-    rc.uniform(index & 0xffff_ffff, (u[k] + u[k + 1]) & 0xffff_ffff)
+    rc.uniform(index, celt_vectors(y.len(), k))
 }
 
-/// The PVQ search of the encoder: the K-pulse vector that best matches `x[base..base+n]`.
-priv fn encode_pvq_search(mut x: [f32], base: u64, n: u64, k: u64, mut iy: [i64]) {
-    let signx: [bool; 176] = [false; 176]
-    let y: [f32; 176] = [0.0; 176]
+/// The vector of `k` pulses that points most nearly where `x` does.
+priv fn encode_pvq_search(x: [f32], k: u64, mut y: [i64]) {
+    let size: [f32; 48] = [0.0; 48]
+    // What one more pulse there adds to `yy`, less 1. A place outside the band never pays.
+    let cost: [f32; 48] = [std.f32.INFINITY; 48]
     let sum: f32 = 0.0
-    for j in 0..n {
-        let v = x[base + j]
-        signx[j] = v < 0.0
-        let av = std.f32.abs(v)
-        x[base + j] = av
-        iy[j] = 0
-        y[j] = 0.0
-        sum += av
+    for j in 0..x.len() {
+        size[j] = std.f32.abs(x[j])
+        cost[j] = 0.0
+        sum += size[j]
     }
+    let left = k
     let xy: f32 = 0.0
     let yy: f32 = 0.0
-    let pulses_left: i64 = k.to_i64()
-    if k > (n >> 1) {
-        if !(sum > 1e-15 && sum < 64.0) {
-            x[base] = 1.0
-            for j in 1..n { x[base + j] = 0.0 }
-            sum = 1.0
-        }
-        let rcp = (k.to_f32() + 0.8) / sum
-        for j in 0..n {
-            let p = std.f32.floor(rcp * x[base + j]).to_i64()
-            iy[j] = p
-            let yf = p.to_f32()
-            y[j] = yf
-            yy += yf * yf
-            xy += x[base + j] * yf
-            y[j] = 2.0 * yf
-            pulses_left -= p
+    if k > x.len() / 2 && sum > 1e-15 {
+        let scale = (k.to_f32() + 0.8) / sum
+        for j in 0..x.len() {
+            let pulses = std.f32.floor(scale * size[j])
+            y[j] = pulses.to_i64()
+            left -= pulses.to_u64()
+            xy += size[j] * pulses
+            yy += pulses * pulses
+            cost[j] = 2.0 * pulses
         }
     }
-    if pulses_left > (n + 3).to_i64() {
-        iy[0] += pulses_left
-        pulses_left = 0
+    for _ in 0..left {
+        let j = encode_best_place(size, cost, x.len(), xy, yy + 1.0)
+        y[j] += 1
+        xy += size[j]
+        yy += 1.0 + cost[j]
+        cost[j] += 2.0
     }
-    let i: i64 = 0
-    while i < pulses_left {
-        yy += 1.0
-        let best_id: u64 = 0
-        let best_den = yy + y[0]
-        let r = xy + x[base]
-        let best_num = r * r
-        for j in 1..n {
-            let rj = xy + x[base + j]
-            let den = yy + y[j]
-            let num = rj * rj
-            if best_den * num > den * best_num {
-                best_den = den
-                best_num = num
-                best_id = j
-            }
-        }
-        xy += x[base + best_id]
-        yy += y[best_id]
-        y[best_id] += 2.0
-        iy[best_id] += 1
-        i += 1
+    for j in 0..x.len() {
+        if x[j] < 0.0 { y[j] = -y[j] }
     }
-    for j in 0..n {
-        if signx[j] { iy[j] = -iy[j] }
+}
+
+/// Where one more pulse gives the largest `xy * xy / yy`.
+priv fn encode_best_place(size: [f32; 48], cost: [f32; 48], n: u64, xy: f32, yy: f32) -> u64 {
+    let xy8 = std.simd.f32x8.splat(xy)
+    let yy8 = std.simd.f32x8.splat(yy)
+    let most = std.simd.f32x8.splat(-1.0)
+    let place = std.simd.i32x8.splat(0)
+    let here = std.simd.i32x8.from_array([0, 1, 2, 3, 4, 5, 6, 7])
+    let at: u64 = 0
+    while at < n {
+        let sum = std.simd.f32x8.load_slice(size, at) + xy8
+        let score = sum * sum / (std.simd.f32x8.load_slice(cost, at) + yy8)
+        let better = score > most
+        most = std.simd.f32x8.select(better, score, most)
+        place = std.simd.i32x8.select(better, here, place)
+        here = here + std.simd.i32x8.splat(8)
+        at += 8
     }
+    let scores = std.simd.f32x8.to_array(most)
+    let best: u64 = 0
+    for i in 1..8 {
+        if scores[i] > scores[best] { best = i }
+    }
+    std.simd.i32x8.to_array(place)[best].to_u64()
 }
 
 /// Rotates `x`, searches the best pulses and writes their pyramid index.
 priv fn encode_alg_quant(mut rc: RangeEncoder, mut x: [f32], base: u64, n: u64, k: u64,
         spread: u64, blocks: u64) {
     celt_exp_rotation(mut x, base, n, true, blocks, k, spread)
-    let iy: [i64; 176] = [0; 176]
-    encode_pvq_search(mut x, base, n, k, mut iy)
-    encode_pulses(mut rc, iy, n, k)
+    let y: [i64; 48] = [0; 48]
+    encode_pvq_search(x[base..base + n], k, mut y[..n])
+    encode_pulses(mut rc, y[..n], k)
 }
 
 /// The angle between two halves of a split band, in 0..16384.
@@ -163,7 +156,7 @@ priv fn encode_theta(mut rc: RangeEncoder, x: [f32], x_base: u64, band: u64, n: 
 
 /// Turns the interleaved short-block spectrum of a band into its time-ordered blocks.
 priv fn encode_deinterleave(mut x: [f32], base: u64, n0: u64, stride: u64) {
-    let tmp: [f32; 176] = [0.0; 176]
+    let tmp: [f32; 48] = [0.0; 48]
     for i in 0..stride {
         for j in 0..n0 { tmp[i * n0 + j] = x[base + j * stride + i] }
     }

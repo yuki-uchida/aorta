@@ -24,8 +24,6 @@ test "integer square root rounds down exactly" {
 test "PVQ decodes every pulse vector for small dimensions" {
     for n in 2..8 {
         for k in 1..4 {
-            let u: [u64; 136] = [0; 136]
-            let total = celt_ncwrs_urow(n, k, mut u)
             let v: [i64; 36] = [0; 36]
             for nn in 0..8 { v[nn * 4] = 1 }
             for kk in 1..4 {
@@ -33,6 +31,7 @@ test "PVQ decodes every pulse vector for small dimensions" {
                     v[nn * 4 + kk] = v[(nn - 1) * 4 + kk] + v[nn * 4 + kk - 1] + v[(nn - 1) * 4 + kk - 1]
                 }
             }
+            let total = v[n * 4 + k].to_u64()
             let keys: Vec<u64> = []
             for index in 0..total {
                 let e = RangeEncoder.new(64)
@@ -76,4 +75,44 @@ test "PVQ decodes every pulse vector for small dimensions" {
             assert keys.len() == total
         }
     }
+}
+
+test "the table knows the vectors of every band and pulse count that a packet can have" {
+    for lm in 0..5 {
+        for band in 0..21 {
+            let cache = CELT_CACHE_INDEX[lm * 21 + band]
+            if cache < 0 { continue }
+            let n = ((CELT_BANDS[band + 1] - CELT_BANDS[band]) << lm) / 2
+            let k = celt_get_pulses(CELT_CACHE_BITS[cache.to_u64()].to_u64())
+            // V(N, K) = V(N-1, K) + V(N, K-1) + V(N-1, K-1), a row for each N.
+            let row = Vec.filled<u64>(k + 1, 0)
+            row[0] = 1
+            for _ in 0..n {
+                let diagonal: u64 = 1
+                for i in 1..k + 1 {
+                    let above = row[i]
+                    row[i] = above + row[i - 1] + diagonal
+                    diagonal = above
+                }
+            }
+            assert celt_vectors(n, k) == row[k]
+        }
+    }
+}
+
+test "any vector of pulses comes back from its number" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let n = 2 + rng.next() % 47
+    let k = 1 + rng.next() % (if n > 14 { 5 } else { 9 })
+    let sent = Vec.filled<i64>(n, 0)
+    for _ in 0..k {
+        let place = rng.next() % n
+        sent[place] += if sent[place] < 0 || sent[place] == 0 && rng.next() % 2 == 0 { -1 } else { 1 }
+    }
+    let writer = RangeEncoder.new(8)
+    encode_pulses(mut writer, sent, k)
+    let packet = writer.finish()?
+    let got = Vec.filled<i64>(n, 0)
+    celt_decode_pulses(mut RangeDecoder.new(packet), mut got, n, k)
+    assert got == sent
 }

@@ -5,6 +5,20 @@ priv fn encode_tone(hz: f64, from: u64, n: u64) -> Vec<f32> {
     Vec.from_fn(n) { i => (std.f64.sin(std.f64.TAU * hz * (from + i).to_f64() / 16000.0) * 0.5).to_f32() }
 }
 
+/// What the decoder at 48 kHz makes of `said`, without the 174 samples that it comes late.
+priv fn encode_and_hear(said: [f32], size: u64) -> Vec<f32> fails { BadOpus } {
+    let enc = OpusEncoder.new(size)
+    let dec = OpusDecoder.new(1, 48000)
+    let heard: Vec<f32> = []
+    for f in 0..said.len() / ENC_FRAME {
+        let packet = std.bytes.Bytes.new()
+        enc.encode(said[f * ENC_FRAME..(f + 1) * ENC_FRAME], mut packet)
+        dec.decode(packet.view_of(), mut heard)?
+    }
+    heard.drop_front(174)
+    heard
+}
+
 priv fn encode_decode_check(mut enc: OpusEncoder, mut dec: OpusDecoder, samples: [f32], size: u64)
         fails { BadOpus } {
     let packet = std.bytes.Bytes.new()
@@ -134,18 +148,27 @@ test "two tones in a small packet keep both ranges equal" {
 }
 
 test "a tone that stops between two frames ends without a click" {
-    let enc = OpusEncoder.new(80)
-    let dec = OpusDecoder.new(1, 48000)
     let said = encode_tone(440.0, 0, 5 * ENC_FRAME)
     for _ in 0..ENC_FRAME { said.push(0.0) }
-    let heard: Vec<f32> = []
-    for f in 0..6 {
-        let packet = std.bytes.Bytes.new()
-        enc.encode(said[f * ENC_FRAME..(f + 1) * ENC_FRAME], mut packet)
-        dec.decode(packet.view_of(), mut heard)?
-    }
-    // What is heard comes 120 samples late, and 54 more that the pre-emphasis filter waits for.
+    let heard = encode_and_hear(said, 80)?
     let worst: f32 = 0.0
-    for i in 1560..1600 { worst = std.num.max<f32>(worst, std.f32.abs(heard[3 * i + 174] - said[i])) }
+    for i in 1560..1600 { worst = std.num.max<f32>(worst, std.f32.abs(heard[3 * i] - said[i])) }
     assert worst < 0.1
+}
+
+test "a steady tone comes back with little noise, and with less in a larger packet" {
+    let said = encode_tone(1000.0, 0, 10 * ENC_FRAME)
+    for (size, most) in [(80u64, 0.011f32), (1276, 0.002)] {
+        let heard = encode_and_hear(said, size)?
+        let noise = Vec.from_fn(8 * ENC_FRAME) { i => heard[3 * (ENC_FRAME + i)] - said[ENC_FRAME + i] }
+        assert conceal_rms(noise) < most
+    }
+}
+
+test "the noise of a sudden sound is not heard long before it" {
+    let said = Vec.filled<f32>(4 * ENC_FRAME, 0.0)
+    for i in 840..1280 { said[i] = if i % 3 == 0 { 0.6 } else { -0.3 } }
+    let heard = encode_and_hear(said, 80)?
+    let before = conceal_rms(heard[3 * 640..3 * 780])
+    assert before < 0.002
 }

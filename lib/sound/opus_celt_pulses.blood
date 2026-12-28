@@ -91,160 +91,45 @@ priv fn celt_pulses2bits(band: u64, lm: i64, pulses: i64) -> i64 {
     CELT_CACHE_BITS[base_i.to_u64() + pulses.to_u64()].to_i64() + 1
 }
 
-/// The number of N-dimensional pulse vectors with K pulses fitting in bytes at the tail of a frame.
-priv fn celt_decode_pulses(mut r: RangeDecoder, mut y: [i64], n: u64, k: u64) {
-    if n == 2 {
-        let index = r.uniform(celt_ncwrs2(k))
-        celt_cwrsi2(k, index, mut y, 0)
-    } else if n == 3 {
-        let index = r.uniform(celt_ncwrs3(k))
-        celt_cwrsi3(k, index, mut y, 0)
-    } else if n == 4 {
-        let index = r.uniform(celt_ncwrs4(k))
-        celt_cwrsi4(k, index, mut y, 0)
-    } else {
-        let u: [u64; 136] = [0; 136]
-        let total = celt_ncwrs_urow(n, k, mut u)
-        let index = r.uniform(total)
-        celt_cwrsi(n, k, index, mut y, 0, mut u)
-    }
-}
+/// The largest band has 176 lines, and none with more than 13 lines has more than 12 pulses.
+priv const CELT_TAILS_COLUMNS: u64 = 177
+priv const CELT_TAILS: [u32; 2478] = celt_count_tails()
 
-priv fn celt_ucwrs2(k: u64) -> u64 { (k + (k - 1)) & 0xffff_ffff }
-priv fn celt_ncwrs2(k: u64) -> u64 { (4 * k) & 0xffff_ffff }
-priv fn celt_ucwrs3(k: u64) -> u64 { ((2 * k - 2) * k + 1) & 0xffff_ffff }
-priv fn celt_ncwrs3(k: u64) -> u64 { (2 * (2 * k * k + 1)) & 0xffff_ffff }
-priv fn celt_ucwrs4(k: u64) -> u64 {
-    let ki = k.to_i64()
-    let num = 2 * ki * ((2 * ki - 3) * ki + 4) - 3
-    ((num / 3) & 0xffff_ffff).to_u64()
-}
-priv fn celt_ncwrs4(k: u64) -> u64 { ((((k * k + 2) * k) / 3) << 3) & 0xffff_ffff }
-
-/// U(N, K), and V(N, K) in the caller's `u[K] + u[K+1]`.
-priv fn celt_ncwrs_urow(n: u64, k: u64, mut u: [u64]) -> u64 {
-    let len = k + 2
-    u[0] = 0
-    u[1] = 1
-    if n <= 6 {
-        if n >= 2 {
-            for i in 2..len { u[i] = (i << 1) - 1 }
-            for _ in 2..n { celt_unext(mut u, 1, k + 1, 1) }
-        }
-    } else {
-        let n2m1 = n * 2 - 1
-        u[2] = n2m1
-        for i in 3..len {
-            let prev1 = u[i - 1]
-            let prev2 = u[i - 2]
-            let q = (n2m1 * prev1 - prev2) / (i - 1) + prev2
-            u[i] = q & 0xffff_ffff
+priv fn celt_count_tails() -> [u32; 2478] {
+    let counts: [u32; 2478] = [0; 2478]
+    counts[0] = 1
+    for i in CELT_TAILS_COLUMNS + 1..counts.len() {
+        if i % CELT_TAILS_COLUMNS != 0 {
+            let above = i - CELT_TAILS_COLUMNS
+            counts[i] = counts[above].wrapping_add(counts[i - 1]).wrapping_add(counts[above - 1])
         }
     }
-    (u[k] + u[k + 1]) & 0xffff_ffff
+    counts
 }
 
-priv fn celt_unext(mut u: [u64], start: u64, len: u64, first: u64) {
-    let ui0 = first
-    let j: u64 = 1
-    while j < len {
-        let ui1 = (u[start + j] + u[start + j - 1] + ui0) & 0xffff_ffff
-        u[start + j - 1] = ui0
-        ui0 = ui1
-        j += 1
-    }
-    u[start + len - 1] = ui0
+/// How many vectors of `n` whole numbers with `k` pulses start with at least one pulse, for one of the two
+/// signs. It is the same number for `k` whole numbers with `n` pulses.
+priv fn celt_tails(n: u64, k: u64) -> u64 {
+    CELT_TAILS[std.num.min<u64>(n, k) * CELT_TAILS_COLUMNS + std.num.max<u64>(n, k)].to_u64()
 }
 
-priv fn celt_uprev(mut u: [u64], len: u64, first: u64) {
-    let ui0 = first
-    let j: u64 = 1
-    while j < len {
-        let ui1 = (u[j].wrapping_sub(u[j - 1]).wrapping_sub(ui0)) & 0xffff_ffff
-        u[j - 1] = ui0
-        ui0 = ui1
-        j += 1
-    }
-    u[len - 1] = ui0
-}
+/// How many vectors of `n` whole numbers have `k` pulses (RFC 6716, section 4.3.4.2).
+priv fn celt_vectors(n: u64, k: u64) -> u64 { celt_tails(n, k) + celt_tails(n, k + 1) }
 
-priv fn celt_pulse_sign(yj: i64, negative: bool) -> i64 {
-    if negative { -yj } else { yj }
-}
-
-priv fn celt_cwrsi1(k: u64, index: u64, mut y: [i64], at: u64) {
-    y[at] = if index == 0 { k.to_i64() } else { -(k.to_i64()) }
-}
-
-priv fn celt_cwrsi2(k_in: u64, index_in: u64, mut y: [i64], at: u64) {
-    let p = celt_ucwrs2(k_in + 1)
-    let negative = index_in >= p
-    let index = if negative { index_in - p } else { index_in }
-    let yj = k_in.to_i64()
-    let k = (index + 1) >> 1
-    let q = if k > 0 { celt_ucwrs2(k) } else { 0 }
-    let rest = index - q
-    y[at] = celt_pulse_sign(yj - k.to_i64(), negative)
-    celt_cwrsi1(k, rest, mut y, at + 1)
-}
-
-priv fn celt_cwrsi3(k_in: u64, index_in: u64, mut y: [i64], at: u64) {
-    let p = celt_ucwrs3(k_in + 1)
-    let negative = index_in >= p
-    let index = if negative { index_in - p } else { index_in }
-    let yj = k_in.to_i64()
-    let k = if index > 0 { (celt_isqrt32(2 * index - 1) + 1) >> 1 } else { 0 }
-    let q = if k > 0 { celt_ucwrs3(k) } else { 0 }
-    index -= q
-    y[at] = celt_pulse_sign(yj - k.to_i64(), negative)
-    celt_cwrsi2(k, index, mut y, at + 1)
-}
-
-priv fn celt_cwrsi4(k_in: u64, index_in: u64, mut y: [i64], at: u64) {
-    let p0 = celt_ucwrs4(k_in + 1)
-    let negative = index_in >= p0
-    let index = if negative { index_in - p0 } else { index_in }
-    let yj = k_in.to_i64()
-    let kl: u64 = 0
-    let kr: u64 = k_in
-    let k: u64 = 0
-    let p: u64 = 0
-    loop {
-        k = (kl + kr) >> 1
-        p = if k > 0 { celt_ucwrs4(k) } else { 0 }
-        if p < index {
-            if k >= kr { break }
-            kl = k + 1
-        } else if p > index {
-            if k == 0 { break }
-            kr = k - 1
-        } else {
-            break
-        }
-    }
-    index -= p
-    y[at] = celt_pulse_sign(yj - k.to_i64(), negative)
-    celt_cwrsi3(k, index, mut y, at + 1)
-}
-
-priv fn celt_cwrsi(n: u64, k_in: u64, index_in: u64, mut y: [i64], at: u64, mut u: [u64]) {
-    let index = index_in
-    let k = k_in
-    let j: u64 = 0
-    while j < n {
-        let p = u[k + 1]
-        let negative = index >= p
-        if negative { index -= p }
-        let yj = k.to_i64()
-        let q = u[k]
-        while q > index {
-            k -= 1
-            q = u[k]
-        }
-        index -= q
-        y[at + j] = celt_pulse_sign(yj - k.to_i64(), negative)
-        celt_uprev(mut u, k + 2, 0)
-        j += 1
+/// Reads which of all vectors of `n` whole numbers with `pulses` pulses it is, and writes it to `y`.
+priv fn celt_decode_pulses(mut r: RangeDecoder, mut y: [i64], n: u64, pulses: u64) {
+    let index = r.uniform(celt_vectors(n, pulses))
+    let k = pulses
+    for j in 0..n {
+        let below = celt_tails(n - j, k + 1)
+        let negative = index >= below
+        if negative { index -= below }
+        let left = k
+        while celt_tails(n - j, left) > index { left -= 1 }
+        index -= celt_tails(n - j, left)
+        let size = (k - left).to_i64()
+        y[j] = if negative { -size } else { size }
+        k = left
     }
 }
 
