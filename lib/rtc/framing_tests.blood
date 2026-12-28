@@ -149,68 +149,33 @@ test "TURN messages cut in random places give the same packets" {
     }
 }
 
-test "a packet larger than 64 KiB is refused and a stream of many small ones is not" {
-    let d = Deframer.new(.LengthPrefix)
-    let out: Vec<Vec<u8>> = []
-    let too_big: Vec<u8> = [0xff, 0xff]
-    let refused = match try d.push(too_big, mut out) {
-        .Ok(_) => false,
-        .Err(e) => e is .TooLarge,
-    }
-    assert refused
-    let turn = Deframer.new(.Turn)
-    let huge_stun: Vec<u8> = [0, 1, 0xff, 0xf0, 0x21, 0x12, 0xa4, 0x42]
-    let refused_stun = match try turn.push(huge_stun, mut out) {
-        .Ok(_) => false,
-        .Err(e) => e is .TooLarge,
-    }
-    assert refused_stun
-    let data = Deframer.new(.LengthPrefix)
+test "the longest packet comes back whole, over TURN too" {
+    let longest: Vec<u8> = Vec.filled(65_535, 7u8)
     let wire: Vec<u8> = []
-    let small: [u8; 100] = [7; 100]
-    for _ in 0..1000 { frame(small, mut wire) }
-    assert wire.len() == 102_000
-    data.push(wire, mut out)?
-    assert out.len() == 1000
-    assert out[0].len() == 100
+    frame(longest, mut wire)
+    assert fram_feed(.LengthPrefix, wire, [2, 60_000])? == [longest.clone()]
+    let data = fram_channel(0x4000, longest, true)
+    assert fram_feed(.Turn, data, [4, 60_000])? == [fram_channel(0x4000, longest, false)]
 }
 
-test "damaged TURN streams fail instead of trapping" {
-    let bytes: Vec<u8> = [0x05, 0, 0, 0]
-    let d = Deframer.new(.Turn)
-    assert match try d.push(bytes, mut []) {
-        .Ok(_) => false,
-        .Err(e) => e is .Malformed,
-    }
-    let unaligned: Vec<u8> = [0, 1, 0, 2, 0x21, 0x12, 0xa4, 0x42]
-    let d2 = Deframer.new(.Turn)
-    assert match try d2.push(unaligned, mut []) {
-        .Ok(_) => false,
-        .Err(e) => e is .Malformed,
-    }
-    let wrong_cookie: Vec<u8> = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    let d3 = Deframer.new(.Turn)
-    assert match try d3.push(wrong_cookie, mut []) {
-        .Ok(_) => false,
-        .Err(e) => e is .Malformed,
+test "a stream over TURN that is neither STUN nor ChannelData fails" {
+    let damaged: Vec<Vec<u8>> = [
+        [0x05, 0, 0, 0, 0x21, 0x12, 0xa4, 0x42],
+        [0x50, 0, 0, 0],
+        [0, 1, 0, 2, 0x21, 0x12, 0xa4, 0x42],
+        [0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x43],
+    ]
+    for wire in damaged {
+        let read = try fram_feed(.Turn, wire, [])
+        assert read is .Err(BadFraming {})
     }
 }
 
 test "random bytes and random cuts never trap the deframers" {
     verify.property(name: "framing_damaged", seed: 0xd0d0_cafeu64, trials: 120u64, shrink_replays: 80u64) { mut t =>
         let kind: StreamKind = if t.pick(2) == 0 { .LengthPrefix } else { .Turn }
-        let d = Deframer.new(kind)
-        let out: Vec<Vec<u8>> = []
-        let junk = t.bytes(1 + t.pick(80))
-        let first = try d.push(junk, mut out)
-        let ok = match first {
-            .Ok(_) => true,
-            .Err(e) => e is .TooLarge || e is .Malformed,
-        }
-        let second = try d.push(t.bytes(1 + t.pick(80)), mut out)
-        match second {
-            .Ok(_) => ok,
-            .Err(e) => ok && (e is .TooLarge || e is .Malformed),
-        }
+        let junk = t.bytes(2 + t.pick(160))
+        let read = try fram_feed(kind, junk, [t.pick(80)])
+        read is .Ok(_) || kind == .Turn
     }
 }
