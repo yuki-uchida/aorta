@@ -8,6 +8,8 @@ priv const MAX_SECTIONS: u64 = 32
 priv const MAX_FORMATS: u64 = 128
 priv const MAX_LINES: u64 = 1000
 priv const MAX_BYTES: u64 = 65_536
+priv const OUR_PROTOCOL: str = "UDP/TLS/RTP/SAVPF"
+priv const OUR_MID: str = "0"
 priv const CANDIDATE_PRIORITY: u64 = 2_130_706_431
 
 /// An audio codec this answerer can speak.
@@ -259,11 +261,13 @@ pub fn Offer.parse(sdp: str) -> Offer fails { BadSdp } {
 /// Parses the answer to an offer that `write_offer` wrote.
 pub fn Answer.parse(sdp: str) -> Answer fails { BadSdp } {
     let description = read_description(sdp)?
-    if description.sections.is_empty() { fail BadSdp { why: "the answer has no media section" } }
+    // An answer has the sections of the offer, no more and no less (RFC 3264, section 6).
+    if description.sections.len() != 1 { fail BadSdp { why: "the answer does not have one media section" } }
     let sec = description.sections[0]
-    if sec.kind != "audio" { fail BadSdp { why: "the answer's first section is not audio" } }
+    if sec.kind != "audio" { fail BadSdp { why: "the answer's section is not audio" } }
     if sec.rejected { fail BadSdp { why: "the answer refuses the audio" } }
-    if !is_supported_audio_proto(sec.protocol) { fail BadSdp { why: "the answer changes the protocol" } }
+    if sec.protocol != OUR_PROTOCOL { fail BadSdp { why: "the answer changes the protocol" } }
+    if sec.mid is .Some(mid) && mid != OUR_MID { fail BadSdp { why: "the answer changes a=mid" } }
     let passive = match sec.setup {
         .Passive => true,
         .Active => false,
@@ -332,9 +336,11 @@ pub fn Offer.answer(o: Offer, local: Local, codec: Codec) -> str requires o.payl
 /// Writes an offer of one audio section with G.722, PCMU and PCMA.
 pub fn write_offer(local: Local, direction: Direction) -> str {
     let b = std.text.Builder.with_capacity(1024)
-    push_session(mut b, local, "0", false)
-    b.push_str("m=audio 9 UDP/TLS/RTP/SAVPF 9 0 8\r\n")
-    push_connection(mut b, local, "actpass", "0", direction)
+    push_session(mut b, local, OUR_MID, false)
+    b.push_str("m=audio 9 ")
+    b.push_str(OUR_PROTOCOL)
+    b.push_str(" 9 0 8\r\n")
+    push_connection(mut b, local, "actpass", OUR_MID, direction)
     push_rtpmap(mut b, 9, "G722")
     push_rtpmap(mut b, 0, "PCMU")
     push_rtpmap(mut b, 8, "PCMA")
@@ -783,9 +789,7 @@ priv fn apply_media_attr(mut sec: RawSection, name: [u8], value: [u8]) fails { B
         if !is_token_bytes(value) { fail BadSdp { why: "the SDP has a malformed a=mid" } }
         sec.mid = .Some(text_of(value)?)
     } else if bytes_eq(name, b"candidate") {
-        if sec.candidates.len() < MAX_REMOTE_CANDIDATES && read_candidate(value) is .Some(addr) {
-            sec.candidates.push(addr)
-        }
+        if read_candidate(value) is .Some(addr) { sec.add_candidate(addr) }
     } else if bytes_eq(name, b"sendrecv") {
         sec.direction = .SendRecv
     } else if bytes_eq(name, b"sendonly") {
@@ -799,6 +803,13 @@ priv fn apply_media_attr(mut sec: RawSection, name: [u8], value: [u8]) fails { B
         let idx = map.pt.to_u64()
         if sec.rtpmaps[idx] == .Unset { sec.rtpmaps[idx] = map.kind }
     }
+}
+
+/// IPv4 and IPv6 are counted apart, because a peer uses only one of them.
+priv fn RawSection.add_candidate(mut sec: RawSection, addr: Addr) {
+    let same_family = sec.candidates.filter(|c| c.is_v6 == addr.is_v6)
+    if same_family.len() >= MAX_REMOTE_CANDIDATES || same_family.contains(addr) { return }
+    sec.candidates.push(addr)
 }
 
 /// The address in the value of an `a=candidate` line, if we can send to it: UDP, component 1 and

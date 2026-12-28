@@ -778,8 +778,11 @@ test "the answer of a server is read with its candidates and the codec it prefer
 }
 
 test "an answer that can't be used is refused with a sentence" {
-    let rows: [[str; 3]; 7] = [
+    let rows: [[str; 3]; 10] = [
         ["m=audio 9", "m=audio 0", "refuses the audio"],
+        ["a=end-of-candidates", "m=audio 0 UDP/TLS/RTP/SAVPF 0", "one media section"],
+        ["RTP/SAVPF", "RTP/SAVP", "protocol"],
+        ["a=mid:0", "a=mid:audio", "a=mid"],
         ["m=audio 9", "m=video 9", "not audio"],
         ["a=setup:passive", "a=setup:actpass", "a=setup"],
         ["SAVPF 0 8", "SAVPF 111", "codec"],
@@ -795,8 +798,18 @@ test "an answer that can't be used is refused with a sentence" {
     }
     match try Answer.parse("v=0\r\ns=-\r\n") {
         .Ok(_) => assert false,
-        .Err(e) => assert e.why.contains("no media section"),
+        .Err(e) => assert e.why.contains("one media section"),
     }
+}
+
+test "16 different candidates of each address family are kept" {
+    let lines: str = ""
+    for i in 0..20 { lines.push("a=candidate:1 1 udp 1 2001:db8::$i 5000 typ host\r\n") }
+    for i in 0..20 { for _ in 0..2 { lines.push("a=candidate:1 1 udp 1 192.0.2.$i 5000 typ host\r\n") } }
+    let a = Answer.parse(join_crlf(pion_answer()).replace("a=candidate:2878742611 1 ", "${lines}a=candidate:2878742611 1 "))?
+    let v4 = a.remote.candidates.filter(|c| !c.is_v6)
+    assert v4.len() == 16 && a.remote.candidates.len() == 32
+    for i in 0..16 { assert v4[i].ip[3] == i.to_u8() }
 }
 
 test "only UDP candidates of component 1 with an address are used" {
