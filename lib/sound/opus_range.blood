@@ -138,6 +138,13 @@ pub fn RangeDecoder.len(r: RangeDecoder) -> u64 { r.data.len() }
 /// The bits used so far, rounded up.
 pub fn RangeDecoder.tell(r: RangeDecoder) -> u64 { range_tell(r.bits, r.range) }
 
+/// Makes `tell` read `whole_bits` without taking symbols, as a silent CELT frame does when it
+/// pretends to have used every remaining bit (RFC 6716, section 4.3).
+pub fn RangeDecoder.pretend_tell(mut r: RangeDecoder, whole_bits: u64) {
+    let now = range_tell(r.bits, r.range)
+    if whole_bits >= now { r.bits += whole_bits - now } else { r.bits -= now - whole_bits }
+}
+
 /// The eighths of a bit used so far, rounded up.
 pub fn RangeDecoder.tell_frac(r: RangeDecoder) -> u64 { range_tell_frac(r.bits, r.range) }
 

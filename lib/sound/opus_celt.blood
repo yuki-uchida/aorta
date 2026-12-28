@@ -1,18 +1,374 @@
-/// The CELT layer of Opus: music, and speech above 8 kHz (RFC 6716, section 4.3).
+/// The CELT layer of Opus: music, and speech above 8 kHz (RFC 6716, section 4.3; corrected by
+/// RFC 8251).
 namespace sound
 
+priv const celt_overlap: u64 = 120
+priv const celt_short_mdct: u64 = 120
+priv const celt_bands_count: u64 = 21
+priv const celt_max_period: u64 = 1024
+priv const celt_decode_buffer: u64 = 2048
+priv const celt_channel_mem: u64 = celt_decode_buffer + celt_overlap
+priv const celt_lpc_order: u64 = 24
+priv const celt_max_frame: u64 = 960
+priv const celt_norm_stride: u64 = 800
+priv const celt_scratch_base: u64 = 1600
+priv const celt_hadamard_base: u64 = 1776
+priv const celt_norm_len: u64 = 1952
+priv const celt_mdct_n: u64 = 1920
+priv const celt_fft_twiddle_count: u64 = 480
+
+/// Decoder state and tables of the CELT layer.
 pub struct CeltDecoder {
     priv channels: u64,
+    priv decode_mem: Vec<f32>,
+    priv lpc: Vec<f32>,
+    priv old_band_e: Vec<f32>,
+    priv old_log_e: Vec<f32>,
+    priv old_log_e2: Vec<f32>,
+    priv background_log_e: Vec<f32>,
+    priv preemph_mem: [f32; 2],
+    priv rng: u64,
+    priv last_pitch_index: u64,
+    priv loss_count: u64,
+    priv postfilter_period: i64,
+    priv postfilter_period_old: i64,
+    priv postfilter_gain: f32,
+    priv postfilter_gain_old: f32,
+    priv postfilter_tapset: u64,
+    priv postfilter_tapset_old: u64,
+    priv window: Vec<f32>,
+    priv trig: Vec<f32>,
+    priv twiddles: Vec<f32>,
+    priv bitrev: Vec<u64>,
+    priv x_buf: Vec<f32>,
+    priv freq: Vec<f32>,
+    priv norm_buf: Vec<f32>,
+    priv band_e: Vec<f32>,
+    priv collapse_masks: Vec<u64>,
+    priv pulses: Vec<i64>,
+    priv fine_quant: Vec<i64>,
+    priv fine_priority: Vec<i64>,
+    priv tf_res: Vec<i64>,
+    priv offsets: Vec<i64>,
+    priv cap: Vec<i64>,
+    priv imdct_x: Vec<f32>,
+    priv mdct_f: Vec<f32>,
+    priv mdct_f2: Vec<f32>,
+    priv e_buf: Vec<f32>,
+    priv pitch_buf: Vec<f32>,
 }
 
 /// A decoder that writes 1 or 2 channels at 48 kHz.
-pub fn CeltDecoder.new(channels: u64) -> CeltDecoder requires channels == 1 || channels == 2 { CeltDecoder { channels } }
+pub fn CeltDecoder.new(channels: u64) -> CeltDecoder requires channels == 1 || channels == 2 {
+    let window: Vec<f32> = Vec.with_capacity(celt_overlap)
+    for i in 0..celt_overlap {
+        let t = std.f64.sin(std.f64.TAU * 0.25 * (i.to_f64() + 0.5) / celt_overlap.to_f64())
+        window.push(std.f64.sin(std.f64.TAU * 0.25 * t * t).to_f32())
+    }
+    let trig: Vec<f32> = Vec.with_capacity(celt_mdct_n / 4 + 1)
+    for i in 0..(celt_mdct_n / 4 + 1) {
+        trig.push(std.f64.cos(std.f64.TAU * i.to_f64() / 1920.0).to_f32())
+    }
+    let twiddles: Vec<f32> = Vec.with_capacity(celt_fft_twiddle_count * 2)
+    for i in 0..celt_fft_twiddle_count {
+        let phase = -std.f64.TAU * i.to_f64() / celt_fft_twiddle_count.to_f64()
+        let (sin_v, cos_v) = (std.f64.sin(phase), std.f64.cos(phase))
+        twiddles.push(cos_v.to_f32())
+        twiddles.push(sin_v.to_f32())
+    }
+    let c = CeltDecoder {
+        channels,
+        decode_mem: Vec.filled<f32>(channels * celt_channel_mem, 0.0),
+        lpc: Vec.filled<f32>(48, 0.0),
+        old_band_e: Vec.filled<f32>(42, 0.0),
+        old_log_e: Vec.filled<f32>(42, -28.0),
+        old_log_e2: Vec.filled<f32>(42, -28.0),
+        background_log_e: Vec.filled<f32>(42, 0.0),
+        preemph_mem: [0.0; 2],
+        rng: 0,
+        last_pitch_index: 0,
+        loss_count: 0,
+        postfilter_period: 0,
+        postfilter_period_old: 0,
+        postfilter_gain: 0.0,
+        postfilter_gain_old: 0.0,
+        postfilter_tapset: 0,
+        postfilter_tapset_old: 0,
+        window,
+        trig,
+        twiddles,
+        bitrev: Vec.filled<u64>(900, 0),
+        x_buf: Vec.filled<f32>(1936, 0.0),
+        freq: Vec.filled<f32>(1920, 0.0),
+        norm_buf: Vec.filled<f32>(celt_norm_len, 0.0),
+        band_e: Vec.filled<f32>(42, 0.0),
+        collapse_masks: Vec.filled<u64>(42, 0),
+        pulses: Vec.filled<i64>(21, 0),
+        fine_quant: Vec.filled<i64>(21, 0),
+        fine_priority: Vec.filled<i64>(21, 0),
+        tf_res: Vec.filled<i64>(21, 0),
+        offsets: Vec.filled<i64>(21, 0),
+        cap: Vec.filled<i64>(21, 0),
+        imdct_x: Vec.filled<f32>(1080, 0.0),
+        mdct_f: Vec.filled<f32>(960, 0.0),
+        mdct_f2: Vec.filled<f32>(960, 0.0),
+        e_buf: Vec.filled<f32>(1264, 0.0),
+        pitch_buf: Vec.filled<f32>(1024, 0.0),
+    }
+    celt_init_fft(mut c)
+    c
+}
+
+/// Clears the audio state, as after a coding mode switch (RFC 6716, section 4.5.2).
+pub fn CeltDecoder.reset(mut c: CeltDecoder) {
+    for i in 0..c.decode_mem.len() { c.decode_mem[i] = 0.0 }
+    for i in 0..c.lpc.len() { c.lpc[i] = 0.0 }
+    for i in 0..42 {
+        c.old_band_e[i] = 0.0
+        c.old_log_e[i] = -28.0
+        c.old_log_e2[i] = -28.0
+        c.background_log_e[i] = 0.0
+    }
+    c.preemph_mem = [0.0; 2]
+    c.rng = 0
+    c.last_pitch_index = 0
+    c.loss_count = 0
+    c.postfilter_period = 0
+    c.postfilter_period_old = 0
+    c.postfilter_gain = 0.0
+    c.postfilter_gain_old = 0.0
+    c.postfilter_tapset = 0
+    c.postfilter_tapset_old = 0
+}
+
+/// Decodes per-band time-frequency choices (RFC 6716, section 4.3.1, `tf_decode`).
+priv fn celt_decode_tf(mut r: RangeDecoder, start: u64, end: u64, is_transient: bool,
+        lm: u64, mut tf_res: [i64]) {
+    let budget = r.len() * 8
+    let tell = r.tell()
+    let tr: u64 = if is_transient { 1 } else { 0 }
+    let logp: u64 = if is_transient { 2 } else { 4 }
+    let rsv: u64 = if lm > 0 && tell + logp + 1 <= budget { 1 } else { 0 }
+    let limit = budget - rsv
+    let curr: u64 = 0
+    let changed: u64 = 0
+    for i in start..end {
+        if tell + logp <= limit {
+            if r.bit(logp) { curr ^= 1 }
+            tell = r.tell()
+            changed |= curr
+        }
+        tf_res[i] = curr.to_i64()
+        logp = if is_transient { 4 } else { 5 }
+    }
+    let select: u64 = 0
+    let row = lm * 8 + 4 * tr
+    if rsv > 0 && celt_tf_select_table[row + changed] != celt_tf_select_table[row + 2 + changed] {
+        select = if r.bit(1) { 1 } else { 0 }
+    }
+    for i in start..end {
+        let idx = (2 * select).to_i64() + tf_res[i]
+        tf_res[i] = celt_tf_select_table[row + idx.to_u64()]
+    }
+}
+
+/// The maximum bits each band may use (RFC 6716, section 4.3.3, `init_caps`).
+priv fn celt_init_caps(mut cap: [i64], lm: u64, stream_channels: u64) {
+    let base = 21 * (2 * lm + stream_channels - 1)
+    let m = 1u64 << lm
+    for i in 0..21 {
+        let n = m * (celt_bands[i + 1] - celt_bands[i])
+        cap[i] = ((celt_cache_caps[base + i].to_i64() + 64) * stream_channels.to_i64() * n.to_i64()) >> 2
+    }
+}
 
 /// Decodes the CELT part of one frame, which in a hybrid one is the audio above 8 kHz. Appends
-/// `kind.samples` samples per channel, interleaved.
+/// `kind.samples` samples per channel, interleaved, in -1 to 1 after de-emphasis.
 pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKind, mut out: Vec<f32>)
     requires kind.mode != .Silk {
-    for _ in 0..kind.samples * c.channels { out.push(0.0) }
+    let frame_size = kind.samples
+    let out_channels = c.channels
+    let lm: u64 = match frame_size { 120 => 0, 240 => 1, 480 => 2, _ => 3 }
+    let stream_c: u64 = if kind.stereo { 2 } else { 1 }
+    let start: u64 = if kind.mode == .Hybrid { 17 } else { 0 }
+    let end: u64 = match kind.band {
+        .Narrow => 13,
+        .Medium => 17,
+        .Wide => 17,
+        .SuperWide => 19,
+        .Full => 21,
+    }
+    if r.len() <= 1 {
+        c.loss_count += 1
+        for _ in 0..frame_size * out_channels { out.push(0.0) }
+        return
+    }
+    for i in 0..(stream_c * frame_size) { c.x_buf[i] = 0.0 }
+    if stream_c == 1 {
+        for i in 0..21 {
+            if c.old_band_e[21 + i] > c.old_band_e[i] { c.old_band_e[i] = c.old_band_e[21 + i] }
+        }
+    }
+    let total_bits = r.len() * 8
+    let tell = r.tell()
+    let silence = false
+    if tell >= total_bits {
+        silence = true
+    } else if tell == 1 {
+        silence = r.bit(15)
+    }
+    if silence {
+        tell = total_bits
+        r.pretend_tell(total_bits)
+    }
+    let postfilter_gain: f32 = 0.0
+    let postfilter_pitch: i64 = 0
+    let postfilter_tapset: u64 = 0
+    let pf_on = start == 0 && tell + 16 <= total_bits && r.bit(1)
+    if start == 0 && tell + 16 <= total_bits {
+        if pf_on {
+            let octave = r.uniform(6)
+            let fine = r.raw(4 + octave)
+            postfilter_pitch = ((16u64 << octave) + fine - 1).to_i64()
+            let qg = r.raw(3)
+            if r.tell() + 2 <= total_bits {
+                postfilter_tapset = r.symbol(celt_tapset_icdf, 2)
+            }
+            postfilter_gain = 0.09375 * (qg + 1).to_f32()
+        }
+        tell = r.tell()
+    }
+    let is_transient: bool = if lm > 0 && tell + 3 <= total_bits {
+        let bit = r.bit(3)
+        tell = r.tell()
+        bit
+    } else {
+        false
+    }
+    let short_blocks: u64 = if is_transient { 1u64 << lm } else { 0 }
+    let intra_ener = if tell + 3 <= total_bits { r.bit(3) } else { false }
+    celt_unquant_coarse_energy(mut c.old_band_e, mut r, start, end, stream_c, lm, intra_ener)
+    celt_decode_tf(mut r, start, end, is_transient, lm, mut c.tf_res)
+    tell = r.tell()
+    let spread: u64 = if tell + 4 <= total_bits { r.symbol(celt_spread_icdf, 5) } else { 2 }
+    celt_init_caps(mut c.cap, lm, stream_c)
+    let dynalloc_logp: i64 = 6
+    let total_frac: i64 = (total_bits * 8).to_i64()
+    let tell_frac = r.tell_frac().to_i64()
+    for i in start..end {
+        let width = stream_c * (celt_bands[i + 1] - celt_bands[i]) << lm
+        let quanta = std.num.min<u64>(width << 3, std.num.max<u64>(48, width)).to_i64()
+        let loop_logp = dynalloc_logp
+        let boost: i64 = 0
+        while tell_frac + (loop_logp << 3) < total_frac && boost < c.cap[i] {
+            let flag = r.bit(loop_logp.to_u64())
+            tell_frac = r.tell_frac().to_i64()
+            if !flag { break }
+            boost += quanta
+            total_frac -= quanta
+            loop_logp = 1
+        }
+        c.offsets[i] = boost
+        if boost > 0 {
+            let next = dynalloc_logp - 1
+            dynalloc_logp = if next < 2 { 2 } else { next }
+        }
+    }
+    let alloc_trim: i64 = if tell_frac + 48 <= total_frac {
+        r.symbol(celt_trim_icdf, 7).to_i64()
+    } else {
+        5
+    }
+    let bits: i64 = (r.len() * 64).to_i64() - r.tell_frac().to_i64() - 1
+    let anti_rsv: i64 = if is_transient && lm >= 2 && bits >= (((lm + 2) << 3).to_i64()) { 8 } else { 0 }
+    bits -= anti_rsv
+    let intensity: i64 = 0
+    let dual_stereo: bool = false
+    let balance: i64 = 0
+    let coded_bands = celt_compute_allocation(mut r, start, end, c.offsets, c.cap, alloc_trim,
+        stream_c, lm, bits, mut intensity, mut dual_stereo, mut balance,
+        mut c.pulses, mut c.fine_quant, mut c.fine_priority)
+    celt_unquant_fine_energy(mut c.old_band_e, start, end, c.fine_quant, mut r, stream_c)
+    let total_for_bands: i64 = (r.len() * 64).to_i64() - anti_rsv
+    celt_quant_all_bands(mut c, mut r, start, end, stream_c, short_blocks, spread, dual_stereo,
+        intensity, total_for_bands, balance, lm, coded_bands)
+    let anti_collapse_on = if anti_rsv > 0 { r.raw(1) != 0 } else { false }
+    let bits_left: i64 = (r.len() * 8).to_i64() - r.tell().to_i64()
+    celt_unquant_energy_finalise(mut c.old_band_e, start, end, c.fine_quant, c.fine_priority,
+        bits_left, mut r, stream_c)
+    if anti_collapse_on {
+        celt_anti_collapse(mut c, lm, stream_c, frame_size, start, end, c.rng)
+    }
+    celt_log2_amp(mut c.band_e, c.old_band_e, start, end, stream_c)
+    if silence {
+        for i in 0..(stream_c * 21) {
+            c.band_e[i] = 0.0
+            c.old_band_e[i] = -28.0
+        }
+    }
+    celt_synthesise(mut c, frame_size, stream_c, out_channels, short_blocks, lm, end)
+    for ch in 0..out_channels {
+        let ch_mem = ch * celt_channel_mem
+        let out_abs = ch_mem + (celt_decode_buffer - frame_size)
+        if c.postfilter_period < 15 { c.postfilter_period = 15 }
+        if c.postfilter_period_old < 15 { c.postfilter_period_old = 15 }
+        let t0 = c.postfilter_period_old
+        let t1 = c.postfilter_period
+        let g_old = c.postfilter_gain_old
+        let g_now = c.postfilter_gain
+        let tap0 = c.postfilter_tapset_old
+        let tap1 = c.postfilter_tapset
+        celt_comb_filter(mut c, out_abs, t0, t1, celt_short_mdct, g_old, g_now, tap0, tap1, true)
+        if lm != 0 {
+            let p0 = c.postfilter_period
+            let g0 = c.postfilter_gain
+            let k0 = c.postfilter_tapset
+            celt_comb_filter(mut c, out_abs + celt_short_mdct, p0, postfilter_pitch,
+                frame_size - celt_short_mdct, g0, postfilter_gain, k0, postfilter_tapset, true)
+        }
+    }
+    c.postfilter_period_old = c.postfilter_period
+    c.postfilter_gain_old = c.postfilter_gain
+    c.postfilter_tapset_old = c.postfilter_tapset
+    c.postfilter_period = postfilter_pitch
+    c.postfilter_gain = postfilter_gain
+    c.postfilter_tapset = postfilter_tapset
+    if lm != 0 {
+        c.postfilter_period_old = c.postfilter_period
+        c.postfilter_gain_old = c.postfilter_gain
+        c.postfilter_tapset_old = c.postfilter_tapset
+    }
+    c.loss_count = 0
+    if stream_c == 1 {
+        for i in 0..21 { c.old_band_e[21 + i] = c.old_band_e[i] }
+    }
+    let m_f = (1u64 << lm).to_f32() * 0.001
+    if !is_transient {
+        for i in 0..42 { c.old_log_e2[i] = c.old_log_e[i] }
+        for i in 0..42 { c.old_log_e[i] = c.old_band_e[i] }
+        for i in 0..42 {
+            let up = c.background_log_e[i] + m_f
+            c.background_log_e[i] = if up < c.old_band_e[i] { up } else { c.old_band_e[i] }
+        }
+    } else {
+        for i in 0..42 {
+            if c.old_band_e[i] < c.old_log_e[i] { c.old_log_e[i] = c.old_band_e[i] }
+        }
+    }
+    for ch in 0..2 {
+        for i in 0..start {
+            c.old_band_e[ch * 21 + i] = 0.0
+            c.old_log_e[ch * 21 + i] = -28.0
+            c.old_log_e2[ch * 21 + i] = -28.0
+        }
+        for i in end..21 {
+            c.old_band_e[ch * 21 + i] = 0.0
+            c.old_log_e[ch * 21 + i] = -28.0
+            c.old_log_e2[ch * 21 + i] = -28.0
+        }
+    }
+    c.rng = r.range() & 0xffff_ffff
+    celt_deemphasis(mut c, frame_size, out_channels, mut out)
 }
 
 /// Appends what probably was in a frame that is lost.

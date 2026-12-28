@@ -1,0 +1,333 @@
+/// CELT pulse coding: pulse counts, the pyramid vector codebook and spreading (RFC 6716, section 4.3.4).
+namespace sound
+
+/// The linear congruential generator of the reference decoder, modulo 2 to the 32nd.
+priv fn celt_lcg_rand(seed: u64) -> u64 { (1664525 * seed + 1013904223) & 0xffff_ffff }
+
+/// Truncates `x` to a signed 16-bit integer.
+priv fn celt_i16(x: i64) -> i64 {
+    let u = x & 0xffff
+    if u >= 32768 { u - 65536 } else { u }
+}
+
+/// Multiplies two 16-bit fractions the bit-exact way of the reference `FRAC_MUL16`.
+priv fn celt_frac_mul16(a: i64, b: i64) -> i64 {
+    (16384 + celt_i16(a) * celt_i16(b)) >> 15
+}
+
+/// The reference's bit-exact cosine approximation; `x` is in 0..16384.
+priv fn celt_bitexact_cos(x: i64) -> i64 {
+    let x2: i64 = (4096 + x * x) >> 13
+    let inner = celt_frac_mul16(-626, x2)
+    let middle = celt_frac_mul16(x2, 8277 + inner)
+    let outer = celt_frac_mul16(x2, -7651 + middle)
+    1 + (32767 - x2) + outer
+}
+
+/// The reference's bit-exact log2 ratio of two positive 16-bit values.
+priv fn celt_bitexact_log2tan(isin: i64, icos: i64) -> i64 {
+    let lc = bit_length(icos.to_u64()).to_i64()
+    let ls = bit_length(isin.to_u64()).to_i64()
+    let s = isin << (15 - ls)
+    let c = icos << (15 - lc)
+    let s_fix = celt_frac_mul16(s, celt_frac_mul16(s, -2597) + 7932)
+    let c_fix = celt_frac_mul16(c, celt_frac_mul16(c, -2597) + 7932)
+    (ls - lc) * (1 << 11) + s_fix - c_fix
+}
+
+/// The exact floor of the square root of a 32-bit unsigned value.
+priv fn celt_isqrt32(value: u64) -> u64 {
+    if value == 0 { return 0 }
+    let bshift0 = (bit_length(value) - 1) >> 1
+    let g: u64 = 0
+    let b: u64 = 1 << bshift0
+    let val = value
+    let bshift = bshift0
+    loop {
+        let t = (((g << 1) + b) << bshift)
+        if t <= val {
+            g += b
+            val -= t
+        }
+        if bshift == 0 { break g }
+        b >>= 1
+        bshift -= 1
+    }
+}
+
+/// The pulse count that the cache index `i` stands for (`get_pulses`).
+priv fn celt_get_pulses(i: u64) -> u64 {
+    if i < 8 { i } else { (8 + (i & 7)) << ((i >> 3) - 1) }
+}
+
+priv fn celt_cache_base(band: u64, lm: i64) -> i64 {
+    let row = (lm + 1).to_u64()
+    let index = celt_cache_index[row * 21 + band]
+    if index < 0 { -1 } else { index }
+}
+
+/// The highest pulse index whose codebook fits the band's `bits` (in 1/8 bits).
+priv fn celt_bits2pulses(band: u64, lm: i64, bits_in: i64) -> i64 {
+    let base_i = celt_cache_base(band, lm)
+    if base_i < 0 { return 0 }
+    let base = base_i.to_u64()
+    let lo: i64 = 0
+    let hi: i64 = celt_cache_bits[base].to_i64()
+    let bits = bits_in - 1
+    for _ in 0..6 {
+        let mid = (lo + hi + 1) >> 1
+        if celt_cache_bits[base + mid.to_u64()].to_i64() >= bits { hi = mid } else { lo = mid }
+    }
+    let low_bits = if lo == 0 { -1 } else { celt_cache_bits[base + lo.to_u64()].to_i64() }
+    let high_bits = celt_cache_bits[base + hi.to_u64()].to_i64()
+    if bits - low_bits <= high_bits - bits { lo } else { hi }
+}
+
+/// The bits, in 1/8 bits, that `pulses` costs in `band`.
+priv fn celt_pulses2bits(band: u64, lm: i64, pulses: i64) -> i64 {
+    if pulses == 0 { return 0 }
+    let base_i = celt_cache_base(band, lm)
+    if base_i < 0 { return 0 }
+    celt_cache_bits[base_i.to_u64() + pulses.to_u64()].to_i64() + 1
+}
+
+/// The number of N-dimensional pulse vectors with K pulses fitting in bytes at the tail of a frame.
+priv fn celt_decode_pulses(mut r: RangeDecoder, mut y: [i64], n: u64, k: u64) {
+    if n == 2 {
+        let index = r.uniform(celt_ncwrs2(k))
+        celt_cwrsi2(k, index, mut y, 0)
+    } else if n == 3 {
+        let index = r.uniform(celt_ncwrs3(k))
+        celt_cwrsi3(k, index, mut y, 0)
+    } else if n == 4 {
+        let index = r.uniform(celt_ncwrs4(k))
+        celt_cwrsi4(k, index, mut y, 0)
+    } else {
+        let u: [u64; 136] = [0; 136]
+        let total = celt_ncwrs_urow(n, k, mut u)
+        let index = r.uniform(total)
+        celt_cwrsi(n, k, index, mut y, 0, mut u)
+    }
+}
+
+priv fn celt_ucwrs2(k: u64) -> u64 { (k + (k - 1)) & 0xffff_ffff }
+priv fn celt_ncwrs2(k: u64) -> u64 { (4 * k) & 0xffff_ffff }
+priv fn celt_ucwrs3(k: u64) -> u64 { ((2 * k - 2) * k + 1) & 0xffff_ffff }
+priv fn celt_ncwrs3(k: u64) -> u64 { (2 * (2 * k * k + 1)) & 0xffff_ffff }
+priv fn celt_ucwrs4(k: u64) -> u64 {
+    let ki = k.to_i64()
+    let num = 2 * ki * ((2 * ki - 3) * ki + 4) - 3
+    ((num / 3) & 0xffff_ffff).to_u64()
+}
+priv fn celt_ncwrs4(k: u64) -> u64 { ((((k * k + 2) * k) / 3) << 3) & 0xffff_ffff }
+
+/// U(N, K), and V(N, K) in the caller's `u[K] + u[K+1]`.
+priv fn celt_ncwrs_urow(n: u64, k: u64, mut u: [u64]) -> u64 {
+    let len = k + 2
+    u[0] = 0
+    u[1] = 1
+    if n <= 6 {
+        if n >= 2 {
+            for i in 2..len { u[i] = (i << 1) - 1 }
+            for _ in 2..n { celt_unext(mut u, 1, k + 1, 1) }
+        }
+    } else {
+        let n2m1 = n * 2 - 1
+        u[2] = n2m1
+        for i in 3..len {
+            let prev1 = u[i - 1]
+            let prev2 = u[i - 2]
+            let q = (n2m1 * prev1 - prev2) / (i - 1) + prev2
+            u[i] = q & 0xffff_ffff
+        }
+    }
+    (u[k] + u[k + 1]) & 0xffff_ffff
+}
+
+priv fn celt_unext(mut u: [u64], start: u64, len: u64, first: u64) {
+    let ui0 = first
+    let j: u64 = 1
+    while j < len {
+        let ui1 = (u[start + j] + u[start + j - 1] + ui0) & 0xffff_ffff
+        u[start + j - 1] = ui0
+        ui0 = ui1
+        j += 1
+    }
+    u[start + len - 1] = ui0
+}
+
+priv fn celt_uprev(mut u: [u64], len: u64, first: u64) {
+    let ui0 = first
+    let j: u64 = 1
+    while j < len {
+        let ui1 = (u[j].wrapping_sub(u[j - 1]).wrapping_sub(ui0)) & 0xffff_ffff
+        u[j - 1] = ui0
+        ui0 = ui1
+        j += 1
+    }
+    u[len - 1] = ui0
+}
+
+priv fn celt_pulse_sign(yj: i64, negative: bool) -> i64 {
+    if negative { -yj } else { yj }
+}
+
+priv fn celt_cwrsi1(k: u64, index: u64, mut y: [i64], at: u64) {
+    y[at] = if index == 0 { k.to_i64() } else { -(k.to_i64()) }
+}
+
+priv fn celt_cwrsi2(k_in: u64, index_in: u64, mut y: [i64], at: u64) {
+    let p = celt_ucwrs2(k_in + 1)
+    let negative = index_in >= p
+    let index = if negative { index_in - p } else { index_in }
+    let yj = k_in.to_i64()
+    let k = (index + 1) >> 1
+    let q = if k > 0 { celt_ucwrs2(k) } else { 0 }
+    let rest = index - q
+    y[at] = celt_pulse_sign(yj - k.to_i64(), negative)
+    celt_cwrsi1(k, rest, mut y, at + 1)
+}
+
+priv fn celt_cwrsi3(k_in: u64, index_in: u64, mut y: [i64], at: u64) {
+    let p = celt_ucwrs3(k_in + 1)
+    let negative = index_in >= p
+    let index = if negative { index_in - p } else { index_in }
+    let yj = k_in.to_i64()
+    let k = if index > 0 { (celt_isqrt32(2 * index - 1) + 1) >> 1 } else { 0 }
+    let q = if k > 0 { celt_ucwrs3(k) } else { 0 }
+    index -= q
+    y[at] = celt_pulse_sign(yj - k.to_i64(), negative)
+    celt_cwrsi2(k, index, mut y, at + 1)
+}
+
+priv fn celt_cwrsi4(k_in: u64, index_in: u64, mut y: [i64], at: u64) {
+    let p0 = celt_ucwrs4(k_in + 1)
+    let negative = index_in >= p0
+    let index = if negative { index_in - p0 } else { index_in }
+    let yj = k_in.to_i64()
+    let kl: u64 = 0
+    let kr: u64 = k_in
+    let k: u64 = 0
+    let p: u64 = 0
+    loop {
+        k = (kl + kr) >> 1
+        p = if k > 0 { celt_ucwrs4(k) } else { 0 }
+        if p < index {
+            if k >= kr { break }
+            kl = k + 1
+        } else if p > index {
+            if k == 0 { break }
+            kr = k - 1
+        } else {
+            break
+        }
+    }
+    index -= p
+    y[at] = celt_pulse_sign(yj - k.to_i64(), negative)
+    celt_cwrsi3(k, index, mut y, at + 1)
+}
+
+priv fn celt_cwrsi(n: u64, k_in: u64, index_in: u64, mut y: [i64], at: u64, mut u: [u64]) {
+    let index = index_in
+    let k = k_in
+    let j: u64 = 0
+    while j < n {
+        let p = u[k + 1]
+        let negative = index >= p
+        if negative { index -= p }
+        let yj = k.to_i64()
+        let q = u[k]
+        while q > index {
+            k -= 1
+            q = u[k]
+        }
+        index -= q
+        y[at + j] = celt_pulse_sign(yj - k.to_i64(), negative)
+        celt_uprev(mut u, k + 2, 0)
+        j += 1
+    }
+}
+
+priv fn celt_exp_rotation1(mut x: [f32], base: u64, len: u64, stride: u64, c: f32, s: f32) {
+    let at: u64 = 0
+    while at + stride < len {
+        let x1 = x[base + at]
+        let x2 = x[base + at + stride]
+        x[base + at + stride] = c * x2 + s * x1
+        x[base + at] = c * x1 - s * x2
+        at += 1
+    }
+    let back = if len > 2 * stride { len - 2 * stride } else { 0 }
+    if back > 0 {
+        let t: u64 = 0
+        while t < back {
+            let idx = back - 1 - t
+            let x1 = x[base + idx]
+            let x2 = x[base + idx + stride]
+            x[base + idx + stride] = c * x2 + s * x1
+            x[base + idx] = c * x1 - s * x2
+            t += 1
+        }
+    }
+}
+
+/// Rotates a pulse vector to spread its energy (RFC 6716, section 4.3.4.3).
+priv fn celt_exp_rotation(mut x: [f32], base: u64, len: u64, dir: i64, stride: u64, k: u64, spread: u64) {
+    if 2 * k >= len || spread == 0 { return }
+    let factor = celt_spread_factor[spread - 1].to_u64()
+    let lenf = len.to_f32()
+    let gain = lenf / (len + factor * k).to_f32()
+    let theta = 0.5 * (gain * gain)
+    let c = std.f32.cos(1.5707963 * theta)
+    let s = std.f32.cos(1.5707963 * (1.0 - theta))
+    let stride2: u64 = 0
+    if len >= 8 * stride {
+        stride2 = 1
+        while (stride2 * stride2 + stride2) * stride + (stride >> 2) < len {
+            stride2 += 1
+        }
+    }
+    let part = len / stride
+    for i in 0..stride {
+        let at = base + i * part
+        if dir < 0 {
+            if stride2 > 0 { celt_exp_rotation1(mut x, at, part, stride2, s, c) }
+            celt_exp_rotation1(mut x, at, part, 1, c, s)
+        } else {
+            celt_exp_rotation1(mut x, at, part, 1, c, -s)
+            if stride2 > 0 { celt_exp_rotation1(mut x, at, part, stride2, s, -c) }
+        }
+    }
+}
+
+/// Scales the vector to unit length, times `gain`.
+priv fn celt_renormalise_vector(mut x: [f32], base: u64, n: u64, gain: f32) {
+    let energy: f32 = 1e-15
+    for i in 0..n { energy += x[base + i] * x[base + i] }
+    let g = gain / std.f32.sqrt(energy)
+    for i in 0..n { x[base + i] *= g }
+}
+
+/// Decodes one band's pulse vector and spreads it. Returns the collapse mask.
+priv fn celt_alg_unquant(mut c: CeltDecoder, mut r: RangeDecoder, base: u64, n: u64, k: u64,
+        spread: u64, blocks: u64, gain: f32) -> u64 {
+    let iy: [i64; 176] = [0; 176]
+    celt_decode_pulses(mut r, mut iy, n, k)
+    let ryy: f32 = 0.0
+    for i in 0..n {
+        let v = iy[i].to_f32()
+        ryy += v * v
+    }
+    let g = if ryy > 0.0 { gain / std.f32.sqrt(ryy) } else { 0.0 }
+    for i in 0..n { c.x_buf[base + i] = g * iy[i].to_f32() }
+    celt_exp_rotation(mut c.x_buf, base, n, -1, blocks, k, spread)
+    if blocks <= 1 { return 1 }
+    let n0 = n / blocks
+    let mask: u64 = 0
+    for i in 0..blocks {
+        for j in 0..n0 {
+            if iy[i * n0 + j] != 0 { mask |= 1 << i }
+        }
+    }
+    mask
+}

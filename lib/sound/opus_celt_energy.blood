@@ -1,0 +1,118 @@
+/// CELT band energy: coarse Laplace values, fine bits and amplitude (RFC 6716, section 4.3.2).
+namespace sound
+
+priv fn celt_laplace_freq1(fs: u64, decay: u64) -> u64 {
+    ((32768 - 32 - fs) * (16384 - decay)) >> 15
+}
+
+/// Decodes one coarse energy residual (RFC 6716, section 4.3.2.1, `ec_laplace_decode`).
+priv fn celt_laplace_decode(mut r: RangeDecoder, fs_in: u64, decay: u64) -> i64 {
+    let fs = fs_in
+    let fm = r.peek(32768)
+    let fl: u64 = 0
+    let val: i64 = 0
+    if fm >= fs {
+        val = 1
+        fl = fs
+        fs = celt_laplace_freq1(fs, decay) + 1
+        while fs > 1 && fm >= fl + 2 * fs {
+            fs *= 2
+            fl += fs
+            fs = ((fs - 2) * decay) >> 15
+            fs += 1
+            val += 1
+        }
+        if fs <= 1 {
+            let di = (fm - fl) >> 1
+            val += di.to_i64()
+            fl += 2 * di
+        }
+        if fm < fl + fs { val = -val } else { fl += fs }
+    }
+    let high = std.num.min<u64>(fl + fs, 32768)
+    r.take(fl, high, 32768)
+    val
+}
+
+/// Updates `old` with this frame's coarse log2 energies (RFC 6716, section 4.3.2.1).
+priv fn celt_unquant_coarse_energy(mut old: [f32], mut r: RangeDecoder, start: u64, end: u64,
+        c_count: u64, lm: u64, intra: bool) {
+    let prob_at = (lm * 2 + (if intra { 1 } else { 0 })) * 42
+    let budget = r.len() * 8
+    let coef: f32 = if intra { 0.0 } else { celt_pred_coef[lm] }
+    let beta: f32 = if intra { celt_beta_intra } else { celt_beta_coef[lm] }
+    let prev: [f32; 2] = [0.0, 0.0]
+    for i in start..end {
+        for ch in 0..c_count {
+            let tell = r.tell()
+            let qi: i64 = if budget >= tell && budget - tell >= 15 {
+                let pi = 2 * std.num.min<u64>(i, 20)
+                let fs = celt_e_prob_model[prob_at + pi].to_u64() << 7
+                let decay = celt_e_prob_model[prob_at + pi + 1].to_u64() << 6
+                celt_laplace_decode(mut r, fs, decay)
+            } else if budget >= tell && budget - tell >= 2 {
+                let s = r.symbol(celt_small_energy_icdf, 2).to_i64()
+                (s >> 1) ^ (if s & 1 != 0 { -1 } else { 0 })
+            } else if budget >= tell && budget - tell >= 1 {
+                if r.bit(1) { -1 } else { 0 }
+            } else {
+                -1
+            }
+            let q = qi.to_f32()
+            let at = i + ch * 21
+            let clamped = if old[at] > -9.0 { old[at] } else { -9.0 }
+            let tmp = coef * clamped + prev[ch] + q
+            old[at] = tmp
+            prev[ch] = prev[ch] + q - beta * q
+        }
+    }
+}
+
+/// Refines coarse energies with raw fine bits (RFC 6716, section 4.3.2.2).
+priv fn celt_unquant_fine_energy(mut old: [f32], start: u64, end: u64, fine_quant: [i64],
+        mut r: RangeDecoder, c_count: u64) {
+    for i in start..end {
+        let fq = fine_quant[i]
+        if fq <= 0 { continue }
+        let frac = (1u64 << (14 - fq.to_u64())).to_f32() * (1.0 / 16384.0)
+        for ch in 0..c_count {
+            let q2 = r.raw(fq.to_u64()).to_f32()
+            let offset = (q2 + 0.5) * frac - 0.5
+            old[i + ch * 21] += offset
+        }
+    }
+}
+
+/// Adds one last fine bit to low priorities while the frame has bits left.
+priv fn celt_unquant_energy_finalise(mut old: [f32], start: u64, end: u64, fine_quant: [i64],
+        fine_priority: [i64], bits_left_in: i64, mut r: RangeDecoder, c_count: u64) {
+    let bits_left = bits_left_in
+    for prio in 0..2 {
+        for i in start..end {
+            if bits_left < c_count.to_i64() { break }
+            let fq = fine_quant[i]
+            if fq >= 8 || fine_priority[i] != prio.to_i64() { continue }
+            let shift = (13 - fq).to_u64()
+            let frac = (1u64 << shift).to_f32() * (1.0 / 16384.0)
+            for ch in 0..c_count {
+                let q2 = r.raw(1).to_f32()
+                old[i + ch * 21] += (q2 - 0.5) * frac
+                bits_left -= 1
+            }
+        }
+    }
+}
+
+/// Converts log2 band energies to amplitudes, capped at 2^32 (RFC 6716, section 4.3.2; RFC 8251,
+/// section 8).
+priv fn celt_log2_amp(mut band_e: [f32], old: [f32], start: u64, end: u64, c_count: u64) {
+    for ch in 0..c_count {
+        for i in 0..start { band_e[i + ch * 21] = 0.0 }
+        for i in start..end {
+            let lg = old[i + ch * 21] + celt_e_means[i]
+            if lg > 32.0 { lg = 32.0 }
+            band_e[i + ch * 21] = std.f32.exp2(lg)
+        }
+        for i in end..21 { band_e[i + ch * 21] = 0.0 }
+    }
+}
