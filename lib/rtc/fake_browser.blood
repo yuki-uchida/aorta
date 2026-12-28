@@ -213,7 +213,7 @@ priv fn srv_absorb_server_flight(mut c: TestClient, msgs: [Message], expected_fp
     if msgs[2].kind != SERVER_KEY_EXCHANGE || msgs[2].message_seq != 3 { return false }
     let Some(ske) = srv_parse_ske(msgs[2].body.view_of()) else { return false }
     c.server_ephemeral = ske.0
-    let signed = server_key_exchange_signed_data(c.random, c.server_random, c.server_ephemeral)
+    let signed = server_key_exchange_signed_data(c.random, c.server_random, EcdhePublicKey.X25519 { bytes: c.server_ephemeral })
     let digest = std.crypto.sha256(signed.view_of())
     if !p256_verify(pub_key, digest, ske.1.view_of()) { return false }
     c.transcript.add(msgs[2].clone())

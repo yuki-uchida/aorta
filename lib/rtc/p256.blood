@@ -436,7 +436,14 @@ priv fn p256_affine_x(p: P256Point) -> [u64; 4] {
     let xm = p256_fe_mul(p.x, inv)
     let x = p256_fe_from_mont(xm)
     std.mem.volatile_zero_slice(mut inv)
+    std.mem.volatile_zero_slice(mut xm)
     x
+}
+
+priv fn p256_point_wipe(mut p: P256Point) {
+    std.mem.volatile_zero_slice(mut p.x)
+    std.mem.volatile_zero_slice(mut p.y)
+    std.mem.volatile_zero_slice(mut p.z)
 }
 
 priv fn p256_uncompressed(p: P256Point) -> [u8; 65] {
@@ -479,6 +486,33 @@ pub fn P256Key.new(entropy: [u8; 32]) -> P256Key {
 pub fn P256Key.public(k: P256Key) -> [u8; 65] {
     let out: [u8; 65] = k.public_point
     out
+}
+
+/// Wipes the private scalar and public point of `k`.
+pub fn P256Key.wipe(mut k: P256Key) {
+    std.mem.volatile_zero_slice(mut k.scalar)
+    std.mem.volatile_zero_slice(mut k.public_point)
+}
+
+/// ECDH with `peer_public`, returning the 32-byte big-endian X coordinate of the shared point
+/// (RFC 8422, section 5.10). Answers `.None` unless `peer_public` is 65 bytes beginning with
+/// `0x04` and encoding a finite point on P-256.
+pub fn P256Key.ecdh(k: P256Key, peer_public: [u8]) -> Option<[u8; 32]> {
+    let peer_opt = p256_parse_public(peer_public)
+    if peer_opt is .None { return .None }
+    let .Some(peer) = peer_opt else { return .None }
+    let scalar = p256_load_be32(k.scalar)
+    let product = p256_point_mul(peer, scalar)
+    std.mem.volatile_zero_slice(mut scalar)
+    if p256_limbs_zero(product.z) {
+        p256_point_wipe(mut product)
+        return .None
+    }
+    let x = p256_affine_x(product)
+    let out = p256_store_be32(x)
+    p256_point_wipe(mut product)
+    std.mem.volatile_zero_slice(mut x)
+    .Some(out)
 }
 
 @inline(always)

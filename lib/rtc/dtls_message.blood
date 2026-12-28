@@ -40,6 +40,8 @@ pub const MAX_FLIGHT_DATAGRAM: u64 = 1200
 pub const CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256: u16 = 0xc02b
 /// X25519 named group (RFC 8422, RFC 7748).
 pub const CURVE_X25519: u16 = 0x001d
+/// secp256r1 (P-256) named group (RFC 8422, section 5.1.1).
+pub const CURVE_P256: u16 = 0x0017
 /// ecdsa_secp256r1_sha256 signature scheme (RFC 5246, RFC 8422).
 pub const SIGNATURE_ECDSA_SECP256R1_SHA256: u16 = 0x0403
 /// SRTP_AES128_CM_HMAC_SHA1_80 protection profile (RFC 5764).
@@ -279,16 +281,91 @@ pub struct ClientHello {
     pub supported_versions: Vec<u16>,
 }
 
+/// A named elliptic-curve group for ECDHE key exchange (RFC 8422, section 5.1.1).
+@derive(Copy, Eq, Show)
+pub enum EcdheGroup {
+    X25519,
+    P256,
+}
+
+/// The TLS named-group code point of `g`.
+pub fn EcdheGroup.code(g: EcdheGroup) -> u16 {
+    match g {
+        .X25519 => CURVE_X25519,
+        .P256 => CURVE_P256,
+    }
+}
+
+/// The group with TLS named-group code point `code`, if it is one this library speaks.
+pub fn EcdheGroup.from_code(code: u16) -> Option<EcdheGroup> {
+    if code == CURVE_X25519 { return .Some(.X25519) }
+    if code == CURVE_P256 { return .Some(.P256) }
+    .None
+}
+
+/// An ECDHE public value, tagged with its group so a value of one group cannot be read as another.
+@derive(Eq, Show)
+pub enum EcdhePublicKey {
+    X25519 { bytes: [u8; 32] },
+    P256 { point: [u8; 65] },
+}
+
+/// The group of `k`.
+pub fn EcdhePublicKey.group(k: EcdhePublicKey) -> EcdheGroup {
+    match k {
+        .X25519 { .. } => .X25519,
+        .P256 { .. } => .P256,
+    }
+}
+
 /// The first certificate of a Certificate message, or an empty list if none was sent.
 @derive(Eq, Show)
 pub struct Certificate {
     pub der: Vec<u8>,
 }
 
-/// The X25519 public value from a ClientKeyExchange.
-@derive(Copy, Eq, Show)
+/// The ECDHE public value from a ClientKeyExchange.
+@derive(Eq, Show)
 pub struct ClientKeyExchange {
-    pub public_key: [u8; 32],
+    pub public_key: EcdhePublicKey,
+}
+
+/// The server's ECDHE public value and signature from a ServerKeyExchange.
+@derive(Eq, Show)
+pub struct ServerKeyExchange {
+    pub public_key: EcdhePublicKey,
+    pub signature: Vec<u8>,
+}
+
+/// A HelloVerifyRequest's version and cookie (RFC 6347, section 4.2.1).
+@derive(Eq, Show)
+pub struct HelloVerifyRequest {
+    pub version: u16,
+    pub cookie: Vec<u8>,
+}
+
+/// The fields of a ServerHello that this client reads.
+@derive(Eq, Show)
+pub struct ServerHello {
+    pub version: u16,
+    pub random: [u8; 32],
+    pub session_id: Vec<u8>,
+    pub cipher_suite: u16,
+    pub compression_method: u8,
+    pub extensions: Vec<u16>,
+    pub extended_master_secret: bool,
+    pub use_srtp: bool,
+    pub srtp_profiles: Vec<u16>,
+    pub srtp_mki: Vec<u8>,
+    pub renegotiation_info: bool,
+    pub ec_point_formats: Vec<u8>,
+}
+
+/// The certificate types and signature schemes of a CertificateRequest.
+@derive(Eq, Show)
+pub struct CertificateRequest {
+    pub certificate_types: Vec<u8>,
+    pub signature_algorithms: Vec<u16>,
 }
 
 /// A CertificateVerify signature and its scheme.
@@ -461,14 +538,163 @@ pub fn read_certificate(body: [u8]) -> Certificate fails { Alert } {
     Certificate { der: std.slice.to_vec(cert) }
 }
 
-/// Reads a ClientKeyExchange body containing a 32-byte X25519 public value.
-pub fn read_client_key_exchange(body: [u8]) -> ClientKeyExchange fails { Alert } {
+priv fn parse_ec_public(data: [u8], group: EcdheGroup) -> Option<EcdhePublicKey> {
+    match group {
+        .X25519 => {
+            if data.len() != 32u64 { return .None }
+            let bytes: [u8; 32] = [0u8; 32]
+            let _ = std.slice.copy_bytes(mut bytes, data)
+            .Some(.X25519 { bytes })
+        },
+        .P256 => {
+            if data.len() != 65u64 { return .None }
+            let point: [u8; 65] = [0u8; 65]
+            let _ = std.slice.copy_bytes(mut point, data)
+            if p256_parse_public(point) is .None { return .None }
+            .Some(.P256 { point })
+        },
+    }
+}
+
+/// Reads a ClientKeyExchange body containing a public value of `group`.
+pub fn read_client_key_exchange(body: [u8], group: EcdheGroup) -> ClientKeyExchange fails { Alert } {
     if body.len() < 1 { fail Alert { code: ALERT_DECODE_ERROR } }
-    if body[0] != 32 { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
-    if body.len() != 33 { fail Alert { code: ALERT_DECODE_ERROR } }
-    let public_key: [u8; 32] = [0u8; 32]
-    let _ = std.slice.copy_bytes(mut public_key, body[1..33])
+    let want_len: u8 = match group {
+        .X25519 => 32u8,
+        .P256 => 65u8,
+    }
+    if body[0] != want_len { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    if body.len() != want_len.to_u64() + 1u64 { fail Alert { code: ALERT_DECODE_ERROR } }
+    let key_opt = parse_ec_public(body[1..body.len()], group)
+    let .Some(public_key) = key_opt else { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
     ClientKeyExchange { public_key }
+}
+
+/// Reads a HelloVerifyRequest body, accepting version 0xFEFF and 0xFEFD (RFC 6347, section 4.2.1).
+pub fn read_hello_verify_request(body: [u8]) -> HelloVerifyRequest fails { Alert } {
+    let r = std.bytes.Reader.new(body)
+    let version = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if version != VERSION_DTLS12 && version != VERSION_DTLS10 {
+        fail Alert { code: ALERT_PROTOCOL_VERSION }
+    }
+    let len = r.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if r.remaining() != len.to_u64() { fail Alert { code: ALERT_DECODE_ERROR } }
+    let .Some(cookie) = r.take(len.to_u64()) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    HelloVerifyRequest { version, cookie: std.slice.to_vec(cookie) }
+}
+
+/// Reads a ServerHello body and its extensions. Extension types are returned in `extensions`
+/// whether known or not, so the caller can refuse one it did not ask for.
+pub fn read_server_hello(body: [u8]) -> ServerHello fails { Alert } {
+    let r = std.bytes.Reader.new(body)
+    let version = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if version != VERSION_DTLS12 { fail Alert { code: ALERT_PROTOCOL_VERSION } }
+    let .Some(random_bytes) = r.take(32u64) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    let random: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut random, random_bytes)
+    let sid_len = r.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if sid_len > 32u8 { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    let .Some(sid_bytes) = r.take(sid_len.to_u64()) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    let session_id = std.slice.to_vec(sid_bytes)
+    let cipher_suite = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    let compression_method = r.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    let extensions: Vec<u16> = []
+    let extended_master_secret: bool = false
+    let use_srtp: bool = false
+    let srtp_profiles: Vec<u16> = []
+    let srtp_mki: Vec<u8> = []
+    let renegotiation_info: bool = false
+    let ec_point_formats: Vec<u8> = []
+    if !r.is_empty() {
+        let ext_len = (r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }).to_u64()
+        if ext_len != r.remaining() { fail Alert { code: ALERT_DECODE_ERROR } }
+        while !r.is_empty() {
+            let etype = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
+            let elen = (r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }).to_u64()
+            let .Some(data) = r.take(elen) else { fail Alert { code: ALERT_DECODE_ERROR } }
+            if extensions.contains(etype) { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+            extensions.push(etype)
+            match etype {
+                EXT_EXTENDED_MASTER_SECRET => {
+                    if data.len() != 0u64 { fail Alert { code: ALERT_DECODE_ERROR } }
+                    extended_master_secret = true
+                },
+                EXT_USE_SRTP => {
+                    let (profiles, mki) = parse_srtp_offer(data)?
+                    use_srtp = true
+                    srtp_profiles = profiles
+                    srtp_mki = mki
+                },
+                EXT_RENEGOTIATION_INFO => {
+                    let dr = std.bytes.Reader.new(data)
+                    let len = dr.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+                    if len.to_u64() != dr.remaining() { fail Alert { code: ALERT_DECODE_ERROR } }
+                    if len != 0u8 { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+                    renegotiation_info = true
+                },
+                EXT_EC_POINT_FORMATS => { ec_point_formats = parse_ec_points(data)? },
+                _ => {},
+            }
+        }
+    }
+    ServerHello {
+        version, random, session_id, cipher_suite, compression_method, extensions,
+        extended_master_secret, use_srtp, srtp_profiles, srtp_mki, renegotiation_info,
+        ec_point_formats,
+    }
+}
+
+/// Reads a ServerKeyExchange body for X25519 or P-256 and validates its public point.
+pub fn read_server_key_exchange(body: [u8]) -> ServerKeyExchange fails { Alert } {
+    let r = std.bytes.Reader.new(body)
+    let curve_type = r.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if curve_type != 3u8 { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    let code = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    let group_opt = EcdheGroup.from_code(code)
+    let .Some(group) = group_opt else { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    let key_len = r.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    let want_len: u64 = match group {
+        .X25519 => 32u64,
+        .P256 => 65u64,
+    }
+    if key_len.to_u64() != want_len { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    let .Some(key_bytes) = r.take(want_len) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    let key_opt = parse_ec_public(key_bytes, group)
+    let .Some(public_key) = key_opt else { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    let scheme = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if scheme != SIGNATURE_ECDSA_SECP256R1_SHA256 { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    let sig_len = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if sig_len == 0u16 || sig_len.to_u64() != r.remaining() {
+        fail Alert { code: ALERT_DECODE_ERROR }
+    }
+    let .Some(sig) = r.take(sig_len.to_u64()) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    ServerKeyExchange { public_key, signature: std.slice.to_vec(sig) }
+}
+
+/// Reads a CertificateRequest body: certificate types, signature schemes, and well-formed
+/// DistinguishedName entries in the CA list.
+pub fn read_certificate_request(body: [u8]) -> CertificateRequest fails { Alert } {
+    let r = std.bytes.Reader.new(body)
+    let types_len = r.u8() ?? fail Alert { code: ALERT_DECODE_ERROR }
+    if types_len == 0u8 { fail Alert { code: ALERT_DECODE_ERROR } }
+    let .Some(types_bytes) = r.take(types_len.to_u64()) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    let certificate_types = std.slice.to_vec(types_bytes)
+    let sig_len = (r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }).to_u64()
+    if sig_len == 0u64 || sig_len % 2u64 != 0u64 { fail Alert { code: ALERT_DECODE_ERROR } }
+    let .Some(sig_bytes) = r.take(sig_len) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    let signature_algorithms: Vec<u16> = []
+    for i in 0..sig_len / 2u64 {
+        signature_algorithms.push(std.bytes.load_u16_be(sig_bytes, i * 2u64))
+    }
+    let ca_len = (r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }).to_u64()
+    if ca_len != r.remaining() { fail Alert { code: ALERT_DECODE_ERROR } }
+    let .Some(ca_bytes) = r.take(ca_len) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    let cr = std.bytes.Reader.new(ca_bytes)
+    while !cr.is_empty() {
+        let dn_len = (cr.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }).to_u64()
+        let .Some(_) = cr.take(dn_len) else { fail Alert { code: ALERT_DECODE_ERROR } }
+    }
+    CertificateRequest { certificate_types, signature_algorithms }
 }
 
 /// Reads a CertificateVerify body with scheme ecdsa_secp256r1_sha256.
@@ -488,6 +714,48 @@ pub fn read_finished(body: [u8]) -> Finished fails { Alert } {
     let verify_data: [u8; 12] = [0u8; 12]
     let _ = std.slice.copy_bytes(mut verify_data, body)
     Finished { verify_data }
+}
+
+/// Writes a ClientHello body with `random`, `cookie` and the offered named `groups` (RFC 6347;
+/// RFC 8422; RFC 5764; RFC 7627; RFC 5746). It offers TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 only.
+pub fn client_hello(random: [u8; 32], cookie: [u8], groups: [u16]) -> Vec<u8>
+    requires cookie.len() <= 255 && groups.len() > 0 && groups.len() <= 16_384 {
+    let v: Vec<u8> = []
+    v.push_u16_be(VERSION_DTLS12)
+    v.push_bytes(random)
+    v.push_byte(0u8)
+    v.push_byte(cookie.len().to_u8())
+    v.push_bytes(cookie)
+    v.push_u16_be(2u16)
+    v.push_u16_be(CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256)
+    v.push_byte(1u8)
+    v.push_byte(0u8)
+    let exts: Vec<u8> = []
+    exts.push_u16_be(EXT_SUPPORTED_GROUPS)
+    exts.push_u16_be((2u64 + groups.len() * 2u64).to_u16())
+    exts.push_u16_be((groups.len() * 2u64).to_u16())
+    for g in groups { exts.push_u16_be(g) }
+    exts.push_u16_be(EXT_SIGNATURE_ALGORITHMS)
+    exts.push_u16_be(4u16)
+    exts.push_u16_be(2u16)
+    exts.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
+    exts.push_u16_be(EXT_EC_POINT_FORMATS)
+    exts.push_u16_be(2u16)
+    exts.push_byte(1u8)
+    exts.push_byte(0u8)
+    exts.push_u16_be(EXT_EXTENDED_MASTER_SECRET)
+    exts.push_u16_be(0u16)
+    exts.push_u16_be(EXT_USE_SRTP)
+    exts.push_u16_be(5u16)
+    exts.push_u16_be(2u16)
+    exts.push_u16_be(SRTP_AES128_CM_HMAC_SHA1_80)
+    exts.push_byte(0u8)
+    exts.push_u16_be(EXT_RENEGOTIATION_INFO)
+    exts.push_u16_be(1u16)
+    exts.push_byte(0u8)
+    v.push_u16_be(exts.len().to_u16())
+    v.push_bytes(exts.view_of())
+    v
 }
 
 /// Writes a HelloVerifyRequest body with `cookie` (RFC 6347, section 4.2.1).
@@ -558,13 +826,24 @@ pub fn certificate(der: [u8]) -> Vec<u8> requires der.len() <= 0xff_fffc {
     v
 }
 
-/// Writes the 36-byte ECDHE named-curve X25519 parameters used in ServerKeyExchange and in the
-/// data the server signs (RFC 4492, section 5.4; RFC 8422, section 5.4).
-priv fn ecdhe_params(public_key: [u8; 32], mut out: Vec<u8>) {
-    out.push_byte(3u8)
-    out.push_u16_be(CURVE_X25519)
-    out.push_byte(32u8)
-    out.push_bytes(public_key)
+/// Writes the ECDHE named-curve parameters used in ServerKeyExchange and in the data the server
+/// signs: curve_type named_curve, the group code point, and the public value (RFC 4492, section
+/// 5.4; RFC 8422, section 5.4).
+priv fn ecdhe_params(public_key: EcdhePublicKey, mut out: Vec<u8>) {
+    match public_key {
+        .X25519 { bytes } => {
+            out.push_byte(3u8)
+            out.push_u16_be(CURVE_X25519)
+            out.push_byte(32u8)
+            out.push_bytes(bytes)
+        },
+        .P256 { point } => {
+            out.push_byte(3u8)
+            out.push_u16_be(CURVE_P256)
+            out.push_byte(65u8)
+            out.push_bytes(point)
+        },
+    }
 }
 
 /// Writes the data signed by the server for ServerKeyExchange: client_random, server_random and
@@ -572,7 +851,7 @@ priv fn ecdhe_params(public_key: [u8; 32], mut out: Vec<u8>) {
 pub fn server_key_exchange_signed_data(
     client_random: [u8; 32],
     server_random: [u8; 32],
-    public_key: [u8; 32],
+    public_key: EcdhePublicKey,
 ) -> Vec<u8> {
     let v: Vec<u8> = []
     v.push_bytes(client_random)
@@ -581,14 +860,30 @@ pub fn server_key_exchange_signed_data(
     v
 }
 
-/// Writes a ServerKeyExchange body for X25519 with an ecdsa_secp256r1_sha256 signature.
-pub fn server_key_exchange(public_key: [u8; 32], signature: [u8]) -> Vec<u8>
+/// Writes a ServerKeyExchange body with an ecdsa_secp256r1_sha256 signature.
+pub fn server_key_exchange(public_key: EcdhePublicKey, signature: [u8]) -> Vec<u8>
     requires signature.len() <= 65535 {
     let v: Vec<u8> = []
     ecdhe_params(public_key, mut v)
     v.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
     v.push_u16_be(signature.len().to_u16())
     v.push_bytes(signature)
+    v
+}
+
+/// Writes a ClientKeyExchange body with the length-prefixed ECDHE public value.
+pub fn client_key_exchange(public_key: EcdhePublicKey) -> Vec<u8> {
+    let v: Vec<u8> = []
+    match public_key {
+        .X25519 { bytes } => {
+            v.push_byte(32u8)
+            v.push_bytes(bytes)
+        },
+        .P256 { point } => {
+            v.push_byte(65u8)
+            v.push_bytes(point)
+        },
+    }
     v
 }
 

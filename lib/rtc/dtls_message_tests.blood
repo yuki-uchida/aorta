@@ -285,8 +285,9 @@ test "every parser reads its message body back" {
     let cke_body: Vec<u8> = []
     cke_body.push_byte(32u8)
     cke_body.push_bytes(key)
-    let cke = read_client_key_exchange(cke_body.view_of())?
-    assert msg_same(cke.public_key, key)
+    let cke = read_client_key_exchange(cke_body.view_of(), EcdheGroup.X25519)?
+    let .X25519 { bytes } = cke.public_key else { assert false; return }
+    assert msg_same(bytes, key)
     let sig = msg_hex("3006020101020102")?
     let cv_body: Vec<u8> = []
     cv_body.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
@@ -325,14 +326,15 @@ test "written server messages have the expected bytes" {
     assert msg_same(change_cipher_spec().view_of(), b"\x01")
     assert msg_same(alert(ALERT_LEVEL_FATAL, Alert { code: ALERT_DECODE_ERROR }).view_of(), b"\x02\x32")
     let pubkey: [u8; 32] = [9u8; 32]
+    let public_key = EcdhePublicKey.X25519 { bytes: pubkey }
     let signature = msg_hex("3006020101020102")?
-    let ske = server_key_exchange(pubkey, signature.view_of())
+    let ske = server_key_exchange(public_key, signature.view_of())
     assert ske.len() == 40 + 8
     assert ske[0] == 3 && std.bytes.load_u16_be(ske.view_of(), 1) == CURVE_X25519
     assert ske[3] == 32
     assert std.bytes.load_u16_be(ske.view_of(), 36) == SIGNATURE_ECDSA_SECP256R1_SHA256
     assert std.bytes.load_u16_be(ske.view_of(), 38) == 8
-    let signed = server_key_exchange_signed_data([1u8; 32], [2u8; 32], pubkey)
+    let signed = server_key_exchange_signed_data([1u8; 32], [2u8; 32], public_key)
     assert signed.len() == 100
     let mapped = encode_handshake(SERVER_HELLO_DONE, 4, empty.view_of())
     assert mapped.len() == 12
@@ -475,7 +477,12 @@ test "damaged message bytes never trap and the reassembler stays within limits" 
         assert used <= (MAX_MESSAGES_AHEAD + 1) * (MAX_HANDSHAKE_MESSAGE + (MAX_HANDSHAKE_MESSAGE + 7) / 8)
         let _ = try { let _ = read_client_hello(bytes[0..len])?; true } catch { Alert { .. } => false }
         let _ = try { let _ = read_certificate(bytes[0..len])?; true } catch { Alert { .. } => false }
-        let _ = try { let _ = read_client_key_exchange(bytes[0..len])?; true } catch { Alert { .. } => false }
+        let _ = try { let _ = read_client_key_exchange(bytes[0..len], EcdheGroup.X25519)?; true } catch { Alert { .. } => false }
+        let _ = try { let _ = read_client_key_exchange(bytes[0..len], EcdheGroup.P256)?; true } catch { Alert { .. } => false }
+        let _ = try { let _ = read_server_key_exchange(bytes[0..len])?; true } catch { Alert { .. } => false }
+        let _ = try { let _ = read_server_hello(bytes[0..len])?; true } catch { Alert { .. } => false }
+        let _ = try { let _ = read_certificate_request(bytes[0..len])?; true } catch { Alert { .. } => false }
+        let _ = try { let _ = read_hello_verify_request(bytes[0..len])?; true } catch { Alert { .. } => false }
         let _ = try { let _ = read_certificate_verify(bytes[0..len])?; true } catch { Alert { .. } => false }
         let _ = try { let _ = read_finished(bytes[0..len])?; true } catch { Alert { .. } => false }
         handled += 1

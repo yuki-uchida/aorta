@@ -27,7 +27,8 @@ pub struct DtlsServer {
     priv next_seq: u16,
     priv early: Vec<Record>,
     priv early_bytes: u64,
-    priv private: [u8; 32],
+    priv group: EcdheGroup,
+    priv private: EcdhePrivateKey,
     priv peer_public: [u8; 65],
     priv master: [u8; 48],
     priv client_keys: RecordKeys,
@@ -72,7 +73,8 @@ pub fn DtlsServer.new(peer_fingerprint: [u8; 32], entropy: [u8; 32], now: u64) -
         reassembler: Reassembler.new(), flight: Flight.new(), record_seq: 0,
         resend: .None, state: .Hello, transcript: Transcript.new(),
         client_random: [0u8; 32], server_random: [0u8; 32], next_seq: 0,
-        early: [], early_bytes: 0, private: [0u8; 32], peer_public: [0u8; 65],
+        early: [], early_bytes: 0, group: .X25519,
+        private: ecdhe_key_generate(.X25519, [0u8; 32]), peer_public: [0u8; 65],
         master: [0u8; 48], client_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]),
         server_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]),
     }
@@ -115,7 +117,7 @@ pub fn DtlsServer.close(mut s: DtlsServer, mut out: Vec<Vec<u8>>) {
 priv fn dtls_wipe(mut s: DtlsServer) {
     std.mem.volatile_zero(mut s.entropy)
     std.mem.volatile_zero(mut s.cookie_key)
-    std.mem.volatile_zero(mut s.private)
+    ecdhe_key_wipe(mut s.private)
     std.mem.volatile_zero(mut s.master)
     RecordKeys.wipe(mut s.client_keys)
     RecordKeys.wipe(mut s.server_keys)
@@ -155,9 +157,15 @@ priv fn dtls_cookie_ok(cookie_key: [u8; 32], from: Addr, ch: ClientHello) -> boo
     ch.cookie.len() == COOKIE_LEN && std.crypto.ct_eq(ch.cookie, expected)
 }
 
+priv fn dtls_choose_group(ch: ClientHello) -> Option<EcdheGroup> {
+    if ch.supported_groups.contains(CURVE_X25519) { return .Some(.X25519) }
+    if ch.supported_groups.contains(CURVE_P256) { return .Some(.P256) }
+    .None
+}
+
 priv fn dtls_accepts(ch: ClientHello) -> bool {
     ch.cipher_suites.contains(CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256)
-        && ch.supported_groups.contains(CURVE_X25519)
+        && (dtls_choose_group(ch) is .Some(_))
         && ch.signature_algorithms.contains(SIGNATURE_ECDSA_SECP256R1_SHA256)
         && ch.extended_master_secret && ch.use_srtp
         && ch.srtp_profiles.contains(SRTP_AES128_CM_HMAC_SHA1_80)
@@ -220,11 +228,18 @@ priv fn dtls_resend_final(mut s: DtlsServer, mut out: Vec<Vec<u8>>) {
 
 priv fn dtls_build_flight(
     mut s: DtlsServer, now: u64, identity: Identity, ch: ClientHello, message: Message,
-    mut out: Vec<Vec<u8>>,
+    group: EcdheGroup, mut out: Vec<Vec<u8>>,
 ) -> bool {
     dtls_derive(s.entropy, "rtc/dtls/server-random", mut s.server_random)
-    dtls_derive(s.entropy, "rtc/dtls/ephemeral-x25519", mut s.private)
-    let public = std.crypto.x25519_public(s.private)
+    let seed: [u8; 32] = [0u8; 32]
+    defer std.mem.volatile_zero(mut seed)
+    match group {
+        .X25519 => dtls_derive(s.entropy, "rtc/dtls/ephemeral-x25519", mut seed),
+        .P256 => dtls_derive(s.entropy, "rtc/dtls/ephemeral-p256", mut seed),
+    }
+    s.private = ecdhe_key_generate(group, seed)
+    s.group = group
+    let public = ecdhe_key_public(s.private)
     s.transcript = Transcript.new()
     s.transcript.add(message)
     s.client_random = ch.random
@@ -283,7 +298,9 @@ priv fn dtls_handle_hello(
     let offers_1_2 = ch.supported_versions.is_empty() || ch.supported_versions.contains(VERSION_DTLS12)
     if ch.version != VERSION_DTLS12 || !offers_1_2 { fail Alert { code: ALERT_PROTOCOL_VERSION } }
     if !dtls_accepts(ch) { fail Alert { code: ALERT_HANDSHAKE_FAILURE } }
-    if !dtls_build_flight(mut s, now, identity, ch, message, mut out) {
+    let group_opt = dtls_choose_group(ch)
+    let .Some(group) = group_opt else { fail Alert { code: ALERT_HANDSHAKE_FAILURE } }
+    if !dtls_build_flight(mut s, now, identity, ch, message, group, mut out) {
         fail Alert { code: ALERT_INTERNAL_ERROR }
     }
 }
@@ -301,18 +318,14 @@ priv fn dtls_step_certificate(mut s: DtlsServer, message: Message) fails { Alert
 
 priv fn dtls_step_key_exchange(mut s: DtlsServer, message: Message) fails { Alert } {
     if message.kind != CLIENT_KEY_EXCHANGE { fail Alert { code: ALERT_UNEXPECTED_MESSAGE } }
-    let cke = read_client_key_exchange(message.body.view_of())?
-    let shared: [u8; 32] = [0u8; 32]
+    let cke = read_client_key_exchange(message.body.view_of(), s.group)?
+    let shared_opt = ecdhe_key_agree(s.private, cke.public_key)
+    let .Some(shared) = shared_opt else { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
     defer std.mem.volatile_zero(mut shared)
-    let ok: bool = true
-    std.crypto.x25519_shared_into(s.private, cke.public_key, mut shared) catch {
-        std.crypto.X25519Error.LowOrderPoint => { ok = false },
-    }
-    if !ok { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
     s.transcript.add(message)
     let session_hash = s.transcript.hash()
     extended_master_secret(shared, session_hash, mut s.master)
-    std.mem.volatile_zero(mut s.private)
+    ecdhe_key_wipe(mut s.private)
     s.state = .Handshake { phase: .CertificateVerify }
 }
 

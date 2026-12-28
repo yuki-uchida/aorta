@@ -57,7 +57,7 @@ test "the server completes a DTLS 1.2 handshake with a client and both export th
     assert server_msgs[2].kind == SERVER_KEY_EXCHANGE && server_msgs[2].message_seq == 3
     let Some(ske) = srv_parse_ske(server_msgs[2].body.view_of()) else { assert false; return }
     client.server_ephemeral = ske.0
-    let signed = server_key_exchange_signed_data(client.random, client.server_random, client.server_ephemeral)
+    let signed = server_key_exchange_signed_data(client.random, client.server_random, EcdhePublicKey.X25519 { bytes: client.server_ephemeral })
     let digest = std.crypto.sha256(signed.view_of())
     assert p256_verify(server_public, digest, ske.1.view_of())
     client.transcript.add(server_msgs[2])

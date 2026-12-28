@@ -42,7 +42,7 @@ try {
   oneAtATime(() => run(blood, ['build', 'dtls_echo.main', '-o', exe], { timeout: 100_000 }));
 
   let port = 44339;
-  for (const [label, extra] of [['normal', []], ['mtu-300', ['-mtu', '300']]]) {
+  for (const [label, extra] of [['normal', []], ['mtu-300', ['-mtu', '300']], ['p-256', ['-groups', 'P-256']]]) {
     const started = Date.now();
     const portText = String(port++);
     server = spawn(exe, [fingerprint, portText], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
