@@ -1,6 +1,6 @@
 # Benchmark
 
-Our studio against Pipecat, LiveKit Agents and TEN Framework, on 29 December 2026: how long each takes to start, and how much memory and processor time it needs while it waits and while it talks.
+Our studio against Pipecat, LiveKit Agents and TEN Framework, on 29 December 2026: how long each takes to start, and how much memory and processor time it needs while it waits and while it talks. The computer has an Intel Core i7-10700F, 32 GB of memory and Windows 11.
 
 ## Results
 
@@ -42,7 +42,7 @@ aorta was ahead in every one of these numbers but one: TEN uses no processor tim
 - It got by with about a fiftieth of the memory during calls, and with less than a hundredth before.
 - It started about a hundred times as fast as TEN, the next best.
 
-**Other programs kept the computer busy.** They used 5 to 16 of its 16 logical processors, 13 in the median trial. So the contestants took turns, and everything that belongs to the benchmark ran at the priority "above normal", which kept it from waiting for a processor. Processor time and starts are still higher than on a quiet computer, where an earlier trial gave 0.25 % for our call over WebSocket instead of 0.41 %. The differences are much larger than that: our worst trial used less than a tenth of the processor time of anybody else's best over the same kind of connection. Memory hardly changed with the load.
+**Other programs kept the computer busy.** They used 5 to 16 of its 16 logical processors, 13 in the median trial. So the contestants took turns, and everything that belongs to the benchmark ran at the priority "above normal", ahead of those programs. Processor time, starts and answers still take longer than on a quiet computer, where an earlier trial gave 0.25 % for our call over WebSocket instead of 0.41 %. The differences are much larger than that: our worst trial used less than a tenth of the processor time of anybody else's best over the same kind of connection. Memory hardly changed with the load.
 
 ## The same work for everyone
 
@@ -65,7 +65,8 @@ Where a framework has a choice, it got the one that costs it less: raw samples o
 - **Everything ran on Windows.** Python has a faster event loop, uvloop, on Linux only. LiveKit runs each job as a thread on Windows and as a process on Linux, where it needs more memory.
 - **LiveKit's agent needs a LiveKit server.** The server's processor time and memory are not in the table. The other contestants answer the caller themselves.
 - **LiveKit's agent reports no load.** By default it reports how busy the whole computer is, and its server then gave it no calls while other programs used all processors.
-- **TEN gets all calls when it starts.** Its WebSocket extension takes one caller, so the app starts five graphs at once. That adds to its start and to its memory while it waits. The trials that only measure the start use one graph.
+- **TEN gets all calls when it starts.** Its WebSocket extension takes one caller, so the app starts five graphs at once, which adds to its memory while it waits. The trials for the start use one graph.
+- **TEN's audio is larger on the wire.** Its WebSocket extension takes and sends Base64 in JSON, and its answers have 24 kHz. Over WebSocket, Pipecat and we use plain bytes at 16 kHz.
 - **We corrected TEN's speech detector.** Its extension takes 16 ms of every 20 ms that arrive and so falls behind by 12 seconds a minute. Our copy takes everything that has arrived. Without that change it answers later and later.
 - **The frameworks do more than we do.** They have dozens of AI services, telephony, video and tools that we don't have. This only compares the part that all of them share.
 - Five calls are few. Pipecat, TEN and we use one core at most for a loop, so none of these numbers says how many calls a computer takes.
