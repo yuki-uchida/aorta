@@ -34,10 +34,10 @@ async function serve(answer) {
 
 /**
  * Each of the `count` tracks of rtc_call carries a tone of its own, so this also finds tracks that got mixed up.
- * One is sent as soon as the other side has agreed. A busy browser takes a while to send the first frame back,
- * and from then on the tone must be heard to the end.
+ * One is sent as soon as the other side has agreed. The first frame must be back before more than `longestWait`
+ * are out, for which a busy browser needs a while, and from then on the tone must be heard to the end.
  */
-function assertHeardTones(result, count) {
+function assertHeardTones(result, count, longestWait = 25) {
   assert.equal(result.error, '');
   assert.equal(result.tracks.length, count);
   result.tracks.forEach((track, i) => {
@@ -45,6 +45,7 @@ function assertHeardTones(result, count) {
     assert.ok(Math.abs(track.hz - (440 + 220 * i)) < 10, `track ${i} came back wrong: ${JSON.stringify(track)}`);
     assert.ok(track.heard > 50, `heard only ${track.heard} frames of track ${i}`);
     assert.equal(track.held, 0, `track ${i} stopped after ${track.sent} frames`);
+    assert.ok(track.waited <= longestWait, `track ${i} came back after ${track.waited} frames`);
     const due = track.sent - track.waited;
     assert.ok(track.heard > due - 25, `heard only ${track.heard} of ${due} frames of track ${i}`);
   });
@@ -189,7 +190,7 @@ test('Chrome answers our offers as DTLS client and as DTLS server while the call
       ));
       try {
         const result = await callTo(server.url, 'tracks=2', 'data', 'more=1', 'restart=2');
-        assertHeardTones(result, 3);
+        assertHeardTones(result, 3, 100);
         assert.equal(result.restarts, 1);
         assertEveryMessage(result);
       } finally {

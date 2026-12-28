@@ -624,6 +624,39 @@ test "a connected WebRTC call hears the faster higher answer and Closed frees it
     assert server.deadline() is .None
 }
 
+test "a WebRTC call gives its TCP connections back when the caller hangs up or says nothing" {
+    for hangs_up in [true, false] {
+        let server = srvw_server(8080)
+        let start = 100_000 * SRVW_MS
+        let io = evloop.Io.for_test(start)
+        let browser = srvw_fb(24, 45005, 5)
+        let _ = srvw_connect(mut server, 1, mut browser, mut io, start)?
+        let call = server.rtc_calls[0].call
+        for port in 0..lines.MAX_STREAMS { server.lines.claimed(srvw_dial(mut server, 1000 + port.to_u16(), mut io), call, start) }
+        let _ = io.take_requests()
+        let _ = srvw_dial(mut server, 10, mut io)
+        assert io.take_requests().is_empty()
+        if hangs_up {
+            let pending: Vec<rtc.Transmit> = []
+            browser.close(mut pending)
+            srvw_exchange(mut server, mut browser, start, mut pending, mut io)
+        } else {
+            server.rtc_calls[0].conversation.last_sound = 0
+            server.tick(mut io)
+        }
+        let _ = io.take_requests()
+        let _ = srvw_dial(mut server, 10, mut io)
+        assert io.take_requests().any(|r| r is .Connect { .. })
+    }
+}
+
+/// Sends something to a caller at this TCP port.
+priv fn srvw_dial(mut server: Server, port: u16, mut io: evloop.Io) -> rtc.Addr {
+    let to = lines.rtc_address(std.sys.SocketAddr.localhost(port), .Tcp)
+    server.lines.send([rtc.Transmit { to, bytes: [1] }], mut io)
+    to
+}
+
 test "a WebRTC call with STUN keepalives but no sound closes at 60 seconds" {
     let server = srvw_server(8080)
     let io = evloop.Io.for_test(0)
