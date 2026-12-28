@@ -392,11 +392,15 @@ async function waitPage(page, predicate, { timeoutMs = 10_000, description = 'pa
 function writeMicWav(dir) {
   const file = path.join(dir, 'parrot-speech.wav');
   const rate = 48000;
-  const samples = new Float32Array(
-    silence(600, { sampleRate: rate }).length + speechLike(2200, { sampleRate: rate, amplitude: 0.55 }).length + silence(7000, { sampleRate: rate }).length,
-  );
+  // The recording plays from the moment the microphone opens. The page needs about a second more to connect.
+  const parts = [
+    silence(2000, { sampleRate: rate }),
+    speechLike(2200, { sampleRate: rate, amplitude: 0.55 }),
+    silence(7000, { sampleRate: rate }),
+  ];
+  const samples = new Float32Array(parts.reduce((sum, part) => sum + part.length, 0));
   let offset = 0;
-  for (const part of [silence(600, { sampleRate: rate }), speechLike(2200, { sampleRate: rate, amplitude: 0.55 }), silence(7000, { sampleRate: rate })]) {
+  for (const part of parts) {
     samples.set(part, offset);
     offset += part.length;
   }
