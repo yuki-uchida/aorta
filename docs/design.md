@@ -78,7 +78,7 @@ WsConnect.new(nonce, seed, max_message)  .write_request(..)  .accept(head) -> Ws
 
 ## rtc: WebRTC
 
-Calls with browsers and with SFUs: audio tracks and data channels over one connection. Either side may make the offer, the first one and any later one. We answer as ICE-lite when our address is not a private one and the other side starts DTLS. Otherwise we make ICE checks ourselves, because a home router lets nobody in before we have sent something.
+Calls with browsers and with SFUs: audio tracks and data channels over one connection. Either side may make the offer, the first one and any later one. We answer as ICE-lite when our address is a public one of IPv4 and the other side starts DTLS. Otherwise we make ICE checks ourselves, because a home router may let nobody in before we have sent something.
 
 ```blood
 Identity.new(entropy: [u8; 32], now_unix: u64) -> Identity       // a P-256 key and a self-signed certificate; one per process is enough
@@ -117,8 +117,8 @@ Deframer.new(kind)  .push(bytes, mut packets)   frame(packet, mut out)    // dat
 - The order matters. We speak DTLS only with a peer that has sent STUN with a valid signature, and take audio only from a peer that has finished DTLS. A STUN signature alone doesn't stop a forged source address, so DTLS starts with a `HelloVerifyRequest` that proves the round trip. Anyone can send what arrives before that proof, so it changes no state and gets no refusal. We never send an unproven peer more than we received from it.
 - When we answer as ICE-lite, the browser chooses the address. We send to the one that its last valid STUN with `USE-CANDIDATE` came from. The conversation goes on when a phone moves from Wi-Fi to the mobile network. An ICE-lite agent makes no checks, so a caller that can forge its source address can point the audio of its own call at somebody else.
 - When we choose, we check up to 32 candidates and nominate the first that answers, twice a second until the peer sends more than STUN. After that we ask for consent every 4 to 6 seconds (RFC 7675).
-- When we answer without ICE-lite, the peer nominates. Until one of our checks has been answered at an address, only checks, answers to checks and a `HelloVerifyRequest` go there.
-- A peer that nominates may name several addresses and use only one, as Firefox does. When it sends no check from the one in use for 10 seconds, we go to another one that it does send some from.
+- When we answer without ICE-lite, the peer nominates. Until one of our checks has been answered at an address, only checks, answers to checks and a `HelloVerifyRequest` go there, and once its cookie has come back, the DTLS handshake.
+- A peer that nominates may name several addresses and use only one, as Firefox does. When it leaves the one in use alone for 10 seconds, we go to another one that it checks. Audio counts as use too, except when we are ICE-lite.
 - An address that is nominated and then falls silent for 3 seconds before the peer uses it gives way to the next one.
 - A restart has a login of its own. The old address stays in use until the new login has one.
 - When the first section goes, the others lose the transport they shared, and browsers start ICE and DTLS again. We wait for the new DTLS handshake and use the old keys until it is done, because other peers keep their transport. If nothing ever comes for the new handshake, the old keys stay. Data channels end with the old transport.
@@ -308,7 +308,7 @@ RtcDesk                            // all WebRTC calls, each with one audio trac
 Lines                              // tell it what the loop tells you, hand what has arrived to the calls and give it what they send
   Lines.new(udp, tcp, relay, seed)   lines.reach() -> rtc.Reach       // `relay` is in it once the TURN server has given us an address
   lines.accepted / received / closed / datagram / tick / deadline     // as in evloop's App
-  lines.send(out: [rtc.Transmit], mut io)   lines.claimed(from, now)  // keeps the connection of a call open
+  lines.send(out: [rtc.Transmit], mut io)   lines.claimed(from, call, now)  // keeps the connection of a call open
 ```
 
 The WebRTC answer names this computer's address on the LAN. Once a page may use the microphone, neither Chrome nor Edge tries a candidate at `127.0.0.1` any more (we measured this). UDP listens on the LAN address too. Without a LAN we use `127.0.0.1`. HTTP listens only on `127.0.0.1`.
