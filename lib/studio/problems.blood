@@ -1,4 +1,4 @@
-/// Checks a flow and explains every mistake in plain Japanese.
+/// Checks a flow and explains every mistake in plain language.
 ///
 /// `Error` problems stop `Runner.new`; `Warning` problems describe flows that can still run.
 namespace studio
@@ -26,51 +26,51 @@ pub struct NotRunnable {
     pub problems: Vec<Problem>,
 }
 
-/// Everything wrong with the flow, in the order of the checks.
-pub fn Flow.problems(f: Flow) -> Vec<Problem> {
+/// Everything wrong with the flow, in the order of the checks. `text` is written in `language`.
+pub fn Flow.problems(f: Flow, language: Language) -> Vec<Problem> {
     let out: Vec<Problem> = []
     if char_count(f.name) > MAX_TEXT_CHARS {
-        prob_error(mut out, .None, "name", "", "流れの名前が8000文字を超えています")
+        prob_error(mut out, .None, "name", "", in_language(language, "The flow name is over 8000 characters.", "流れの名前が8000文字を超えています"))
     }
     if f.start.is_empty() {
-        prob_error(mut out, .None, "start", "", "開始のノードが決まっていません")
+        prob_error(mut out, .None, "start", "", in_language(language, "The start node is not set.", "開始のノードが決まっていません"))
     }
     if f.nodes.len() > MAX_NODES {
-        prob_error(mut out, .None, "nodes", "", "ノードは500個までです（今は${f.nodes.len()}個）")
+        prob_error(mut out, .None, "nodes", "", in_language(language, "A flow can have at most 500 nodes (now ${f.nodes.len()}).", "ノードは500個までです（今は${f.nodes.len()}個）"))
     }
     if f.edges.len() > MAX_EDGES {
-        prob_error(mut out, .None, "edges", "", "線は2000本までです（今は${f.edges.len()}本）")
+        prob_error(mut out, .None, "edges", "", in_language(language, "A flow can have at most 2000 edges (now ${f.edges.len()}).", "線は2000本までです（今は${f.edges.len()}本）"))
     }
 
     let id_to_index: Map<str, u64> = Map.new()
     for i in 0..f.nodes.len() {
         let node = f.nodes[i]
         if node.id.is_empty() {
-            prob_error(mut out, .None, "id", "", "ノードにIDがありません")
+            prob_error(mut out, .None, "id", "", in_language(language, "A node has no ID.", "ノードにIDがありません"))
         } else if id_to_index.contains(node.id) {
-            prob_error(mut out, .Some(node.id.clone()), "id", "", "ノードのID「${node.id}」が重なっています")
+            prob_error(mut out, .Some(node.id.clone()), "id", "", in_language(language, "Node ID \"${node.id}\" is used twice.", "ノードのID「${node.id}」が重なっています"))
         } else {
             id_to_index.insert(node.id.clone(), i)
         }
     }
     if !f.start.is_empty() && !id_to_index.contains(f.start) {
-        prob_error(mut out, .None, "start", "", "開始のノード「${f.start}」がありません")
+        prob_error(mut out, .None, "start", "", in_language(language, "The start node \"${f.start}\" does not exist.", "開始のノード「${f.start}」がありません"))
     }
 
     let inputs: Map<str, bool> = Map.new()
     for i in 0..f.inputs.len() {
         let input = f.inputs[i]
         if input.name.is_empty() {
-            prob_error(mut out, .None, "inputs", "", "入力の名前が空です")
+            prob_error(mut out, .None, "inputs", "", in_language(language, "An input name is empty.", "入力の名前が空です"))
         } else if !prob_valid_name(input.name) {
-            prob_error(mut out, .None, "inputs", "", "入力の名前「${input.name}」は1〜64文字の英数字・日本語・_・-で書いてください")
+            prob_error(mut out, .None, "inputs", "", in_language(language, "Input name \"${input.name}\" must be 1 to 64 letters, digits, Japanese characters, _ or -.", "入力の名前「${input.name}」は1〜64文字の英数字・日本語・_・-で書いてください"))
         } else if inputs.contains(input.name) {
-            prob_error(mut out, .None, "inputs", "", "入力「${input.name}」が重なっています")
+            prob_error(mut out, .None, "inputs", "", in_language(language, "Input \"${input.name}\" is used twice.", "入力「${input.name}」が重なっています"))
         } else {
             inputs.insert(input.name.clone(), true)
         }
         if char_count(input.example) > MAX_TEXT_CHARS {
-            prob_error(mut out, .None, "inputs", "", "入力の例が8000文字を超えています")
+            prob_error(mut out, .None, "inputs", "", in_language(language, "An input example is over 8000 characters.", "入力の例が8000文字を超えています"))
         }
     }
 
@@ -82,7 +82,7 @@ pub fn Flow.problems(f: Flow) -> Vec<Problem> {
 
     let valid_exits: Map<str, bool> = Map.new()
     for i in 0..f.nodes.len() {
-        prob_check_node(f.nodes[i], mut assigned, mut valid_exits, mut out)
+        prob_check_node(f.nodes[i], mut assigned, mut valid_exits, mut out, language)
     }
 
     let adjacency: Vec<Vec<u64>> = []
@@ -97,34 +97,34 @@ pub fn Flow.problems(f: Flow) -> Vec<Problem> {
         let edge = f.edges[i]
         let enode: Option<str> = if edge.from.is_empty() { .None } else { .Some(edge.from.clone()) }
         if edge.from.is_empty() {
-            prob_error(mut out, .None, "from", edge.port, "線の始まりのノードが空です")
+            prob_error(mut out, .None, "from", edge.port, in_language(language, "An edge has no source node.", "線の始まりのノードが空です"))
         }
         if edge.to.is_empty() {
-            prob_error(mut out, enode, "to", edge.port, "線の行き先のノードが空です")
+            prob_error(mut out, enode, "to", edge.port, in_language(language, "An edge has no target node.", "線の行き先のノードが空です"))
         }
         if edge.port.is_empty() {
-            prob_error(mut out, enode, "port", "", "線の出口が空です")
+            prob_error(mut out, enode, "port", "", in_language(language, "An edge has no exit.", "線の出口が空です"))
         } else if !prob_valid_name(edge.port) {
-            prob_error(mut out, enode, "port", edge.port, "出口の名前「${edge.port}」は1〜64文字の英数字・日本語・_・-で書いてください")
+            prob_error(mut out, enode, "port", edge.port, in_language(language, "Exit name \"${edge.port}\" must be 1 to 64 letters, digits, Japanese characters, _ or -.", "出口の名前「${edge.port}」は1〜64文字の英数字・日本語・_・-で書いてください"))
         }
         let from_index = id_to_index.lookup(edge.from)
         let to_index = id_to_index.lookup(edge.to)
         if !edge.from.is_empty() && from_index is .None {
-            prob_error(mut out, enode, "from", edge.port, "線の始まりのノード「${edge.from}」がありません")
+            prob_error(mut out, enode, "from", edge.port, in_language(language, "The edge source node \"${edge.from}\" does not exist.", "線の始まりのノード「${edge.from}」がありません"))
         }
         if !edge.to.is_empty() && to_index is .None {
-            prob_error(mut out, enode, "to", edge.port, "線の行き先のノード「${edge.to}」がありません")
+            prob_error(mut out, enode, "to", edge.port, in_language(language, "The edge target node \"${edge.to}\" does not exist.", "線の行き先のノード「${edge.to}」がありません"))
         }
         if !edge.from.is_empty() && !edge.port.is_empty() {
             let key = edge_key(edge.from, edge.port)
             if seen_edges.contains(key) {
-                prob_error(mut out, enode, "edges", edge.port, "出口「${edge.port}」から2本以上の線が出ています")
+                prob_error(mut out, enode, "edges", edge.port, in_language(language, "There are two or more edges from exit \"${edge.port}\".", "出口「${edge.port}」から2本以上の線が出ています"))
             } else {
                 seen_edges.insert(key.clone(), true)
             }
             if from_index is .Some(fi) {
                 if !valid_exits.contains(key) {
-                    prob_error(mut out, enode, "port", edge.port, "出口「${edge.port}」はありません")
+                    prob_error(mut out, enode, "port", edge.port, in_language(language, "Exit \"${edge.port}\" does not exist.", "出口「${edge.port}」はありません"))
                 }
             }
             used_exits.insert(key, true)
@@ -143,19 +143,19 @@ pub fn Flow.problems(f: Flow) -> Vec<Problem> {
             let warning = port == "silence" || port == "failed"
             let field = prob_exit_field(node.kind)
             if warning {
-                prob_warning(mut out, .Some(node.id.clone()), field, port, "出口「${port}」に線がありません。この出口に進むと会話が終わります")
+                prob_warning(mut out, .Some(node.id.clone()), field, port, in_language(language, "Exit \"${port}\" has no edge. Taking this exit ends the conversation.", "出口「${port}」に線がありません。この出口に進むと会話が終わります"))
             } else {
-                prob_error(mut out, .Some(node.id.clone()), field, port, "出口「${port}」に線がありません")
+                prob_error(mut out, .Some(node.id.clone()), field, port, in_language(language, "Exit \"${port}\" has no edge.", "出口「${port}」に線がありません"))
             }
         }
-        prob_check_node_text(node, assigned, mut out)
+        prob_check_node_text(node, assigned, mut out, language)
     }
 
     if id_to_index.lookup(f.start) is .Some(start_idx) {
         let reachable = prob_reachable(adjacency, start_idx)
         for i in 0..f.nodes.len() {
             if !reachable[i] {
-                prob_warning(mut out, .Some(f.nodes[i].id.clone()), "", "", "このノードには開始からたどり着けません")
+                prob_warning(mut out, .Some(f.nodes[i].id.clone()), "", "", in_language(language, "This node cannot be reached from the start.", "このノードには開始からたどり着けません"))
             }
         }
     }
@@ -182,11 +182,11 @@ pub fn Flow.problems(f: Flow) -> Vec<Problem> {
     for i in 0..f.nodes.len() {
         if !reaches_end[i] {
             let node = f.nodes[i]
-            prob_warning(mut out, .Some(node.id.clone()), "", "", "どこを通っても終わりに着きません")
+            prob_warning(mut out, .Some(node.id.clone()), "", "", in_language(language, "No path from here reaches an end.", "どこを通っても終わりに着きません"))
         }
     }
 
-    prob_check_cycles(f, adjacency, mut out)
+    prob_check_cycles(f, adjacency, mut out, language)
     out
 }
 
@@ -232,46 +232,53 @@ priv fn prob_valid_name(s: str) -> bool {
     n >= 1 && n <= 64
 }
 
-priv fn prob_check_name(mut out: Vec<Problem>, field: str, port: str, name: str, node: Option<str>, what: str, empty_text: str) {
+priv fn prob_check_name(
+    mut out: Vec<Problem>, field: str, port: str, name: str, node: Option<str>,
+    what: str, empty_text: str, language: Language, what_en: str, empty_en: str,
+) {
     if name.is_empty() {
-        prob_error(mut out, node, field, port, empty_text)
+        prob_error(mut out, node, field, port, in_language(language, empty_en, empty_text))
     } else if !prob_valid_name(name) {
-        prob_error(mut out, node, field, port, "${what}「${name}」は1〜64文字の英数字・日本語・_・-で書いてください")
+        prob_error(mut out, node, field, port, in_language(language, "${what_en} \"${name}\" must be 1 to 64 letters, digits, Japanese characters, _ or -.", "${what}「${name}」は1〜64文字の英数字・日本語・_・-で書いてください"))
     }
 }
 
-priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exits: Map<str, bool>, mut out: Vec<Problem>) {
+priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exits: Map<str, bool>, mut out: Vec<Problem>, language: Language) {
     let n: Option<str> = .Some(node.id.clone())
     if char_count(node.title) > MAX_TEXT_CHARS {
-        prob_error(mut out, n, "title", "", "ノードの見出しが8000文字を超えています")
+        prob_error(mut out, n, "title", "", in_language(language, "The node title is over 8000 characters.", "ノードの見出しが8000文字を超えています"))
     }
     match node.kind {
         .Say { text, .. } => {
             if text.is_empty() {
-                prob_error(mut out, n, "text", "", "話す文が空です")
+                prob_error(mut out, n, "text", "", in_language(language, "The text to say is empty.", "話す文が空です"))
             }
-            prob_check_text_len(mut out, n, "text", text)
+            prob_check_text_len(mut out, n, "text", text, language)
             valid_exits.insert(edge_key(node.id, "next"), true)
         },
         .Listen { variable, silence_ms } => {
-            prob_check_name(mut out, "variable", "", variable, n, "変数名", "聞いた言葉を入れる変数が空です")
+            prob_check_name(
+                mut out, "variable", "", variable, n,
+                "変数名", "聞いた言葉を入れる変数が空です", language,
+                "Variable name", "The variable that stores the heard words is empty.",
+            )
             if !variable.is_empty() { assigned.insert(variable.clone(), true) }
             if silence_ms == 0 {
-                prob_error(mut out, n, "silence_ms", "", "待つ時間が0ミリ秒です")
+                prob_error(mut out, n, "silence_ms", "", in_language(language, "The wait time is 0 milliseconds.", "待つ時間が0ミリ秒です"))
             }
             valid_exits.insert(edge_key(node.id, "next"), true)
             valid_exits.insert(edge_key(node.id, "silence"), true)
         },
         .Model { instructions, silence_ms, max_turns, exits } => {
             if instructions.is_empty() {
-                prob_error(mut out, n, "instructions", "", "言語モデルへの指示が空です")
+                prob_error(mut out, n, "instructions", "", in_language(language, "The instructions for the language model are empty.", "言語モデルへの指示が空です"))
             }
-            prob_check_text_len(mut out, n, "instructions", instructions)
+            prob_check_text_len(mut out, n, "instructions", instructions, language)
             if silence_ms == 0 {
-                prob_error(mut out, n, "silence_ms", "", "待つ時間が0ミリ秒です")
+                prob_error(mut out, n, "silence_ms", "", in_language(language, "The wait time is 0 milliseconds.", "待つ時間が0ミリ秒です"))
             }
             if max_turns == 0 {
-                prob_error(mut out, n, "max_turns", "", "やり取りの回数が0回です")
+                prob_error(mut out, n, "max_turns", "", in_language(language, "The number of turns is 0.", "やり取りの回数が0回です"))
             }
             let ports: Map<str, bool> = Map.new()
             ports.insert("silence", true)
@@ -280,21 +287,21 @@ priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exit
                 let exit = exits[i]
                 let eport = exit.port
                 if eport.is_empty() {
-                    prob_error(mut out, n, "exits", "", "出口の名前が空です")
+                    prob_error(mut out, n, "exits", "", in_language(language, "An exit name is empty.", "出口の名前が空です"))
                 } else if !prob_valid_name(eport) {
-                    prob_error(mut out, n, "exits", eport, "出口の名前「$eport」は1〜64文字の英数字・日本語・_・-で書いてください")
+                    prob_error(mut out, n, "exits", eport, in_language(language, "Exit name \"$eport\" must be 1 to 64 letters, digits, Japanese characters, _ or -.", "出口の名前「$eport」は1〜64文字の英数字・日本語・_・-で書いてください"))
                 }
                 if char_count(exit.label) > MAX_TEXT_CHARS {
-                    prob_error(mut out, n, "label", eport, "出口の見出しが8000文字を超えています")
+                    prob_error(mut out, n, "label", eport, in_language(language, "The exit label is over 8000 characters.", "出口の見出しが8000文字を超えています"))
                 }
                 if char_count(exit.description) > MAX_TEXT_CHARS {
-                    prob_error(mut out, n, "description", eport, "出口の説明が8000文字を超えています")
+                    prob_error(mut out, n, "description", eport, in_language(language, "The exit description is over 8000 characters.", "出口の説明が8000文字を超えています"))
                 }
                 if eport == "silence" || eport == "failed" {
-                    prob_error(mut out, n, "exits", eport, "出口「$eport」はモデルが最初から使う名前なので付けられません")
+                    prob_error(mut out, n, "exits", eport, in_language(language, "Exit \"$eport\" is a reserved name the model uses, so it can't be used.", "出口「$eport」はモデルが最初から使う名前なので付けられません"))
                 } else if eport.is_empty() {
                 } else if ports.contains(eport) {
-                    prob_error(mut out, n, "exits", eport, "出口「$eport」が重なっています")
+                    prob_error(mut out, n, "exits", eport, in_language(language, "Exit \"$eport\" is used twice.", "出口「$eport」が重なっています"))
                 } else {
                     ports.insert(eport.clone(), true)
                 }
@@ -302,20 +309,24 @@ priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exit
                 let vnames: Map<str, bool> = Map.new()
                 for j in 0..exit.variables.len() {
                     let spec = exit.variables[j]
-                    prob_check_name(mut out, "variables", eport, spec.name, n, "変数名", "モデルが埋める変数の名前が空です")
+                    prob_check_name(
+                        mut out, "variables", eport, spec.name, n,
+                        "変数名", "モデルが埋める変数の名前が空です", language,
+                        "Variable name", "A variable that the model fills in has no name.",
+                    )
                     if spec.name == "exit" {
-                        prob_error(mut out, n, "variables", eport, "変数名「exit」は出口を選ぶために使うので付けられません")
+                        prob_error(mut out, n, "variables", eport, in_language(language, "The variable name \"exit\" chooses the exit, so it can't be used.", "変数名「exit」は出口を選ぶために使うので付けられません"))
                     }
                     if !spec.name.is_empty() {
                         if vnames.contains(spec.name) {
-                            prob_error(mut out, n, "variables", eport, "変数「${spec.name}」がこの出口に2回あります")
+                            prob_error(mut out, n, "variables", eport, in_language(language, "Variable \"${spec.name}\" appears twice in this exit.", "変数「${spec.name}」がこの出口に2回あります"))
                         } else {
                             vnames.insert(spec.name.clone(), true)
                             assigned.insert(spec.name.clone(), true)
                         }
                     }
                     if char_count(spec.description) > MAX_TEXT_CHARS {
-                        prob_error(mut out, n, "variables", eport, "変数の説明が8000文字を超えています")
+                        prob_error(mut out, n, "variables", eport, in_language(language, "A variable description is over 8000 characters.", "変数の説明が8000文字を超えています"))
                     }
                 }
             }
@@ -328,42 +339,50 @@ priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exit
             for i in 0..cases.len() {
                 let c = cases[i]
                 let cport = c.port
-                prob_check_name(mut out, "cases", cport, cport, n, "出口の名前", "条件の出口の名前が空です")
+                prob_check_name(
+                    mut out, "cases", cport, cport, n,
+                    "出口の名前", "条件の出口の名前が空です", language,
+                    "Exit name", "A condition exit has no name.",
+                )
                 if cport == "else" {
-                    prob_error(mut out, n, "cases", cport, "出口「else」は条件に合わなかったときに使う名前なので付けられません")
+                    prob_error(mut out, n, "cases", cport, in_language(language, "Exit \"else\" is reserved for when no condition matches, so it can't be used.", "出口「else」は条件に合わなかったときに使う名前なので付けられません"))
                 } else if !cport.is_empty() && ports.contains(cport) {
-                    prob_error(mut out, n, "cases", cport, "出口「$cport」が重なっています")
+                    prob_error(mut out, n, "cases", cport, in_language(language, "Exit \"$cport\" is used twice.", "出口「$cport」が重なっています"))
                 } else if !cport.is_empty() {
                     ports.insert(cport.clone(), true)
                 }
                 if !cport.is_empty() { valid_exits.insert(edge_key(node.id, cport), true) }
                 if char_count(c.label) > MAX_TEXT_CHARS {
-                    prob_error(mut out, n, "label", cport, "条件の見出しが8000文字を超えています")
+                    prob_error(mut out, n, "label", cport, in_language(language, "The condition label is over 8000 characters.", "条件の見出しが8000文字を超えています"))
                 }
                 let needs_var = !(c.r#test is .Visits)
                 if needs_var || !c.variable.is_empty() {
-                    prob_check_name(mut out, "variable", cport, c.variable, n, "変数名", "比べる変数が空です")
+                    prob_check_name(
+                        mut out, "variable", cport, c.variable, n,
+                        "変数名", "比べる変数が空です", language,
+                        "Variable name", "The variable to compare is empty.",
+                    )
                 }
                 if c.r#test is .Visits {
                     if c.values.len() == 0 {
-                        prob_error(mut out, n, "values", cport, "何回目かの数がありません")
+                        prob_error(mut out, n, "values", cport, in_language(language, "The visit count is missing.", "何回目かの数がありません"))
                     } else if parse_number(c.values[0]) is .None {
-                        prob_error(mut out, n, "values", cport, "何回目の値「${c.values[0]}」が数ではありません")
+                        prob_error(mut out, n, "values", cport, in_language(language, "The visit count \"${c.values[0]}\" is not a number.", "何回目の値「${c.values[0]}」が数ではありません"))
                     }
                 } else if c.r#test is .Less || c.r#test is .Greater {
                     if c.values.len() == 0 {
-                        prob_error(mut out, n, "values", cport, "比べる値がありません")
+                        prob_error(mut out, n, "values", cport, in_language(language, "There is no value to compare.", "比べる値がありません"))
                     } else if parse_number(c.values[0]) is .None {
-                        prob_error(mut out, n, "values", cport, "比べる値「${c.values[0]}」が数ではないので大小を比べられません")
+                        prob_error(mut out, n, "values", cport, in_language(language, "The value \"${c.values[0]}\" is not a number, so less and greater can't compare it.", "比べる値「${c.values[0]}」が数ではないので大小を比べられません"))
                     }
                 } else if !(c.r#test is .Exists) {
                     if c.values.len() == 0 {
-                        prob_error(mut out, n, "values", cport, "比べる値がありません")
+                        prob_error(mut out, n, "values", cport, in_language(language, "There is no value to compare.", "比べる値がありません"))
                     }
                 }
                 for j in 0..c.values.len() {
                     if char_count(c.values[j]) > MAX_TEXT_CHARS {
-                        prob_error(mut out, n, "values", cport, "条件の値が8000文字を超えています")
+                        prob_error(mut out, n, "values", cport, in_language(language, "A condition value is over 8000 characters.", "条件の値が8000文字を超えています"))
                     }
                 }
             }
@@ -371,72 +390,76 @@ priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exit
         },
         .Call { method, url, headers, body, timeout_ms, save } => {
             if method.is_empty() {
-                prob_error(mut out, n, "method", "", "呼び出し方（GETやPOST）が空です")
+                prob_error(mut out, n, "method", "", in_language(language, "The HTTP method (such as GET or POST) is empty.", "呼び出し方（GETやPOST）が空です"))
             } else if char_count(method) > MAX_TEXT_CHARS {
-                prob_error(mut out, n, "method", "", "呼び出し方が8000文字を超えています")
+                prob_error(mut out, n, "method", "", in_language(language, "The HTTP method is over 8000 characters.", "呼び出し方が8000文字を超えています"))
             } else if !valid_http_method(method) {
-                prob_error(mut out, n, "method", "", "呼び出し方「${method}」は GET / POST / PUT / PATCH / DELETE のどれかにしてください")
+                prob_error(mut out, n, "method", "", in_language(language, "The HTTP method \"${method}\" must be GET, POST, PUT, PATCH or DELETE.", "呼び出し方「${method}」は GET / POST / PUT / PATCH / DELETE のどれかにしてください"))
             }
             if url.is_empty() {
-                prob_error(mut out, n, "url", "", "呼び出す先のURLが空です")
+                prob_error(mut out, n, "url", "", in_language(language, "The URL to call is empty.", "呼び出す先のURLが空です"))
             } else {
                 if char_count(url) > MAX_TEXT_CHARS {
-                    prob_error(mut out, n, "url", "", "URLが8000文字を超えています")
+                    prob_error(mut out, n, "url", "", in_language(language, "The URL is over 8000 characters.", "URLが8000文字を超えています"))
                 }
                 if has_control(url) {
-                    prob_error(mut out, n, "url", "", "URLに改行や制御文字が入っています")
+                    prob_error(mut out, n, "url", "", in_language(language, "The URL contains a line break or control character.", "URLに改行や制御文字が入っています"))
                 }
                 if !(url.starts_with("http://") || url.starts_with("https://")) {
-                    prob_error(mut out, n, "url", "", "URLはhttp://またはhttps://で始めてください")
+                    prob_error(mut out, n, "url", "", in_language(language, "The URL must start with http:// or https://.", "URLはhttp://またはhttps://で始めてください"))
                 } else if prob_url_host_has_placeholder(url) {
-                    prob_error(mut out, n, "url", "", "URLの宛先部分に{{...}}は書けません")
+                    prob_error(mut out, n, "url", "", in_language(language, "The host part of the URL can't contain {{...}}.", "URLの宛先部分に{{...}}は書けません"))
                 }
             }
             for i in 0..headers.len() {
                 let h = headers[i]
                 if h.name.is_empty() {
-                    prob_error(mut out, n, "headers", "", "ヘッダーの名前が空です")
+                    prob_error(mut out, n, "headers", "", in_language(language, "A header name is empty.", "ヘッダーの名前が空です"))
                 }
                 if char_count(h.name) > MAX_TEXT_CHARS {
-                    prob_error(mut out, n, "headers", "", "ヘッダーの名前が8000文字を超えています")
+                    prob_error(mut out, n, "headers", "", in_language(language, "A header name is over 8000 characters.", "ヘッダーの名前が8000文字を超えています"))
                 }
                 if has_control(h.name) || has_control(h.value) {
-                    prob_error(mut out, n, "headers", "", "ヘッダーに改行や制御文字が入っています")
+                    prob_error(mut out, n, "headers", "", in_language(language, "A header contains a line break or control character.", "ヘッダーに改行や制御文字が入っています"))
                 }
                 if char_count(h.value) > MAX_TEXT_CHARS {
-                    prob_error(mut out, n, "headers", "", "ヘッダーの値が8000文字を超えています")
+                    prob_error(mut out, n, "headers", "", in_language(language, "A header value is over 8000 characters.", "ヘッダーの値が8000文字を超えています"))
                 }
             }
             if char_count(body) > MAX_TEXT_CHARS {
-                prob_error(mut out, n, "body", "", "本文が8000文字を超えています")
+                prob_error(mut out, n, "body", "", in_language(language, "The body is over 8000 characters.", "本文が8000文字を超えています"))
             } else if !body.is_empty() && !prob_valid_json(body) {
-                prob_error(mut out, n, "body", "", "本文がJSONとして読めません")
+                prob_error(mut out, n, "body", "", in_language(language, "The body is not valid JSON.", "本文がJSONとして読めません"))
             }
             if timeout_ms == 0 {
-                prob_error(mut out, n, "timeout_ms", "", "待ち時間が0ミリ秒です")
+                prob_error(mut out, n, "timeout_ms", "", in_language(language, "The timeout is 0 milliseconds.", "待ち時間が0ミリ秒です"))
             }
             for i in 0..save.len() {
                 let s = save[i]
-                prob_check_name(mut out, "save", "", s.variable, n, "変数名", "応答を入れる変数が空です")
+                prob_check_name(
+                    mut out, "save", "", s.variable, n,
+                    "変数名", "応答を入れる変数が空です", language,
+                    "Variable name", "The variable that stores the response is empty.",
+                )
                 if !s.variable.is_empty() { assigned.insert(s.variable.clone(), true) }
                 if char_count(s.path) > MAX_TEXT_CHARS {
-                    prob_error(mut out, n, "save", "", "応答の取り出し位置が8000文字を超えています")
+                    prob_error(mut out, n, "save", "", in_language(language, "The response path is over 8000 characters.", "応答の取り出し位置が8000文字を超えています"))
                 } else if !prob_valid_save_path(s.path) {
-                    prob_error(mut out, n, "save", "", "応答の取り出し位置「${s.path}」に空の区切りがあります")
+                    prob_error(mut out, n, "save", "", in_language(language, "The response path \"${s.path}\" has an empty segment.", "応答の取り出し位置「${s.path}」に空の区切りがあります"))
                 }
             }
             valid_exits.insert(edge_key(node.id, "ok"), true)
             valid_exits.insert(edge_key(node.id, "failed"), true)
         },
         .End { text } => {
-            prob_check_text_len(mut out, n, "text", text)
+            prob_check_text_len(mut out, n, "text", text, language)
         },
     }
 }
 
-priv fn prob_check_text_len(mut out: Vec<Problem>, node: Option<str>, field: str, text: str) {
+priv fn prob_check_text_len(mut out: Vec<Problem>, node: Option<str>, field: str, text: str, language: Language) {
     if char_count(text) > MAX_TEXT_CHARS {
-        prob_error(mut out, node, field, "", "${field}の文が8000文字を超えています")
+        prob_error(mut out, node, field, "", in_language(language, "The ${field} text is over 8000 characters.", "${field}の文が8000文字を超えています"))
     }
 }
 
@@ -529,21 +552,21 @@ priv fn prob_valid_json(text: str) -> bool {
     cursor.at_end()
 }
 
-priv fn prob_check_node_text(node: Node, assigned: Map<str, bool>, mut out: Vec<Problem>) {
+priv fn prob_check_node_text(node: Node, assigned: Map<str, bool>, mut out: Vec<Problem>, language: Language) {
     let n: Option<str> = .Some(node.id.clone())
     let reported: Map<str, bool> = Map.new()
     match node.kind {
-        .Say { text, .. } => prob_scan_template(text, n, "text", "", assigned, mut reported, mut out),
-        .End { text } => prob_scan_template(text, n, "text", "", assigned, mut reported, mut out),
+        .Say { text, .. } => prob_scan_template(text, n, "text", "", assigned, mut reported, mut out, language),
+        .End { text } => prob_scan_template(text, n, "text", "", assigned, mut reported, mut out, language),
         .Model { instructions, .. } => {
-            prob_scan_template(instructions, n, "instructions", "", assigned, mut reported, mut out)
+            prob_scan_template(instructions, n, "instructions", "", assigned, mut reported, mut out, language)
         },
         .Call { url, body, headers, .. } => {
-            prob_scan_template(url, n, "url", "", assigned, mut reported, mut out)
-            prob_scan_template(body, n, "body", "", assigned, mut reported, mut out)
+            prob_scan_template(url, n, "url", "", assigned, mut reported, mut out, language)
+            prob_scan_template(body, n, "body", "", assigned, mut reported, mut out, language)
             for i in 0..headers.len() {
                 let value = headers[i].value
-                prob_scan_template(value, n, "headers", "", assigned, mut reported, mut out)
+                prob_scan_template(value, n, "headers", "", assigned, mut reported, mut out, language)
             }
         },
         .Listen { .. } | .Branch { .. } => {},
@@ -558,6 +581,7 @@ priv fn prob_scan_template(
     assigned: Map<str, bool>,
     mut reported: Map<str, bool>,
     mut out: Vec<Problem>,
+    language: Language,
 ) {
     let bytes: [u8] = text
     let i: u64 = 0
@@ -573,16 +597,16 @@ priv fn prob_scan_template(
                 j += 1
             }
             if !closed {
-                prob_error(mut out, node, field, port, "{{ を閉じる }} がありません")
+                prob_error(mut out, node, field, port, in_language(language, "A {{ is missing its closing }}.", "{{ を閉じる }} がありません"))
                 return
             }
             let name: view str = text[i + 2 .. j]
             if !prob_valid_name(name) {
-                prob_error(mut out, node, field, port, "変数{{${name}}}の名前が正しくありません")
+                prob_error(mut out, node, field, port, in_language(language, "The variable name in {{${name}}} is not valid.", "変数{{${name}}}の名前が正しくありません"))
             } else if !assigned.contains(name) {
                 if !reported.contains(name) {
                     reported.insert(name.to_owned(), true)
-                    prob_error(mut out, node, field, port, "変数「${name}」はどこでも代入されません")
+                    prob_error(mut out, node, field, port, in_language(language, "Variable \"${name}\" is never assigned.", "変数「${name}」はどこでも代入されません"))
                 }
             }
             i = j + 2
@@ -596,7 +620,7 @@ priv fn prob_node_is_blocking(kind: NodeKind) -> bool {
     kind is .Listen { .. } || kind is .Model { .. } || kind is .Call { .. }
 }
 
-priv fn prob_check_cycles(f: Flow, adjacency: Vec<Vec<u64>>, mut out: Vec<Problem>) {
+priv fn prob_check_cycles(f: Flow, adjacency: Vec<Vec<u64>>, mut out: Vec<Problem>, language: Language) {
     let color = Vec.filled(f.nodes.len(), 0u8)
     let reported: Map<str, bool> = Map.new()
     for s in 0..f.nodes.len() {
@@ -614,7 +638,7 @@ priv fn prob_check_cycles(f: Flow, adjacency: Vec<Vec<u64>>, mut out: Vec<Proble
                     let id = f.nodes[v].id
                     if !reported.contains(id) {
                         reported.insert(id.clone(), true)
-                        prob_error(mut out, .Some(id.clone()), "", "", "listenもmodelもcallも通らない輪があります")
+                        prob_error(mut out, .Some(id.clone()), "", "", in_language(language, "There is a cycle without listen, model or call.", "listenもmodelもcallも通らない輪があります"))
                     }
                 } else if color[w] == 0 {
                     color[w] = 1

@@ -1,0 +1,181 @@
+namespace studio
+
+priv fn has_japanese(s: str) -> bool {
+    for c in s.chars() {
+        let v: u32 = c
+        if (v >= 0x3000 && v <= 0x30ff) || (v >= 0x4e00 && v <= 0x9fff) || (v >= 0xff00 && v <= 0xffef) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_reason_en(json: str) -> str {
+    try {
+        let _ = Flow.parse(json, .En)?
+        ""
+    } catch {
+        BadFlow { why } => why,
+    }
+}
+
+priv fn check_parse_en(json: str) {
+    let why = parse_reason_en(json)
+    assert !why.is_empty()
+    assert !has_japanese(why)
+}
+
+priv fn check_problems_en(json: str) {
+    let f = try {
+        Flow.parse(json, .En)?
+    } catch {
+        BadFlow { why } => {
+            assert !why.is_empty()
+            assert !has_japanese(why)
+            return
+        },
+    }
+    for p in f.problems(.En) {
+        assert !p.text.is_empty()
+        assert !has_japanese(p.text)
+    }
+}
+
+test "in_language returns the chosen wording" {
+    assert in_language(.En, "English", "日本語") == "English"
+    assert in_language(.Ja, "English", "日本語") == "日本語"
+}
+
+test "every flow parse error in English has no Japanese character" {
+    check_parse_en("{")
+    check_parse_en("")
+    check_parse_en("{} trailing")
+    check_parse_en("{\"version\":null,\"nodes\":[],\"edges\":[]}")
+    check_parse_en("{\"version\":2,\"nodes\":[],\"edges\":[]}")
+    check_parse_en("[]")
+    check_parse_en("{\"version\":1,\"inputs\":[1],\"nodes\":[],\"edges\":[]}")
+    check_parse_en("{\"version\":1,\"inputs\":[{\"name\":\"a\"},{\"name\":\"b\"}],\"nodes\":[1,2],\"edges\":[]}")
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"a\",\"type\":\"dance\"}],\"edges\":[]}")
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"\"}],\"edges\":[1]}")
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"b\",\"type\":\"branch\",\"cases\":[{\"port\":\"c\",\"test\":\"nope\"}]}],\"edges\":[]}")
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"b\",\"type\":\"branch\",\"cases\":[{\"port\":\"c\",\"values\":[\"x\",1]}]}],\"edges\":[]}")
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"exits\":[1]}],\"edges\":[]}")
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"exits\":[{\"port\":\"e\",\"variables\":[1]}]}],\"edges\":[]}")
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"headers\":[1],\"save\":[1]}],\"edges\":[]}")
+    let long = std.text.repeat("a", 8001)
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"a\",\"type\":\"end\",\"text\":\"$long\"}],\"edges\":[]}")
+    let too_big = std.text.repeat("x", MAX_JSON_BYTES + 1)
+    check_parse_en(too_big)
+    let many_nodes: Vec<str> = []
+    for i in 0..501 { many_nodes.push("{\"id\":\"n$i\",\"type\":\"end\"}") }
+    check_parse_en("{\"version\":1,\"nodes\":[${std.text.join(many_nodes, ",")}],\"edges\":[]}")
+    let many_edges: Vec<str> = []
+    for i in 0..2001 { many_edges.push("{\"from\":\"a\",\"port\":\"next\",\"to\":\"a\"}") }
+    check_parse_en("{\"version\":1,\"nodes\":[],\"edges\":[${std.text.join(many_edges, ",")}]}")
+    let many_inputs: Vec<str> = []
+    for i in 0..501 { many_inputs.push("{\"name\":\"i$i\"}") }
+    check_parse_en("{\"version\":1,\"inputs\":[${std.text.join(many_inputs, ",")}],\"nodes\":[],\"edges\":[]}")
+    let many_values: Vec<str> = []
+    for i in 0..101 { many_values.push("\"v$i\"") }
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"b\",\"type\":\"branch\",\"cases\":[{\"port\":\"c\",\"variable\":\"x\",\"test\":\"equals\",\"values\":[${std.text.join(many_values, ",")}]}]}],\"edges\":[]}")
+    let many_cases: Vec<str> = []
+    for i in 0..101 { many_cases.push("{\"port\":\"c$i\",\"variable\":\"x\",\"test\":\"exists\"}") }
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"b\",\"type\":\"branch\",\"cases\":[${std.text.join(many_cases, ",")}]}],\"edges\":[]}")
+    let many_exits: Vec<str> = []
+    for i in 0..101 { many_exits.push("{\"port\":\"e$i\"}") }
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"instructions\":\"go\",\"exits\":[${std.text.join(many_exits, ",")}]}],\"edges\":[]}")
+    let many_vars: Vec<str> = []
+    for i in 0..101 { many_vars.push("{\"name\":\"v$i\"}") }
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"instructions\":\"go\",\"exits\":[{\"port\":\"e\",\"variables\":[${std.text.join(many_vars, ",")}]}]}],\"edges\":[]}")
+    let many_headers: Vec<str> = []
+    for i in 0..101 { many_headers.push("{\"name\":\"X-$i\",\"value\":\"v\"}") }
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"http://a/\",\"headers\":[${std.text.join(many_headers, ",")}]}],\"edges\":[]}")
+    let many_saves: Vec<str> = []
+    for i in 0..101 { many_saves.push("{\"variable\":\"v$i\",\"path\":\"a\"}") }
+    check_parse_en("{\"version\":1,\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"http://a/\",\"save\":[${std.text.join(many_saves, ",")}]}],\"edges\":[]}")
+}
+
+test "every flow problem in English has no Japanese character" {
+    let long = std.text.repeat("a", 8001)
+    let name = std.text.repeat("a", 8001)
+    check_problems_en("{\"version\":1,\"name\":\"$name\",\"start\":\"\",\"nodes\":[],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"ghost\",\"nodes\":[{\"id\":\"\",\"type\":\"end\"},{\"id\":\"a\",\"type\":\"end\"},{\"id\":\"a\",\"type\":\"end\"}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"inputs\":[{\"name\":\"\",\"example\":\"$long\"},{\"name\":\"bad name\"},{\"name\":\"a\"},{\"name\":\"a\"}],\"nodes\":[{\"id\":\"a\",\"type\":\"end\"}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"title\":\"$long\",\"text\":\"\"}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"$long\"}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"{{open\"}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"{{bad name}} {{missing}}\"}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"listen\",\"variable\":\"\",\"silence_ms\":0},{\"id\":\"b\",\"type\":\"listen\",\"variable\":\"bad name\"}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"model\",\"instructions\":\"\",\"silence_ms\":0,\"max_turns\":0,\"exits\":[{\"port\":\"\",\"label\":\"$long\",\"description\":\"$long\",\"variables\":[{\"name\":\"\",\"description\":\"$long\"},{\"name\":\"exit\"},{\"name\":\"v\"},{\"name\":\"v\"}]},{\"port\":\"silence\"},{\"port\":\"failed\"},{\"port\":\"x\"},{\"port\":\"x\"}]}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"model\",\"instructions\":\"$long\",\"exits\":[{\"port\":\"bad port\"},{\"port\":\"e\"}]}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"branch\",\"cases\":[{\"port\":\"\",\"label\":\"$long\",\"variable\":\"\",\"test\":\"visits\",\"values\":[]},{\"port\":\"else\",\"variable\":\"bad name\",\"test\":\"visits\",\"values\":[\"x\"]},{\"port\":\"c\",\"variable\":\"\",\"test\":\"less\",\"values\":[]},{\"port\":\"d\",\"variable\":\"bad name\",\"test\":\"less\",\"values\":[\"x\"]},{\"port\":\"f\",\"variable\":\"\",\"test\":\"equals\",\"values\":[]},{\"port\":\"f\",\"variable\":\"\",\"test\":\"equals\",\"values\":[\"$long\"]}]}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"call\",\"method\":\"\",\"url\":\"\",\"headers\":[{\"name\":\"\",\"value\":\"$long\"}],\"body\":\"{bad\",\"timeout_ms\":0,\"save\":[{\"variable\":\"\",\"path\":\"$long\"},{\"variable\":\"bad name\",\"path\":\"a..b\"}]}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"call\",\"method\":\"$long\",\"url\":\"ftp://x\",\"headers\":[{\"name\":\"$long\",\"value\":\"x\"}],\"body\":\"$long\",\"save\":[]}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"call\",\"method\":\"get\",\"url\":\"http://a\\nb\",\"headers\":[{\"name\":\"X\",\"value\":\"a\\nb\"}],\"body\":\"ok\",\"save\":[]}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"https://{{host}}/x\",\"save\":[]}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"end\",\"text\":\"$long\"}],\"edges\":[]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"hi\"},{\"id\":\"b\",\"type\":\"end\",\"text\":\"bye\"}],\"edges\":[{\"from\":\"\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"bad port\",\"to\":\"\"},{\"from\":\"ghost\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"next\",\"to\":\"ghost\"},{\"from\":\"a\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"a\",\"port\":\"bogus\",\"to\":\"b\"}]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"say\",\"text\":\"hi\"},{\"id\":\"b\",\"type\":\"say\",\"text\":\"again\"}],\"edges\":[{\"from\":\"a\",\"port\":\"next\",\"to\":\"b\"},{\"from\":\"b\",\"port\":\"next\",\"to\":\"a\"}]}")
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"listen\",\"variable\":\"x\"},{\"id\":\"b\",\"type\":\"say\",\"text\":\"island\"}],\"edges\":[{\"from\":\"a\",\"port\":\"next\",\"to\":\"a\"},{\"from\":\"a\",\"port\":\"silence\",\"to\":\"a\"}]}")
+    let many_nodes: Vec<str> = []
+    for i in 0..501 { many_nodes.push("{\"id\":\"n$i\",\"type\":\"end\"}") }
+    check_problems_en("{\"version\":1,\"start\":\"n0\",\"nodes\":[${std.text.join(many_nodes, ",")}],\"edges\":[]}")
+    let many_edges: Vec<str> = []
+    for i in 0..2001 { many_edges.push("{\"from\":\"a\",\"port\":\"next\",\"to\":\"a\"}") }
+    check_problems_en("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"end\"}],\"edges\":[${std.text.join(many_edges, ",")}]}")
+}
+
+test "runner refusals and broken reasons in English have no Japanese character" {
+    let flow = Flow.parse(r#"{"version":1,"start":"m","nodes":[
+      {"id":"m","type":"model","instructions":"go","exits":[{"port":"e1","label":"ok","description":"done","variables":[{"name":"date","description":"d"}]}]}
+    ],"edges":[{"from":"m","port":"e1","to":"m"},{"from":"m","port":"silence","to":"m"},{"from":"m","port":"failed","to":"m"}]}"#, .En)?
+    let r = Runner.new(flow, Map.new(), .En)?
+    let out: Vec<Step> = []
+    r.start(mut out)
+    let refused: Vec<Step> = []
+    r.handle(.Exit { port: "nope", values: Map.new() }, mut refused)
+    for s in refused {
+        if s is .Refuse { why } {
+            assert !why.is_empty() && !has_japanese(why)
+        }
+    }
+    let missing: Vec<Step> = []
+    r.handle(.Exit { port: "e1", values: Map.new() }, mut missing)
+    for s in missing {
+        if s is .Refuse { why } {
+            assert !why.is_empty() && !has_japanese(why)
+        }
+    }
+    let broken: Vec<Step> = []
+    let r2 = Runner.new(flow, Map.new(), .En)?
+    let start_out: Vec<Step> = []
+    r2.start(mut start_out)
+    r2.handle(.Failed, mut broken)
+    for s in broken {
+        if s is .Broken { why } {
+            assert !why.is_empty() && !has_japanese(why)
+        }
+    }
+    let bad_call = Flow.parse(r#"{"version":1,"start":"c","nodes":[{"id":"c","type":"call","method":"{{m}}","url":"http://a/","headers":[],"body":"","timeout_ms":1000,"save":[]}],"edges":[]}"#, .En)?
+    let r3 = Runner {
+        flow: bad_call,
+        id_to_index: { let m: Map<str, u64> = Map.new(); m.insert("c", 0); m },
+        edge_to: Map.new(),
+        variables: Map.new(),
+        visits: Map.new(),
+        unheard: 0,
+        phase: .NotStarted,
+        current: "c",
+        kept: "",
+        pending_port: "",
+        pending_values: [],
+        language: .En,
+    }
+    let out3: Vec<Step> = []
+    r3.start(mut out3)
+    for s in out3 {
+        if s is .Broken { why } {
+            assert !why.is_empty() && !has_japanese(why)
+        }
+    }
+}

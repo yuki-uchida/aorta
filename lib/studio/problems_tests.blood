@@ -53,15 +53,15 @@ priv fn warnings_of(problems: Vec<Problem>) -> Vec<Problem> {
 }
 
 test "a complete flow has no errors and no warnings" {
-    let f = Flow.parse(COMPLETE)?
-    let p = f.problems()
+    let f = Flow.parse(COMPLETE, .Ja)?
+    let p = f.problems(.Ja)
     assert errors_of(p).len() == 0
     assert warnings_of(p).len() == 0
 }
 
 test "duplicate ids and missing start are errors" {
-    let f = Flow.parse(r#"{"version":1,"start":"","nodes":[{"id":"a","type":"end"},{"id":"a","type":"end"}],"edges":[]}"#)?
-    let e = errors_of(f.problems())
+    let f = Flow.parse(r#"{"version":1,"start":"","nodes":[{"id":"a","type":"end"},{"id":"a","type":"end"}],"edges":[]}"#, .Ja)?
+    let e = errors_of(f.problems(.Ja))
     assert e.len() >= 2
     let saw_start = false
     let saw_dup = false
@@ -79,8 +79,8 @@ test "edges to missing nodes, unknown exits and duplicate exits are errors" {
       {"from":"a","port":"bogus","to":"b"},
       {"from":"nope","port":"next","to":"b"}
     ]}"#
-    let f = Flow.parse(json)?
-    let e = errors_of(f.problems())
+    let f = Flow.parse(json, .Ja)?
+    let e = errors_of(f.problems(.Ja))
     let to_missing = false
     let from_missing = false
     let no_exit = false
@@ -100,8 +100,8 @@ test "duplicate ports and reserved exit names are refused" {
       {"port":"x","label":"2","variable":"v","test":"exists","values":[]},
       {"port":"else","label":"3","variable":"v","test":"exists","values":[]}
     ]}],"edges":[]}"#
-    let f = Flow.parse(json)?
-    let e = errors_of(f.problems())
+    let f = Flow.parse(json, .Ja)?
+    let e = errors_of(f.problems(.Ja))
     assert e.len() >= 2
     let duplicate = false
     let reserved = false
@@ -114,30 +114,30 @@ test "duplicate ports and reserved exit names are refused" {
 
 test "a model can't fill a variable called exit" {
     let f = Flow.parse(r#"{"version":1,"start":"m","nodes":[{"id":"m","type":"model","instructions":"go",
-      "exits":[{"port":"e","variables":[{"name":"exit"}]}]}],"edges":[{"from":"m","port":"e","to":"m"}]}"#)?
-    let e = errors_of(f.problems())
+      "exits":[{"port":"e","variables":[{"name":"exit"}]}]}],"edges":[{"from":"m","port":"e","to":"m"}]}"#, .Ja)?
+    let e = errors_of(f.problems(.Ja))
     assert e.len() == 1
     assert e[0].field == "variables" && e[0].port == "e"
 }
 
 test "names allow Japanese and reject spaces and overlong names" {
-    let ok = Flow.parse(r#"{"version":1,"start":"a","nodes":[{"id":"a","type":"listen","variable":"用件-1_a"}],"edges":[{"from":"a","port":"next","to":"a"},{"from":"a","port":"silence","to":"a"}]}"#)?
-    let eok = errors_of(ok.problems())
+    let ok = Flow.parse(r#"{"version":1,"start":"a","nodes":[{"id":"a","type":"listen","variable":"用件-1_a"}],"edges":[{"from":"a","port":"next","to":"a"},{"from":"a","port":"silence","to":"a"}]}"#, .Ja)?
+    let eok = errors_of(ok.problems(.Ja))
     let saw_variable = false
     for p in eok {
         if p.field == "variable" { saw_variable = true }
     }
     assert !saw_variable
     let long = std.text.repeat("a", 65)
-    let bad = Flow.parse("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"listen\",\"variable\":\"$long\"}],\"edges\":[]}")?
-    let ebad = errors_of(bad.problems())
+    let bad = Flow.parse("{\"version\":1,\"start\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"listen\",\"variable\":\"$long\"}],\"edges\":[]}", .Ja)?
+    let ebad = errors_of(bad.problems(.Ja))
     let bad_name = false
     for p in ebad {
         if p.field == "variable" && p.text.contains("64") { bad_name = true }
     }
     assert bad_name
-    let space = Flow.parse(r#"{"version":1,"start":"a","nodes":[{"id":"a","type":"listen","variable":"my wish"}],"edges":[]}"#)?
-    let espace = errors_of(space.problems())
+    let space = Flow.parse(r#"{"version":1,"start":"a","nodes":[{"id":"a","type":"listen","variable":"my wish"}],"edges":[]}"#, .Ja)?
+    let espace = errors_of(space.problems(.Ja))
     let saw_space = false
     for p in espace {
         if p.field == "variable" && p.text.contains("my wish") { saw_space = true }
@@ -150,8 +150,8 @@ test "missing required fields are errors and missing silence or failed exits are
       {"id":"a","type":"say","text":""},
       {"id":"b","type":"call","method":"","url":"","headers":[{"name":"","value":"x"}],"body":"{bad","save":[]}
     ],"edges":[]}"#
-    let f = Flow.parse(json)?
-    let p = f.problems()
+    let f = Flow.parse(json, .Ja)?
+    let p = f.problems(.Ja)
     let e = errors_of(p)
     assert e.len() >= 5
     let empty_text = false
@@ -172,8 +172,8 @@ test "missing required fields are errors and missing silence or failed exits are
 
 test "unassigned variables and unclosed braces are errors" {
     let json = r#"{"version":1,"start":"a","nodes":[{"id":"a","type":"say","text":"Hi {{name}} and {{open"}],"edges":[]}"#
-    let f = Flow.parse(json)?
-    let e = errors_of(f.problems())
+    let f = Flow.parse(json, .Ja)?
+    let e = errors_of(f.problems(.Ja))
     let missing_var = false
     let open = false
     for p in e {
@@ -188,8 +188,8 @@ test "numeric tests need numbers and calls need http urls without placeholders i
       {"port":"c1","variable":"v","test":"less","values":["many"]},
       {"port":"c2","variable":"v","test":"greater","values":[]}
     ]},{"id":"c","type":"call","method":"GET","url":"ftp://{{host}}/x","headers":[{"name":"X","value":"a\nb"}],"body":"ok","save":[]}],"edges":[]}"#
-    let f = Flow.parse(json)?
-    let e = errors_of(f.problems())
+    let f = Flow.parse(json, .Ja)?
+    let e = errors_of(f.problems(.Ja))
     let less = false
     let greater_empty = false
     let url = false
@@ -203,8 +203,8 @@ test "numeric tests need numbers and calls need http urls without placeholders i
         if p.field == "body" && p.text.contains("JSON") { body = true }
     }
     assert less && greater_empty && url && header && body
-    let host = Flow.parse(r#"{"version":1,"start":"c","nodes":[{"id":"c","type":"call","method":"GET","url":"https://{{host}}/x","save":[]}],"edges":[]}"#)?
-    let eh = errors_of(host.problems())
+    let host = Flow.parse(r#"{"version":1,"start":"c","nodes":[{"id":"c","type":"call","method":"GET","url":"https://{{host}}/x","save":[]}],"edges":[]}"#, .Ja)?
+    let eh = errors_of(host.problems(.Ja))
     let host_bad = false
     for p in eh {
         if p.field == "url" && p.text.contains("宛先") { host_bad = true }
@@ -216,8 +216,8 @@ test "nan and inf are not accepted as numeric branch values" {
     let bad_vals: Vec<str> = ["nan", "NaN", "ｎａｎ", "inf", "ｉｎｆ", "-inf", "Infinity", "-Infinity", "1e309"]
     for v in bad_vals {
         let json = "{\"version\":1,\"start\":\"b\",\"nodes\":[{\"id\":\"b\",\"type\":\"branch\",\"cases\":[{\"port\":\"c1\",\"variable\":\"x\",\"test\":\"less\",\"values\":[\"$v\"]},{\"port\":\"c2\",\"variable\":\"x\",\"test\":\"greater\",\"values\":[\"$v\"]},{\"port\":\"c3\",\"variable\":\"\",\"test\":\"visits\",\"values\":[\"$v\"]}]}],\"edges\":[]}"
-        let f = Flow.parse(json)?
-        let e = errors_of(f.problems())
+        let f = Flow.parse(json, .Ja)?
+        let e = errors_of(f.problems(.Ja))
         let c1 = false
         let c2 = false
         let c3 = false
@@ -234,16 +234,16 @@ test "call methods must be one of the fixed HTTP verbs and urls reject control c
     let bad_methods: Vec<str> = ["GET\\r\\nX: 1", "{{m}}", "TRACE", "get"]
     for m in bad_methods {
         let json = "{\"version\":1,\"start\":\"c\",\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"$m\",\"url\":\"http://example.test/\",\"save\":[]}],\"edges\":[]}"
-        let f = Flow.parse(json)?
-        let e = errors_of(f.problems())
+        let f = Flow.parse(json, .Ja)?
+        let e = errors_of(f.problems(.Ja))
         let saw_method = false
         for p in e {
             if p.node is .Some("c") && p.field == "method" { saw_method = true }
         }
         assert saw_method
     }
-    let bad_url = Flow.parse(r#"{"version":1,"start":"c","nodes":[{"id":"c","type":"call","method":"GET","url":"http://example.test/a\nb","save":[]}],"edges":[]}"#)?
-    let eu = errors_of(bad_url.problems())
+    let bad_url = Flow.parse(r#"{"version":1,"start":"c","nodes":[{"id":"c","type":"call","method":"GET","url":"http://example.test/a\nb","save":[]}],"edges":[]}"#, .Ja)?
+    let eu = errors_of(bad_url.problems(.Ja))
     let saw_url_ctrl = false
     for p in eu {
         if p.node is .Some("c") && p.field == "url" && p.text.contains("制御") { saw_url_ctrl = true }
@@ -255,29 +255,29 @@ test "call save paths reject empty segments" {
     let bad_paths: Vec<str> = ["a..b", ".a", "a.", "."]
     for path in bad_paths {
         let json = "{\"version\":1,\"start\":\"c\",\"nodes\":[{\"id\":\"c\",\"type\":\"call\",\"method\":\"GET\",\"url\":\"http://example.test/\",\"save\":[{\"variable\":\"x\",\"path\":\"$path\"}]}],\"edges\":[]}"
-        let f = Flow.parse(json)?
-        let e = errors_of(f.problems())
+        let f = Flow.parse(json, .Ja)?
+        let e = errors_of(f.problems(.Ja))
         let saw_save = false
         for p in e {
             if p.node is .Some("c") && p.field == "save" { saw_save = true }
         }
         assert saw_save
     }
-    let ok = Flow.parse(r#"{"version":1,"start":"c","nodes":[{"id":"c","type":"call","method":"GET","url":"http://example.test/","save":[{"variable":"a","path":""},{"variable":"b","path":"booking.id"}]}],"edges":[{"from":"c","port":"ok","to":"c"},{"from":"c","port":"failed","to":"c"}]}"#)?
-    let eo = errors_of(ok.problems())
+    let ok = Flow.parse(r#"{"version":1,"start":"c","nodes":[{"id":"c","type":"call","method":"GET","url":"http://example.test/","save":[{"variable":"a","path":""},{"variable":"b","path":"booking.id"}]}],"edges":[{"from":"c","port":"ok","to":"c"},{"from":"c","port":"failed","to":"c"}]}"#, .Ja)?
+    let eo = errors_of(ok.problems(.Ja))
     assert eo.len() == 0
 }
 
 test "a cycle without listen, model or call is an error while one through listen is fine" {
-    let bad = Flow.parse(r#"{"version":1,"start":"a","nodes":[{"id":"a","type":"say","text":"hi"},{"id":"b","type":"say","text":"again"}],"edges":[{"from":"a","port":"next","to":"b"},{"from":"b","port":"next","to":"a"}]}"#)?
-    let eb = errors_of(bad.problems())
+    let bad = Flow.parse(r#"{"version":1,"start":"a","nodes":[{"id":"a","type":"say","text":"hi"},{"id":"b","type":"say","text":"again"}],"edges":[{"from":"a","port":"next","to":"b"},{"from":"b","port":"next","to":"a"}]}"#, .Ja)?
+    let eb = errors_of(bad.problems(.Ja))
     let cycle = false
     for p in eb {
         if p.text.contains("輪") { cycle = true }
     }
     assert cycle
-    let good = Flow.parse(r#"{"version":1,"start":"a","nodes":[{"id":"a","type":"say","text":"hi"},{"id":"b","type":"listen","variable":"x"},{"id":"e","type":"end"}],"edges":[{"from":"a","port":"next","to":"b"},{"from":"b","port":"next","to":"a"},{"from":"b","port":"silence","to":"e"}]}"#)?
-    let eg = errors_of(good.problems())
+    let good = Flow.parse(r#"{"version":1,"start":"a","nodes":[{"id":"a","type":"say","text":"hi"},{"id":"b","type":"listen","variable":"x"},{"id":"e","type":"end"}],"edges":[{"from":"a","port":"next","to":"b"},{"from":"b","port":"next","to":"a"},{"from":"b","port":"silence","to":"e"}]}"#, .Ja)?
+    let eg = errors_of(good.problems(.Ja))
     let saw_cycle = false
     for p in eg {
         if p.text.contains("輪") { saw_cycle = true }
@@ -290,8 +290,8 @@ test "unreachable nodes and nodes that cannot reach the end are warnings" {
       {"id":"a","type":"listen","variable":"x"},
       {"id":"b","type":"say","text":"island"}
     ],"edges":[{"from":"a","port":"next","to":"a"},{"from":"a","port":"silence","to":"a"}]}"#
-    let f = Flow.parse(json)?
-    let w = warnings_of(f.problems())
+    let f = Flow.parse(json, .Ja)?
+    let w = warnings_of(f.problems(.Ja))
     let unreachable = false
     let no_end = false
     for p in w {
@@ -302,8 +302,8 @@ test "unreachable nodes and nodes that cannot reach the end are warnings" {
 }
 
 test "a flow without a start says so once and does not call every node unreachable" {
-    let flow = Flow.parse(r#"{"version":1,"name":"n","start":"gone","nodes":[{"id":"a","type":"end","text":"x"},{"id":"b","type":"end","text":"y"}],"edges":[]}"#)?
-    let problems = flow.problems()
+    let flow = Flow.parse(r#"{"version":1,"name":"n","start":"gone","nodes":[{"id":"a","type":"end","text":"x"},{"id":"b","type":"end","text":"y"}],"edges":[]}"#, .Ja)?
+    let problems = flow.problems(.Ja)
     assert problems.len() == 1
     assert problems[0].field == "start"
 }

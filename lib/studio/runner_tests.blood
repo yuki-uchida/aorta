@@ -41,8 +41,8 @@ priv const RUN_FLOW: str = r#"{
 priv fn new_runner() -> Runner fails { BadFlow, NotRunnable } {
     let inputs: Map<str, str> = Map.new()
     inputs.insert("today", "12月28日")
-    let f = Flow.parse(RUN_FLOW)?
-    Runner.new(f, inputs)?
+    let f = Flow.parse(RUN_FLOW, .Ja)?
+    Runner.new(f, inputs, .Ja)?
 }
 
 priv fn started() -> (Runner, Vec<Step>) fails { BadFlow, NotRunnable } {
@@ -132,8 +132,8 @@ test "the silence exit ends the conversation when there is no edge" {
       {"id":"bye","type":"end","text":"goodbye"}
     ],"edges":[
       {"from":"ask","port":"next","to":"bye"}
-    ]}"#)?
-    let r = Runner.new(f, Map.new())?
+    ]}"#, .Ja)?
+    let r = Runner.new(f, Map.new(), .Ja)?
     let out: Vec<Step> = []
     r.start(mut out)
     assert out == [Step.Listen { silence_ms: 8000 }]
@@ -162,21 +162,21 @@ test "branch visits and numeric less choose their exits" {
       {"from":"sort","port":"c2","to":"end_c2"},
       {"from":"sort","port":"c3","to":"end_c3"},
       {"from":"sort","port":"else","to":"end_else"}
-    ]}"#)?
-    let r_less = Runner.new(f, Map.new())?
+    ]}"#, .Ja)?
+    let r_less = Runner.new(f, Map.new(), .Ja)?
     let out1: Vec<Step> = []
     r_less.start(mut out1)
     assert out1 == [Step.Listen { silence_ms: 8000 }]
     assert step(mut r_less, .UserSaid { text: "5" }) == [Step.Say { text: "c3", barge_in: true }]
     assert r_less.node() == "end_c3"
 
-    let r_else = Runner.new(f, Map.new())?
+    let r_else = Runner.new(f, Map.new(), .Ja)?
     let out2: Vec<Step> = []
     r_else.start(mut out2)
     assert step(mut r_else, .UserSaid { text: "20" }) == [Step.Say { text: "else", barge_in: true }]
     assert r_else.node() == "end_else"
 
-    let r_visits = Runner.new(f, Map.new())?
+    let r_visits = Runner.new(f, Map.new(), .Ja)?
     let out3: Vec<Step> = []
     r_visits.start(mut out3)
     assert step(mut r_visits, .UserSaid { text: "予約" }) == [Step.Listen { silence_ms: 8000 }]
@@ -268,8 +268,8 @@ test "kept words at the start of a model count as its first user turn" {
       {"from":"m","port":"e","to":"b"},
       {"from":"m","port":"silence","to":"b"},
       {"from":"m","port":"failed","to":"b"}
-    ]}"#)?
-    let r = Runner.new(f, Map.new())?
+    ]}"#, .Ja)?
+    let r = Runner.new(f, Map.new(), .Ja)?
     let out: Vec<Step> = []
     r.start(mut out)
     assert out.len() == 1
@@ -326,8 +326,8 @@ priv fn distinct_runner() -> Runner fails { BadFlow, NotRunnable } {
       {"from":"talk","port":"failed","to":"end_talk_failed"},
       {"from":"save","port":"ok","to":"end_save_ok"},
       {"from":"save","port":"failed","to":"end_save_failed"}
-    ]}"#)?
-    Runner.new(f, Map.new())?
+    ]}"#, .Ja)?
+    Runner.new(f, Map.new(), .Ja)?
 }
 
 test "failed ends a say with broken and follows failed exits from model and call" {
@@ -432,10 +432,10 @@ test "a call whose rendered request exceeds the byte limit leaves through failed
     ],"edges":[
       {"from":"c","port":"ok","to":"ok_end"},
       {"from":"c","port":"failed","to":"fail_end"}
-    ]}"#)?
+    ]}"#, .Ja)?
     let inputs: Map<str, str> = Map.new()
     inputs.insert("v", std.text.repeat(std.text.from_scalar(1), 8000))
-    let r = Runner.new(f, inputs)?
+    let r = Runner.new(f, inputs, .Ja)?
     let out: Vec<Step> = []
     r.start(mut out)
     assert out == [Step.Say { text: "failed", barge_in: true }]
@@ -448,10 +448,10 @@ test "a call whose rendered request exceeds the byte limit leaves through failed
     ],"edges":[
       {"from":"c","port":"ok","to":"ok_end"},
       {"from":"c","port":"failed","to":"fail_end"}
-    ]}"#)?
+    ]}"#, .Ja)?
     let inputsu: Map<str, str> = Map.new()
     inputsu.insert("v", std.text.repeat("あ", 8000))
-    let ru = Runner.new(fu, inputsu)?
+    let ru = Runner.new(fu, inputsu, .Ja)?
     let outu: Vec<Step> = []
     ru.start(mut outu)
     assert outu == [Step.Say { text: "failed", barge_in: true }]
@@ -492,6 +492,7 @@ test "the runner refuses an invalid call method and control characters in url or
         kept: "",
         pending_port: "",
         pending_values: [],
+        language: .Ja,
     }
     let outm: Vec<Step> = []
     rm.start(mut outm)
@@ -531,6 +532,7 @@ test "the runner refuses an invalid call method and control characters in url or
         kept: "",
         pending_port: "",
         pending_values: [],
+        language: .Ja,
     }
     let outh: Vec<Step> = []
     rh.start(mut outh)
@@ -570,6 +572,7 @@ test "the runner refuses an invalid call method and control characters in url or
         kept: "",
         pending_port: "",
         pending_values: [],
+        language: .Ja,
     }
     let outu: Vec<Step> = []
     ru.start(mut outu)
@@ -585,10 +588,10 @@ test "a value of nothing but punctuation is contained in nothing" {
 }
 
 test "a header value with a newline breaks the call step" {
-    let f = Flow.parse(r#"{"version":1,"start":"c","inputs":[{"name":"v","example":"x"}],"nodes":[{"id":"c","type":"call","method":"GET","url":"http://example.test/","headers":[{"name":"X","value":"{{v}}"}],"save":[]}],"edges":[{"from":"c","port":"ok","to":"c"},{"from":"c","port":"failed","to":"c"}]}"#)?
+    let f = Flow.parse(r#"{"version":1,"start":"c","inputs":[{"name":"v","example":"x"}],"nodes":[{"id":"c","type":"call","method":"GET","url":"http://example.test/","headers":[{"name":"X","value":"{{v}}"}],"save":[]}],"edges":[{"from":"c","port":"ok","to":"c"},{"from":"c","port":"failed","to":"c"}]}"#, .Ja)?
     let inputs: Map<str, str> = Map.new()
     inputs.insert("v", "line1${std.text.from_scalar(10)}line2")
-    let r = Runner.new(f, inputs)?
+    let r = Runner.new(f, inputs, .Ja)?
     let out: Vec<Step> = []
     r.start(mut out)
     assert out.len() == 1
@@ -605,7 +608,7 @@ test "variables are capped at 200 and values are cut at 8000 characters" {
     for i in 1..205 {
         inputs.insert("v$i", "x")
     }
-    let r = Runner.new(Flow.parse(RUN_FLOW)?, inputs)?
+    let r = Runner.new(Flow.parse(RUN_FLOW, .Ja)?, inputs, .Ja)?
     let vars = r.variables()
     assert vars.len() == 200
     let .Some(v) = vars.lookup("v0") else { assert false; return }
@@ -627,7 +630,7 @@ test "the exit schema describes ports and variables for a model tool" {
     assert schema.contains("\"date\":{\"type\":\"string\",\"description\":\"日付\"}")
     assert schema.contains("\"people\":{\"type\":\"string\",\"description\":\"人数\"}")
     assert schema.contains("\"required\":[\"exit\"]")
-    assert Flow.parse(RUN_FLOW)?.name.len() > 0
+    assert Flow.parse(RUN_FLOW, .Ja)?.name.len() > 0
 }
 
 test "exit_from reads string, number and boolean arguments and refuses bad json" {
@@ -684,8 +687,8 @@ test "random valid flows with random inputs never trap and always wait or end" (
         json.push("{\"from\":\"sort\",\"port\":\"else\",\"to\":\"bye\"},{\"from\":\"talk\",\"port\":\"e1\",\"to\":\"save\"},")
         json.push("{\"from\":\"talk\",\"port\":\"silence\",\"to\":\"bye\"},{\"from\":\"talk\",\"port\":\"failed\",\"to\":\"bye\"},")
         json.push("{\"from\":\"save\",\"port\":\"ok\",\"to\":\"bye\"},{\"from\":\"save\",\"port\":\"failed\",\"to\":\"bye\"}]}")
-        let f = Flow.parse(json)?
-        let r = Runner.new(f, Map.new())?
+        let f = Flow.parse(json, .Ja)?
+        let r = Runner.new(f, Map.new(), .Ja)?
         let out: Vec<Step> = []
         r.start(mut out)
         assert out.len() >= 1
@@ -737,8 +740,8 @@ test "calls and models may follow each other twenty times, and hearing the calle
         {"id":"c","type":"call","method":"GET","url":"http://a/"},
         {"id":"e","type":"end"}],
         "edges":[{"from":"ask","port":"next","to":"c"},{"from":"ask","port":"silence","to":"c"},
-        {"from":"c","port":"ok","to":"ask"},{"from":"c","port":"failed","to":"c"}]}"#)?
-    let r = Runner.new(flow, Map.new())?
+        {"from":"c","port":"ok","to":"ask"},{"from":"c","port":"failed","to":"c"}]}"#, .Ja)?
+    let r = Runner.new(flow, Map.new(), .Ja)?
     let out: Vec<Step> = []
     r.start(mut out)
     for _ in 0..3 {

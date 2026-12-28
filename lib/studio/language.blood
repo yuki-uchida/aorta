@@ -1,0 +1,18 @@
+/// The language of the text a flow library function writes.
+namespace studio
+
+/// English or Japanese. Text that the library writes chooses the wording by this value.
+@derive(Copy, Eq, Show)
+pub enum Language {
+    En,
+    Ja,
+}
+
+/// `en` when `language` is English, `ja` when it is Japanese. Keeps both wordings next to the code
+/// that uses them.
+pub fn in_language(language: Language, en: str, ja: str) -> str {
+    match language {
+        .En => en.clone(),
+        .Ja => ja.clone(),
+    }
+}

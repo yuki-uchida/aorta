@@ -58,12 +58,13 @@ pub struct Runner {
     priv kept: str,
     priv pending_port: str,
     priv pending_values: Vec<(str, str)>,
+    priv language: Language,
 }
 
 /// Builds a runner with the external values already in its variables. Fails `NotRunnable` when
-/// the flow has any Error problem.
-pub fn Runner.new(flow: Flow, inputs: Map<str, str>) -> Runner fails { NotRunnable } {
-    let all = flow.problems()
+/// the flow has any Error problem. Its `Refuse` and `Broken` reasons are written in `language`.
+pub fn Runner.new(flow: Flow, inputs: Map<str, str>, language: Language) -> Runner fails { NotRunnable } {
+    let all = flow.problems(language)
     let errors: Vec<Problem> = []
     for p in all {
         if p.severity is .Error { errors.push(p.clone()) }
@@ -97,6 +98,7 @@ pub fn Runner.new(flow: Flow, inputs: Map<str, str>) -> Runner fails { NotRunnab
         kept: "",
         pending_port: "",
         pending_values: [],
+        language,
     }
 }
 
@@ -271,7 +273,7 @@ priv fn Runner.enter(mut r: Runner, first: u64, mut out: Vec<Step>) {
         if node.kind is .Model { .. } || node.kind is .Call { .. } {
             r.unheard += 1
             if r.unheard > MAX_UNHEARD_NODES {
-                out.push(.Broken { why: "相手の言葉を聞かないまま、AIと外部への問い合わせが${MAX_UNHEARD_NODES}回続きました" })
+                out.push(.Broken { why: in_language(r.language, "AI and external calls continued ${MAX_UNHEARD_NODES} times without listening to the other side.", "相手の言葉を聞かないまま、AIと外部への問い合わせが${MAX_UNHEARD_NODES}回続きました") })
                 r.phase = .Ended
                 return
             }
@@ -312,7 +314,7 @@ priv fn Runner.enter(mut r: Runner, first: u64, mut out: Vec<Step>) {
                 return
             },
             .Call { method, url, headers, body, timeout_ms, .. } => {
-                match run_call(method, url, headers, body, timeout_ms, r.variables) {
+                match run_call(method, url, headers, body, timeout_ms, r.variables, r.language) {
                     .Some(step) => {
                         r.phase = if step is .Call { .. } { .AwaitCall { node: index } } else { .Ended }
                         out.push(step)
@@ -334,7 +336,7 @@ priv fn Runner.enter(mut r: Runner, first: u64, mut out: Vec<Step>) {
         }
         index = next
     }
-    out.push(.Broken { why: "一度に進めるノードが1000個を超えました" })
+    out.push(.Broken { why: in_language(r.language, "The flow passed more than 1000 nodes at once.", "一度に進めるノードが1000個を超えました") })
     r.phase = .Ended
 }
 
@@ -342,10 +344,10 @@ priv fn Runner.enter(mut r: Runner, first: u64, mut out: Vec<Step>) {
 /// `.None` when the request would be longer than `MAX_REQUEST_BYTES`.
 priv fn run_call(
     method: str, url_template: str, headers: Vec<Header>, body_template: str, timeout_ms: u64,
-    variables: Map<str, str>,
+    variables: Map<str, str>, language: Language,
 ) -> Option<Step> {
     if !valid_http_method(method) {
-        return .Some(.Broken { why: "呼び出し方が GET / POST / PUT / PATCH / DELETE のどれかではありません" })
+        return .Some(.Broken { why: in_language(language, "The HTTP method is not GET, POST, PUT, PATCH or DELETE.", "呼び出し方が GET / POST / PUT / PATCH / DELETE のどれかではありません") })
     }
     let Some(url) = render_url(url_template, variables) else { return .None }
     let Some(body) = render_json(body_template, variables) else { return .None }
@@ -354,14 +356,14 @@ priv fn run_call(
     for h in headers {
         let value = render_text(h.value, variables)
         if has_control(h.name) || has_control(value) {
-            return .Some(.Broken { why: "ヘッダーに改行や制御文字が入っています" })
+            return .Some(.Broken { why: in_language(language, "A header contains a line break or control character.", "ヘッダーに改行や制御文字が入っています") })
         }
         size += h.name.len() + value.len()
         rendered.push(Header { name: h.name.clone(), value })
     }
     if size > MAX_REQUEST_BYTES { return .None }
     if has_control(url) || !(url.starts_with("http://") || url.starts_with("https://")) {
-        return .Some(.Broken { why: "URLに改行や制御文字が入っているか、httpで始まっていません" })
+        return .Some(.Broken { why: in_language(language, "The URL contains a line break or control character, or does not start with http.", "URLに改行や制御文字が入っているか、httpで始まっていません") })
     }
     .Some(.Call { method: method.clone(), url, headers: rendered, body, timeout_ms })
 }
@@ -374,7 +376,7 @@ priv fn Runner.on_failed(mut r: Runner, mut out: Vec<Step>) {
             r.enter_edge(node, "failed", mut out)
         },
         .AwaitSay { .. } | .AwaitListen { .. } => {
-            out.push(.Broken { why: "会話の途中で失敗しました" })
+            out.push(.Broken { why: in_language(r.language, "The conversation failed in the middle.", "会話の途中で失敗しました") })
             r.phase = .Ended
         },
         _ => {},
@@ -461,14 +463,14 @@ priv fn Runner.on_exit(mut r: Runner, port: str, values: Map<str, str>, mut out:
         _ => Option.None,
     }
     let .Some(exit) = found else {
-        out.push(.Refuse { why: "出口「$port」はありません" })
+        out.push(.Refuse { why: in_language(r.language, "Exit \"$port\" does not exist.", "出口「$port」はありません") })
         return
     }
     let pending: Vec<(str, str)> = []
     for i in 0..exit.variables.len() {
         let spec = exit.variables[i]
         if !values.contains(spec.name) {
-            out.push(.Refuse { why: "出口「$port」には変数「${spec.name}」が必要です" })
+            out.push(.Refuse { why: in_language(r.language, "Exit \"$port\" needs variable \"${spec.name}\".", "出口「$port」には変数「${spec.name}」が必要です") })
             return
         }
         let value = values.lookup(spec.name) ?? ""

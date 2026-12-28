@@ -25,7 +25,7 @@ priv const EXAMPLE: str = r#"{
 
 priv fn parse_why(json: str) -> str {
     try {
-        let _ = Flow.parse(json)?
+        let _ = Flow.parse(json, .Ja)?
         "ok"
     } catch {
         BadFlow { why } => why,
@@ -34,7 +34,7 @@ priv fn parse_why(json: str) -> str {
 
 priv fn parses(json: str) -> bool {
     try {
-        let _ = Flow.parse(json)?
+        let _ = Flow.parse(json, .Ja)?
         true
     } catch {
         BadFlow { .. } => false,
@@ -48,7 +48,7 @@ priv fn lcg(mut s: u64) -> u64 {
 }
 
 test "the example flow parses into the nodes and edges it names" {
-    let f = Flow.parse(EXAMPLE)?
+    let f = Flow.parse(EXAMPLE, .Ja)?
     assert f.version == 1
     assert f.name == "予約の受付"
     assert f.start == "hello"
@@ -87,13 +87,13 @@ test "the example flow parses into the nodes and edges it names" {
 }
 
 test "the example flow round trips through json" {
-    let f = Flow.parse(EXAMPLE)?
-    let back = Flow.parse(f.to_json())?
+    let f = Flow.parse(EXAMPLE, .Ja)?
+    let back = Flow.parse(f.to_json(), .Ja)?
     assert back == f
 }
 
 test "unknown fields are ignored on reading" {
-    let f = Flow.parse(r#"{"version":1,"name":"x","start":"a","color":"red","nodes":[{"id":"a","type":"end","text":"bye","z":3}],"edges":[],"extra":{"a":[1,2]}}"#)?
+    let f = Flow.parse(r#"{"version":1,"name":"x","start":"a","color":"red","nodes":[{"id":"a","type":"end","text":"bye","z":3}],"edges":[],"extra":{"a":[1,2]}}"#, .Ja)?
     assert f.nodes.len() == 1
     assert f.nodes[0].id == "a"
     assert f.nodes[0].title == ""
@@ -102,7 +102,7 @@ test "unknown fields are ignored on reading" {
 }
 
 test "missing fields get defaults" {
-    let f = Flow.parse(r#"{"start":"a","nodes":[{"id":"a","type":"listen"},{"id":"b","type":"model"}],"edges":[]}"#)?
+    let f = Flow.parse(r#"{"start":"a","nodes":[{"id":"a","type":"listen"},{"id":"b","type":"model"}],"edges":[]}"#, .Ja)?
     assert f.version == 1
     match f.nodes[0].kind {
         .Listen { variable, silence_ms } => {
@@ -192,8 +192,8 @@ test "random damaged json never traps and a parsed flow round trips" (seed: u64)
         }
         let raw = std.text.from_utf8_lossy(s.view_of())
         if parses(raw) {
-            let got = Flow.parse(raw)?
-            let back = Flow.parse(got.to_json())?
+            let got = Flow.parse(raw, .Ja)?
+            let back = Flow.parse(got.to_json(), .Ja)?
             assert back == got
         } else {
             assert !parse_why(raw).is_empty()
@@ -202,12 +202,12 @@ test "random damaged json never traps and a parsed flow round trips" (seed: u64)
 }
 
 test "cutting the example json never parses as a different flow" {
-    let full = Flow.parse(EXAMPLE)?
+    let full = Flow.parse(EXAMPLE, .Ja)?
     for cut in 0..EXAMPLE.len() {
         if !EXAMPLE.is_char_boundary(cut) { continue }
         let part: str = EXAMPLE[0..cut]
         if parses(part) {
-            let got = Flow.parse(part)?
+            let got = Flow.parse(part, .Ja)?
             assert got == full
         }
     }
