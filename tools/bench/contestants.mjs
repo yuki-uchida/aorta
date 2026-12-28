@@ -1,4 +1,5 @@
 // What is compared, and how each one is started. All of them take the same calls and use the same AI services.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import { HERE, WORK, inWork, python } from './work.mjs';
@@ -13,7 +14,8 @@ const overWebRtc = (kind, url) => callers(['node', 'callers/webrtc.mjs'], kind, 
 
 function aorta(exe) {
   const ai = ['--ai', AI, '--model', 'fake', '--stt', AI, '--stt-model', 'whisper-1', '--tts', AI, '--tts-model', 'tts-1', '--voice', 'alloy'];
-  return { run: [inWork(exe), '--port', '18200', ...ai, '--flows', inWork('flows')], port: 18200 };
+  const build = createHash('sha256').update(fs.readFileSync(inWork(exe))).digest('hex').slice(0, 12);
+  return { build, run: [inWork(exe), '--port', '18200', ...ai, '--flows', inWork('flows')], port: 18200 };
 }
 
 const pipecat = (env) => ({ run: [python('pipecat'), '-O', `${HERE}/agents/pipecat_bot.py`], env: { PORT: '18100', AI_URL: AI, HF_HUB_OFFLINE: '1', ...env }, port: 18100 });
@@ -80,3 +82,12 @@ export const CONTESTANTS = {
   livekit: () => livekit({}),
   livekit_light: () => livekit({ IDLE_PROCESSES: '1' }),
 };
+
+/** The contestant that `label` names: NAME, or NAME=EXE. */
+export function contestantOf(label) {
+  const [name, exe] = label.split('=');
+  return { name, ...CONTESTANTS[name](exe) };
+}
+
+/** Tells one build of ours from another. The other frameworks have none. */
+export const buildOf = (label) => contestantOf(label).build;

@@ -8,7 +8,7 @@ import os from 'node:os';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { HERE, inWork, python, sleep } from './work.mjs';
-import { AI_PORT, CONTESTANTS } from './contestants.mjs';
+import { AI_PORT, contestantOf } from './contestants.mjs';
 
 const SETTLE_MS = 3000;
 const IDLE_MS = 5000;
@@ -17,6 +17,8 @@ const WARM_MS = 11_000;
 const MEASURED_MS = 20_000;
 const START_LIMIT_MS = 90_000;
 const QUESTIONS_PER_CALL = 3;
+/** With more, the last call would begin too late for its questions. */
+const MOST_CALLS = 16;
 
 /** Seconds for which all processors together were busy. */
 export const busySeconds = () => os.cpus().reduce((sum, { times }) => sum + times.user + times.sys + times.irq, 0) / 1000;
@@ -28,8 +30,8 @@ const accepts = (port) => new Promise((resolve) => {
 });
 
 /** Runs a contestant under `meter.py`, and resolves when it takes calls. */
-async function startMetered(name, contestant) {
-  const { run, cwd = HERE, env, port, ready } = contestant;
+async function startMetered(contestant) {
+  const { name, run, cwd = HERE, env, port, ready } = contestant;
   const log = inWork('logs', `${name}.log`);
   const meter = spawn(python('pipecat'), ['-I', 'meter.py', cwd, ...run], {
     cwd: HERE,
@@ -78,6 +80,14 @@ function watchOthers(ownBefore) {
   return (ownAfter) => (busySeconds() - busyBefore - (ownAfter - ownBefore)) / ((Date.now() - began) / 1000);
 }
 
+/** The number of calls that a command line asks for, or "start". */
+export function callsFrom(text) {
+  if (text === 'start') return text;
+  const calls = Number(text);
+  if (!(calls >= 1 && calls <= MOST_CALLS)) throw new Error(`CALLS is "start" or 1 to ${MOST_CALLS}, not ${text}`);
+  return calls;
+}
+
 async function idle(running) {
   await sleep(SETTLE_MS);
   const before = await running.look();
@@ -104,8 +114,7 @@ async function talking(running, contestant, calls) {
 }
 
 export async function trial(label, calls) {
-  const [name, exe] = label.split('=');
-  const contestant = CONTESTANTS[name](exe);
+  const contestant = contestantOf(label);
   for (const folder of ['logs', 'flows']) fs.mkdirSync(inWork(folder), { recursive: true });
   contestant.prepare?.(calls === 'start' ? 1 : calls);
   const ai = await helper(['node', 'callers/fake_ai.mjs', String(AI_PORT)]);
@@ -114,8 +123,8 @@ export async function trial(label, calls) {
   let running;
   try {
     const others = watchOthers(0);
-    running = await startMetered(name, contestant);
-    const row = { contestant: label, calls, startup_ms: running.startupMs, other_cores_at_start: others((await running.look()).cpu_s) };
+    running = await startMetered(contestant);
+    const row = { contestant: label, build: contestant.build, calls, startup_ms: running.startupMs, other_cores_at_start: others((await running.look()).cpu_s) };
     if (calls === 'start') return row;
     Object.assign(row, await idle(running), await talking(running, contestant, calls));
     const { peak_commit_mb } = await running.stop();
@@ -130,6 +139,6 @@ export async function trial(label, calls) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [label, calls] = process.argv.slice(2);
-  console.log(JSON.stringify(await trial(label, calls === 'start' ? calls : Number(calls)), null, 1));
+  console.log(JSON.stringify(await trial(label, callsFrom(calls)), null, 1));
   process.exit(0);
 }
