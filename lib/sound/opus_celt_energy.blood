@@ -40,19 +40,19 @@ priv fn celt_unquant_coarse_energy(mut old: [f32], mut r: RangeDecoder, f: CeltF
     let intra = f.intra_ener
     let prob_at = (lm * 2 + (if intra { 1 } else { 0 })) * 42
     let budget = r.len() * 8
-    let coef: f32 = if intra { 0.0 } else { celt_pred_coef[lm] }
-    let beta: f32 = if intra { celt_beta_intra } else { celt_beta_coef[lm] }
+    let coef: f32 = if intra { 0.0 } else { CELT_PRED_COEF[lm] }
+    let beta: f32 = if intra { CELT_BETA_INTRA } else { CELT_BETA_COEF[lm] }
     let prev: [f32; 2] = [0.0, 0.0]
     for i in f.start..f.end {
         for ch in 0..f.stream_channels {
             let tell = r.tell()
             let qi: i64 = if budget >= tell && budget - tell >= 15 {
                 let pi = 2 * std.num.min<u64>(i, 20)
-                let fs = celt_e_prob_model[prob_at + pi].to_u64() << 7
-                let decay = celt_e_prob_model[prob_at + pi + 1].to_u64() << 6
+                let fs = CELT_E_PROB_MODEL[prob_at + pi].to_u64() << 7
+                let decay = CELT_E_PROB_MODEL[prob_at + pi + 1].to_u64() << 6
                 celt_laplace_decode(mut r, fs, decay)
             } else if budget >= tell && budget - tell >= 2 {
-                let s = r.symbol(celt_small_energy_icdf, 2).to_i64()
+                let s = r.symbol(CELT_SMALL_ENERGY_ICDF, 2).to_i64()
                 (s >> 1) ^ (if s & 1 != 0 { -1 } else { 0 })
             } else if budget >= tell && budget - tell >= 1 {
                 if r.bit(1) { -1 } else { 0 }
@@ -109,7 +109,7 @@ priv fn celt_log2_amp(mut band_e: [f32], old: [f32], start: u64, end: u64, c_cou
     for ch in 0..c_count {
         for i in 0..start { band_e[i + ch * 21] = 0.0 }
         for i in start..end {
-            let lg = old[i + ch * 21] + celt_e_means[i]
+            let lg = old[i + ch * 21] + CELT_E_MEANS[i]
             if lg > 32.0 { lg = 32.0 }
             band_e[i + ch * 21] = std.f32.exp2(lg)
         }

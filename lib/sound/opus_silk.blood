@@ -48,7 +48,11 @@ pub fn SilkDecoder.decode(mut s: SilkDecoder, mut r: RangeDecoder, kind: OpusKin
     let frame_count: i32 = if payload_ms == 40 { 2 } else if payload_ms == 60 { 3 } else { 1 }
     let nb_subfr: i32 = if payload_ms == 10 { 2 } else { 4 }
     for i in 0..frame_count {
-        silk_decode_step(mut s, mut r, channels_internal, fs_khz, frame_count, nb_subfr, i == 0, false, mut out)
+        let step = SilkStep {
+            channels_internal, fs_khz, n_frames_per_packet: frame_count, nb_subfr,
+            new_packet: i == 0, lost: false,
+        }
+        silk_decode_step(mut s, mut r, step, mut out)
     }
 }
 
@@ -73,7 +77,11 @@ pub fn SilkDecoder.conceal(mut s: SilkDecoder, samples: u64, mut out: Vec<f32>) 
     let r = RangeDecoder.new([])
     let i: u64 = 0
     while i < calls {
-        silk_decode_step(mut s, mut r, channels_internal, fs_khz, frame_count, nb_subfr, i == 0, true, mut out)
+        let step = SilkStep {
+            channels_internal, fs_khz, n_frames_per_packet: frame_count, nb_subfr,
+            new_packet: i == 0, lost: true,
+        }
+        silk_decode_step(mut s, mut r, step, mut out)
         i += 1
     }
     let added = out.len() - before

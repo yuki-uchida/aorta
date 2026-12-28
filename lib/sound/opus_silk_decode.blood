@@ -2,14 +2,14 @@
 /// (RFC 6716, sections 4.2.3 to 4.2.7).
 namespace sound
 
-priv const silk_type_no_voice: i32 = 0
-priv const silk_type_unvoiced: i32 = 1
-priv const silk_type_voiced: i32 = 2
-priv const silk_code_independently: i32 = 0
-priv const silk_code_independently_no_ltp: i32 = 1
-priv const silk_code_conditionally: i32 = 2
-priv const silk_shell_frame_length: u64 = 16
-priv const silk_max_pulses: i32 = 16
+priv const SILK_TYPE_NO_VOICE: i32 = 0
+priv const SILK_TYPE_UNVOICED: i32 = 1
+priv const SILK_TYPE_VOICED: i32 = 2
+priv const SILK_CODE_INDEPENDENTLY: i32 = 0
+priv const SILK_CODE_INDEPENDENTLY_NO_LTP: i32 = 1
+priv const SILK_CODE_CONDITIONALLY: i32 = 2
+priv const SILK_SHELL_FRAME_LENGTH: u64 = 16
+priv const SILK_MAX_PULSES: i32 = 16
 
 /// Sets the sampling rate and frame lengths of a channel, resetting its predictor state when the
 /// rate changes (RFC 6716, section 4.2.2).
@@ -27,7 +27,7 @@ priv fn silk_channel_set_fs(mut ch: SilkChannel, fs_khz: i32, api_hz: i32) {
             ch.first_frame_after_reset = true
             ch.lag_prev = 100
             ch.last_gain_index = 10
-            ch.prev_signal_type = silk_type_no_voice
+            ch.prev_signal_type = SILK_TYPE_NO_VOICE
             for i in 0..480u64 {
                 ch.out_buf[i] = 0
             }
@@ -45,29 +45,29 @@ priv fn silk_decode_type_gains(mut ch: SilkChannel, mut r: RangeDecoder, frame_i
         decode_lbrr: bool, cond: i32) {
     let ix: i32 = 0
     if decode_lbrr || ch.vad_flags[frame_index] {
-        ix = r.symbol(silk_type_offset_vad_icdf, 8).to_i32() + 2
+        ix = r.symbol(SILK_TYPE_OFFSET_VAD_ICDF, 8).to_i32() + 2
     } else {
-        ix = r.symbol(silk_type_offset_no_vad_icdf, 8).to_i32()
+        ix = r.symbol(SILK_TYPE_OFFSET_NO_VAD_ICDF, 8).to_i32()
     }
     ch.indices.signal_type = ix >> 1
     ch.indices.quant_offset_type = ix & 1
 
-    if cond == silk_code_conditionally {
-        ch.indices.gain_indices[0] = r.symbol(silk_delta_gain_icdf, 8).to_i32()
+    if cond == SILK_CODE_CONDITIONALLY {
+        ch.indices.gain_indices[0] = r.symbol(SILK_DELTA_GAIN_ICDF, 8).to_i32()
     } else {
         let high: i32 = 0
         if ch.indices.signal_type == 0 {
-            high = r.symbol(silk_gain_icdf[..8], 8).to_i32()
+            high = r.symbol(SILK_GAIN_ICDF[..8], 8).to_i32()
         } else if ch.indices.signal_type == 1 {
-            high = r.symbol(silk_gain_icdf[8..16], 8).to_i32()
+            high = r.symbol(SILK_GAIN_ICDF[8..16], 8).to_i32()
         } else {
-            high = r.symbol(silk_gain_icdf[16..24], 8).to_i32()
+            high = r.symbol(SILK_GAIN_ICDF[16..24], 8).to_i32()
         }
-        let low = r.symbol(silk_uniform8_icdf, 8).to_i32()
+        let low = r.symbol(SILK_UNIFORM8_ICDF, 8).to_i32()
         ch.indices.gain_indices[0] = high * 8 + low
     }
     for i in 1..ch.nb_subfr {
-        ch.indices.gain_indices[i.to_u64()] = r.symbol(silk_delta_gain_icdf, 8).to_i32()
+        ch.indices.gain_indices[i.to_u64()] = r.symbol(SILK_DELTA_GAIN_ICDF, 8).to_i32()
     }
 }
 
@@ -77,9 +77,9 @@ priv fn silk_decode_nlsf_indices(mut ch: SilkChannel, mut r: RangeDecoder) {
     let cb1_offset = ((ch.indices.signal_type >> 1) * 32).to_u64()
     let first: i32 = 0
     if wide {
-        first = r.symbol(silk_nlsf_cb1_icdf_wb[cb1_offset..], 8).to_i32()
+        first = r.symbol(SILK_NLSF_CB1_ICDF_WB[cb1_offset..], 8).to_i32()
     } else {
-        first = r.symbol(silk_nlsf_cb1_icdf_nb_mb[cb1_offset..], 8).to_i32()
+        first = r.symbol(SILK_NLSF_CB1_ICDF_NB_MB[cb1_offset..], 8).to_i32()
     }
     ch.indices.nlsf_indices[0] = first
 
@@ -88,9 +88,9 @@ priv fn silk_decode_nlsf_indices(mut ch: SilkChannel, mut r: RangeDecoder) {
     for pair in 0..pairs {
         let entry: i32 = 0
         if wide {
-            entry = silk_nlsf_select_wb[(first * 8 + pair).to_u64()]
+            entry = SILK_NLSF_SELECT_WB[(first * 8 + pair).to_u64()]
         } else {
-            entry = silk_nlsf_select_nb_mb[(first * 5 + pair).to_u64()]
+            entry = SILK_NLSF_SELECT_NB_MB[(first * 5 + pair).to_u64()]
         }
         ec_ix[(2 * pair).to_u64()] = ((entry >> 1) & 7) * 9
         ec_ix[(2 * pair + 1).to_u64()] = ((entry >> 5) & 7) * 9
@@ -99,19 +99,19 @@ priv fn silk_decode_nlsf_indices(mut ch: SilkChannel, mut r: RangeDecoder) {
         let value: i32 = 0
         let offset = ec_ix[i.to_u64()].to_u64()
         if wide {
-            value = r.symbol(silk_nlsf_cb2_icdf_wb[offset..], 8).to_i32()
+            value = r.symbol(SILK_NLSF_CB2_ICDF_WB[offset..], 8).to_i32()
         } else {
-            value = r.symbol(silk_nlsf_cb2_icdf_nb_mb[offset..], 8).to_i32()
+            value = r.symbol(SILK_NLSF_CB2_ICDF_NB_MB[offset..], 8).to_i32()
         }
         if value == 0 {
-            value -= r.symbol(silk_nlsf_ext_icdf, 8).to_i32()
+            value -= r.symbol(SILK_NLSF_EXT_ICDF, 8).to_i32()
         } else if value == 8 {
-            value += r.symbol(silk_nlsf_ext_icdf, 8).to_i32()
+            value += r.symbol(SILK_NLSF_EXT_ICDF, 8).to_i32()
         }
         ch.indices.nlsf_indices[(i + 1).to_u64()] = value - 4
     }
     if ch.nb_subfr == 4 {
-        ch.indices.nlsf_interp_coef_q2 = r.symbol(silk_nlsf_interp_icdf, 8).to_i32()
+        ch.indices.nlsf_interp_coef_q2 = r.symbol(SILK_NLSF_INTERP_ICDF, 8).to_i32()
     } else {
         ch.indices.nlsf_interp_coef_q2 = 4
     }
@@ -119,55 +119,55 @@ priv fn silk_decode_nlsf_indices(mut ch: SilkChannel, mut r: RangeDecoder) {
 
 /// Reads pitch lag, contour and LTP gains of a voiced frame (RFC 6716, section 4.2.7.6).
 priv fn silk_decode_pitch_ltp(mut ch: SilkChannel, mut r: RangeDecoder, cond: i32) {
-    if ch.indices.signal_type == silk_type_voiced {
+    if ch.indices.signal_type == SILK_TYPE_VOICED {
         let decode_absolute = true
-        if cond == silk_code_conditionally && ch.ec_prev_signal_type == silk_type_voiced {
-            let delta = r.symbol(silk_pitch_delta_icdf, 8).to_i32()
+        if cond == SILK_CODE_CONDITIONALLY && ch.ec_prev_signal_type == SILK_TYPE_VOICED {
+            let delta = r.symbol(SILK_PITCH_DELTA_ICDF, 8).to_i32()
             if delta > 0 {
                 ch.indices.lag_index = ch.ec_prev_lag_index + delta - 9
                 decode_absolute = false
             }
         }
         if decode_absolute {
-            let high = r.symbol(silk_pitch_lag_icdf, 8).to_i32()
+            let high = r.symbol(SILK_PITCH_LAG_ICDF, 8).to_i32()
             let low: i32 = 0
             if ch.fs_khz == 16 {
-                low = r.symbol(silk_uniform8_icdf, 8).to_i32()
+                low = r.symbol(SILK_UNIFORM8_ICDF, 8).to_i32()
             } else if ch.fs_khz == 12 {
-                low = r.symbol(silk_uniform6_icdf, 8).to_i32()
+                low = r.symbol(SILK_UNIFORM6_ICDF, 8).to_i32()
             } else {
-                low = r.symbol(silk_uniform4_icdf, 8).to_i32()
+                low = r.symbol(SILK_UNIFORM4_ICDF, 8).to_i32()
             }
             ch.indices.lag_index = high * (ch.fs_khz >> 1) + low
         }
         ch.ec_prev_lag_index = ch.indices.lag_index
         if ch.fs_khz == 8 {
             if ch.nb_subfr == 4 {
-                ch.indices.contour_index = r.symbol(silk_pitch_contour_nb_icdf, 8).to_i32()
+                ch.indices.contour_index = r.symbol(SILK_PITCH_CONTOUR_NB_ICDF, 8).to_i32()
             } else {
-                ch.indices.contour_index = r.symbol(silk_pitch_contour_10ms_nb_icdf, 8).to_i32()
+                ch.indices.contour_index = r.symbol(SILK_PITCH_CONTOUR_10MS_NB_ICDF, 8).to_i32()
             }
         } else {
             if ch.nb_subfr == 4 {
-                ch.indices.contour_index = r.symbol(silk_pitch_contour_icdf, 8).to_i32()
+                ch.indices.contour_index = r.symbol(SILK_PITCH_CONTOUR_ICDF, 8).to_i32()
             } else {
-                ch.indices.contour_index = r.symbol(silk_pitch_contour_10ms_icdf, 8).to_i32()
+                ch.indices.contour_index = r.symbol(SILK_PITCH_CONTOUR_10MS_ICDF, 8).to_i32()
             }
         }
-        ch.indices.per_index = r.symbol(silk_ltp_per_index_icdf, 8).to_i32()
+        ch.indices.per_index = r.symbol(SILK_LTP_PER_INDEX_ICDF, 8).to_i32()
         for k in 0..ch.nb_subfr {
             let gain_index: i32 = 0
             if ch.indices.per_index == 0 {
-                gain_index = r.symbol(silk_ltp_gain_icdf0, 8).to_i32()
+                gain_index = r.symbol(SILK_LTP_GAIN_ICDF0, 8).to_i32()
             } else if ch.indices.per_index == 1 {
-                gain_index = r.symbol(silk_ltp_gain_icdf1, 8).to_i32()
+                gain_index = r.symbol(SILK_LTP_GAIN_ICDF1, 8).to_i32()
             } else {
-                gain_index = r.symbol(silk_ltp_gain_icdf2, 8).to_i32()
+                gain_index = r.symbol(SILK_LTP_GAIN_ICDF2, 8).to_i32()
             }
             ch.indices.ltp_index[k.to_u64()] = gain_index
         }
-        if cond == silk_code_independently {
-            ch.indices.ltp_scale_index = r.symbol(silk_ltp_scale_icdf, 8).to_i32()
+        if cond == SILK_CODE_INDEPENDENTLY {
+            ch.indices.ltp_scale_index = r.symbol(SILK_LTP_SCALE_ICDF, 8).to_i32()
         } else {
             ch.indices.ltp_scale_index = 0
         }
@@ -181,13 +181,13 @@ priv fn silk_decode_indices(mut ch: SilkChannel, mut r: RangeDecoder, frame_inde
     silk_decode_nlsf_indices(mut ch, mut r)
     silk_decode_pitch_ltp(mut ch, mut r, cond)
     ch.ec_prev_signal_type = ch.indices.signal_type
-    ch.indices.seed = r.symbol(silk_uniform4_icdf, 8).to_i32()
+    ch.indices.seed = r.symbol(SILK_UNIFORM4_ICDF, 8).to_i32()
 }
 
 /// Splits the pulse count `p` into its two child counts (RFC 6716, section 4.2.7.8.3).
 priv fn silk_shell_split(mut r: RangeDecoder, p: i32, table: [u8]) -> (i32, i32) {
     if p > 0 {
-        let offset = silk_shell_code_offsets[p.to_u64()].to_u64()
+        let offset = SILK_SHELL_CODE_OFFSETS[p.to_u64()].to_u64()
         let first = r.symbol(table[offset..], 8).to_i32()
         (first, p - first)
     } else {
@@ -203,17 +203,17 @@ priv fn silk_shell_decode_node(mut pulses: [i32], base: u64, mut r: RangeDecoder
         return
     }
     if size == 2 {
-        let (a, b) = silk_shell_split(mut r, p, silk_shell_code_table0)
+        let (a, b) = silk_shell_split(mut r, p, SILK_SHELL_CODE_TABLE0)
         pulses[base] = a
         pulses[base + 1] = b
         return
     }
     let (a, b) = if size == 16 {
-        silk_shell_split(mut r, p, silk_shell_code_table3)
+        silk_shell_split(mut r, p, SILK_SHELL_CODE_TABLE3)
     } else if size == 8 {
-        silk_shell_split(mut r, p, silk_shell_code_table2)
+        silk_shell_split(mut r, p, SILK_SHELL_CODE_TABLE2)
     } else {
-        silk_shell_split(mut r, p, silk_shell_code_table1)
+        silk_shell_split(mut r, p, SILK_SHELL_CODE_TABLE1)
     }
     let half = size >> 1
     silk_shell_decode_node(mut pulses, base, mut r, a, half)
@@ -228,7 +228,7 @@ priv fn silk_shell_decoder(mut pulses: [i32], base: u64, mut r: RangeDecoder, p4
 /// Decodes the excitation pulse amplitudes and signs of one frame (RFC 6716, section 4.2.7.8).
 priv fn silk_decode_pulses(mut r: RangeDecoder, mut pulses: [i32; 320], signal_type: i32, quant_offset_type: i32, frame_length: i32) {
     let rate_offset = ((signal_type >> 1) * 9).to_u64()
-    let rate_index = r.symbol(silk_rate_levels_icdf[rate_offset..], 8).to_i32()
+    let rate_index = r.symbol(SILK_RATE_LEVELS_ICDF[rate_offset..], 8).to_i32()
 
     let blocks16 = frame_length >> 4
     let iter = if (blocks16 << 4) < frame_length { blocks16 + 1 } else { blocks16 }
@@ -237,17 +237,17 @@ priv fn silk_decode_pulses(mut r: RangeDecoder, mut pulses: [i32; 320], signal_t
     for i in 0..iter {
         let u = i.to_u64()
         let row = (rate_index * 18).to_u64()
-        sum_pulses[u] = r.symbol(silk_pulses_per_block_icdf[row..], 8).to_i32()
-        while sum_pulses[u] == silk_max_pulses + 1 {
+        sum_pulses[u] = r.symbol(SILK_PULSES_PER_BLOCK_ICDF[row..], 8).to_i32()
+        while sum_pulses[u] == SILK_MAX_PULSES + 1 {
             n_shifts[u] += 1
             let shifted: u64 = if n_shifts[u] == 10 { 1 } else { 0 }
-            sum_pulses[u] = r.symbol(silk_pulses_per_block_icdf[(162 + shifted)..], 8).to_i32()
+            sum_pulses[u] = r.symbol(SILK_PULSES_PER_BLOCK_ICDF[(162 + shifted)..], 8).to_i32()
         }
     }
 
     for i in 0..iter {
         let u = i.to_u64()
-        let base = u * silk_shell_frame_length
+        let base = u * SILK_SHELL_FRAME_LENGTH
         if sum_pulses[u] > 0 {
             silk_shell_decoder(mut pulses, base, mut r, sum_pulses[u])
         }
@@ -257,12 +257,12 @@ priv fn silk_decode_pulses(mut r: RangeDecoder, mut pulses: [i32; 320], signal_t
         let u = i.to_u64()
         if n_shifts[u] > 0 {
             let nls = n_shifts[u]
-            let base = u * silk_shell_frame_length
+            let base = u * SILK_SHELL_FRAME_LENGTH
             for k in 0..16u64 {
                 let abs_q = pulses[base + k]
                 let value = abs_q
                 for _ in 0..nls {
-                    value = value * 2 + r.symbol(silk_lsb_icdf, 8).to_i32()
+                    value = value * 2 + r.symbol(SILK_LSB_ICDF, 8).to_i32()
                 }
                 pulses[base + k] = value
             }
@@ -277,8 +277,8 @@ priv fn silk_decode_pulses(mut r: RangeDecoder, mut pulses: [i32; 320], signal_t
         let p = sum_pulses[u]
         if p > 0 {
             let index = std.num.min<i32>(p & 0x1F, 6)
-            let icdf: [u8; 2] = [silk_sign_icdf[(sign_base + index).to_u64()], 0]
-            let base = u * silk_shell_frame_length
+            let icdf: [u8; 2] = [SILK_SIGN_ICDF[(sign_base + index).to_u64()], 0]
+            let base = u * SILK_SHELL_FRAME_LENGTH
             for j in 0..16u64 {
                 let at = base + j
                 if pulses[at] > 0 {
@@ -289,6 +289,17 @@ priv fn silk_decode_pulses(mut r: RangeDecoder, mut pulses: [i32; 320], signal_t
             }
         }
     }
+}
+
+/// How one internal SILK frame is carried in its packet (RFC 6716, section 4.2.1).
+@derive(Copy)
+priv struct SilkStep {
+    priv channels_internal: i32,
+    priv fs_khz: i32,
+    priv n_frames_per_packet: i32,
+    priv nb_subfr: i32,
+    priv new_packet: bool,
+    priv lost: bool,
 }
 
 /// One SILK frame's decoded time-domain channels before resampling.
@@ -347,9 +358,9 @@ priv fn silk_step_read_lbrr(mut s: SilkDecoder, mut r: RangeDecoder, channels_in
                 s.ch[idx].lbrr_flags[0] = true
             } else {
                 let symbol = if n_frames_per_packet == 2 {
-                    r.symbol(silk_lbrr_flags_2_icdf, 8).to_i32() + 1
+                    r.symbol(SILK_LBRR_FLAGS_2_ICDF, 8).to_i32() + 1
                 } else {
-                    r.symbol(silk_lbrr_flags_3_icdf, 8).to_i32() + 1
+                    r.symbol(SILK_LBRR_FLAGS_3_ICDF, 8).to_i32() + 1
                 }
                 for i in 0..n_frames_per_packet {
                     s.ch[idx].lbrr_flags[i.to_u64()] = ((symbol >> i) & 1) != 0
@@ -369,9 +380,9 @@ priv fn silk_step_read_lbrr(mut s: SilkDecoder, mut r: RangeDecoder, channels_in
                     }
                 }
                 let cond = if i > 0 && s.ch[idx].lbrr_flags[(i - 1).to_u64()] {
-                    silk_code_conditionally
+                    SILK_CODE_CONDITIONALLY
                 } else {
-                    silk_code_independently
+                    SILK_CODE_INDEPENDENTLY
                 }
                 silk_decode_indices(mut s.ch[idx], mut r, i.to_u64(), true, cond)
                 silk_decode_pulses(mut r, mut pulses, s.ch[idx].indices.signal_type,
@@ -409,7 +420,7 @@ priv fn silk_step_stereo(mut s: SilkDecoder, mut r: RangeDecoder, channels_inter
         for i in 0..16u64 { s.ch[1].s_lpc_q14_buf[i] = 0 }
         s.ch[1].lag_prev = 100
         s.ch[1].last_gain_index = 10
-        s.ch[1].prev_signal_type = silk_type_no_voice
+        s.ch[1].prev_signal_type = SILK_TYPE_NO_VOICE
         s.ch[1].first_frame_after_reset = true
     }
     (mut_pred0, mut_pred1, decode_only)
@@ -459,17 +470,13 @@ priv fn silk_step_output(mut s: SilkDecoder, mut audio: SilkStepAudio, mut out: 
 
 /// Decodes one internal SILK frame, reading its symbols, synthesising its audio and updating the
 /// channel and stereo state as the reference decoder does.
-priv fn silk_decode_step(
-    mut s: SilkDecoder,
-    mut r: RangeDecoder,
-    channels_internal: i32,
-    fs_khz: i32,
-    n_frames_per_packet: i32,
-    nb_subfr: i32,
-    new_packet: bool,
-    lost: bool,
-    mut out: Vec<f32>,
-) {
+priv fn silk_decode_step(mut s: SilkDecoder, mut r: RangeDecoder, step: SilkStep, mut out: Vec<f32>) {
+    let channels_internal = step.channels_internal
+    let fs_khz = step.fs_khz
+    let n_frames_per_packet = step.n_frames_per_packet
+    let nb_subfr = step.nb_subfr
+    let new_packet = step.new_packet
+    let lost = step.lost
     let prev_internal = s.prev_internal
     let stereo_to_mono = channels_internal == 1 && prev_internal == 2 && fs_khz == s.ch[0].fs_khz
     silk_step_setup(mut s, channels_internal, fs_khz, n_frames_per_packet, nb_subfr, new_packet)
@@ -486,11 +493,11 @@ priv fn silk_decode_step(
             let frame_index = s.ch[0].n_frames_decoded - n
             let cond: i32 = 0
             if frame_index <= 0 {
-                cond = silk_code_independently
+                cond = SILK_CODE_INDEPENDENTLY
             } else if n > 0 && s.prev_decode_only_middle {
-                cond = silk_code_independently_no_ltp
+                cond = SILK_CODE_INDEPENDENTLY_NO_LTP
             } else {
-                cond = silk_code_conditionally
+                cond = SILK_CODE_CONDITIONALLY
             }
             let frame: [i32; 320] = [0; 320]
             if lost {

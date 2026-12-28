@@ -33,8 +33,8 @@ priv const celt_alloc: [u8; 231] = [
     163, 158, 153, 148, 129, 104,
 ]
 
-/// Where each band's pulse-cost run starts in `celt_cache_bits`, indexed by (LM + 1) and band.
-priv const celt_cache_index: [i64; 105] = [
+/// Where each band's pulse-cost run starts in `CELT_CACHE_BITS`, indexed by (LM + 1) and band.
+priv const CELT_CACHE_INDEX: [i64; 105] = [
     -1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 41, 41, 41,
     82, 82, 123, 164, 200, 222, 0, 0, 0, 0, 0, 0, 0, 0, 41,
     41, 41, 41, 123, 123, 123, 164, 164, 240, 266, 283, 295, 41, 41, 41,
@@ -45,7 +45,7 @@ priv const celt_cache_index: [i64; 105] = [
 ]
 
 /// Pulse costs minus one in 1/8 bits, and each run's highest pulse index first (RFC 6716, section 4.3.4.1).
-priv const celt_cache_bits: [u8; 392] = [
+priv const CELT_CACHE_BITS: [u8; 392] = [
     40, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
     7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
     7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 40, 15, 23, 28,
@@ -76,7 +76,7 @@ priv const celt_cache_bits: [u8; 392] = [
 ]
 
 /// Per-band allocation caps, indexed by bands * (2 * LM + stereo - 1) + band.
-priv const celt_cache_caps: [u8; 168] = [
+priv const CELT_CACHE_CAPS: [u8; 168] = [
     224, 224, 224, 224, 224, 224, 224, 224, 160, 160, 160, 160, 185, 185, 185,
     178, 178, 168, 134, 61, 37, 224, 224, 224, 224, 224, 224, 224, 224, 240,
     240, 240, 240, 207, 207, 207, 198, 198, 183, 144, 66, 40, 160, 160, 160,
@@ -92,13 +92,13 @@ priv const celt_cache_caps: [u8; 168] = [
 ]
 
 /// Mean log2 energy of each band.
-priv const celt_e_means: [f32; 25] = [
+priv const CELT_E_MEANS: [f32; 25] = [
     6.4375, 6.25, 5.75, 5.3125, 5.0625, 4.8125, 4.5, 4.375, 4.875, 4.6875, 4.5625, 4.4375, 4.875, 4.625, 4.3125,
     4.5, 4.375, 4.625, 4.75, 4.4375, 3.75, 3.75, 3.75, 3.75, 3.75,
 ]
 
 /// Laplace parameters for coarse energy: probability of zero and decay, in Q8, by frame size, intra and band.
-priv const celt_e_prob_model: [u8; 336] = [
+priv const CELT_E_PROB_MODEL: [u8; 336] = [
     72, 127, 65, 129, 66, 128, 65, 128, 64, 128, 62, 128, 64, 128, 64,
     128, 92, 78, 92, 79, 92, 78, 90, 79, 116, 41, 115, 40, 114, 40,
     132, 26, 132, 26, 145, 17, 161, 12, 176, 10, 177, 11, 24, 179, 48,
@@ -125,69 +125,69 @@ priv const celt_e_prob_model: [u8; 336] = [
 ]
 
 /// Temporal energy prediction coefficients by frame size.
-priv const celt_pred_coef: [f32; 4] = [
+priv const CELT_PRED_COEF: [f32; 4] = [
     0.8984375, 0.796875, 0.6484375, 0.5,
 ]
 
 /// Spectral energy prediction coefficients by frame size.
-priv const celt_beta_coef: [f32; 4] = [
+priv const CELT_BETA_COEF: [f32; 4] = [
     0.920013427734375, 0.67999267578125, 0.3699951171875, 0.20001220703125,
 ]
 
 /// The intra-frame spectral energy prediction coefficient.
-priv const celt_beta_intra: f32 = 0.149993896484375
+priv const CELT_BETA_INTRA: f32 = 0.149993896484375
 /// Allocation trim inverse CDF (RFC 6716, Table 58).
-priv const celt_trim_icdf: [u8; 11] = [
+priv const CELT_TRIM_ICDF: [u8; 11] = [
     126, 124, 119, 109, 87, 41, 19, 9, 4, 2, 0,
 ]
 
 /// Spread inverse CDF, values 1 to 3 are the enabled spreads.
-priv const celt_spread_icdf: [u8; 4] = [
+priv const CELT_SPREAD_ICDF: [u8; 4] = [
     25, 23, 2, 0,
 ]
 
 /// Post-filter tapset inverse CDF.
-priv const celt_tapset_icdf: [u8; 3] = [
+priv const CELT_TAPSET_ICDF: [u8; 3] = [
     2, 1, 0,
 ]
 
 /// Per-frame-size, transient and tf_select time-frequency adjustments (RFC 6716, Tables 60 to 63).
-priv const celt_tf_select_table: [i64; 32] = [
+priv const CELT_TF_SELECT_TABLE: [i64; 32] = [
     0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -2, 1, 0, 1,
     -1, 0, -2, 0, -3, 2, 0, 1, -1, 0, -2, 0, -3, 3, 0,
     1, -1,
 ]
 
 /// Post-filter tap gains for each of the three tapsets.
-priv const celt_tap_gains: [f32; 9] = [
+priv const CELT_TAP_GAINS: [f32; 9] = [
     0.306640625, 0.217041015625, 0.129638671875, 0.4638671875, 0.26806640625, 0.0, 0.7998046875, 0.10009765625, 0.0,
 ]
 
 /// Order of a Hadamard transform's output for strides 2, 4, 8 and 16.
-priv const celt_order_y: [u64; 30] = [
+priv const CELT_ORDER_Y: [u64; 30] = [
     1, 0, 3, 0, 2, 1, 7, 0, 4, 3, 6, 1, 5, 2, 15,
     0, 8, 7, 12, 3, 11, 4, 14, 1, 9, 6, 13, 2, 10, 5,
 ]
 
 /// How a block collapse mask is interleaved when frequency resolution rises.
-priv const celt_bit_interleave: [u8; 16] = [
+priv const CELT_BIT_INTERLEAVE: [u8; 16] = [
     0, 1, 1, 1, 2, 3, 3, 3, 2, 3, 3, 3, 2, 3, 3,
     3,
 ]
 
-/// The reverse of `celt_bit_interleave`.
-priv const celt_bit_deinterleave: [u8; 16] = [
+/// The reverse of `CELT_BIT_INTERLEAVE`.
+priv const CELT_BIT_DEINTERLEAVE: [u8; 16] = [
     0x00, 0x03, 0x0c, 0x0f, 0x30, 0x33, 0x3c, 0x3f,
     0xc0, 0xc3, 0xcc, 0xcf, 0xf0, 0xf3, 0xfc, 0xff,
 ]
 
 /// Twice the square root of two in Q14 steps for theta quantization.
-priv const celt_exp2_table_8: [i64; 8] = [
+priv const CELT_EXP2_TABLE_8: [i64; 8] = [
     16384, 17866, 19483, 21247, 23170, 25267, 27554, 30048,
 ]
 
 /// Rotation factors for spreads 1 to 3 (RFC 6716, Table 59).
-priv const celt_spread_factor: [i64; 3] = [
+priv const CELT_SPREAD_FACTOR: [i64; 3] = [
     15, 10, 5,
 ]
 
@@ -198,7 +198,7 @@ priv const celt_log2_frac_table: [i64; 24] = [
 ]
 
 /// Coarse energy inverse CDF when only two bits remain; symbols -1, 0 and 1.
-priv const celt_small_energy_icdf: [u8; 3] = [
+priv const CELT_SMALL_ENERGY_ICDF: [u8; 3] = [
     2, 1, 0,
 ]
 

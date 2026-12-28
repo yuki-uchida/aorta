@@ -2,16 +2,16 @@
 namespace sound
 
 /// Factor pairs (p, m) of the four inverse FFT sizes, indexed by shift 0 to 3; unused pairs end in 1.
-priv const celt_fft_factors: [[u64; 10]; 4] = [
+priv const CELT_FFT_FACTORS: [[u64; 10]; 4] = [
     [4, 120, 4, 30, 2, 15, 3, 5, 5, 1],
     [4, 60, 4, 15, 3, 5, 5, 1, 1, 1],
     [4, 30, 2, 15, 3, 5, 5, 1, 1, 1],
     [4, 15, 3, 5, 5, 1, 1, 1, 1, 1],
 ]
 /// Where each FFT size's read order starts in `bitrev`.
-priv const celt_fft_bases: [u64; 4] = [420, 180, 60, 0]
+priv const CELT_FFT_BASES: [u64; 4] = [420, 180, 60, 0]
 /// How many stages each FFT size has.
-priv const celt_fft_stages: [u64; 4] = [5, 4, 4, 3]
+priv const CELT_FFT_STAGES: [u64; 4] = [5, 4, 4, 3]
 
 /// Fills the factor-reversed read order of one FFT size, as `compute_bitrev_table`.
 priv fn celt_fft_bitrev_fill(mut out: [u64], start: u64, fstride: u64,
@@ -36,7 +36,7 @@ priv fn celt_fft_bitrev_fill(mut out: [u64], start: u64, fstride: u64,
 /// Computes the FFT read orders once per decoder.
 priv fn celt_init_fft(mut c: CeltDecoder) {
     for plan in 0..4u64 {
-        celt_fft_bitrev_fill(mut c.bitrev, celt_fft_bases[plan], 1, celt_fft_factors[plan], 0, 0)
+        celt_fft_bitrev_fill(mut c.bitrev, CELT_FFT_BASES[plan], 1, CELT_FFT_FACTORS[plan], 0, 0)
     }
 }
 
@@ -225,16 +225,16 @@ priv fn celt_ifft_bfly5(mut f: [f32], tw: [f32], fstride: u64, m: u64, n_blocks:
 
 /// The inverse N/4 complex FFT used by the inverse MDCT.
 priv fn celt_ifft(mut c: CeltDecoder, mut f: CeltFrame, shift: u64) {
-    let n_fft = celt_fft_twiddle_count >> shift
-    let rev_base = celt_fft_bases[shift]
+    let n_fft = CELT_FFT_TWIDDLE_COUNT >> shift
+    let rev_base = CELT_FFT_BASES[shift]
     for i in 0..n_fft {
         let dst = 2 * c.bitrev[rev_base + i]
         let src = 2 * i
         f.mdct_f[dst] = f.mdct_f2[src]
         f.mdct_f[dst + 1] = f.mdct_f2[src + 1]
     }
-    let factors = celt_fft_factors[shift]
-    let l_stages = celt_fft_stages[shift]
+    let factors = CELT_FFT_FACTORS[shift]
+    let l_stages = CELT_FFT_STAGES[shift]
     let p_stage: [u64; 5] = [0; 5]
     let m_stage: [u64; 5] = [0; 5]
     for i in 0..l_stages {
@@ -263,8 +263,8 @@ priv fn celt_ifft(mut c: CeltDecoder, mut f: CeltFrame, shift: u64) {
 /// The inverse MDCT of one subframe, added into `imdct_x` with `window` (RFC 6716, section 4.3.7).
 priv fn celt_mdct_backward(mut c: CeltDecoder, mut f: CeltFrame, in_base: u64, out_base: u64,
         shift: u64, stride: u64) {
-    let overlap = celt_overlap
-    let n_total = celt_mdct_n >> shift
+    let overlap = CELT_OVERLAP
+    let n_total = CELT_MDCT_N >> shift
     let n2 = n_total >> 1
     let n4 = n_total >> 2
     let pi: f32 = 3.141592653
@@ -357,16 +357,16 @@ priv fn celt_synthesise(mut c: CeltDecoder, mut f: CeltFrame) {
     let lm = f.lm
     celt_denormalise(mut f, channels)
     for ch in 0..channels {
-        let ch_mem = ch * celt_channel_mem
-        for j in 0..(celt_decode_buffer - frame_size) {
+        let ch_mem = ch * CELT_CHANNEL_MEM
+        for j in 0..(CELT_DECODE_BUFFER - frame_size) {
             c.decode_mem[ch_mem + j] = c.decode_mem[ch_mem + frame_size + j]
         }
     }
     for ch in 0..channels {
-        for j in 0..celt_overlap { f.imdct_x[j] = 0.0 }
+        for j in 0..CELT_OVERLAP { f.imdct_x[j] = 0.0 }
         if short_blocks > 0 {
             let blocks = short_blocks
-            let sub = celt_short_mdct
+            let sub = CELT_SHORT_MDCT
             let stride = blocks
             for b in 0..blocks {
                 celt_mdct_backward(mut c, mut f, ch * frame_size + b, b * sub, 3, stride)
@@ -374,16 +374,16 @@ priv fn celt_synthesise(mut c: CeltDecoder, mut f: CeltFrame) {
         } else {
             celt_mdct_backward(mut c, mut f, ch * frame_size, 0, 3 - lm, 1)
         }
-        let ch_mem = ch * celt_channel_mem
-        let out_abs = ch_mem + (celt_decode_buffer - frame_size)
-        for j in 0..celt_overlap {
-            c.decode_mem[out_abs + j] = f.imdct_x[j] + c.decode_mem[ch_mem + celt_decode_buffer + j]
+        let ch_mem = ch * CELT_CHANNEL_MEM
+        let out_abs = ch_mem + (CELT_DECODE_BUFFER - frame_size)
+        for j in 0..CELT_OVERLAP {
+            c.decode_mem[out_abs + j] = f.imdct_x[j] + c.decode_mem[ch_mem + CELT_DECODE_BUFFER + j]
         }
-        for j in celt_overlap..frame_size {
+        for j in CELT_OVERLAP..frame_size {
             c.decode_mem[out_abs + j] = f.imdct_x[j]
         }
-        for j in 0..celt_overlap {
-            c.decode_mem[ch_mem + celt_decode_buffer + j] = f.imdct_x[frame_size + j]
+        for j in 0..CELT_OVERLAP {
+            c.decode_mem[ch_mem + CELT_DECODE_BUFFER + j] = f.imdct_x[frame_size + j]
         }
     }
 }

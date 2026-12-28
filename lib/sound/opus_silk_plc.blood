@@ -40,7 +40,7 @@ priv fn silk_plc(mut ch: SilkChannel, mut ctrl: SilkDecControl, mut frame: [i32;
 priv fn silk_plc_update(mut ch: SilkChannel, ctrl: SilkDecControl) {
     ch.prev_signal_type = ch.indices.signal_type
     let ltp_gain_q14: i32 = 0
-    if ch.indices.signal_type == silk_type_voiced {
+    if ch.indices.signal_type == SILK_TYPE_VOICED {
         let j = 0
         while j * ch.subfr_length < ctrl.pitch_l[(ch.nb_subfr - 1).to_u64()] {
             if j == ch.nb_subfr { break }
@@ -110,7 +110,7 @@ priv struct SilkPlcWork {
 priv fn silk_plc_first_loss(ch: SilkChannel, scale_in: i32, gain_in: i32) -> (i32, i32) {
     let scale = 1 << 14
     let gain = gain_in
-    if ch.prev_signal_type == silk_type_voiced {
+    if ch.prev_signal_type == SILK_TYPE_VOICED {
         for i in 0..5 {
             scale -= ch.plc.ltp_coef_q14[i]
         }
@@ -157,13 +157,13 @@ priv fn silk_plc_prepare(mut ch: SilkChannel) -> SilkPlcWork {
     }
     let mut_scale = ch.plc.rand_scale_q14
     let loss_index = std.num.min<i32>(1, ch.loss_cnt)
-    let harm_gain = silk_plc_harm_att_q15[loss_index.to_u64()]
-    let mut_gain = if ch.prev_signal_type == silk_type_voiced {
-        silk_plc_rand_att_v_q15[loss_index.to_u64()]
+    let harm_gain = SILK_PLC_HARM_ATT_Q15[loss_index.to_u64()]
+    let mut_gain = if ch.prev_signal_type == SILK_TYPE_VOICED {
+        SILK_PLC_RAND_ATT_V_Q15[loss_index.to_u64()]
     } else {
-        silk_plc_rand_att_uv_q15[loss_index.to_u64()]
+        SILK_PLC_RAND_ATT_UV_Q15[loss_index.to_u64()]
     }
-    silk_bwexpander(mut ch.plc.prev_lpc_q12, ch.lpc_order, silk_bwe_coef_q16)
+    silk_bwexpander(mut ch.plc.prev_lpc_q12, ch.lpc_order, SILK_BWE_COEF_Q16)
     let a_q12: [i32; 16] = [0; 16]
     for i in 0..ch.lpc_order {
         a_q12[i.to_u64()] = ch.plc.prev_lpc_q12[i.to_u64()]
@@ -327,7 +327,7 @@ priv fn silk_cng(mut ch: SilkChannel, ctrl: SilkDecControl, mut frame: [i32; 320
         silk_cng_reset(mut ch.cng, ch.lpc_order)
         ch.cng.fs_khz = ch.fs_khz
     }
-    if ch.loss_cnt == 0 && ch.prev_signal_type == silk_type_no_voice {
+    if ch.loss_cnt == 0 && ch.prev_signal_type == SILK_TYPE_NO_VOICE {
         for i in 0..ch.lpc_order {
             let at = i.to_u64()
             ch.cng.smth_nlsf_q15[at] += silk_smulwb(ch.prev_nlsf_q15[at] - ch.cng.smth_nlsf_q15[at], 16348)

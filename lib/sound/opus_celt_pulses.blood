@@ -62,7 +62,7 @@ priv fn celt_get_pulses(i: u64) -> u64 {
 
 priv fn celt_cache_base(band: u64, lm: i64) -> i64 {
     let row = (lm + 1).to_u64()
-    let index = celt_cache_index[row * 21 + band]
+    let index = CELT_CACHE_INDEX[row * 21 + band]
     if index < 0 { -1 } else { index }
 }
 
@@ -72,14 +72,14 @@ priv fn celt_bits2pulses(band: u64, lm: i64, bits_in: i64) -> i64 {
     if base_i < 0 { return 0 }
     let base = base_i.to_u64()
     let lo: i64 = 0
-    let hi: i64 = celt_cache_bits[base].to_i64()
+    let hi: i64 = CELT_CACHE_BITS[base].to_i64()
     let bits = bits_in - 1
     for _ in 0..6 {
         let mid = (lo + hi + 1) >> 1
-        if celt_cache_bits[base + mid.to_u64()].to_i64() >= bits { hi = mid } else { lo = mid }
+        if CELT_CACHE_BITS[base + mid.to_u64()].to_i64() >= bits { hi = mid } else { lo = mid }
     }
-    let low_bits = if lo == 0 { -1 } else { celt_cache_bits[base + lo.to_u64()].to_i64() }
-    let high_bits = celt_cache_bits[base + hi.to_u64()].to_i64()
+    let low_bits = if lo == 0 { -1 } else { CELT_CACHE_BITS[base + lo.to_u64()].to_i64() }
+    let high_bits = CELT_CACHE_BITS[base + hi.to_u64()].to_i64()
     if bits - low_bits <= high_bits - bits { lo } else { hi }
 }
 
@@ -88,7 +88,7 @@ priv fn celt_pulses2bits(band: u64, lm: i64, pulses: i64) -> i64 {
     if pulses == 0 { return 0 }
     let base_i = celt_cache_base(band, lm)
     if base_i < 0 { return 0 }
-    celt_cache_bits[base_i.to_u64() + pulses.to_u64()].to_i64() + 1
+    CELT_CACHE_BITS[base_i.to_u64() + pulses.to_u64()].to_i64() + 1
 }
 
 /// The number of N-dimensional pulse vectors with K pulses fitting in bytes at the tail of a frame.
@@ -274,7 +274,7 @@ priv fn celt_exp_rotation1(mut x: [f32], base: u64, len: u64, stride: u64, c: f3
 /// Rotates a pulse vector to spread its energy (RFC 6716, section 4.3.4.3).
 priv fn celt_exp_rotation(mut x: [f32], base: u64, len: u64, stride: u64, k: u64, spread: u64) {
     if 2 * k >= len || spread == 0 { return }
-    let factor = celt_spread_factor[spread - 1].to_u64()
+    let factor = CELT_SPREAD_FACTOR[spread - 1].to_u64()
     let lenf = len.to_f32()
     let gain = lenf / (len + factor * k).to_f32()
     let theta = 0.5 * (gain * gain)

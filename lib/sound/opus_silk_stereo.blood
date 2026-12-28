@@ -4,27 +4,27 @@ namespace sound
 /// Reads the two Q13 mid/side prediction weights of a stereo frame. The first value returned is
 /// the first predictor after subtracting the second, as the reference applies them.
 priv fn silk_stereo_decode_pred(mut r: RangeDecoder) -> (i32, i32) {
-    let joint = r.symbol(silk_stereo_pred_joint_icdf, 8).to_i32()
+    let joint = r.symbol(SILK_STEREO_PRED_JOINT_ICDF, 8).to_i32()
     let high0 = joint / 5
     let high1 = joint - 5 * high0
-    let low0 = r.symbol(silk_uniform3_icdf, 8).to_i32()
-    let mid0 = r.symbol(silk_uniform5_icdf, 8).to_i32()
-    let low1 = r.symbol(silk_uniform3_icdf, 8).to_i32()
-    let mid1 = r.symbol(silk_uniform5_icdf, 8).to_i32()
+    let low0 = r.symbol(SILK_UNIFORM3_ICDF, 8).to_i32()
+    let mid0 = r.symbol(SILK_UNIFORM5_ICDF, 8).to_i32()
+    let low1 = r.symbol(SILK_UNIFORM3_ICDF, 8).to_i32()
+    let mid1 = r.symbol(SILK_UNIFORM5_ICDF, 8).to_i32()
     let base0 = low0 + 3 * high0
-    let low_quant0 = silk_stereo_pred_quant_q13[base0.to_u64()]
-    let step0 = silk_smulwb(silk_stereo_pred_quant_q13[(base0 + 1).to_u64()] - low_quant0, silk_stereo_quant_step_q16)
+    let low_quant0 = SILK_STEREO_PRED_QUANT_Q13[base0.to_u64()]
+    let step0 = silk_smulwb(SILK_STEREO_PRED_QUANT_Q13[(base0 + 1).to_u64()] - low_quant0, SILK_STEREO_QUANT_STEP_Q16)
     let pred0 = silk_smlabb(low_quant0, step0, 2 * mid0 + 1)
     let base1 = low1 + 3 * high1
-    let low_quant1 = silk_stereo_pred_quant_q13[base1.to_u64()]
-    let step1 = silk_smulwb(silk_stereo_pred_quant_q13[(base1 + 1).to_u64()] - low_quant1, silk_stereo_quant_step_q16)
+    let low_quant1 = SILK_STEREO_PRED_QUANT_Q13[base1.to_u64()]
+    let step1 = silk_smulwb(SILK_STEREO_PRED_QUANT_Q13[(base1 + 1).to_u64()] - low_quant1, SILK_STEREO_QUANT_STEP_Q16)
     let pred1 = silk_smlabb(low_quant1, step1, 2 * mid1 + 1)
     (pred0 - pred1, pred1)
 }
 
 /// Reads the flag that says only the mid channel is coded.
 priv fn silk_stereo_decode_mid_only(mut r: RangeDecoder) -> bool {
-    r.symbol(silk_stereo_only_mid_icdf, 8) != 0
+    r.symbol(SILK_STEREO_ONLY_MID_ICDF, 8) != 0
 }
 
 /// Turns the decoded mid and side signals of one frame into left and right, in place

@@ -2,7 +2,7 @@
 /// corrections of RFC 8251 section 5).
 namespace sound
 
-priv const silk_resampler_buf_len: u64 = 968
+priv const SILK_RESAMPLER_BUF_LEN: u64 = 968
 
 /// Prepares a resampler for the internal rate `fs_in_khz` to 48 kHz.
 @overflow(wrap)
@@ -13,7 +13,7 @@ priv fn silk_resampler_init(mut s: SilkResampler, fs_in_khz: i32) {
     s.fs_in_khz = fs_in_khz
     s.batch_size = fs_in_khz * 10
     let row: u64 = if fs_in_khz == 8 { 0 } else if fs_in_khz == 12 { 1 } else { 2 }
-    s.input_delay = silk_resampler_delay_dec[row * 5 + 4]
+    s.input_delay = SILK_RESAMPLER_DELAY_DEC[row * 5 + 4]
     let fs_hz = fs_in_khz * 1000
     s.inv_ratio_q16 = silk_lshift(silk_lshift(fs_hz, 15) / 48000, 2)
     while silk_smulww(s.inv_ratio_q16, 48000) < silk_lshift(fs_hz, 1) {
@@ -36,29 +36,29 @@ priv fn silk_resampler_up2_hq(
         let in32 = silk_lshift(inp[inp_start + uk], 10)
 
         let y0 = in32 - s[0]
-        let x0 = silk_smulwb(y0, silk_resampler_up2_hq_0[0])
+        let x0 = silk_smulwb(y0, SILK_RESAMPLER_UP2_HQ_0[0])
         let out1 = s[0] + x0
         s[0] = in32 + x0
         let y1 = out1 - s[1]
-        let x1 = silk_smulwb(y1, silk_resampler_up2_hq_0[1])
+        let x1 = silk_smulwb(y1, SILK_RESAMPLER_UP2_HQ_0[1])
         let out2 = s[1] + x1
         s[1] = out1 + x1
         let y2 = out2 - s[2]
-        let x2 = silk_smlawb(y2, y2, silk_resampler_up2_hq_0[2])
+        let x2 = silk_smlawb(y2, y2, SILK_RESAMPLER_UP2_HQ_0[2])
         let out3 = s[2] + x2
         s[2] = out2 + x2
         buf[base + 2 * uk] = silk_sat16(silk_rshift_round(out3, 10))
 
         let y3 = in32 - s[3]
-        let x3 = silk_smulwb(y3, silk_resampler_up2_hq_1[0])
+        let x3 = silk_smulwb(y3, SILK_RESAMPLER_UP2_HQ_1[0])
         let out4 = s[3] + x3
         s[3] = in32 + x3
         let y4 = out4 - s[4]
-        let x4 = silk_smulwb(y4, silk_resampler_up2_hq_1[1])
+        let x4 = silk_smulwb(y4, SILK_RESAMPLER_UP2_HQ_1[1])
         let out5 = s[4] + x4
         s[4] = out4 + x4
         let y5 = out5 - s[5]
-        let x5 = silk_smlawb(y5, y5, silk_resampler_up2_hq_1[2])
+        let x5 = silk_smlawb(y5, y5, SILK_RESAMPLER_UP2_HQ_1[2])
         let out6 = s[5] + x5
         s[5] = out5 + x5
         buf[base + 2 * uk + 1] = silk_sat16(silk_rshift_round(out6, 10))
@@ -79,14 +79,14 @@ priv fn silk_resampler_interpolate(
         let table_index = silk_smulwb(index & 0xFFFF, 12).to_u64()
         let buf_at = (index >> 16).to_u64()
         let rev = 11 - table_index
-        let mut_res = silk_smulbb(buf[buf_at], silk_resampler_frac_fir_12[table_index * 4])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 1], silk_resampler_frac_fir_12[table_index * 4 + 1])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 2], silk_resampler_frac_fir_12[table_index * 4 + 2])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 3], silk_resampler_frac_fir_12[table_index * 4 + 3])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 4], silk_resampler_frac_fir_12[rev * 4 + 3])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 5], silk_resampler_frac_fir_12[rev * 4 + 2])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 6], silk_resampler_frac_fir_12[rev * 4 + 1])
-        mut_res = silk_smlabb(mut_res, buf[buf_at + 7], silk_resampler_frac_fir_12[rev * 4])
+        let mut_res = silk_smulbb(buf[buf_at], SILK_RESAMPLER_FRAC_FIR_12[table_index * 4])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 1], SILK_RESAMPLER_FRAC_FIR_12[table_index * 4 + 1])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 2], SILK_RESAMPLER_FRAC_FIR_12[table_index * 4 + 2])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 3], SILK_RESAMPLER_FRAC_FIR_12[table_index * 4 + 3])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 4], SILK_RESAMPLER_FRAC_FIR_12[rev * 4 + 3])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 5], SILK_RESAMPLER_FRAC_FIR_12[rev * 4 + 2])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 6], SILK_RESAMPLER_FRAC_FIR_12[rev * 4 + 1])
+        mut_res = silk_smlabb(mut_res, buf[buf_at + 7], SILK_RESAMPLER_FRAC_FIR_12[rev * 4])
         out[out_at] = silk_sat16(silk_rshift_round(mut_res, 15))
         out_at += 1
         index += index_increment_q16

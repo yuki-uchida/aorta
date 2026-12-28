@@ -8,9 +8,9 @@ priv fn silk_nlsf_unpack(mut ec_ix: [i32; 16], mut pred_q8: [i32; 16], wide: boo
     let max_index = (2 * (order - 1) - 1).to_u64()
     for pair in 0..pairs {
         let entry: i32 = if wide {
-            silk_nlsf_select_wb[(cb1_index * 8 + pair).to_u64()]
+            SILK_NLSF_SELECT_WB[(cb1_index * 8 + pair).to_u64()]
         } else {
-            silk_nlsf_select_nb_mb[(cb1_index * 5 + pair).to_u64()]
+            SILK_NLSF_SELECT_NB_MB[(cb1_index * 5 + pair).to_u64()]
         }
         let i = 2 * pair
         let even = (i + (entry & 1) * (order - 1)).to_u64()
@@ -18,11 +18,11 @@ priv fn silk_nlsf_unpack(mut ec_ix: [i32; 16], mut pred_q8: [i32; 16], wide: boo
         let even_at = if even > max_index { max_index } else { even }
         let odd_at = if odd > max_index { max_index } else { odd }
         if wide {
-            pred_q8[i.to_u64()] = silk_nlsf_pred_q8_wb[even_at]
-            pred_q8[(i + 1).to_u64()] = silk_nlsf_pred_q8_wb[odd_at]
+            pred_q8[i.to_u64()] = SILK_NLSF_PRED_Q8_WB[even_at]
+            pred_q8[(i + 1).to_u64()] = SILK_NLSF_PRED_Q8_WB[odd_at]
         } else {
-            pred_q8[i.to_u64()] = silk_nlsf_pred_q8_nb_mb[even_at]
-            pred_q8[(i + 1).to_u64()] = silk_nlsf_pred_q8_nb_mb[odd_at]
+            pred_q8[i.to_u64()] = SILK_NLSF_PRED_Q8_NB_MB[even_at]
+            pred_q8[(i + 1).to_u64()] = SILK_NLSF_PRED_Q8_NB_MB[odd_at]
         }
         ec_ix[i.to_u64()] = ((entry >> 1) & 7) * 9
         ec_ix[(i + 1).to_u64()] = ((entry >> 5) & 7) * 9
@@ -182,12 +182,12 @@ priv fn silk_nlsf2a_cos(mut cos_lsf: [i32; 16], nlsf: [i32; 16], d: i32) {
         let value = std.num.clamp(nlsf[uk], 0, 32767)
         let f_int = value >> 8
         let f_frac = value - (f_int << 8)
-        let cos_val = silk_lsf_cos_q12[f_int.to_u64()]
-        let delta = silk_lsf_cos_q12[(f_int + 1).to_u64()] - cos_val
+        let cos_val = SILK_LSF_COS_Q12[f_int.to_u64()]
+        let delta = SILK_LSF_COS_Q12[(f_int + 1).to_u64()] - cos_val
         let placed = if d == 16 {
-            silk_nlsf2a_ordering16[uk]
+            SILK_NLSF2A_ORDERING16[uk]
         } else {
-            silk_nlsf2a_ordering10[uk]
+            SILK_NLSF2A_ORDERING10[uk]
         }
         cos_lsf[placed.to_u64()] = silk_rshift_round(silk_lshift(cos_val, 8) + delta * f_frac, 4)
     }
@@ -215,7 +215,7 @@ priv fn silk_nlsf2a_round(mut a32: [i32; 16], mut a_q12: [i32; 16], d: i32, iter
 priv fn silk_nlsf2a_stabilise(mut a32: [i32; 16], mut a_q12: [i32; 16], d: i32) {
     let stabilization: i32 = 0
     while stabilization < 16 {
-        if silk_lpc_inverse_pred_gain(a_q12, d) < silk_min_inv_pred_gain_q30 {
+        if silk_lpc_inverse_pred_gain(a_q12, d) < SILK_MIN_INV_PRED_GAIN_Q30 {
             let chirp = 65536 - silk_lshift(2, stabilization)
             silk_bwexpander_32(mut a32, d, chirp)
             for k in 0..d {
@@ -283,7 +283,7 @@ priv fn silk_nlsf_decode(mut nlsf_q15: [i32; 16], indices: [i32; 17], wide: bool
     let cb1 = std.num.clamp(indices[0], 0, 31)
     for i in 0..order {
         let at = (cb1 * order + i).to_u64()
-        let value = if wide { silk_nlsf_cb1_q8_wb[at] } else { silk_nlsf_cb1_q8_nb_mb[at] }
+        let value = if wide { SILK_NLSF_CB1_Q8_WB[at] } else { SILK_NLSF_CB1_Q8_NB_MB[at] }
         nlsf_q15[i.to_u64()] = silk_lshift(value, 7)
     }
     let ec_ix: [i32; 16] = [0; 16]
@@ -302,9 +302,9 @@ priv fn silk_nlsf_decode(mut nlsf_q15: [i32; 16], indices: [i32; 17], wide: bool
         nlsf_q15[at] = std.num.clamp(value, 0, 32767)
     }
     if wide {
-        silk_nlsf_stabilize(mut nlsf_q15, silk_nlsf_delta_min_wb, order)
+        silk_nlsf_stabilize(mut nlsf_q15, SILK_NLSF_DELTA_MIN_WB, order)
     } else {
-        silk_nlsf_stabilize(mut nlsf_q15, silk_nlsf_delta_min_nb_mb, order)
+        silk_nlsf_stabilize(mut nlsf_q15, SILK_NLSF_DELTA_MIN_NB_MB, order)
     }
     for i in 0..order {
         let at = i.to_u64()

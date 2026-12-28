@@ -3,21 +3,21 @@
 namespace sound
 
 /// The first step of the stereo predictor, Q16.
-priv const silk_stereo_quant_step_q16: i32 = 6554
+priv const SILK_STEREO_QUANT_STEP_Q16: i32 = 6554
 /// The offset of the gain quantizer, on its logarithmic scale.
-priv const silk_gain_offset_q7: i32 = 2090
+priv const SILK_GAIN_OFFSET_Q7: i32 = 2090
 /// The step of the gain quantizer, Q16.
-priv const silk_gain_inv_scale_q16: i32 = 1_907_825
+priv const SILK_GAIN_INV_SCALE_Q16: i32 = 1_907_825
 /// The largest gain quantizer index maps to this value, Q7.
-priv const silk_gain_log_limit: i32 = 3967
+priv const SILK_GAIN_LOG_LIMIT: i32 = 3967
 /// The largest AR coefficient magnitude that keeps the inverse gain filter in range, Q24.
-priv const silk_lpc_a_limit: i32 = 16_773_022
+priv const SILK_LPC_A_LIMIT: i32 = 16_773_022
 /// The inverse prediction gain below which an LPC filter counts as unstable, Q30.
-priv const silk_min_inv_pred_gain_q30: i32 = 107374
+priv const SILK_MIN_INV_PRED_GAIN_Q30: i32 = 107374
 /// Bandwidth expansion applied to LPC coefficients after a lost frame, Q16.
-priv const silk_bwe_after_loss_q16: i32 = 64881
+priv const SILK_BWE_AFTER_LOSS_Q16: i32 = 64881
 /// A chirp factor that moves the first coefficient, Q16.
-priv const silk_bwe_coef_q16: i32 = 64881
+priv const SILK_BWE_COEF_Q16: i32 = 64881
 
 /// `(a * (signed low 16 bits of b)) >> 16`.
 @overflow(wrap) @inline
@@ -284,7 +284,7 @@ priv fn silk_gains_dequant(mut gains: [i32; 4], ind: [i32; 4], prev_ind0: i32, c
             }
         }
         if prev < 0 { prev = 0 } else if prev > 63 { prev = 63 }
-        let log_arg = std.num.min<i32>(silk_smulwb(silk_gain_inv_scale_q16, prev) + silk_gain_offset_q7, silk_gain_log_limit)
+        let log_arg = std.num.min<i32>(silk_smulwb(SILK_GAIN_INV_SCALE_Q16, prev) + SILK_GAIN_OFFSET_Q7, SILK_GAIN_LOG_LIMIT)
         gains[at] = silk_log2lin(log_arg)
     }
     prev
@@ -322,7 +322,7 @@ priv fn silk_lpc_inverse_pred_gain(a_q12: [i32; 16], order: i32) -> i32 {
     let k0 = order - 1
     while k0 > 0 {
         let ck = mut_cur[k0.to_u64()]
-        if ck > silk_lpc_a_limit || ck < -silk_lpc_a_limit { return 0 }
+        if ck > SILK_LPC_A_LIMIT || ck < -SILK_LPC_A_LIMIT { return 0 }
         let rc_q31 = -silk_lshift(ck, 7)
         let rc_mult1 = (1 << 30) - silk_smmul(rc_q31, rc_q31)
         let mult2q = 32 - silk_clz32(silk_abs_i32(rc_mult1))
@@ -343,7 +343,7 @@ priv fn silk_lpc_inverse_pred_gain(a_q12: [i32; 16], order: i32) -> i32 {
         k0 -= 1
     }
     let c0 = mut_cur[0]
-    if c0 > silk_lpc_a_limit || c0 < -silk_lpc_a_limit { return 0 }
+    if c0 > SILK_LPC_A_LIMIT || c0 < -SILK_LPC_A_LIMIT { return 0 }
     let rc_q31 = -silk_lshift(c0, 7)
     let rc_mult1 = (1 << 30) - silk_smmul(rc_q31, rc_q31)
     silk_lshift(silk_smmul(inv_gain, rc_mult1), 2)

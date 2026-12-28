@@ -23,19 +23,19 @@ priv fn celt_deinterleave_hadamard(mut buf: [f32], base: u64, n0: u64, stride: u
     if hadamard {
         let off = stride - 2
         for i in 0..stride {
-            let order = celt_order_y[off + i]
+            let order = CELT_ORDER_Y[off + i]
             for j in 0..n0 {
-                buf[celt_hadamard_base + order * n0 + j] = buf[base + j * stride + i]
+                buf[CELT_HADAMARD_BASE + order * n0 + j] = buf[base + j * stride + i]
             }
         }
     } else {
         for i in 0..stride {
             for j in 0..n0 {
-                buf[celt_hadamard_base + i * n0 + j] = buf[base + j * stride + i]
+                buf[CELT_HADAMARD_BASE + i * n0 + j] = buf[base + j * stride + i]
             }
         }
     }
-    for j in 0..n { buf[base + j] = buf[celt_hadamard_base + j] }
+    for j in 0..n { buf[base + j] = buf[CELT_HADAMARD_BASE + j] }
 }
 
 /// Moves a normalized vector in `x_buf` back from frequency order to interleaved time order.
@@ -44,19 +44,19 @@ priv fn celt_interleave_hadamard(mut f: CeltFrame, base: u64, n0: u64, stride: u
     if hadamard {
         let off = stride - 2
         for i in 0..stride {
-            let order = celt_order_y[off + i]
+            let order = CELT_ORDER_Y[off + i]
             for j in 0..n0 {
-                f.norm_buf[celt_hadamard_base + j * stride + i] = f.x_buf[base + order * n0 + j]
+                f.norm_buf[CELT_HADAMARD_BASE + j * stride + i] = f.x_buf[base + order * n0 + j]
             }
         }
     } else {
         for i in 0..stride {
             for j in 0..n0 {
-                f.norm_buf[celt_hadamard_base + j * stride + i] = f.x_buf[base + i * n0 + j]
+                f.norm_buf[CELT_HADAMARD_BASE + j * stride + i] = f.x_buf[base + i * n0 + j]
             }
         }
     }
-    for j in 0..n { f.x_buf[base + j] = f.norm_buf[celt_hadamard_base + j] }
+    for j in 0..n { f.x_buf[base + j] = f.norm_buf[CELT_HADAMARD_BASE + j] }
 }
 
 /// Reconstructs left and right from the decoded mid vector and side vector.
@@ -94,7 +94,7 @@ priv fn celt_compute_qn(n: u64, b: i64, offset: i64, pulse_cap: i64, stereo: boo
     if qb < 4 {
         1
     } else {
-        let expv = celt_exp2_table_8[(qb & 7).to_u64()]
+        let expv = CELT_EXP2_TABLE_8[(qb & 7).to_u64()]
         let qn = expv >> (14 - (qb >> 3))
         ((qn + 1) >> 1) << 1
     }
@@ -181,14 +181,14 @@ priv fn celt_band_before_tf_change(mut f: CeltFrame, mut p: CeltBandPiece) {
         (p.recombine > 0 || ((p.norm_n & 1) == 0 && p.tf_change < 0) || p.blocks > 1)
     if needs_scratch {
         let lb = p.lowband.to_u64()
-        for j in 0..p.n { f.norm_buf[celt_scratch_base + j] = f.norm_buf[lb + j] }
-        p.lowband = celt_scratch_base.to_i64()
+        for j in 0..p.n { f.norm_buf[CELT_SCRATCH_BASE + j] = f.norm_buf[lb + j] }
+        p.lowband = CELT_SCRATCH_BASE.to_i64()
     }
     for k in 0..p.recombine {
         if p.lowband >= 0 { celt_haar1(mut f.norm_buf, p.lowband.to_u64(), p.n >> k, 1u64 << k) }
         let lo_nib = p.fill & 0xf
         let hi_nib = (p.fill >> 4) & 0xf
-        p.fill = celt_bit_interleave[lo_nib].to_u64() | (celt_bit_interleave[hi_nib].to_u64() << 2)
+        p.fill = CELT_BIT_INTERLEAVE[lo_nib].to_u64() | (CELT_BIT_INTERLEAVE[hi_nib].to_u64() << 2)
     }
     p.blocks >>= p.recombine
     p.norm_n <<= p.recombine
@@ -211,11 +211,11 @@ priv fn celt_band_before_tf_change(mut f: CeltFrame, mut p: CeltBandPiece) {
 /// Splits a wide mono band into two halves in frequency.
 priv fn celt_band_split_wide(mut p: CeltBandPiece) -> bool {
     if p.stereo || p.lm == -1 { return false }
-    let cache_index = celt_cache_index[(p.lm + 1).to_u64() * 21 + p.band]
+    let cache_index = CELT_CACHE_INDEX[(p.lm + 1).to_u64() * 21 + p.band]
     if cache_index < 0 { return false }
     let base = cache_index.to_u64()
-    let top = celt_cache_bits[base].to_u64()
-    let max_bits = celt_cache_bits[base + top].to_i64()
+    let top = CELT_CACHE_BITS[base].to_u64()
+    let max_bits = CELT_CACHE_BITS[base + top].to_i64()
     if p.b > max_bits + 12 && p.n > 2 {
         p.n >>= 1
         p.y_idx = p.x_idx + p.n
@@ -475,7 +475,7 @@ priv fn celt_band_after_tf_change(mut f: CeltFrame, p: CeltBandPiece, cm_in: u64
         celt_haar1(mut f.x_buf, p.x_idx, mut_n, mut_blocks)
     }
     for k in 0..p.recombine {
-        mut_cm = celt_bit_deinterleave[mut_cm & 0xf].to_u64()
+        mut_cm = CELT_BIT_DEINTERLEAVE[mut_cm & 0xf].to_u64()
         celt_haar1(mut f.x_buf, p.x_idx, p.n0 >> k, 1u64 << k)
     }
     mut_blocks <<= p.recombine
@@ -562,7 +562,7 @@ priv fn celt_band_track_lowband(mut f: CeltFrame, mut frame: CeltBandFrame, i: u
             for j in 0..len {
                 f.norm_buf[dst + j] = f.norm_buf[src + j]
                 if frame.stream_channels == 2 {
-                    f.norm_buf[celt_norm_stride + dst + j] = f.norm_buf[celt_norm_stride + src + j]
+                    f.norm_buf[CELT_NORM_STRIDE + dst + j] = f.norm_buf[CELT_NORM_STRIDE + src + j]
                 }
             }
         }
@@ -615,7 +615,7 @@ priv fn celt_band_dual_merge(mut f: CeltFrame, mut frame: CeltBandFrame, i: u64)
     let m = 1u64 << frame.lm
     for j in (m * celt_bands[frame.start])..(m * celt_bands[i]) {
         let a = f.norm_buf[j]
-        let b = f.norm_buf[celt_norm_stride + j]
+        let b = f.norm_buf[CELT_NORM_STRIDE + j]
         f.norm_buf[j] = 0.5 * (a + b)
     }
 }
@@ -636,12 +636,12 @@ priv fn celt_band_quant_top(mut f: CeltFrame, mut r: RangeDecoder, mut frame: Ce
         lowband_out: piece.lowband_out, gain: 1.0, fill: piece.cm_x,
     }
     let x_cm = celt_quant_band(mut f, mut r, mut frame, mut x_piece)
-    let lb_y: i64 = if piece.lowband >= 0 { celt_norm_stride.to_i64() + piece.lowband } else { -1 }
+    let lb_y: i64 = if piece.lowband >= 0 { CELT_NORM_STRIDE.to_i64() + piece.lowband } else { -1 }
     let n_start = m * celt_bands[piece.band]
     let y_piece = CeltBandPiece {
         band: piece.band, x_idx: frame_n + n_start, n: piece.n, b: half_b, blocks: piece.blocks,
         lm: piece.lm, tf_change: piece.tf_change, lowband: lb_y,
-        lowband_out: (celt_norm_stride + n_start).to_i64(), gain: 1.0, fill: piece.cm_y,
+        lowband_out: (CELT_NORM_STRIDE + n_start).to_i64(), gain: 1.0, fill: piece.cm_y,
     }
     let y_cm = celt_quant_band(mut f, mut r, mut frame, mut y_piece)
     (x_cm, y_cm)
