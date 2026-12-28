@@ -176,7 +176,8 @@ pub fn Peer.answer(identity: Identity, offer: str, address: Addr, entropy: [u8; 
     let fingerprint = std.crypto.sha256(Identity.certificate(identity))
     let derived = std.crypto.sha256(entropy)
     let our_ssrc = std.bytes.load_u32_le(derived, 0)
-    let session_id = std.bytes.load_u64_le(derived, 4)
+    // The high bit stays zero (RFC 8829, section 5.2.1). Firefox refuses the answer otherwise.
+    let session_id = std.bytes.load_u64_le(derived, 4) & 0x7fff_ffff_ffff_ffff
     let send_seq = (std.bytes.load_u16_le(derived, 12) & 0x7fff)
     let send_ts = std.bytes.load_u32_le(derived, 14) & 0x7fff_ffff
     let rng_seed = std.bytes.load_u64_le(derived, 18)

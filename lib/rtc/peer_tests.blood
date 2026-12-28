@@ -176,6 +176,17 @@ test "a browser offer becomes an accepted answer for G.722 and PCMU" {
     assert pcmu.sdp.contains("a=rtpmap:0 PCMU/8000")
 }
 
+// RFC 8829, section 5.2.1. Firefox 148 refuses an answer whose number needs the highest bit.
+test "the session id of an answer fits into 63 bits" {
+    let identity = pt_identity(1)
+    let b = FakeBrowser.new(pt_bytes32(2), pt_browser_addr(40000))
+    for seed in 0..16 {
+        let answered = Peer.answer(identity, b.offer(), pt_our_addr(), pt_entropy(seed.to_u8()), 1_000)?
+        let words = answered.sdp.split("\r\n")[1].split(" ")
+        assert std.num.parse_u64(words[1])? < 1u64 << 63
+    }
+}
+
 test "a full call completes real DTLS and carries SRTP audio both ways" {
     let now = 10 * PT_SEC
     let (identity, p, b) = pt_open(2, 40000, now)?
