@@ -34,6 +34,10 @@ priv struct Voice {
     sound: call.RtcSound,
     codec: Option<rtc.Codec>,
     sent: u64,
+    /// Frames after the first one that could not go out.
+    held: u64,
+    /// Frames that were out when the first one came back.
+    waited: u64,
     packets: u64,
     lost: u64,
     heard: Vec<f32>,
@@ -210,6 +214,7 @@ priv fn Caller.follow(mut c: Caller, move events: Vec<rtc.PeerEvent>, mut io: ev
             },
             .Audio { track, codec, payload } => {
                 let i = c.voice_of(track)
+                if c.voices[i].packets == 0 { c.voices[i].waited = c.voices[i].sent }
                 c.voices[i].packets += 1
                 c.voices[i].codec = .Some(codec)
                 c.voices[i].sound.decode(codec, payload, mut c.voices[i].heard)
@@ -237,7 +242,7 @@ priv fn Caller.voice_of(mut c: Caller, track: u64) -> u64 {
 }
 
 priv fn new_voice(track: u64) -> Voice {
-    Voice { track, hz: 440 + 220 * track, sound: call.RtcSound.new(), codec: .None, sent: 0, packets: 0, lost: 0, heard: [] }
+    Voice { track, hz: 440 + 220 * track, sound: call.RtcSound.new(), codec: .None, sent: 0, held: 0, waited: 0, packets: 0, lost: 0, heard: [] }
 }
 
 priv fn Caller.run_timers(mut c: Caller, mut io: evloop.Io) {
@@ -279,7 +284,10 @@ priv fn Caller.run_plan(mut c: Caller, second: u64, now: u64) {
 
 priv fn Caller.send_tone(mut c: Caller, i: u64, now: u64, mut out: Vec<rtc.Transmit>) {
     let track = c.voices[i].track
-    let codec = c.peer.sending(track) ?? return
+    let .Some(codec) = c.peer.sending(track) else {
+        if c.voices[i].sent > 0 { c.voices[i].held += 1 }
+        return
+    }
     let frame: Vec<f32> = []
     for n in 0..call.FRAME_SAMPLES {
         let at = (c.voices[i].sent * call.FRAME_SAMPLES + n) % 16000
@@ -311,6 +319,8 @@ priv fn Voice.pitch(v: Voice) -> u64 {
 priv fn Voice.write(v: Voice, mut json: std.json.Writer) {
     json.field_str("codec", match v.codec { .Some(codec) => "$codec", .None => "none" })
     json.field_u64("sent", v.sent)
+    json.field_u64("held", v.held)
+    json.field_u64("waited", v.waited)
     json.field_u64("heard", v.packets)
     json.field_u64("lost", v.lost)
     json.field_u64("hz", v.pitch())

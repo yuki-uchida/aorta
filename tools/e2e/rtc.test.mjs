@@ -34,8 +34,8 @@ async function serve(answer) {
 
 /**
  * Each of the `count` tracks of rtc_call carries a tone of its own, so this also finds tracks that got mixed up.
- * One is sent as soon as the other side has agreed, which takes a busy browser a while, and then it must be
- * heard to the end.
+ * One is sent as soon as the other side has agreed. A busy browser takes a while to send the first frame back,
+ * and from then on the tone must be heard to the end.
  */
 function assertHeardTones(result, count) {
   assert.equal(result.error, '');
@@ -43,8 +43,10 @@ function assertHeardTones(result, count) {
   result.tracks.forEach((track, i) => {
     assert.equal(track.codec, 'Codec.Opus');
     assert.ok(Math.abs(track.hz - (440 + 220 * i)) < 10, `track ${i} came back wrong: ${JSON.stringify(track)}`);
-    assert.ok(track.sent > 50, `sent only ${track.sent} frames of track ${i}`);
-    assert.ok(track.heard > track.sent - 25, `heard only ${track.heard} of ${track.sent} frames of track ${i}`);
+    assert.ok(track.heard > 50, `heard only ${track.heard} frames of track ${i}`);
+    assert.equal(track.held, 0, `track ${i} stopped after ${track.sent} frames`);
+    const due = track.sent - track.waited;
+    assert.ok(track.heard > due - 25, `heard only ${track.heard} of ${due} frames of track ${i}`);
   });
 }
 
