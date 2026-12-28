@@ -64,4 +64,4 @@ The cryptography has not been audited. Do not use it where the public can reach 
 
 ## License
 
-[MIT](LICENSE). G.722, G.711 A-law, and parts of AES and P-256 are based on other people's code. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) names the sources.
+[MIT](LICENSE). Opus, G.722, G.711 A-law, and parts of AES and P-256 are based on other people's code. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) names the sources.

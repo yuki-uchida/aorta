@@ -242,7 +242,7 @@ priv fn Caller.run_timers(mut c: Caller, mut io: evloop.Io) {
 priv fn Caller.run_plan(mut c: Caller, second: u64, now: u64) {
     if c.plan.more_at is .Some(at) && second >= at {
         c.plan.more_at = .None
-        let track = c.peer.add_audio(.SendRecv) catch { rtc.TooMany {} => return }
+        let track = c.peer.add_audio(c.plan.direction) catch { rtc.TooMany {} => return }
         c.voices.push(new_voice(track))
     }
     if c.plan.restart_at is .Some(at) && second >= at {

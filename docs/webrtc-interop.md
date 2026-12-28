@@ -17,24 +17,40 @@ An empty field was not tried.
 | Pion 4.2.32 | works | | |
 | str0m 0.26.0 | works | | |
 
+The browsers, libwebrtc and aiortc choose Opus by themselves. The others were set up for G.722 or G.711.
+
+A running call can change, too.
+
+| Other side | Data channels | One more track | ICE restart |
+| --- | --- | --- | --- |
+| Chrome, whoever offers | works | works | works |
+| Firefox, whoever offers | works | works | works |
+| Pion | works | works | works |
+| libwebrtc | works | | works |
+| aiortc | works | works | |
+| werift, libdatachannel | works | | |
+
+- The libraries got messages of up to 65,536 bytes back unchanged, and the browsers up to 262,144. On this computer 10 MB went to our echo and back in 1.5 seconds with Firefox and in 5.6 with Chrome.
+- Chrome also calls us over TCP when the page takes the UDP candidates out of our answer.
+- Our caller and our echo reach each other over UDP, over TCP alone, and through a TURN server made with Pion, to which we spoke over UDP and over TCP.
+- When the first track is stopped, both browsers start ICE and DTLS again, also between themselves. The audio of the other tracks goes on and the data channels close. Chrome can open new ones. Firefox can't, not even to another Firefox.
+
 Our own caller and our own echo work with each other too. Pion sent the echo 75,000 packets in 37 seconds, about 40 times the normal rate, and got all of them back. So both sides agree on what happens when the 16-bit sequence number starts again and SRTP's rollover counter goes up.
 
 ## SFUs
 
-Here we always make the offer.
+Here we make the offer, except for the last line.
 
 | Server | We publish | We listen |
 | --- | --- | --- |
 | MediaMTX 1.23.0 (WHIP and WHEP) | works | works |
-| mediasoup 3.40.0 (ICE-lite, either DTLS role, all three codecs) | works | works |
-| LiveKit 1.14.1 (`/whip/v1`, and `/rtc/v1` with one connection) | works | works if the track is ready before the answer, see below |
+| mediasoup 3.40.0 (ICE-lite, either DTLS role, all four codecs) | works | works |
+| LiveKit 1.14.1 (`/whip/v1`, and `/rtc/v1` with one connection) | works | works, see below |
+| LiveKit 1.14.1 (two connections, LiveKit makes the listener's offers) | | works |
 
-With a browser on the other side of MediaMTX, the codec decides. An SFU passes audio on as it is.
-
-| The browser's codec | Browser to us | Us to browser |
-| --- | --- | --- |
-| Opus, which Chrome and Firefox choose by themselves | fails, "the answer refuses the audio" | |
-| G.722 or PCMU, chosen by the page | works | works |
+- **LiveKit with one connection.** LiveKit asks for one more section (`mediaSectionsRequirement`) when somebody starts to speak. The app has to add a track then and offer again. A listener that came before both speakers heard both of them this way.
+- **LiveKit with two connections.** The first offer has data channels and no audio. Each speaker that comes brings another offer. We heard four that came and went during one call.
+- **A browser on the other side of MediaMTX** works in both directions, with the Opus that it chooses by itself and with G.722 and PCMU.
 
 Janus and other servers that need Linux were not tried.
 
@@ -43,7 +59,7 @@ Janus and other servers that need Linux were not tried.
 A relay between both sides lost, repeated, swapped or delayed datagrams.
 
 - Every call from our caller to our echo connected: 15 each with 5% and with 20% loss each way, with every datagram repeated, with up to 40 ms of reordering and with 300 ms of round trip time.
-- An undisturbed call connects in about 0.3 seconds, one with 5% loss in at most 1.4 seconds, one with 20% loss in 2 seconds and sometimes 7.
+- An undisturbed call connects in about 0.3 seconds, one with 5% loss in at most 1.8 seconds, one with 20% loss in 2 seconds and sometimes 7.
 - With 20% loss, 2 of about 70 calls to MediaMTX failed. MediaMTX is the DTLS client there. It waits longer after each lost ClientHello and gives up the call after 10 seconds.
 - Heavy loss ends a call in the long run. That happens when no request for consent is answered for 30 seconds, and RFC 7675 allows only one every 4 to 6 seconds. By calculation, a call lasts half an hour on average with 20% loss each way, and 11 hours with 10%.
 
@@ -61,28 +77,39 @@ All of these are fixed.
   - It refused LiveKit's handshake because of a mark that says "I could speak DTLS 1.3".
   - It forgot a request for consent when it sent the next one, so an answer that took longer than 5 seconds didn't count.
   - `apps/call` dropped the answers to our own checks, because they don't name the call they belong to. An ICE-lite server could not call our apps.
+- After an ICE restart we no longer took audio from the old address. Chrome sends one more packet of each track from there. The old address now counts for three more seconds.
 
 ## What is missing
 
 The first ones stop the most calls.
 
-1. **Opus.** Without it we can't hear anyone who publishes through an SFU with the browser's own settings.
-2. **A second offer in the same call.** LiveKit adds tracks to a running connection this way. When we listen there, we hear a track only if LiveKit has it ready before it answers. In our tests 10 of 27 listeners stayed silent: LiveKit's answer named no track, and it sent no audio. An ICE restart after a change of network needs a second offer as well.
-3. **More than one audio track.** A room with several speakers needs a section or a source for each of them. We take the first section and follow one source.
-4. **Data channels.** With two connections, as its older clients use, LiveKit's first offer to a listener has a data channel and no audio. We refuse it.
-5. **TURN, and ICE over TCP.** A network that blocks UDP can't be used.
-6. **A reason for `DtlsFailed`.** The caller learns that the handshake failed, not whether it was the fingerprint, the cipher or an alert from the other side.
-7. **Asking again for lost packets** (NACK and RTX). A lost packet stays lost.
-8. **DTLS 1.3.** Everything we met still speaks 1.2.
-9. Smaller gaps in ICE: candidates with a `.local` name are skipped, so the other side has to reach us first. Two sides that both insist on controlling don't sort it out. There is no STUN server to ask for our own public address. IPv6 was not tried.
+1. **Our own public address.** We learn it from a TURN server, but there is no way to name a STUN server. Behind a home router without either, the other side has to be the one that can be reached.
+2. **TURN over TLS, and TURN servers with a host name.** A network that lets only HTTPS through can't be used. There is no TLS and no name resolution yet.
+3. **Asking again for lost packets** (NACK, RTX) and Opus's own copy of the last frame (FEC). A lost packet stays lost.
+4. **A reason for `DtlsFailed`.** The caller learns that the handshake failed, not whether it was the fingerprint, the cipher or an alert from the other side.
+5. **DTLS 1.3.** Everything we met still speaks 1.2.
+6. **More than one speaker in `apps/`.** `lib/rtc` takes up to 16 tracks. A conversation in the parrot and the studio has one.
+7. Smaller things: candidates with a `.local` name are skipped, so the other side has to reach us first. IPv6 was not tried, and neither were TURN servers other than Pion's. We send Opus as one channel at 32 kbit/s, whatever the other side asks for.
 
 ## Try it again
 
-`rtc_echo` prints a URL, answers each offer posted there and sends the audio back. `rtc_call` offers like a WHIP or WHEP client, sends the tone and ends with one line of JSON.
+`rtc_echo` prints a URL, answers each offer posted there and sends all audio and messages back. `rtc_call` offers like a WHIP or WHEP client, sends a tone on each track and ends with one line of JSON. Later offers of a call go to the `Location` of its first answer.
 
 ```sh
 blood run --release rtc_echo.main
 blood run --release rtc_call.main -- 8889 /room/whip sendonly 5
 ```
 
-`node --test tools/e2e/rtc.test.mjs` connects the two with each other and `rtc_call` with Chrome.
+More words change the call:
+
+| Word | What it does |
+| --- | --- |
+| `tracks=3` | starts with three tracks |
+| `data` | sends a message on a data channel every second |
+| `more=2` | adds a track after two seconds |
+| `restart=2` | starts ICE again after two seconds |
+| `tcp` | takes TCP connections too (`rtc_echo` as well) |
+| `turn=IP:PORT,NAME,PASSWORD` or `turn-tcp=…` | uses a TURN server (`rtc_echo` as well) |
+| `only=udp`, `only=tcp` or `only=relay` | lets nothing else through (`rtc_echo` as well) |
+
+`node --test tools/e2e/rtc.test.mjs` connects the two with each other and both with Chrome.

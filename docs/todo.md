@@ -25,8 +25,7 @@ Weak points that design discussions and reviews found and that we put off. The o
 - `connect` when all connections are in use. Only accepting makes a connection that is closed and waits for its peer give up its place.
 
 ## rtc
-- Opus, a second offer in the same call, more than one audio track, data channels and TURN, in this order. [webrtc-interop.md](webrtc-interop.md) says what each of them stops.
-- Say why DTLS failed.
+- What [webrtc-interop.md](webrtc-interop.md) lists as missing, in its order.
 - Wipe the SRTP keys from memory when a call closes.
 - Until DTLS has its keys, data that forges the peer's address and port can't be told from the real data. The peer's retransmission repairs a forged `ClientHello` or early `Finished`, but if something like a forged certificate arrives first, the call fails to start. Wait for the real retransmission instead of failing.
 

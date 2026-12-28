@@ -280,6 +280,7 @@ The JSON of a flow has this fixed form.
 - **`apps/parrot`**: a parrot that answers with your voice when you speak and that you can interrupt. It needs no API key. You can talk to it over both WebSocket and WebRTC.
 - **`apps/studio`**: draw a flow on the page, save it, and try it right there by talking. For the language model and the rest it connects to OpenAI-compatible HTTP servers (such as Ollama or a local Whisper). Without them you can still try a flow that has no `model`, by text.
 - **`apps/call`**: the wiring of one call, which the two apps share. It only joins the libraries and holds no sockets (`caps: []`).
+- **`apps/lines`**: how the datagrams of calls get in and out, which the apps and the call tools share: one UDP port, TCP connections and a TURN server. It joins `evloop` and `rtc`.
 
 ```blood
 Talk                               // one conversation: finds speech, records it, and gives out the reply's audio on time; always 16 kHz
@@ -297,6 +298,10 @@ RtcDesk                            // all WebRTC calls, each with one audio trac
   desk.replace(now, old, offer, reach, entropy, mut out)              // reconnects: ends old if the offer is valid; works even when full
   desk.receive(now, from, datagram, mut out: Vec<rtc.Transmit>, mut events: Vec<DeskEvent>)   // Connected / Heard / Closed, each with its call
   desk.send(now, call, frame, mut out)   desk.close(now, call, mut out)   desk.deadline()   desk.tick(now, mut out, mut events)
+Lines                              // tell it what the loop tells you, hand what has arrived to the calls and give it what they send
+  Lines.new(udp, tcp, relay, seed)   lines.reach() -> rtc.Reach       // `relay` is in it once the TURN server has given us an address
+  lines.accepted / received / closed / datagram / tick / deadline     // as in evloop's App
+  lines.send(out: [rtc.Transmit], mut io)   lines.claimed(from, now)  // keeps the connection of a call open
 ```
 
 The WebRTC answer names this computer's address on the LAN. Once a page may use the microphone, neither Chrome nor Edge tries a candidate at `127.0.0.1` any more (we measured this). UDP listens on the LAN address too. Without a LAN we use `127.0.0.1`. HTTP listens only on `127.0.0.1`.
