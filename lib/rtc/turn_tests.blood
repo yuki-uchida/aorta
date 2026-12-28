@@ -1,24 +1,24 @@
 namespace rtc
 
-priv const TT_REALM: str = "example.org"
-priv const TT_USER: str = "user"
-priv const TT_PASS: str = "pass"
-priv const TT_SEC: u64 = 1_000_000_000
-priv const TT_MS: u64 = 1_000_000
+priv const TNT_REALM: str = "example.org"
+priv const TNT_USER: str = "user"
+priv const TNT_PASS: str = "pass"
+priv const TNT_SEC: u64 = 1_000_000_000
+priv const TNT_MS: u64 = 1_000_000
 
-priv fn tt_hex(s: str) -> Vec<u8> {
+priv fn tnt_hex(s: str) -> Vec<u8> {
     std.text.from_hex(s) catch { std.Malformed { .. } => [] }
 }
 
-priv fn tt_addr(host: u8, port: u16) -> Addr {
+priv fn tnt_addr(host: u8, port: u16) -> Addr {
     Addr { ip: [192, 0, 2, host, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port }
 }
 
-priv fn tt_v6_addr(host: u8, port: u16) -> Addr {
+priv fn tnt_v6_addr(host: u8, port: u16) -> Addr {
     Addr { is_v6: true, ip: [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, host], port }
 }
 
-priv fn tt_ip_eq(a: Addr, b: Addr) -> bool {
+priv fn tnt_ip_eq(a: Addr, b: Addr) -> bool {
     if a.is_v6 != b.is_v6 { return false }
     if a.is_v6 {
         for i in 0..16 { if a.ip[i] != b.ip[i] { return false } }
@@ -126,6 +126,11 @@ priv fn srv_parse(d: [u8]) -> Option<SrvMsg> {
     .Some(msg)
 }
 
+/// Whether an Allocate asks for UDP and the family of `relayed`, which it names only for IPv6.
+priv fn tnt_asks_for(m: SrvMsg, relayed: Addr) -> bool {
+    m.transport == .Some(17u8) && m.family == (if relayed.is_v6 { .Some(2u8) } else { .None })
+}
+
 @derive(Copy, Eq)
 priv struct SrvChannel { priv channel: u16, priv addr: Addr }
 
@@ -160,8 +165,8 @@ priv struct FakeTurn {
 
 priv fn FakeTurn.new(lifetime: u32, stream: bool) -> FakeTurn {
     FakeTurn {
-        username: TT_USER, password: TT_PASS, realm: TT_REALM, nonce: "nonce-1", nonce_id: 1,
-        lifetime, relayed: tt_addr(15, 50000), mapped: tt_addr(1, 7000), allocated: false,
+        username: TNT_USER, password: TNT_PASS, realm: TNT_REALM, nonce: "nonce-1", nonce_id: 1,
+        lifetime, relayed: tnt_addr(15, 50000), mapped: tnt_addr(1, 7000), allocated: false,
         expire_nonce: false, stale_count: 0, bad: 0, forbid: .None, permissions: [], channels: [],
         sent: [], refresh_times: [], permission_times: [], requests: [], saw_channel_data: 0, saw_send_indication: 0,
         stream, unpermitted: 0,
@@ -201,7 +206,7 @@ priv fn srv_success_type(req: u16) -> u16 {
 }
 
 priv fn FakeTurn.allows(s: FakeTurn, addr: Addr) -> bool {
-    s.permissions.any(|p| tt_ip_eq(p, addr))
+    s.permissions.any(|p| tnt_ip_eq(p, addr))
 }
 
 priv fn FakeTurn.channel_for(s: FakeTurn, addr: Addr) -> Option<u16> {
@@ -322,11 +327,7 @@ priv fn FakeTurn.handle(mut s: FakeTurn, now: u64, packet: [u8], mut replies: Ve
     s.requests.push(m.msg_type)
     if m.msg_type == TURN_TYPE_ALLOCATE_REQUEST && m.mi_at is .None {
         if m.username is .Some(_) || m.realm is .Some(_) || m.nonce is .Some(_) { s.bad += 1 }
-        if m.kinds.len() != 3 || m.kinds[0] != TURN_ATTR_REQUESTED_TRANSPORT
-            || m.kinds[1] != TURN_ATTR_REQUESTED_ADDRESS_FAMILY || m.kinds[2] != ATTR_FINGERPRINT {
-            s.bad += 1
-        }
-        if m.transport != .Some(17u8) || (m.family != .Some(1u8) && m.family != .Some(2u8)) { s.bad += 1 }
+        if !tnt_asks_for(m, s.relayed) { s.bad += 1 }
         srv_reply_401(s, m.msg_type, m.tx, mut replies)
         return
     }
@@ -339,12 +340,7 @@ priv fn FakeTurn.handle(mut s: FakeTurn, now: u64, packet: [u8], mut replies: Ve
     if problem != 0 { return }
     match m.msg_type {
         TURN_TYPE_ALLOCATE_REQUEST => {
-            if m.kinds.len() != 7 || m.kinds[3] != TURN_ATTR_REQUESTED_TRANSPORT
-                || m.kinds[4] != TURN_ATTR_REQUESTED_ADDRESS_FAMILY {
-                s.bad += 1
-                return
-            }
-            if m.transport != .Some(17u8) || (m.family != .Some(1u8) && m.family != .Some(2u8)) { s.bad += 1 }
+            if !tnt_asks_for(m, s.relayed) { s.bad += 1; return }
             s.allocated = true
             let out = std.bytes.Bytes.new()
             push_header(mut out, 0x0103, m.tx)
@@ -374,7 +370,7 @@ priv fn FakeTurn.handle(mut s: FakeTurn, now: u64, packet: [u8], mut replies: Ve
             s.permission_times.push(now)
             if m.kinds.len() != 6 || m.kinds[3] != TURN_ATTR_XOR_PEER_ADDRESS { s.bad += 1; return }
             let .Some(peer) = m.peer else { s.bad += 1; return }
-            if s.forbid is .Some(f) && tt_ip_eq(f, peer) {
+            if s.forbid is .Some(f) && tnt_ip_eq(f, peer) {
                 s.reply_error(m.msg_type, m.tx, 403, mut replies)
                 return
             }
@@ -390,7 +386,7 @@ priv fn FakeTurn.handle(mut s: FakeTurn, now: u64, packet: [u8], mut replies: Ve
             let .Some(peer) = m.peer else { s.bad += 1; return }
             let .Some(channel) = m.channel else { s.bad += 1; return }
             if channel < 0x4000 || channel > 0x4fff { s.bad += 1; return }
-            if s.forbid is .Some(f) && tt_ip_eq(f, peer) {
+            if s.forbid is .Some(f) && tnt_ip_eq(f, peer) {
                 s.reply_error(m.msg_type, m.tx, 403, mut replies)
                 return
             }
@@ -443,7 +439,7 @@ priv struct Net {
 }
 
 priv fn Net.new(stream: bool, is_v6: bool, lifetime: u32) -> Net {
-    let login = TurnLogin { username: TT_USER, password: TT_PASS }
+    let login = TurnLogin { username: TNT_USER, password: TNT_PASS }
     Net {
         client: Turn.new(login, stream, if is_v6 { .V6 } else { .V4 }, [7; 32], 0),
         server: FakeTurn.new(lifetime, stream),
@@ -528,16 +524,16 @@ priv fn Net.count_data(n: Net) -> u64 {
 priv fn Net.clear_events(mut n: Net) { n.events.clear() }
 
 test "the RFC 5769 section 2.4 request verifies with the long-term key" {
-    let req = tt_hex("000100602112a44278ad3433c6ad72c029da412e00060012e3839ee38388e383aae38383e382afe382b900000015001c662f2f3439396b39353464364f4c33346f4c394653547679363473410014000b6578616d706c652e6f72670000080014f67024656dd64a3e02b8e0712e85c9a28ca89666")
+    let req = tnt_hex("000100602112a44278ad3433c6ad72c029da412e00060012e3839ee38388e383aae38383e382afe382b900000015001c662f2f3439396b39353464364f4c33346f4c394653547679363473410014000b6578616d706c652e6f72670000080014f67024656dd64a3e02b8e0712e85c9a28ca89666")
     assert req.len() == 116
-    let user_bytes = tt_hex("e3839ee38388e383aae38383e382afe382b9")
+    let user_bytes = tnt_hex("e3839ee38388e383aae38383e382afe382b9")
     let user = std.bytes.to_str(user_bytes)?
     let key = turn_key(user, "example.org", "TheMatrIX")
     assert verify_integrity_key(req, 92, key)
     let wrong = turn_key(user, "example.org", "TheMatrix")
     assert !verify_integrity_key(req, 92, wrong)
     // RFC 8489, section 9.2.2: MD5("user:realm:pass").
-    assert std.bytes.eq(turn_key("user", "realm", "pass"), tt_hex("8493fbc53ba582fb4c044c456bdc40eb"))
+    assert std.bytes.eq(turn_key("user", "realm", "pass"), tnt_hex("8493fbc53ba582fb4c044c456bdc40eb"))
 }
 
 test "a UDP allocation asks unauthenticated, then signs with the realm and nonce" {
@@ -550,28 +546,28 @@ test "a UDP allocation asks unauthenticated, then signs with the realm and nonce
     assert net.server.requests.len() == 2
     assert net.server.requests[0] == TURN_TYPE_ALLOCATE_REQUEST
     assert net.server.requests[1] == TURN_TYPE_ALLOCATE_REQUEST
-    assert net.client.relayed() == .Some(tt_addr(15, 50000))
-    assert net.client.mapped() == .Some(tt_addr(1, 7000))
-    assert net.client.deadline() == .Some(540 * TT_SEC)
+    assert net.client.relayed() == .Some(tnt_addr(15, 50000))
+    assert net.client.mapped() == .Some(tnt_addr(1, 7000))
+    assert net.client.deadline() == .Some(540 * TNT_SEC)
 }
 
 test "an IPv6 caller asks for an IPv6 relay" {
     let net = Net.new(false, true, 600)
-    net.server.relayed = tt_v6_addr(9, 6000)
-    net.server.mapped = tt_v6_addr(2, 7000)
+    net.server.relayed = tnt_v6_addr(9, 6000)
+    net.server.mapped = tnt_v6_addr(2, 7000)
     let out: Vec<Vec<u8>> = []
     net.client.tick(0, mut out)
     net.deliver(0, mut out)
     assert net.events.any(|e| e == .Allocated)
     assert net.server.bad == 0
-    assert net.client.relayed() == .Some(tt_v6_addr(9, 6000))
-    assert net.client.mapped() == .Some(tt_v6_addr(2, 7000))
+    assert net.client.relayed() == .Some(tnt_v6_addr(9, 6000))
+    assert net.client.mapped() == .Some(tnt_v6_addr(2, 7000))
 }
 
-priv fn tt_login() -> TurnLogin { TurnLogin { username: TT_USER, password: TT_PASS } }
+priv fn tnt_login() -> TurnLogin { TurnLogin { username: TNT_USER, password: TNT_PASS } }
 
-priv fn tt_signed_allocate_open() -> (Turn, [u8; 12]) {
-    let t = Turn.new(tt_login(), false, .V4, [7; 32], 0)
+priv fn tnt_signed_allocate_open() -> (Turn, [u8; 12]) {
+    let t = Turn.new(tnt_login(), false, .V4, [7; 32], 0)
     let out: Vec<Vec<u8>> = []
     t.tick(0, mut out)
     let s = FakeTurn.new(600, false)
@@ -583,7 +579,7 @@ priv fn tt_signed_allocate_open() -> (Turn, [u8; 12]) {
     (t, transaction_of(signed_out[0]))
 }
 
-priv fn tt_alloc_reply(tx: [u8; 12], s: FakeTurn, mode: u8) -> Vec<u8> {
+priv fn tnt_alloc_reply(tx: [u8; 12], s: FakeTurn, mode: u8) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     push_header(mut out, 0x0103, tx)
     srv_attr_u32(mut out, TURN_ATTR_LIFETIME, 600)
@@ -599,7 +595,7 @@ priv fn tt_alloc_reply(tx: [u8; 12], s: FakeTurn, mode: u8) -> Vec<u8> {
     out.into_vec()
 }
 
-priv fn tt_error_reply(req_type: u16, tx: [u8; 12], code: u16, s: FakeTurn, mode: u8) -> Vec<u8> {
+priv fn tnt_error_reply(req_type: u16, tx: [u8; 12], code: u16, s: FakeTurn, mode: u8) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     push_header(mut out, srv_error_type(req_type), tx)
     srv_push_error(mut out, code)
@@ -614,7 +610,7 @@ priv fn tt_error_reply(req_type: u16, tx: [u8; 12], code: u16, s: FakeTurn, mode
 }
 
 test "UDP requests repeat at the RFC 8489 intervals and give up after 39.5 seconds" {
-    let t = Turn.new(tt_login(), false, .V4, [7; 32], 0)
+    let t = Turn.new(tnt_login(), false, .V4, [7; 32], 0)
     let times: Vec<u64> = []
     let out: Vec<Vec<u8>> = []
     t.tick(0, mut out)
@@ -632,61 +628,61 @@ test "UDP requests repeat at the RFC 8489 intervals and give up after 39.5 secon
     }
     let ms: Vec<u64> = [0, 500, 1500, 3500, 7500, 15500, 31500]
     assert times.len() == ms.len()
-    for i in 0..ms.len() { assert times[i] == ms[i] * TT_MS }
+    for i in 0..ms.len() { assert times[i] == ms[i] * TNT_MS }
     assert t.deadline() is .None
     let late: Vec<Vec<u8>> = []
-    t.tick(50 * TT_SEC, mut late)
+    t.tick(50 * TNT_SEC, mut late)
     assert late.is_empty()
 }
 
 test "TCP requests are sent once and give up after 39.5 seconds" {
-    let t = Turn.new(tt_login(), true, .V4, [7; 32], 0)
+    let t = Turn.new(tnt_login(), true, .V4, [7; 32], 0)
     let out: Vec<Vec<u8>> = []
     t.tick(0, mut out)
     assert out.len() == 1
-    assert t.deadline() == .Some(39_500 * TT_MS)
+    assert t.deadline() == .Some(39_500 * TNT_MS)
     let later: Vec<Vec<u8>> = []
-    t.tick(1 * TT_SEC, mut later)
-    t.tick(39_400 * TT_MS, mut later)
+    t.tick(1 * TNT_SEC, mut later)
+    t.tick(39_400 * TNT_MS, mut later)
     assert later.is_empty()
-    t.tick(39_500 * TT_MS, mut later)
+    t.tick(39_500 * TNT_MS, mut later)
     assert later.is_empty()
     assert t.deadline() is .None
 }
 
 test "a success or an error with a wrong or missing MESSAGE-INTEGRITY is ignored" {
-    let (t, tx) = tt_signed_allocate_open()
+    let (t, tx) = tnt_signed_allocate_open()
     let s = FakeTurn.new(600, false)
-    assert t.receive(0, tt_alloc_reply(tx, s, 1), mut []) == .Nothing
-    assert t.receive(0, tt_alloc_reply(tx, s, 2), mut []) == .Nothing
-    assert t.receive(0, tt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx, 403, s, 1), mut []) == .Nothing
-    assert t.receive(0, tt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx, 403, s, 2), mut []) == .Nothing
+    assert t.receive(0, tnt_alloc_reply(tx, s, 1), mut []) == .Nothing
+    assert t.receive(0, tnt_alloc_reply(tx, s, 2), mut []) == .Nothing
+    assert t.receive(0, tnt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx, 403, s, 1), mut []) == .Nothing
+    assert t.receive(0, tnt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx, 403, s, 2), mut []) == .Nothing
     assert t.relayed() is .None
-    assert t.deadline() == .Some(500 * TT_MS)
-    assert t.receive(0, tt_alloc_reply(tx, s, 0), mut []) == .Allocated
-    assert t.relayed() == .Some(tt_addr(15, 50000))
-    let (t2, tx2) = tt_signed_allocate_open()
-    assert t2.receive(0, tt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx2, 403, s, 0), mut []) == .Failed { code: 403 }
+    assert t.deadline() == .Some(500 * TNT_MS)
+    assert t.receive(0, tnt_alloc_reply(tx, s, 0), mut []) == .Allocated
+    assert t.relayed() == .Some(tnt_addr(15, 50000))
+    let (t2, tx2) = tnt_signed_allocate_open()
+    assert t2.receive(0, tnt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx2, 403, s, 0), mut []) == .Failed { code: 403 }
     assert t2.deadline() is .None
 }
 
 test "every other Allocate error and a 401 to a signed request are Failed" {
     let s = FakeTurn.new(600, false)
     for code in [400u16, 403, 437, 440, 486, 508] {
-        let (t, tx) = tt_signed_allocate_open()
-        let ev = t.receive(0, tt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx, code, s, 0), mut [])
+        let (t, tx) = tnt_signed_allocate_open()
+        let ev = t.receive(0, tnt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx, code, s, 0), mut [])
         assert ev == .Failed { code }
         assert t.relayed() is .None && t.deadline() is .None
     }
-    let (t2, tx2) = tt_signed_allocate_open()
-    assert t2.receive(0, tt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx2, 401, s, 0), mut []) == .Failed { code: 401 }
+    let (t2, tx2) = tnt_signed_allocate_open()
+    assert t2.receive(0, tnt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx2, 401, s, 0), mut []) == .Failed { code: 401 }
     assert t2.deadline() is .None
 }
 
 test "send keeps the last four packets until the permission, uses Send indications, then ChannelData" {
     let net = Net.new(false, false, 600)
     assert net.alloc()
-    let peer = tt_addr(5, 5000)
+    let peer = tnt_addr(5, 5000)
     let out: Vec<Vec<u8>> = []
     for i in 1..=5u64 {
         let d: [u8] = [i.to_u8()]
@@ -726,7 +722,7 @@ test "send keeps the last four packets until the permission, uses Send indicatio
 test "over TCP ChannelData is padded to four bytes on the way out and read with padding on the way in" {
     let net = Net.new(true, false, 600)
     assert net.alloc()
-    let peer = tt_addr(6, 6000)
+    let peer = tnt_addr(6, 6000)
     net.send(peer, "first")
     let out: Vec<Vec<u8>> = []
     net.client.send(net.now, peer, "abc", mut out)
@@ -744,8 +740,8 @@ test "over TCP ChannelData is padded to four bytes on the way out and read with 
 test "a 438 in the middle of a call brings a new nonce and retries with a new transaction" {
     let net = Net.new(false, false, 600)
     assert net.alloc()
-    let peer = tt_addr(7, 7000)
-    let second = tt_addr(8, 8000)
+    let peer = tnt_addr(7, 7000)
+    let second = tnt_addr(8, 8000)
     net.send(peer, "before")
     let old_nonce = net.server.nonce.clone()
     net.server.expire_nonce = true
@@ -757,7 +753,7 @@ test "a 438 in the middle of a call brings a new nonce and retries with a new tr
     assert std.bytes.eq(net.server.sent[net.server.sent.len() - 1].bytes, "during")
     net.send(peer, "after")
     assert std.bytes.eq(net.server.sent[net.server.sent.len() - 1].bytes, "after")
-    net.advance(240 * TT_SEC)
+    net.advance(240 * TNT_SEC)
     assert net.server.bad == 0
     assert net.server.refresh_times.len() == 0
 }
@@ -765,8 +761,8 @@ test "a 438 in the middle of a call brings a new nonce and retries with a new tr
 test "a 403 to one peer affects only that peer" {
     let net = Net.new(false, false, 600)
     assert net.alloc()
-    let bad = tt_addr(8, 8000)
-    let good = tt_addr(9, 9000)
+    let bad = tnt_addr(8, 8000)
+    let good = tnt_addr(9, 9000)
     net.server.forbid = .Some(bad)
     net.send(bad, "blocked")
     net.send(good, "allowed")
@@ -782,28 +778,37 @@ test "a 403 to one peer affects only that peer" {
     assert net.server.bad == 0
 }
 
-test "at most sixteen peers are kept and the one that was quiet longest is replaced" {
+test "there is a limit to the peers, and the one that was quiet longest makes room" {
     let net = Net.new(false, false, 600)
     assert net.alloc()
-    for i in 0..16u64 {
-        net.now = i * TT_SEC
-        let d: Vec<u8> = [i.to_u8()]
-        net.send(tt_addr((i + 1).to_u8(), 5000), d)
+    for i in 0..TURN_MAX_PEERS {
+        net.now = i * TNT_MS
+        let peer = if i == 0 { tnt_addr(1, 5000) } else { tnt_addr(2, i.to_u16()) }
+        net.send(peer, "hello")
     }
     assert net.server.bad == 0
-    net.now = 20 * TT_SEC
-    let fresh = tt_addr(30, 5000)
+    net.now = TNT_SEC
+    let fresh = tnt_addr(30, 5000)
     net.send(fresh, "fresh")
     assert net.server.bad == 0
     net.clear_events()
-    assert net.from_peer(tt_addr(1, 5000), "late")
+    assert net.from_peer(tnt_addr(1, 5000), "late")
     assert net.count_data() == 0
     assert net.from_peer(fresh, "ok")
     assert net.count_data() == 1
     assert net.events[0] == .Data { from: fresh, bytes: std.bytes.of_str("ok") }
+    assert net.client.peers.len() == TURN_MAX_PEERS
 }
 
-priv fn tt_data_packet(from: Addr, data: [u8]) -> Vec<u8> {
+test "a peer that makes room takes its open requests along" {
+    let t = Turn.new(TurnLogin { username: TNT_USER, password: TNT_PASS }, false, .V4, [3; 32], 0)
+    t.phase = .Allocated
+    for i in 0..1000u16 { t.send(i.to_u64(), tnt_addr(2, i), "hello", mut []) }
+    assert t.peers.len() == TURN_MAX_PEERS
+    assert t.requests.len() == 1 + 2 * TURN_MAX_PEERS
+}
+
+priv fn tnt_data_packet(from: Addr, data: [u8]) -> Vec<u8> {
     let tx: [u8; 12] = [0x33; 12]
     let msg = std.bytes.Bytes.new()
     push_header(mut msg, TURN_TYPE_DATA_INDICATION, tx)
@@ -820,14 +825,14 @@ priv fn tt_data_packet(from: Addr, data: [u8]) -> Vec<u8> {
 test "only Data and ChannelData from a peer with a permission are delivered" {
     let net = Net.new(false, false, 600)
     assert net.alloc()
-    let peer = tt_addr(9, 9000)
-    let stranger = tt_addr(10, 9000)
-    assert net.client.receive(0, tt_data_packet(peer, "early"), mut []) == .Nothing
+    let peer = tnt_addr(9, 9000)
+    let stranger = tnt_addr(10, 9000)
+    assert net.client.receive(0, tnt_data_packet(peer, "early"), mut []) == .Nothing
     assert net.client.receive(0, turn_build_channel(0x4000, "early", false), mut []) == .Nothing
     net.send(peer, "hi")
     net.clear_events()
-    assert net.client.receive(0, tt_data_packet(peer, "ind"), mut []) == .Data { from: peer, bytes: std.bytes.of_str("ind") }
-    assert net.client.receive(0, tt_data_packet(stranger, "no"), mut []) == .Nothing
+    assert net.client.receive(0, tnt_data_packet(peer, "ind"), mut []) == .Data { from: peer, bytes: std.bytes.of_str("ind") }
+    assert net.client.receive(0, tnt_data_packet(stranger, "no"), mut []) == .Nothing
     let .Some(ch) = net.server.channel_for(peer) else { return }
     assert net.client.receive(0, turn_build_channel(ch, "chan", false), mut []) == .Data { from: peer, bytes: std.bytes.of_str("chan") }
     let truncated = turn_build_channel(ch, "chan", false)
@@ -837,32 +842,32 @@ test "only Data and ChannelData from a peer with a permission are delivered" {
 test "a permission is refreshed every four minutes only while the peer is used" {
     let net = Net.new(false, false, 600)
     assert net.alloc()
-    let peer = tt_addr(11, 11000)
+    let peer = tnt_addr(11, 11000)
     net.send(peer, "first")
     net.send(peer, "used")
-    net.advance(240 * TT_SEC)
+    net.advance(240 * TNT_SEC)
     assert net.server.permission_times.len() == 2
     assert net.server.permission_times[0] == 0
-    assert net.server.permission_times[1] == 240 * TT_SEC
+    assert net.server.permission_times[1] == 240 * TNT_SEC
     assert net.server.bad == 0
-    net.advance(480 * TT_SEC)
+    net.advance(480 * TNT_SEC)
     assert net.server.permission_times.len() == 2
     net.send(peer, "more")
-    net.advance(481 * TT_SEC)
+    net.advance(481 * TNT_SEC)
     assert net.server.permission_times.len() == 3
-    assert net.server.permission_times[2] == 480 * TT_SEC
+    assert net.server.permission_times[2] == 480 * TNT_SEC
     assert net.server.bad == 0
 }
 
 test "the allocation is refreshed a minute before it ends over two hours" {
     let net = Net.new(false, false, 600)
     assert net.alloc()
-    let peer = tt_addr(12, 12000)
+    let peer = tnt_addr(12, 12000)
     net.send(peer, "keep")
-    net.advance(7200 * TT_SEC)
+    net.advance(7200 * TNT_SEC)
     assert net.server.bad == 0
     assert net.server.refresh_times.len() == 13
-    for i in 0..13 { assert net.server.refresh_times[i] == (i + 1) * 540 * TT_SEC }
+    for i in 0..13 { assert net.server.refresh_times[i] == (i + 1) * 540 * TNT_SEC }
     assert net.server.allocated
     assert net.client.relayed() is .Some(_)
 }
@@ -873,12 +878,12 @@ test "allocation and data work over a link that drops every fifth packet" {
     let out: Vec<Vec<u8>> = []
     net.client.tick(0, mut out)
     net.deliver(0, mut out)
-    if !net.events.any(|e| e == .Allocated) { net.advance(5 * TT_SEC) }
+    if !net.events.any(|e| e == .Allocated) { net.advance(5 * TNT_SEC) }
     assert net.events.any(|e| e == .Allocated)
-    let peer = tt_addr(13, 13000)
+    let peer = tnt_addr(13, 13000)
     for i in 0..8u64 {
         net.send(peer, [i.to_u8()])
-        net.advance(net.now + TT_SEC)
+        net.advance(net.now + TNT_SEC)
     }
     assert net.server.bad == 0 && net.server.unpermitted == 0
     assert net.server.sent.len() >= 1
@@ -886,13 +891,13 @@ test "allocation and data work over a link that drops every fifth packet" {
     assert net.client.deadline() is .Some(_)
 }
 
-priv fn tt_repeat(c: u8, n: u64) -> str fails { std.Malformed } {
+priv fn tnt_repeat(c: u8, n: u64) -> str fails { std.Malformed } {
     let b = std.bytes.Bytes.new()
     for _ in 0..n { b.push_byte(c) }
     b.to_str()?
 }
 
-priv fn tt_401_packet(tx: [u8; 12], realm: str, nonce: str) -> Vec<u8> {
+priv fn tnt_401_packet(tx: [u8; 12], realm: str, nonce: str) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
     push_header(mut b, 0x0113, tx)
     srv_push_error(mut b, 401)
@@ -903,30 +908,30 @@ priv fn tt_401_packet(tx: [u8; 12], realm: str, nonce: str) -> Vec<u8> {
 }
 
 test "a realm or nonce longer than RFC 8489 allows is ignored" {
-    let t = Turn.new(tt_login(), false, .V4, [7; 32], 0)
+    let t = Turn.new(tnt_login(), false, .V4, [7; 32], 0)
     let out: Vec<Vec<u8>> = []
     t.tick(0, mut out)
     let tx = transaction_of(out[0])
     let replies: Vec<Vec<u8>> = []
-    assert t.receive(0, tt_401_packet(tx, tt_repeat('r', 128)?, "n"), mut replies) == .Nothing
+    assert t.receive(0, tnt_401_packet(tx, tnt_repeat('r', 128)?, "n"), mut replies) == .Nothing
     assert replies.is_empty()
     let bad_nonce: Vec<Vec<u8>> = []
-    assert t.receive(0, tt_401_packet(tx, "realm", tt_repeat('n', 128)?), mut bad_nonce) == .Nothing
+    assert t.receive(0, tnt_401_packet(tx, "realm", tnt_repeat('n', 128)?), mut bad_nonce) == .Nothing
     assert bad_nonce.is_empty()
-    let realm = tt_repeat('r', 127)?
+    let realm = tnt_repeat('r', 127)?
     let good: Vec<Vec<u8>> = []
-    assert t.receive(0, tt_401_packet(tx, realm, "n"), mut good) == .Nothing
+    assert t.receive(0, tnt_401_packet(tx, realm, "n"), mut good) == .Nothing
     assert good.len() == 1
     let m = srv_parse(good[0]) ?? return
-    assert m.realm == .Some(realm) && m.username == .Some(TT_USER) && m.nonce == .Some("n")
-    let longest = tt_repeat('u', 508)?
-    let _ = Turn.new(TurnLogin { username: longest, password: TT_PASS }, false, .V4, [7; 32], 0)
+    assert m.realm == .Some(realm) && m.username == .Some(TNT_USER) && m.nonce == .Some("n")
+    let longest = tnt_repeat('u', 508)?
+    let _ = Turn.new(TurnLogin { username: longest, password: TNT_PASS }, false, .V4, [7; 32], 0)
 }
 
 test "close sends a signed Refresh with lifetime zero and stops" {
     let net = Net.new(false, false, 600)
     assert net.alloc()
-    let peer = tt_addr(14, 14000)
+    let peer = tnt_addr(14, 14000)
     net.send(peer, "hi")
     let out: Vec<Vec<u8>> = []
     net.client.close(mut out)
@@ -938,14 +943,14 @@ test "close sends a signed Refresh with lifetime zero and stops" {
     assert net.server.bad == 0 && net.server.refresh_times.len() == 1 && !net.server.allocated
     assert net.client.deadline() is .None
     let after: Vec<Vec<u8>> = []
-    net.client.tick(1000 * TT_SEC, mut after)
+    net.client.tick(1000 * TNT_SEC, mut after)
     net.client.send(0, peer, "late", mut after)
     assert after.is_empty()
-    assert net.client.receive(0, tt_data_packet(peer, "late"), mut []) == .Nothing
+    assert net.client.receive(0, tnt_data_packet(peer, "late"), mut []) == .Nothing
 }
 
-priv fn tt_allocated_client() -> Turn {
-    let client = Turn.new(tt_login(), false, .V4, [7; 32], 0)
+priv fn tnt_allocated_client() -> Turn {
+    let client = Turn.new(tnt_login(), false, .V4, [7; 32], 0)
     let srv = FakeTurn.new(600, false)
     let out: Vec<Vec<u8>> = []
     client.tick(0, mut out)
@@ -962,13 +967,13 @@ priv fn tt_allocated_client() -> Turn {
 test "random and damaged packets never trap in any state" {
     verify.property(name: "turn_damaged", seed: 0x7a17_c0deu64, trials: 80u64, shrink_replays: 60u64) { mut t =>
         let state = t.pick(5)
-        let client = Turn.new(tt_login(), false, .V4, [7; 32], 0)
+        let client = Turn.new(tnt_login(), false, .V4, [7; 32], 0)
         if state == 1 { let out: Vec<Vec<u8>> = []; client.tick(0, mut out) }
-        if state == 2 { client = tt_allocated_client() }
+        if state == 2 { client = tnt_allocated_client() }
         if state == 3 {
-            client = tt_allocated_client()
+            client = tnt_allocated_client()
             let out: Vec<Vec<u8>> = []
-            client.send(0, tt_addr(2, 2000), "queued", mut out)
+            client.send(0, tnt_addr(2, 2000), "queued", mut out)
         }
         if state == 4 { client.close(mut []) }
         let mode = t.pick(4)
@@ -976,7 +981,7 @@ test "random and damaged packets never trap in any state" {
             t.bytes(1 + t.pick(140))
         } else if mode == 1 {
             let data = t.bytes(t.pick(24))
-            let good = tt_data_packet(tt_addr(2, 2000), data)
+            let good = tnt_data_packet(tnt_addr(2, 2000), data)
             if t.pick(2) == 0 {
                 let cut = t.pick(good.len())
                 good.slice(0, cut)
@@ -1000,7 +1005,7 @@ test "random and damaged packets never trap in any state" {
             }
         } else {
             let tx: [u8; 12] = [0x44; 12]
-            let good = tt_401_packet(tx, TT_REALM, "nonce-1")
+            let good = tnt_401_packet(tx, TNT_REALM, "nonce-1")
             if t.pick(2) == 0 {
                 let cut = t.pick(good.len())
                 good.slice(0, cut)
@@ -1019,19 +1024,19 @@ test "random and damaged packets never trap in any state" {
 }
 
 test "an answer counts only for an open transaction" {
-    let (t, tx) = tt_signed_allocate_open()
+    let (t, tx) = tnt_signed_allocate_open()
     let s = FakeTurn.new(600, false)
-    assert t.receive(0, tt_alloc_reply([0x11; 12], s, 0), mut []) == .Nothing
+    assert t.receive(0, tnt_alloc_reply([0x11; 12], s, 0), mut []) == .Nothing
     assert t.relayed() is .None
-    assert t.receive(0, tt_alloc_reply(tx, s, 0), mut []) == .Allocated
-    assert t.receive(0, tt_alloc_reply(tx, s, 0), mut []) == .Nothing
-    assert t.receive(0, tt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx, 403, s, 0), mut []) == .Nothing
+    assert t.receive(0, tnt_alloc_reply(tx, s, 0), mut []) == .Allocated
+    assert t.receive(0, tnt_alloc_reply(tx, s, 0), mut []) == .Nothing
+    assert t.receive(0, tnt_error_reply(TURN_TYPE_ALLOCATE_REQUEST, tx, 403, s, 0), mut []) == .Nothing
     assert t.relayed() is .Some(_)
-    assert t.deadline() == .Some(540 * TT_SEC)
+    assert t.deadline() == .Some(540 * TNT_SEC)
 }
 
 test "a 438 to a signed Allocate or a Refresh gets a new nonce" {
-    let client = Turn.new(tt_login(), false, .V4, [7; 32], 0)
+    let client = Turn.new(tnt_login(), false, .V4, [7; 32], 0)
     let s = FakeTurn.new(600, false)
     let out: Vec<Vec<u8>> = []
     client.tick(0, mut out)
@@ -1055,7 +1060,7 @@ test "a 438 to a signed Allocate or a Refresh gets a new nonce" {
     let net = Net.new(false, false, 600)
     assert net.alloc()
     net.server.expire_nonce = true
-    net.advance(540 * TT_SEC)
+    net.advance(540 * TNT_SEC)
     assert net.server.stale_count >= 1 && net.server.refresh_times.len() == 1
     assert net.server.bad == 0
     assert net.client.relayed() is .Some(_)
@@ -1064,11 +1069,11 @@ test "a 438 to a signed Allocate or a Refresh gets a new nonce" {
 test "a used channel is refreshed before its ten minutes are over" {
     let net = Net.new(false, false, 600)
     assert net.alloc()
-    let peer = tt_addr(15, 15000)
+    let peer = tnt_addr(15, 15000)
     net.send(peer, "one")
     net.send(peer, "two")
     let sends_before = net.server.saw_send_indication
-    net.advance(540 * TT_SEC)
+    net.advance(540 * TNT_SEC)
     assert net.server.bad == 0
     net.send(peer, "after")
     assert net.server.saw_channel_data >= 1
