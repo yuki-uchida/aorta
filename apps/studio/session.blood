@@ -60,7 +60,8 @@ priv struct Conversation {
 
 priv enum Phase {
     Waiting { voice_on: bool },
-    Running(Conversation),
+    /// On the heap, because a session moves with every packet.
+    Running(Box<Conversation>),
     Over,
 }
 
@@ -88,7 +89,7 @@ pub fn Session.receive(mut s: Session, now: u64, json: str, mut out: Vec<Want>) 
     let msg = PageMessage.parse(json, language) catch {
         BadPageMessage { why } => {
             let node = match s.phase {
-                .Running(c) => c.last_node.clone(),
+                .Running(c) => c.view().last_node.clone(),
                 .Waiting { .. } | .Over => "",
             }
             out.push(.Tell { json: write_error(why, node) })
@@ -99,21 +100,24 @@ pub fn Session.receive(mut s: Session, now: u64, json: str, mut out: Vec<Want>) 
         .Start { flow, inputs, real_calls } => s.start(now, flow, inputs, real_calls, mut out),
         .Stop => s.stop(mut out),
         .Text { text } => {
-            let .Some(c) = s.take_conv() else { return }
-            c.on_text(now, text, mut out)
-            s.put_conv(move c)
+            let .Some(held) = s.take_conv() else { return }
+            let c = held.view_of_mut()
+            c[0].on_text(now, text, mut out)
+            s.put_conv(move held)
         },
         .Silence => {
-            let .Some(c) = s.take_conv() else { return }
-            c.feed_runner(now, .Silence, mut out)
-            s.put_conv(move c)
+            let .Some(held) = s.take_conv() else { return }
+            let c = held.view_of_mut()
+            c[0].feed_runner(now, .Silence, mut out)
+            s.put_conv(move held)
         },
         .CallResult { status, body } => {
-            let .Some(c) = s.take_conv() else { return }
-            if !c.real_calls {
-                c.feed_runner(now, .CallDone { status, body }, mut out)
+            let .Some(held) = s.take_conv() else { return }
+            let c = held.view_of_mut()
+            if !c[0].real_calls {
+                c[0].feed_runner(now, .CallDone { status, body }, mut out)
             }
-            s.put_conv(move c)
+            s.put_conv(move held)
         },
     }
 }
@@ -137,68 +141,72 @@ pub fn Session.voice(mut s: Session, now: u64, on: bool, mut out: Vec<Want>) {
                 }
             }
         },
-        .Running(c) => {
+        .Running(held) => {
+            let c = held.view_of_mut()
             if !on {
-                if c.voice_on { c.leave_voice(now, mut out) }
-            } else if !c.voice_on {
-                match speech_missing_reason(c.settings, c.language) {
+                if c[0].voice_on { c[0].leave_voice(now, mut out) }
+            } else if !c[0].voice_on {
+                match speech_missing_reason(s.settings, s.language) {
                     .None => {
-                        c.voice_on = true
-                        c.expect_words(now)
+                        c[0].voice_on = true
+                        c[0].expect_words(now)
                     },
-                    .Some(why) => c.fail_runner(now, why, mut out),
+                    .Some(why) => c[0].fail_runner(now, why, mut out),
                 }
             }
-            s.put_conv(move c)
+            s.put_conv(move held)
         },
     }
 }
 
 /// Feeds 16 kHz microphone audio from the joined call.
 pub fn Session.hear(mut s: Session, now: u64, samples: [f32], mut out: Vec<Want>) {
-    let .Some(c) = s.take_conv() else { return }
-    if c.voice_on {
+    let .Some(held) = s.take_conv() else { return }
+    let c = held.view_of_mut()
+    if c[0].voice_on {
         let actions: Vec<voice.Action> = []
-        c.talk.hear(now, samples, mut actions)
-        c.apply_actions(now, actions, mut out)
+        c[0].talk.hear(now, samples, mut actions)
+        c[0].apply_actions(now, actions, mut out)
     }
-    s.put_conv(move c)
+    s.put_conv(move held)
 }
 
 /// Reports what happened to one fetch.
 pub fn Session.fetched(mut s: Session, now: u64, job_id: u64, event: Fetched, mut out: Vec<Want>) {
-    let .Some(c) = s.take_conv() else { return }
-    c.on_fetched(now, job_id, event, mut out)
-    s.put_conv(move c)
+    let .Some(held) = s.take_conv() else { return }
+    let c = held.view_of_mut()
+    c[0].on_fetched(now, job_id, event, mut out)
+    s.put_conv(move held)
 }
 
 /// When to call `tick` next, if anything is waiting on time.
 pub fn Session.deadline(s: Session) -> Option<u64> {
     match s.phase {
-        .Running(c) if !c.ended => c.deadline(),
+        .Running(c) if !c.view().ended => c.view().deadline(),
         .Waiting { .. } | .Running(_) | .Over => .None,
     }
 }
 
 /// Advances the clock: emits due audio frames and handles timers and call timeouts.
 pub fn Session.tick(mut s: Session, now: u64, mut frames: Vec<Vec<f32>>, mut out: Vec<Want>) {
-    let .Some(c) = s.take_conv() else { return }
+    let .Some(held) = s.take_conv() else { return }
+    let c = held.view_of_mut()
     let due_frames: Vec<Vec<f32>> = []
     let actions: Vec<voice.Action> = []
-    c.talk.tick(now, mut due_frames, mut actions)
-    if c.voice_on {
+    c[0].talk.tick(now, mut due_frames, mut actions)
+    if c[0].voice_on {
         for frame in move due_frames { frames.push(frame) }
     }
-    c.apply_actions(now, actions, mut out)
-    if !c.ended { c.expire_calls(now, mut out) }
-    s.put_conv(move c)
+    c[0].apply_actions(now, actions, mut out)
+    if !c[0].ended { c[0].expire_calls(now, mut out) }
+    s.put_conv(move held)
 }
 
 priv fn Session.take_phase(mut s: Session) -> Phase {
     std.mem.replace<Phase>(mut s.phase, .Over)
 }
 
-priv fn Session.take_conv(mut s: Session) -> Option<Conversation> {
+priv fn Session.take_conv(mut s: Session) -> Option<Box<Conversation>> {
     match s.take_phase() {
         .Running(c) => .Some(move c),
         other => {
@@ -208,12 +216,13 @@ priv fn Session.take_conv(mut s: Session) -> Option<Conversation> {
     }
 }
 
-priv fn Session.put_conv(mut s: Session, move c: Conversation) {
-    if c.ended {
+priv fn Session.put_conv(mut s: Session, move held: Box<Conversation>) {
+    let c = held.view_of_mut()
+    if c[0].ended {
         s.phase = .Over
     } else {
-        c.err_reported = false
-        s.phase = .Running(move c)
+        c[0].err_reported = false
+        s.phase = .Running(move held)
     }
 }
 
@@ -227,10 +236,11 @@ priv fn Session.start(
 ) {
     let voice_on = match s.take_phase() {
         .Waiting { voice_on } => voice_on,
-        .Running(c) => {
-            let text = studio.in_language(c.language, "The conversation has already started.", "会話はすでに始まっています。")
-            c.report_error(text, mut out)
-            s.put_conv(move c)
+        .Running(held) => {
+            let text = studio.in_language(s.language, "The conversation has already started.", "会話はすでに始まっています。")
+            let c = held.view_of_mut()
+            c[0].report_error(text, mut out)
+            s.put_conv(move held)
             return
         },
         .Over => return,
@@ -261,15 +271,16 @@ priv fn Session.start(
     let steps: Vec<studio.Step> = []
     conv.runner.start(mut steps)
     conv.apply_steps(now, steps, mut out)
-    s.put_conv(move conv)
+    s.put_conv(Box.new(move conv))
 }
 
 priv fn Session.stop(mut s: Session, mut out: Vec<Want>) {
     match s.take_phase() {
         .Over => {},
         .Waiting { voice_on } => if voice_on { out.push(.HangUp) },
-        .Running(c) => {
-            c.drop_all_jobs(mut out)
+        .Running(held) => {
+            let c = held.view_of_mut()
+            c[0].drop_all_jobs(mut out)
             out.push(.HangUp)
         },
     }
