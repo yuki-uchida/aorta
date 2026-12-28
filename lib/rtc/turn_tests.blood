@@ -840,8 +840,21 @@ test "a peer that made room and comes back is heard again" {
     assert net.from_peer(peer, "answer") && net.count_data() == 1
 }
 
+test "two peers never share a channel, not even the last one there is" {
+    let last: Vec<u16> = []
+    for port in 0..u16.MAX {
+        let alone = Turn.new(tnt_login(), false, .V4, [3; 32], 0)
+        alone.send(0, tnt_addr(2, port), "hello", mut [])
+        if alone.peers[0].channel == 0x4fff { last.push(port) }
+        if last.len() == 2 { break }
+    }
+    let t = Turn.new(tnt_login(), false, .V4, [3; 32], 0)
+    for port in last { t.send(0, tnt_addr(2, port), "hello", mut []) }
+    assert t.peers.map(|p| p.channel) == [0x4fff, 0x4000]
+}
+
 test "a peer that makes room takes its open requests along" {
-    let t = Turn.new(TurnLogin { username: TNT_USER, password: TNT_PASS }, false, .V4, [3; 32], 0)
+    let t = Turn.new(tnt_login(), false, .V4, [3; 32], 0)
     t.phase = .Allocated
     for i in 0..1000u16 { t.send(i.to_u64(), tnt_addr(2, i), "hello", mut []) }
     assert t.peers.len() == TURN_MAX_PEERS
