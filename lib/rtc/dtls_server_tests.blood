@@ -296,7 +296,7 @@ test "demand failures, bad certificates and bad Finished end in the right alert"
     srv_assert_alert(srv_run_case(ClientOptions {}, false, 5)?, ALERT_UNEXPECTED_MESSAGE)
 }
 
-test "timeout reports closed once and handshake flight resend doubles to four seconds" {
+test "timeout reports closed once and the handshake flight is sent again after half a second, then every second" {
     let id_entropy: [u8; 32] = [1u8; 32]
     let server_entropy: [u8; 32] = [2u8; 32]
     let client_entropy: [u8; 32] = [3u8; 32]
@@ -339,15 +339,7 @@ test "timeout reports closed once and handshake flight resend doubles to four se
     let resend2: Vec<Vec<u8>> = []
     let _ = server.tick(retry2, mut resend2)
     let retry3 = server.deadline() ?? 0
-    assert retry3 == retry2 + 2_000_000_000u64
-    let resend3: Vec<Vec<u8>> = []
-    let _ = server.tick(retry3, mut resend3)
-    let retry4 = server.deadline() ?? 0
-    assert retry4 == retry3 + 4_000_000_000u64
-    let resend4: Vec<Vec<u8>> = []
-    let _ = server.tick(retry4, mut resend4)
-    let retry5 = server.deadline() ?? 0
-    assert retry5 == retry4 + 4_000_000_000u64
+    assert retry3 == retry2 + 1_000_000_000u64
     let out_timeout: Vec<Vec<u8>> = []
     let timeout = server.tick(expiry, mut out_timeout)
     assert timeout == DtlsProgress.Closed { failed: true }

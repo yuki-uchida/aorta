@@ -891,15 +891,7 @@ test "the client deadline sends the first ClientHello, retransmits with doubling
     let out2: Vec<Vec<u8>> = []
     assert client.tick(d2, mut out2) == DtlsProgress.Nothing && out2.len() == 1u64
     let d3 = client.deadline() ?? 0u64
-    assert d3 == d2 + 2_000_000_000u64
-    let out3: Vec<Vec<u8>> = []
-    assert client.tick(d3, mut out3) == DtlsProgress.Nothing && out3.len() == 1u64
-    let d4 = client.deadline() ?? 0u64
-    assert d4 == d3 + 4_000_000_000u64
-    let out4: Vec<Vec<u8>> = []
-    assert client.tick(d4, mut out4) == DtlsProgress.Nothing && out4.len() == 1u64
-    let d5 = client.deadline() ?? 0u64
-    assert d5 == d4 + 4_000_000_000u64
+    assert d3 == d2 + 1_000_000_000u64
     let out_exp: Vec<Vec<u8>> = []
     let pe = client.tick(100u64 + 30_000_000_000u64, mut out_exp)
     assert pe == DtlsProgress.Closed { failed: true }

@@ -159,7 +159,7 @@ priv fn dtls_client_resend(mut c: DtlsClient, now: u64, mut out: Vec<Vec<u8>>) {
 }
 
 /// Fires the expiry and handshake resend timers: the first tick sends the first ClientHello, then
-/// retransmissions wait 500 ms and double up to 4 s; 30 s after `new` the handshake closes with
+/// retransmissions wait 500 ms and double up to 1 s; 30 s after `new` the handshake closes with
 /// failure.
 pub fn DtlsClient.tick(mut c: DtlsClient, now: u64, mut out: Vec<Vec<u8>>) -> DtlsProgress {
     if !c.alive { return .Nothing }

@@ -461,7 +461,7 @@ pub fn DtlsServer.receive(
 }
 
 /// Fires the expiry and handshake resend timers: the first wait is 500 ms, then doubling up to
-/// 4 s; 30 s after `new` the handshake closes with failure.
+/// 1 s; 30 s after `new` the handshake closes with failure.
 pub fn DtlsServer.tick(mut s: DtlsServer, now: u64, mut out: Vec<Vec<u8>>) -> DtlsProgress {
     if !s.alive { return .Nothing }
     if now >= s.started_at.saturating_add(TIMEOUT_NS) { return dtls_finish(mut s, true) }
