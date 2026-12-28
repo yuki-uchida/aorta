@@ -257,7 +257,7 @@ priv fn celt_frame_header(mut f: CeltFrame, mut r: RangeDecoder) {
 
 /// Reads the coarse band energies, the time-frequency choices and the spread mode.
 priv fn celt_frame_energies(mut c: CeltDecoder, mut f: CeltFrame, mut r: RangeDecoder) {
-    celt_unquant_coarse_energy(mut c.old_band_e, mut r, f.start, f.end, f.stream_channels, f.lm, f.intra_ener)
+    celt_unquant_coarse_energy(mut c.old_band_e, mut r, f)
     celt_decode_tf(mut r, f.start, f.end, f.is_transient, f.lm, mut f.tf_res)
     let tell = r.tell()
     f.spread = if tell + 4 <= f.total_bits { r.symbol(celt_spread_icdf, 5) } else { 2 }
@@ -307,7 +307,7 @@ priv fn celt_frame_allocate(mut c: CeltDecoder, mut f: CeltFrame, mut r: RangeDe
     f.dual_stereo = dual_stereo
     f.balance = balance
     f.coded_bands = coded_bands
-    celt_unquant_fine_energy(mut c.old_band_e, f.start, f.end, f.fine_quant, mut r, f.stream_channels)
+    celt_unquant_fine_energy(mut c.old_band_e, mut r, f)
 }
 
 /// Decodes every band's normalized shape, then turns band energies into amplitudes.
@@ -322,8 +322,7 @@ priv fn celt_frame_bands(mut c: CeltDecoder, mut f: CeltFrame, mut r: RangeDecod
     celt_quant_all_bands(mut c, mut f, mut r, mut band_frame)
     let anti_collapse_on = if f.anti_rsv > 0 { r.raw(1) != 0 } else { false }
     let bits_left: i64 = (r.len() * 8).to_i64() - r.tell().to_i64()
-    celt_unquant_energy_finalise(mut c.old_band_e, f.start, f.end, f.fine_quant, f.fine_priority,
-        bits_left, mut r, f.stream_channels)
+    celt_unquant_energy_finalise(mut c.old_band_e, mut r, f, bits_left)
     if anti_collapse_on {
         celt_anti_collapse(mut c, mut f, c.rng)
     }

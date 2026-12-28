@@ -272,7 +272,7 @@ priv fn celt_exp_rotation1(mut x: [f32], base: u64, len: u64, stride: u64, c: f3
 }
 
 /// Rotates a pulse vector to spread its energy (RFC 6716, section 4.3.4.3).
-priv fn celt_exp_rotation(mut x: [f32], base: u64, len: u64, dir: i64, stride: u64, k: u64, spread: u64) {
+priv fn celt_exp_rotation(mut x: [f32], base: u64, len: u64, stride: u64, k: u64, spread: u64) {
     if 2 * k >= len || spread == 0 { return }
     let factor = celt_spread_factor[spread - 1].to_u64()
     let lenf = len.to_f32()
@@ -290,13 +290,8 @@ priv fn celt_exp_rotation(mut x: [f32], base: u64, len: u64, dir: i64, stride: u
     let part = len / stride
     for i in 0..stride {
         let at = base + i * part
-        if dir < 0 {
-            if stride2 > 0 { celt_exp_rotation1(mut x, at, part, stride2, s, c) }
-            celt_exp_rotation1(mut x, at, part, 1, c, s)
-        } else {
-            celt_exp_rotation1(mut x, at, part, 1, c, -s)
-            if stride2 > 0 { celt_exp_rotation1(mut x, at, part, stride2, s, -c) }
-        }
+        if stride2 > 0 { celt_exp_rotation1(mut x, at, part, stride2, s, c) }
+        celt_exp_rotation1(mut x, at, part, 1, c, s)
     }
 }
 
@@ -309,22 +304,22 @@ priv fn celt_renormalise_vector(mut x: [f32], base: u64, n: u64, gain: f32) {
 }
 
 /// Decodes one band's pulse vector and spreads it. Returns the collapse mask.
-priv fn celt_alg_unquant(mut f: CeltFrame, mut r: RangeDecoder, base: u64, n: u64, k: u64,
-        spread: u64, blocks: u64, gain: f32) -> u64 {
+priv fn celt_alg_unquant(mut f: CeltFrame, mut r: RangeDecoder, p: CeltBandPiece, k: u64,
+        spread: u64) -> u64 {
     let iy: [i64; 176] = [0; 176]
-    celt_decode_pulses(mut r, mut iy, n, k)
+    celt_decode_pulses(mut r, mut iy, p.n, k)
     let ryy: f32 = 0.0
-    for i in 0..n {
+    for i in 0..p.n {
         let v = iy[i].to_f32()
         ryy += v * v
     }
-    let g = if ryy > 0.0 { gain / std.f32.sqrt(ryy) } else { 0.0 }
-    for i in 0..n { f.x_buf[base + i] = g * iy[i].to_f32() }
-    celt_exp_rotation(mut f.x_buf, base, n, -1, blocks, k, spread)
-    if blocks <= 1 { return 1 }
-    let n0 = n / blocks
+    let g = if ryy > 0.0 { p.gain / std.f32.sqrt(ryy) } else { 0.0 }
+    for i in 0..p.n { f.x_buf[p.x_idx + i] = g * iy[i].to_f32() }
+    celt_exp_rotation(mut f.x_buf, p.x_idx, p.n, p.blocks, k, spread)
+    if p.blocks <= 1 { return 1 }
+    let n0 = p.n / p.blocks
     let mask: u64 = 0
-    for i in 0..blocks {
+    for i in 0..p.blocks {
         for j in 0..n0 {
             if iy[i * n0 + j] != 0 { mask |= 1 << i }
         }

@@ -405,7 +405,7 @@ priv fn celt_band_split_halves(mut f: CeltFrame, mut r: RangeDecoder, mut frame:
 priv fn celt_band_leaf_with_pulses(mut f: CeltFrame, mut r: RangeDecoder, p: CeltBandPiece,
         spread: u64, q: i64) -> u64 {
     let k = celt_get_pulses(q.to_u64())
-    celt_alg_unquant(mut f, mut r, p.x_idx, p.n, k, spread, p.blocks, p.gain)
+    celt_alg_unquant(mut f, mut r, p, k, spread)
 }
 
 /// A band leaf without pulses: zeros, noise or folding from the band below.

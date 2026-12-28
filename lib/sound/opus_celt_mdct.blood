@@ -1,10 +1,17 @@
 /// CELT inverse MDCT and its mixed-radix FFT (RFC 6716, section 4.3.7).
 namespace sound
 
-priv const celt_factors_60: [u64; 6] = [4, 15, 3, 5, 5, 1]
-priv const celt_factors_120: [u64; 8] = [4, 30, 2, 15, 3, 5, 5, 1]
-priv const celt_factors_240: [u64; 8] = [4, 60, 4, 15, 3, 5, 5, 1]
-priv const celt_factors_480: [u64; 10] = [4, 120, 4, 30, 2, 15, 3, 5, 5, 1]
+/// Factor pairs (p, m) of the four inverse FFT sizes, indexed by shift 0 to 3; unused pairs end in 1.
+priv const celt_fft_factors: [[u64; 10]; 4] = [
+    [4, 120, 4, 30, 2, 15, 3, 5, 5, 1],
+    [4, 60, 4, 15, 3, 5, 5, 1, 1, 1],
+    [4, 30, 2, 15, 3, 5, 5, 1, 1, 1],
+    [4, 15, 3, 5, 5, 1, 1, 1, 1, 1],
+]
+/// Where each FFT size's read order starts in `bitrev`.
+priv const celt_fft_bases: [u64; 4] = [420, 180, 60, 0]
+/// How many stages each FFT size has.
+priv const celt_fft_stages: [u64; 4] = [5, 4, 4, 3]
 
 /// Fills the factor-reversed read order of one FFT size, as `compute_bitrev_table`.
 priv fn celt_fft_bitrev_fill(mut out: [u64], start: u64, fstride: u64,
@@ -28,10 +35,9 @@ priv fn celt_fft_bitrev_fill(mut out: [u64], start: u64, fstride: u64,
 
 /// Computes the FFT read orders once per decoder.
 priv fn celt_init_fft(mut c: CeltDecoder) {
-    celt_fft_bitrev_fill(mut c.bitrev, 0, 1, celt_factors_60, 0, 0)
-    celt_fft_bitrev_fill(mut c.bitrev, 60, 1, celt_factors_120, 0, 0)
-    celt_fft_bitrev_fill(mut c.bitrev, 180, 1, celt_factors_240, 0, 0)
-    celt_fft_bitrev_fill(mut c.bitrev, 420, 1, celt_factors_480, 0, 0)
+    for plan in 0..4u64 {
+        celt_fft_bitrev_fill(mut c.bitrev, celt_fft_bases[plan], 1, celt_fft_factors[plan], 0, 0)
+    }
 }
 
 priv fn celt_ifft_bfly2(mut f: [f32], tw: [f32], fstride: u64, m: u64, n_blocks: u64, mm: u64) {
@@ -156,6 +162,15 @@ priv fn celt_ifft_bfly3(mut f: [f32], tw: [f32], fstride: u64, m: u64, n_blocks:
     }
 }
 
+/// Multiplies one complex sample by a twiddle factor, returning its real and imaginary parts.
+priv fn celt_ifft_twiddle(f: [f32], tw: [f32], at: u64, w: u64) -> (f32, f32) {
+    let ar = f[2 * at]
+    let ai = f[2 * at + 1]
+    let wr = tw[2 * w]
+    let wi = tw[2 * w + 1]
+    (ar * wr + ai * wi, ai * wr - ar * wi)
+}
+
 priv fn celt_ifft_bfly5(mut f: [f32], tw: [f32], fstride: u64, m: u64, n_blocks: u64, mm: u64) {
     let ya_idx = fstride * m
     let yb_idx = fstride * 2 * m
@@ -172,35 +187,12 @@ priv fn celt_ifft_bfly5(mut f: [f32], tw: [f32], fstride: u64, m: u64, n_blocks:
             let p3 = p0 + 3 * m
             let p4 = p0 + 4 * m
             let w1 = u * fstride
-            let w2 = 2 * w1
-            let w3 = 3 * w1
-            let w4 = 4 * w1
             let a0r = f[2 * p0]
             let a0i = f[2 * p0 + 1]
-            let a1r = f[2 * p1]
-            let a1i = f[2 * p1 + 1]
-            let a2r = f[2 * p2]
-            let a2i = f[2 * p2 + 1]
-            let a3r = f[2 * p3]
-            let a3i = f[2 * p3 + 1]
-            let a4r = f[2 * p4]
-            let a4i = f[2 * p4 + 1]
-            let wr1 = tw[2 * w1]
-            let wi1 = tw[2 * w1 + 1]
-            let s1r = a1r * wr1 + a1i * wi1
-            let s1i = a1i * wr1 - a1r * wi1
-            let wr2 = tw[2 * w2]
-            let wi2 = tw[2 * w2 + 1]
-            let s2r = a2r * wr2 + a2i * wi2
-            let s2i = a2i * wr2 - a2r * wi2
-            let wr3 = tw[2 * w3]
-            let wi3 = tw[2 * w3 + 1]
-            let s3r = a3r * wr3 + a3i * wi3
-            let s3i = a3i * wr3 - a3r * wi3
-            let wr4 = tw[2 * w4]
-            let wi4 = tw[2 * w4 + 1]
-            let s4r = a4r * wr4 + a4i * wi4
-            let s4i = a4i * wr4 - a4r * wi4
+            let (s1r, s1i) = celt_ifft_twiddle(f, tw, p1, w1)
+            let (s2r, s2i) = celt_ifft_twiddle(f, tw, p2, 2 * w1)
+            let (s3r, s3i) = celt_ifft_twiddle(f, tw, p3, 3 * w1)
+            let (s4r, s4i) = celt_ifft_twiddle(f, tw, p4, 4 * w1)
             let s7r = s1r + s4r
             let s7i = s1i + s4i
             let s10r = s1r - s4r
@@ -234,20 +226,20 @@ priv fn celt_ifft_bfly5(mut f: [f32], tw: [f32], fstride: u64, m: u64, n_blocks:
 /// The inverse N/4 complex FFT used by the inverse MDCT.
 priv fn celt_ifft(mut c: CeltDecoder, mut f: CeltFrame, shift: u64) {
     let n_fft = celt_fft_twiddle_count >> shift
-    let rev_base = match shift { 0 => 420, 1 => 180, 2 => 60, _ => 0 }
+    let rev_base = celt_fft_bases[shift]
     for i in 0..n_fft {
         let dst = 2 * c.bitrev[rev_base + i]
         let src = 2 * i
         f.mdct_f[dst] = f.mdct_f2[src]
         f.mdct_f[dst + 1] = f.mdct_f2[src + 1]
     }
+    let factors = celt_fft_factors[shift]
+    let l_stages = celt_fft_stages[shift]
     let p_stage: [u64; 5] = [0; 5]
     let m_stage: [u64; 5] = [0; 5]
-    let l_stages: u64 = match shift {
-        0 => { p_stage[0] = 4; p_stage[1] = 4; p_stage[2] = 2; p_stage[3] = 3; p_stage[4] = 5; m_stage[0] = 120; m_stage[1] = 30; m_stage[2] = 15; m_stage[3] = 5; m_stage[4] = 1; 5 }
-        1 => { p_stage[0] = 4; p_stage[1] = 4; p_stage[2] = 3; p_stage[3] = 5; m_stage[0] = 60; m_stage[1] = 15; m_stage[2] = 5; m_stage[3] = 1; 4 }
-        2 => { p_stage[0] = 4; p_stage[1] = 2; p_stage[2] = 3; p_stage[3] = 5; m_stage[0] = 30; m_stage[1] = 15; m_stage[2] = 5; m_stage[3] = 1; 4 }
-        _ => { p_stage[0] = 4; p_stage[1] = 3; p_stage[2] = 5; m_stage[0] = 15; m_stage[1] = 5; m_stage[2] = 1; 3 }
+    for i in 0..l_stages {
+        p_stage[i] = factors[2 * i]
+        m_stage[i] = factors[2 * i + 1]
     }
     let fstride: [u64; 6] = [0; 6]
     fstride[0] = 1
@@ -329,18 +321,14 @@ priv fn celt_mdct_backward(mut c: CeltDecoder, mut f: CeltFrame, in_base: u64, o
     }
 }
 
-/// Denormalises the decoded shapes and runs the inverse MDCTs for every output channel.
-priv fn celt_synthesise(mut c: CeltDecoder, mut f: CeltFrame) {
+/// Scales the normalized band shapes by their amplitudes into the frequency bins.
+priv fn celt_denormalise(mut f: CeltFrame, channels: u64) {
     let frame_size = f.samples
     let stream_channels = f.stream_channels
-    let channels = c.channels
-    let short_blocks = f.short_blocks
-    let lm = f.lm
-    let end = f.end
-    let m = 1u64 << lm
+    let m = 1u64 << f.lm
     for ch in 0..stream_channels {
         let ch_base = ch * frame_size
-        for i in 0..end {
+        for i in 0..f.end {
             let g = f.band_e[i + ch * 21]
             let b0 = m * celt_bands[i]
             let b1 = m * celt_bands[i + 1]
@@ -348,7 +336,7 @@ priv fn celt_synthesise(mut c: CeltDecoder, mut f: CeltFrame) {
                 f.freq[ch_base + j] = f.x_buf[ch_base + j] * g
             }
         }
-        let tail = m * celt_bands[end]
+        let tail = m * celt_bands[f.end]
         for j in tail..frame_size { f.freq[ch_base + j] = 0.0 }
     }
     if channels == 2 && stream_channels == 1 {
@@ -359,6 +347,15 @@ priv fn celt_synthesise(mut c: CeltDecoder, mut f: CeltFrame) {
             f.freq[j] = 0.5 * (f.freq[j] + f.freq[frame_size + j])
         }
     }
+}
+
+/// Denormalises the decoded shapes and runs the inverse MDCTs for every output channel.
+priv fn celt_synthesise(mut c: CeltDecoder, mut f: CeltFrame) {
+    let frame_size = f.samples
+    let channels = c.channels
+    let short_blocks = f.short_blocks
+    let lm = f.lm
+    celt_denormalise(mut f, channels)
     for ch in 0..channels {
         let ch_mem = ch * celt_channel_mem
         for j in 0..(celt_decode_buffer - frame_size) {
