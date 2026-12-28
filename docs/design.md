@@ -56,7 +56,7 @@ Loop.open(config)  loop.ports()  loop.udp_port()  loop.run(mut app)  loop.turn(m
 - A connection's number contains a generation and is never used again. A `send` to a closed connection is ignored.
 - `close` sends what is left, tells the peer that our side has ended, reads and discards for up to 2 seconds until the peer ends too, and then closes. Closing with unread data would cut the connection before the last answer reaches the peer. `abort` closes at once.
 - A connection with too much unsent data is cut off. We don't keep using memory for a slow peer.
-- Each wait reads a limited amount, so that one connection doesn't make the others wait.
+- Each wait reads a limited amount, so that one connection doesn't make the others wait. A datagram of more than 2048 bytes is lost.
 - To use several cores, run one loop per thread. A conversation stays within one loop, so no locks are needed.
 
 ## web: HTTP and WebSocket
@@ -292,7 +292,7 @@ The JSON of a flow has this fixed form.
 ```blood
 Talk                               // one conversation: finds speech, records it, and gives out the reply's audio on time; always 16 kHz
   talk.hear(now, samples: [f32], mut out: Vec<voice.Action>)
-  talk.recording(reply) -> [f32]                                      // the speech that Transcribe asks for, with 0.3 seconds before it
+  talk.take_recording(reply) -> Vec<f32>                              // hands over the speech that Transcribe asks for, with 0.3 seconds before it
   talk.speak(now, reply, part, rate_hz, samples: [f32]) -> bool       // synthesized audio; true if it was taken; converts to 16 kHz inside
   talk.say / ask / pass / expect / handle                             // as in Agent; a Flush reaches the Player here too
   talk.stop_sound(now, mut out)                                       // goes on without audio: discards speech in progress, stops counting silence, and treats audio that waits to be played as heard
