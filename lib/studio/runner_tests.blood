@@ -608,6 +608,9 @@ test "contains matches whole Latin words and digits but not inside longer ones" 
         ("not now, no.", "no", true),
         ("café", "é", false),
         ("é", "é", true),
+        ("5×10", "10", true),
+        ("I can’t come", "can't come", true),
+        ("I can't come", "can’t come", true),
     ]
     for c in cases {
         let (text, wanted, expected) = c

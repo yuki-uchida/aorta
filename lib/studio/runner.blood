@@ -624,44 +624,25 @@ priv fn run_branch_matches(
 }
 
 priv fn run_is_latin_word(v: u32) -> bool {
-    (v >= 'a' && v <= 'z') || (v >= '0' && v <= '9') || (v >= 0x00C0 && v <= 0x024F)
+    (v >= 'a' && v <= 'z') || (v >= '0' && v <= '9') || (v >= 0x00C0 && v <= 0x024F && v != '×' && v != '÷')
 }
 
-priv fn run_chars_of(s: str) -> Vec<u32> {
-    let out: Vec<u32> = []
-    for c in s.chars() {
-        let v: u32 = c
-        out.push(v)
-    }
-    out
-}
-
+/// True when `wanted` stands in `input`, but not inside a longer Latin word or number.
 priv fn run_contains_words(input: str, wanted: str) -> bool {
-    let hay = run_chars_of(input)
-    let needle = run_chars_of(wanted)
-    if needle.len() == 0 || needle.len() > hay.len() { return false }
-    let check_start = run_is_latin_word(needle[0])
-    let check_end = run_is_latin_word(needle[needle.len() - 1])
-    let start: u64 = 0
-    while start + needle.len() <= hay.len() {
-        let same = true
-        let j: u64 = 0
-        while j < needle.len() {
-            if hay[start + j] != needle[j] {
-                same = false
-                break
-            }
-            j += 1
-        }
-        if same {
-            let ok_start = !check_start || start == 0 || !run_is_latin_word(hay[start - 1])
-            let after = start + needle.len()
-            let ok_end = !check_end || after == hay.len() || !run_is_latin_word(hay[after])
-            if ok_start && ok_end { return true }
-        }
-        start += 1
+    let from: u64 = 0
+    while from < input.len() {
+        let at = std.text.find_from(input, wanted, from) catch { std.NotFound => return false }
+        if !run_inside_word(input, at) && !run_inside_word(input, at + wanted.len()) { return true }
+        from = at + std.text.decode_char(input, at).len
     }
     false
+}
+
+/// True when a Latin letter or digit stands on both sides of the byte position `at`.
+priv fn run_inside_word(s: str, at: u64) -> bool {
+    if at == 0 || at == s.len() { return false }
+    let before = std.text.floor_char_boundary(s, at - 1)
+    run_is_latin_word(std.text.decode_char(s, before).c) && run_is_latin_word(std.text.decode_char(s, at).c)
 }
 
 priv fn run_is_punct(v: u32) -> bool {

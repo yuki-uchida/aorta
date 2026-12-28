@@ -388,6 +388,8 @@ priv fn fold_char(c: std.text.Char) -> u32 {
         v = v - 0xFEE0
     } else if v == 0x3000 {
         v = ' '
+    } else if v == '’' {
+        v = '\''
     }
     if v >= 'A' && v <= 'Z' { v = v + 32 }
     v
