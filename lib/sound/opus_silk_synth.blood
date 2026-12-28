@@ -264,29 +264,33 @@ priv fn silk_core_voice_subframe(mut ch: SilkChannel, ctrl: SilkDecControl, mut 
 /// Runs the LPC synthesis filter of one subframe and shifts its history.
 @overflow(wrap)
 priv fn silk_core_lpc_subframe(mut ch: SilkChannel, mut s: SilkCoreState, mut xq: [i32; 320]) {
-    let k = s.k
-    let subfr = ch.subfr_length
+    let subfr = ch.subfr_length.to_u64()
+    let start = s.k.to_u64() * subfr
+    let half = silk_rshift(ch.lpc_order, 1)
+    let gain_q10 = s.gain_q10
+    // The coefficient of the oldest sample first. A filter of order 10 begins with zeros.
+    let a: [i32; 16] = [0; 16]
+    for i in 0..16u64 { a[i] = s.a_q12[15 - i].to_i16().to_i32() }
+    let a_old = std.simd.i32x8.load_slice(a, 0)
+    let a_mid = std.simd.i32x4.load_slice(a, 8)
+    let (low8, high8) = (std.simd.i32x8.splat(0xFFFF), std.simd.i32x8.splat(16))
+    let (low4, high4) = (std.simd.i32x4.splat(0xFFFF), std.simd.i32x4.splat(16))
+    let excitation: [i32] = if s.signal_type == SILK_TYPE_VOICED { s.res_q14[0..subfr] } else { ch.exc_q14[start..start + subfr] }
     for i in 0..subfr {
-        let ui = i.to_u64()
-        let lpc_pred = silk_rshift(ch.lpc_order, 1)
-        for j in 0..ch.lpc_order {
-            let uj = j.to_u64()
-            let historic = s.lpc[(16 + i - j - 1).to_u64()]
-            lpc_pred = silk_smlawb(lpc_pred, historic, s.a_q12[uj])
-        }
-        let pres = if s.signal_type == SILK_TYPE_VOICED {
-            s.res_q14[ui]
-        } else {
-            ch.exc_q14[(k * subfr + i).to_u64()]
-        }
-        let state = pres + silk_lshift(lpc_pred, 4)
-        s.lpc[(16 + i).to_u64()] = state
-        let scaled = silk_smulww(state, s.gain_q10)
-        xq[(k * subfr + i).to_u64()] = silk_sat16(silk_rshift_round(scaled, 8))
+        let past = s.lpc[i..i + 16]
+        let old = std.simd.i32x8.load_slice(past, 0)
+        let mid = std.simd.i32x4.load_slice(past, 8)
+        // `silk_smulwb` in every lane.
+        let x = (old >> high8) * a_old + (((old & low8) * a_old) >> high8)
+        let y = (mid >> high4) * a_mid + (((mid & low4) * a_mid) >> high4)
+        let lpc_pred = half + std.simd.i32x8.reduce_add(x) + std.simd.i32x4.reduce_add(y)
+        // The last four samples were written a moment ago, and a wide load would wait for them.
+        for j in 12..16u64 { lpc_pred = silk_smlawb(lpc_pred, past[j], a[j]) }
+        let state = excitation[i] + silk_lshift(lpc_pred, 4)
+        s.lpc[16 + i] = state
+        xq[start + i] = silk_sat16(silk_rshift_round(silk_smulww(state, gain_q10), 8))
     }
-    for i in 0..16 {
-        s.lpc[i] = s.lpc[(subfr + i.to_i32()).to_u64()]
-    }
+    for i in 0..16u64 { s.lpc[i] = s.lpc[subfr + i] }
 }
 
 /// The inverse NSQ operation: LTP and LPC synthesis on the excitation pulses

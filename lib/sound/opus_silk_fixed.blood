@@ -122,27 +122,17 @@ priv fn silk_clz32(x: i32) -> i32 {
     x.to_u32().leading_zeros().to_i32()
 }
 
-@inline
+/// `a` times two to the power of `shift`, which may be negative.
+@overflow(wrap) @inline(always)
 priv fn silk_lshift(a: i32, shift: i32) -> i32 {
-    if shift <= 0 {
-        if shift == 0 { a } else { silk_rshift(a, -shift) }
-    } else if shift >= 32 {
-        0
-    } else {
-        (a.to_u32() << shift.to_u32()).to_i32()
-    }
+    if shift < 0 { return a >> std.num.min<i32>(-shift, 31) }
+    if shift > 31 { return 0 }
+    (a.to_u32() << shift.to_u32()).to_i32()
 }
 
-@inline
-priv fn silk_rshift(a: i32, shift: i32) -> i32 {
-    if shift <= 0 {
-        if shift == 0 { a } else { silk_lshift(a, -shift) }
-    } else if shift >= 32 {
-        if a < 0 { -1 } else { 0 }
-    } else {
-        a >> shift
-    }
-}
+/// `a` divided by two to the power of `shift`, which may be negative.
+@overflow(wrap) @inline(always)
+priv fn silk_rshift(a: i32, shift: i32) -> i32 { silk_lshift(a, -shift) }
 
 @inline
 priv fn silk_lshift_sat32(a: i32, shift: i32) -> i32 {

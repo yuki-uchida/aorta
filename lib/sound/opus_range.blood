@@ -78,9 +78,15 @@ pub fn RangeDecoder.take(mut r: RangeDecoder, low: u64, high: u64, total: u64)
 
 /// A bit that is true once in `1 << log` times.
 pub fn RangeDecoder.bit(mut r: RangeDecoder, log: u64) -> bool requires log > 0 && log <= 16 {
-    let total: u64 = 1 << log
-    let on = r.peek(total) == total - 1
-    if on { r.take(total - 1, total, total) } else { r.take(0, total - 1, total) }
+    let step = r.range >> log
+    let on = r.value < step
+    if on {
+        r.range = step
+    } else {
+        r.value -= step
+        r.range -= step
+    }
+    r.normalize()
     on
 }
 
@@ -88,12 +94,18 @@ pub fn RangeDecoder.bit(mut r: RangeDecoder, log: u64) -> bool requires log > 0 
 /// entry is 0.
 pub fn RangeDecoder.symbol(mut r: RangeDecoder, table: [u8], log: u64) -> u64
     requires table.len > 0 && table[table.len - 1] == 0 && log <= 8 {
-    let total: u64 = 1 << log
-    let step = r.peek(total)
+    let step = r.range >> log
+    let top = r.range
     let k: u64 = 0
-    while step >= total - table[k].to_u64() { k += 1 }
-    let low = if k == 0 { 0 } else { total - table[k - 1].to_u64() }
-    r.take(low, total - table[k].to_u64(), total)
+    let bottom = step * table[0].to_u64()
+    while r.value < bottom {
+        k += 1
+        top = bottom
+        bottom = step * table[k].to_u64()
+    }
+    r.value -= bottom
+    r.range = top - bottom
+    r.normalize()
     k
 }
 
