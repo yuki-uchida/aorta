@@ -459,7 +459,8 @@ priv fn prob_check_node(node: Node, mut assigned: Map<str, bool>, mut valid_exit
 
 priv fn prob_check_text_len(mut out: Vec<Problem>, node: Option<str>, field: str, text: str, language: Language) {
     if char_count(text) > MAX_TEXT_CHARS {
-        prob_error(mut out, node, field, "", in_language(language, "The ${field} text is over 8000 characters.", "${field}の文が8000文字を超えています"))
+        let en = if field == "instructions" { "The instructions are over 8000 characters." } else { "The text is over 8000 characters." }
+        prob_error(mut out, node, field, "", in_language(language, en, "${field}の文が8000文字を超えています"))
     }
 }
 

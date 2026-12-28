@@ -1231,3 +1231,37 @@ test "--language defaults to the session's language and an explicit code wins" {
     assert transcribe_language_for(explicit, .En) == "fr"
     assert transcribe_language_for(explicit, .Ja) == "fr"
 }
+
+priv fn has_japanese_session(s: str) -> bool {
+    for c in s.chars() {
+        let v: u32 = c
+        if (v >= 0x3000 && v <= 0x30ff) || (v >= 0x4e00 && v <= 0x9fff) || (v >= 0xff00 && v <= 0xffef) {
+            return true
+        }
+    }
+    false
+}
+
+test "an English session writes English errors and tool descriptions" {
+    let flow = "{\"version\":1,\"name\":\"model\",\"start\":\"m\",\"nodes\":[{\"id\":\"m\",\"type\":\"model\",\"instructions\":\"Ask for a date.\",\"silence_ms\":10000,\"max_turns\":5,\"exits\":[{\"port\":\"e1\",\"label\":\"ok\",\"description\":\"done\",\"variables\":[{\"name\":\"date\",\"description\":\"date\"}]}]},{\"id\":\"end\",\"type\":\"end\",\"text\":\"bye\"}],\"edges\":[{\"from\":\"m\",\"port\":\"e1\",\"to\":\"end\"},{\"from\":\"m\",\"port\":\"silence\",\"to\":\"end\"},{\"from\":\"m\",\"port\":\"failed\",\"to\":\"end\"}]}"
+    let s = Session.new(settings_none(), .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(flow, "{}", false), mut out)
+    let missing = false
+    for w in out {
+        if w is .Tell { json } {
+            assert !has_japanese_session(json)
+            if json.contains("--ai") { missing = true }
+        }
+    }
+    assert missing
+    let settings = Settings { ai: "http://ai.local/v1", model: "m", stt_model: "s", tts_model: "t", voice: "v" }
+    let s2 = Session.new(settings, .En)
+    let out2: Vec<Want> = []
+    s2.receive(0, start_msg(flow, "{}", false), mut out2)
+    let job = job_for(out2, .Chat) ?? 0
+    assert job > 0
+    let body = std.text.from_utf8_slice(fetch_body(out2, job))?
+    assert body.contains("Choose an exit of the conversation and fill in the needed variables.")
+    assert !has_japanese_session(body)
+}
