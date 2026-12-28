@@ -1,0 +1,96 @@
+# Benchmark
+
+Our studio against Pipecat, LiveKit Agents and TEN Framework, on 29 December 2026: how long each takes to start, and how much memory and processor time it needs while it waits and while it talks.
+
+## Results
+
+Each number is the median, with the lowest and the highest in brackets.
+
+**During five calls at a time.** Five trials each. All of them answered all 75 questions.
+
+| Over | | CPU per call, % | Memory, MB | Peak commit, MB | Answer after, ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| WebSocket | aorta | 0.41 (0.34 to 0.44) | 2.1 (2.0 to 2.2) | 4.9 (4.9 to 5.0) | 606 (602 to 608) |
+| WebSocket | Pipecat | 8.07 (7.41 to 8.52) | 172.2 (171.9 to 172.9) | 663.8 (663.5 to 664.7) | 704 (701 to 714) |
+| WebSocket | Pipecat, light | 5.78 (5.02 to 6.62) | 101.6 (101.3 to 101.7) | 585.9 (585.5 to 586.0) | 659 (643 to 666) |
+| WebSocket | TEN Framework | 6.00 (4.85 to 7.07) | 120.2 (119.6 to 120.9) | 610.7 (610.1 to 611.6) | 657 (648 to 666) |
+| WebRTC | aorta | 0.54 (0.41 to 0.56) | 2.8 (2.7 to 2.9) | 5.8 (5.7 to 6.2) | 625 (624 to 629) |
+| WebRTC | Pipecat | 18.09 (17.71 to 20.06) | 206.1 (205.6 to 206.8) | 710.8 (710.3 to 711.6) | 888 (881 to 926) |
+| WebRTC | Pipecat, light | 15.64 (14.74 to 17.68) | 136.1 (135.9 to 136.5) | 633.2 (633.0 to 633.8) | 825 (819 to 871) |
+| WebRTC | LiveKit Agents | 19.04 (18.80 to 20.12) | 492.9 (491.8 to 495.0) | 1023.9 (1022.7 to 1026.6) | 940 (878 to 1103) |
+| WebRTC | LiveKit Agents, light | 15.81 (13.59 to 18.03) | 487.6 (484.8 to 489.2) | 1017.3 (1014.9 to 1018.4) | 849 (839 to 1052) |
+
+**Before the first call.** Ten trials each for the start, and five for memory and CPU.
+
+| | Start, ms | Memory, MB | CPU, % |
+| --- | ---: | ---: | ---: |
+| aorta | 27 (16 to 570) | 0.6 | 0.001 |
+| Pipecat, WebSocket | 4217 (2628 to 4910) | 88.6 (88.5 to 88.8) | 0.117 (0.112 to 0.133) |
+| Pipecat, WebRTC | 3888 (3004 to 6035) | 99.7 (99.3 to 99.9) | 0.127 (0.124 to 0.133) |
+| TEN Framework | 2808 (2001 to 4446) | 112.3 (111.4 to 112.8) | 0.000 |
+| LiveKit Agents | 6625 (4338 to 12176) | 438.5 (438.0 to 438.7) | 5.671 (4.145 to 5.950) |
+| LiveKit Agents, light | 6840 (4480 to 7996) | 433.1 (433.1 to 433.2) | 1.159 (1.091 to 1.240) |
+
+- **CPU** is a share of one core. 100 % is one core that does nothing else.
+- **Memory** is the private working set of all the contestant's processes: what they keep in RAM and share with nobody. **Peak commit** is the most that they ever asked Windows for, used or not.
+- **Start** is the time from starting the program until it accepts a connection, or until LiveKit's agent has registered with its server.
+- **Answer after** is the time from the end of the caller's question until the caller hears the answer. Every contestant waits for 600 ms of silence first, and the AI services answer at once, so what is above 600 ms is the contestant's own delay.
+
+aorta was ahead in every one of these numbers but one: TEN uses no processor time at all while it waits. Ours is the end of the connection that the benchmark opens to see whether it has started. Left alone, aorta uses none either.
+
+- A call over WebSocket took about a fourteenth of the processor time of the next best, "Pipecat, light". A call over WebRTC took about a twenty-ninth of that of "Pipecat, light" and "LiveKit Agents, light".
+- It got by with about a fiftieth of the memory during calls, and with less than a hundredth before.
+- It started about a hundred times as fast as TEN, the next best.
+
+**Other programs kept the computer busy.** They used 5 to 16 of its 16 logical processors, 13 in the median trial. So the contestants took turns, and everything that belongs to the benchmark ran at the priority "above normal", which kept it from waiting for a processor. Processor time and starts are still higher than on a quiet computer, where an earlier trial gave 0.25 % for our call over WebSocket instead of 0.41 %. The differences are much larger than that: our worst trial used less than a tenth of the processor time of anybody else's best over the same kind of connection. Memory hardly changed with the load.
+
+## The same work for everyone
+
+A caller asks "I would like to book a table for two this evening", listens to the answer and asks again, once every ten seconds. The calls start evenly spread over those ten seconds. For each question the contestant detects the end of speech, sends the recording to speech recognition, the text to a language model and the reply to speech synthesis, and plays about four seconds of speech. The three services are one small local server that speaks OpenAI's API and is not measured.
+
+| | Version | Speech detection | Settings |
+| --- | --- | --- | --- |
+| aorta | `apps/studio` of this commit | loudness against the noise of the room | a flow with one `model` node |
+| Pipecat | 1.19.0, aiortc 1.18.0, Python 3.12 | Silero, a neural network | a turn ends after 600 ms of silence |
+| Pipecat, light | the same | loudness alone, in NumPy | the same |
+| TEN Framework | 0.11.77, Python 3.10 | TEN VAD, a neural network | one thread for all extensions of a call |
+| LiveKit Agents | 1.9.7, Python 3.12, server 1.14.1 | Silero | its own number of jobs that wait for a call, one per processor, here 16 |
+| LiveKit Agents, light | the same | the same | one job waits for a call |
+
+Where a framework has a choice, it got the one that costs it less: raw samples over WebSocket for Pipecat, logs only for warnings, `python -O`, no turn-detection model, no recording and no telemetry. Pipecat sends its default of 40 ms of speech at a time over WebSocket. We send 20 ms, which costs us more.
+
+## What to keep in mind
+
+- **Speech detection is not equal.** Ours is a small formula and theirs are neural networks, which tell speech from noise better. "Pipecat, light" shows what Pipecat costs without one.
+- **Everything ran on Windows.** Python has a faster event loop, uvloop, on Linux only. LiveKit runs each job as a thread on Windows and as a process on Linux, where it needs more memory.
+- **LiveKit's agent needs a LiveKit server.** The server's processor time and memory are not in the table. The other contestants answer the caller themselves.
+- **LiveKit's agent reports no load.** By default it reports how busy the whole computer is, and its server then gave it no calls while other programs used all processors.
+- **TEN gets all calls when it starts.** Its WebSocket extension takes one caller, so the app starts five graphs at once. That adds to its start and to its memory while it waits. The trials that only measure the start use one graph.
+- **We corrected TEN's speech detector.** Its extension takes 16 ms of every 20 ms that arrive and so falls behind by 12 seconds a minute. Our copy takes everything that has arrived. Without that change it answers later and later.
+- **The frameworks do more than we do.** They have dozens of AI services, telephony, video and tools that we don't have. This only compares the part that all of them share.
+- Five calls are few. Pipecat, TEN and we use one core at most for a loop, so none of these numbers says how many calls a computer takes.
+
+## Where our time goes
+
+For each 20 ms of a call over WebRTC, on one core of a quiet computer: 11 µs to decode Opus, 1 µs to detect speech and 18 µs to encode Opus. That is 0.15 % of a core. The rest goes to the network: datagrams, encryption and system calls.
+
+## Repeat it
+
+You need Windows 11 with Git Bash, Node 24, [uv](https://docs.astral.sh/uv/), Blood 0.0.25 and the English voice "Microsoft Zira Desktop". `setup.sh` downloads about 1 GB into `tools/bench/work`. Set `BENCH_WORK` to put it elsewhere.
+
+```sh
+sh tools/bench/setup.sh
+cd tools/bench
+node trial.mjs aorta_rtc 5                                    # one trial of one contestant
+node suite.mjs calls.jsonl 5 5 aorta pipecat ten aorta_rtc pipecat_rtc livekit   # five calls, five rounds
+node suite.mjs start.jsonl start 10 aorta pipecat ten livekit  # only how fast they start, ten rounds
+node summary.mjs calls.jsonl                                  # the table
+```
+
+`contestants.mjs` names all contestants and shows how each one is started. `suite.mjs` waits until the computer is quiet before each trial, and repeats a trial that other programs disturbed. `BENCH_QUIET` and `BENCH_DISTURBED` say how many processors they may use before and during a trial. It never repeats a trial in which a call failed or nothing was answered: the table counts those and leaves them out of the medians. Started again with the same file, it goes on where it was stopped. Our numbers come from `BENCH_QUIET=99 BENCH_DISTURBED=99 python raised.py node suite.mjs ...`, which takes the computer as it is. `meter.py` starts a contestant in a Windows job object and counts the processor cycles and the memory of all its processes. Other systems need another `meter.py`.
+
+`stages` times only the audio processing:
+
+```sh
+blood run --release stages.main -- tools/bench/work/sound/mic.opus_packets
+```

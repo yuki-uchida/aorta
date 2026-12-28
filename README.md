@@ -11,7 +11,7 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 | `lib/voice` | Turns, interruptions, history, and the format of requests to language models, speech recognition and speech synthesis |
 | `lib/studio` | The format of a conversation flow, and its checks, runner and editor |
 
-[docs/design.md](docs/design.md) explains the ideas and the APIs, [docs/todo.md](docs/todo.md) lists what is left to improve, and [AGENTS.md](AGENTS.md) says how to work in this repository.
+[docs/design.md](docs/design.md) explains the ideas and the APIs, [docs/benchmark.md](docs/benchmark.md) measures its speed and memory against Pipecat, LiveKit Agents and TEN Framework, [docs/todo.md](docs/todo.md) lists what is left to improve, and [AGENTS.md](AGENTS.md) says how to work in this repository.
 
 ## Run it
 
