@@ -1,0 +1,6 @@
+.blood/
+.blood.lock
+target/
+*.exe
+*.pdb
+*.obj

@@ -1,0 +1,123 @@
+# Third-party notices
+
+Nothing here is a dependency. Four files follow the work of others under terms to keep or to name. Two
+more, `lib/rtc/x509.blood` and `lib/rtc/peer.blood`, name a public-domain source in a comment.
+
+## G.722 codec: `lib/sound/g722.blood`
+
+The tables and the arithmetic are those of the G.722 codec that Steve Underwood wrote from one by
+Carnegie Mellon University, in the public-domain version that [libg722](https://github.com/sippy/libg722)
+carries. A test checks that the output is the same bit for bit.
+
+```
+Copyright (c) CMU 1993
+Computer Science, Speech Group
+Chengxiang Lu and Alex Hauptmann
+
+The Carnegie Mellon ADPCM program is Copyright (c) 1993 by Carnegie Mellon
+University. Use of this program, for any research or commercial purpose, is
+completely unrestricted. If you make use of or redistribute this material,
+we would appreciate acknowlegement of its origin.
+```
+
+```
+Copyright (C) 2005 Steve Underwood
+
+Despite my general liking of the GPL, I place my own contributions
+to this code in the public domain for the benefit of all mankind -
+even the slimy ones who might try to proprietize my work and use it
+to my detriment.
+```
+
+## A-law: `encode_alaw` and `decode_alaw` in `lib/sound/g711.blood`
+
+Both take the steps of Sun Microsystems' `g711.c`.
+
+```
+This source code is a product of Sun Microsystems, Inc. and is provided
+for unrestricted use.  Users may copy or modify this source code without
+charge.
+
+SUN SOURCE CODE IS PROVIDED AS IS WITH NO WARRANTIES OF ANY KIND INCLUDING
+THE WARRANTIES OF DESIGN, MERCHANTIBILITY AND FITNESS FOR A PARTICULAR
+PURPOSE, OR ARISING FROM A COURSE OF DEALING, USAGE OR TRADE PRACTICE.
+
+Sun source code is provided with no support and without any obligation on
+the part of Sun Microsystems, Inc. to assist in its use, correction,
+modification or enhancement.
+
+SUN MICROSYSTEMS, INC. SHALL HAVE NO LIABILITY WITH RESPECT TO THE
+INFRINGEMENT OF COPYRIGHTS, TRADE SECRETS OR ANY PATENTS BY THIS SOFTWARE
+OR ANY PART THEREOF.
+
+In no event will Sun Microsystems, Inc. be liable for any lost revenue
+or profits or other special, indirect and consequential damages, even if
+Sun has been advised of the possibility of such damages.
+
+Sun Microsystems, Inc.
+2550 Garcia Avenue
+Mountain View, California  94043
+```
+
+## AES S-box: `sub_planes` in `lib/rtc/aes_cm.blood`
+
+The circuit is from Boyar and Peralta, "A new combinational logic minimization technique with
+applications to cryptology" ([IACR 2009/191](https://eprint.iacr.org/2009/191)). It is written down
+the way [BearSSL](https://bearssl.org) does in `src/symcipher/aes_ct.c`.
+
+```
+Copyright (c) 2016 Thomas Pornin <pornin@bolet.org>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## P-256 points: `p256_point_add` and `p256_point_double` in `lib/rtc/p256.blood`
+
+The formulas are from Renes, Costello and Batina, "Complete addition formulas for prime order elliptic
+curves" ([IACR 2015/1060](https://eprint.iacr.org/2015/1060)). The steps and their names are those of
+`primeorder/src/point_arithmetic.rs` in
+[RustCrypto](https://github.com/RustCrypto/elliptic-curves), here under its MIT licence.
+
+```
+Copyright (c) 2020-2023 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
