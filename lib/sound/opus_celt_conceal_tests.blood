@@ -142,6 +142,7 @@ test "after a loss the next good CELT frames match again within four frames" {
 test "a lost hybrid frame adds noise in the bands above 8 kHz" {
     let d = OpusDecoder.new(1)
     let out: Vec<f32> = []
+    // Packets 10 and 58 of testvector05.bit in the RFC 8251 test vectors.
     let first = conceal_packet("68a93c7df656a9a0546214111cd467e9f805e2c711b4e45ed39730e7d54581355f2d55a6d58ea830987bb1c2df9016f4b9f1599666aa")?
     let second = conceal_packet("68a4037e4504cf991bccce23d0a15f6188afacb7ab8e12d36f7b5737edf23cf22c3a523cc647726d4ad2dbeb7b95cd0d8326f62a851c3818b97c31")?
     d.decode(first, mut out)?
