@@ -1319,6 +1319,91 @@ test('studio editor in a browser makes a two-node flow with mouse and keyboard, 
   }
 });
 
+test('studio editor in English runs a starter flow by text to its end with no Japanese text', { timeout: 60_000 }, async () => {
+  const dir = makeFlowsDir();
+  try {
+    await withApp(() => startStudio({ flowsDir: dir }), async (app) => {
+      const browser = await launchBrowser({ language: 'en-US' });
+      let page = null;
+      try {
+        page = await browser.open(app.url);
+        await waitEditorReady(page);
+        await page.waitFor('typeof flow !== "undefined" && flow && flow.name === "Clinic booking line" && flow.nodes.length === 22 && !offline', { timeoutMs: 8000, description: 'English clinic template loaded' });
+        const noJapanese = async (label) => {
+          const got = await page.evaluate(`(() => {
+            const re = /[\\u3000-\\u30ff\\u4e00-\\u9fff\\uff00-\\uffef]/;
+            const found = [];
+            if (re.test(document.title)) found.push('title: ' + document.title);
+            const skip = { SCRIPT: true, STYLE: true };
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+            let node;
+            while ((node = walker.nextNode())) {
+              const p = node.parentNode;
+              if (p && skip[p.tagName]) continue;
+              if (re.test(node.nodeValue || '')) found.push('text: ' + node.nodeValue.trim().slice(0, 120));
+            }
+            for (const el of document.querySelectorAll('[title], [aria-label], [placeholder]')) {
+              for (const attr of ['title', 'aria-label', 'placeholder']) {
+                if (el.hasAttribute(attr) && re.test(el.getAttribute(attr))) found.push(attr + ': ' + el.getAttribute(attr));
+              }
+            }
+            for (const el of document.querySelectorAll('input, textarea')) {
+              if (re.test(el.value || '')) found.push('value: ' + el.value.slice(0, 120));
+            }
+            return { lang: document.documentElement.lang, found };
+          })()`);
+          assert.equal(got.lang, 'en', label + ': html lang');
+          assert.deepEqual(got.found, [], label + ': Japanese text found');
+        };
+        assert.equal(await page.evaluate('navigator.language'), 'en-US');
+        await noJapanese('builder in English');
+
+        await page.click('#try-open');
+        await page.waitFor('!document.getElementById("try-panel").hidden');
+        await noJapanese('trial setup');
+        await page.click('#try-start');
+        await page.waitFor('document.getElementById("try-status").textContent.includes("Your turn")', { timeoutMs: 5000, description: 'trial run reaches listen' });
+        await noJapanese('trial run listening');
+
+        await page.type('#try-text', 'book');
+        await page.click('#try-send');
+        await page.waitFor('document.querySelectorAll("#try-chat .msg.say").length >= 2 && document.getElementById("try-status").textContent.includes("Your turn")', { timeoutMs: 5000, description: 'clinic booking branch takes the listen step' });
+        const chatAfterBook = await page.evaluate('document.getElementById("try-chat").textContent');
+        assert.match(chatAfterBook, /What date and time would you like/);
+        await noJapanese('trial run after booking choice');
+
+        await page.type('#try-text', 'December 30 at 10 a.m.');
+        await page.click('#try-send');
+        await page.waitFor('!document.getElementById("try-call").hidden', { timeoutMs: 5000, description: 'manual call card appears' });
+        const callText = await page.evaluate('document.getElementById("try-call").textContent');
+        assert.match(callText, /Answer instead of calling the API/);
+        assert.match(callText, /http:\/\/localhost:9000\/book/);
+        await noJapanese('trial call card');
+
+        await page.click('#try-call .call-btns button.primary');
+        await page.waitFor('document.getElementById("try-status").textContent.includes("Finished")', { timeoutMs: 5000, description: 'trial run reaches end' });
+        await noJapanese('trial end');
+        const chat = await page.evaluate('document.getElementById("try-chat").textContent');
+        assert.match(chat, /Your booking number is/);
+        assert.match(chat, /The conversation ended/);
+        assert.equal(chat.includes('キャンセル'), false);
+        const uncaught = page.consoleErrors.filter((entry) => entry.source === 'exception' || entry.type === 'uncaught' || /uncaught/i.test(entry.text));
+        assert.deepEqual(uncaught, [], `English editor page had uncaught errors: ${JSON.stringify(uncaught)}`);
+      } catch (err) {
+        if (page) {
+          const state = await page.evaluate(`({ text: ((document.body && document.body.innerText) || '').slice(0, 1500), title: document.title })`).catch(() => null);
+          err.message += `\npage at failure: ${JSON.stringify(state)}\nconsole errors: ${JSON.stringify(page.consoleErrors)}\nfailed requests: ${JSON.stringify(page.failedRequests)}`;
+        }
+        throw err;
+      } finally {
+        await browser.close().catch(() => {});
+      }
+    });
+  } finally {
+    removeDir(dir);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 8. Chrome WebRTC voice conversation with a fake microphone and fake AI.
 // ---------------------------------------------------------------------------
