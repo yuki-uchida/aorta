@@ -1,37 +1,203 @@
 /// The Opus audio codec (RFC 6716, corrected by RFC 8251).
 namespace sound
 
+/// 2.5 ms, the length of every fade between two ways of coding.
+priv const OPUS_FADE: u64 = 120
+/// The least that the SILK layer can make up for a lost frame.
+priv const OPUS_SILK_FRAME: u64 = 480
+/// The most that the CELT layer can make up at once.
+priv const OPUS_LONG_FRAME: u64 = 960
+
 /// Decodes the packets of one stream into 48 kHz samples.
 pub struct OpusDecoder {
     priv channels: u64,
     priv silk: SilkDecoder,
     priv celt: CeltDecoder,
-    /// The size of the range at the end of the last frame.
+    /// How the last frame was coded, once there was one.
+    priv last: Option<OpusMode>,
+    /// The last frame ended with a CELT frame that leads into the next one.
+    priv led_over: bool,
+    /// Samples per channel of the last packet.
+    priv last_samples: u64,
     priv last_range: u64,
+    /// How the second of two signals comes in while the first goes out.
+    priv fade: [f32; 120],
+}
+
+/// Five milliseconds of CELT that a speech frame carries where the coding changes (RFC 6716, section
+/// 4.5.1).
+@derive(Copy, Eq)
+priv struct OpusBridge {
+    at_start: bool,
+    bytes: u64,
 }
 
 /// A decoder that writes 1 or 2 channels, whatever the stream has.
 pub fn OpusDecoder.new(channels: u64) -> OpusDecoder requires channels == 1 || channels == 2 {
-    OpusDecoder { channels, silk: SilkDecoder.new(channels), celt: CeltDecoder.new(channels), last_range: 0 }
+    let fade: [f32; 120] = [0.0; 120]
+    for i in 0..OPUS_FADE {
+        let slope = std.f64.sin((i.to_f64() + 0.5) * std.f64.PI / (2 * OPUS_FADE).to_f64())
+        let window = std.f64.sin(std.f64.PI / 2.0 * slope * slope)
+        fade[i] = (window * window).to_f32()
+    }
+    OpusDecoder {
+        channels, silk: SilkDecoder.new(channels), celt: CeltDecoder.new(channels), last: .None, led_over: false,
+        last_samples: OPUS_LONG_FRAME, last_range: 0, fade,
+    }
 }
 
-/// Appends the audio of one packet: 2.5 to 120 ms at 48 kHz, two channels interleaved.
+/// Appends the audio of one packet: 2.5 to 120 ms at 48 kHz, from -1 to 1, two channels interleaved.
 pub fn OpusDecoder.decode(mut d: OpusDecoder, packet: [u8], mut out: Vec<f32>) fails { BadOpus } {
     let p = OpusPacket.read(packet)?
+    let start = out.len()
     for frame in p.frames { d.decode_frame(p.kind, frame, mut out) }
+    d.last_samples = p.kind.samples * p.frames.len()
+    opus_limit(start, mut out)
 }
 
-priv fn OpusDecoder.decode_frame(mut d: OpusDecoder, kind: OpusKind, frame: [u8], mut out: Vec<f32>) {
-    let r = RangeDecoder.new(frame)
-    let low: Vec<f32> = []
-    let high: Vec<f32> = []
-    if kind.mode != .Celt { d.silk.decode(mut r, kind, mut low) }
-    if kind.mode != .Silk { d.celt.decode(mut r, kind, mut high) }
-    d.last_range = r.range()
-    for i in 0..kind.samples * d.channels {
-        out.push((if kind.mode == .Celt { 0.0 } else { low[i] }) + (if kind.mode == .Silk { 0.0 } else { high[i] }))
-    }
+/// Appends what a lost packet probably held, for as long as the packet before it.
+pub fn OpusDecoder.lost(mut d: OpusDecoder, mut out: Vec<f32>) {
+    let start = out.len()
+    d.conceal(d.last_samples, mut out)
+    opus_limit(start, mut out)
+}
+
+/// A damaged packet can ask for a level a million times too high.
+priv fn opus_limit(start: u64, mut out: Vec<f32>) {
+    for i in start..out.len() { out[i] = std.num.clamp<f32>(out[i], -1.0, 1.0) }
 }
 
 /// The size of the range after the last packet, which is the encoder's if every symbol was read right.
 pub fn OpusDecoder.last_range(d: OpusDecoder) -> u64 { d.last_range }
+
+priv fn OpusDecoder.decode_frame(mut d: OpusDecoder, kind: OpusKind, frame: [u8], mut out: Vec<f32>) {
+    // The encoder sends such a frame when there is nothing to hear.
+    if frame.len <= 1 {
+        d.conceal(kind.samples, mut out)
+        d.last_range = 0
+        return
+    }
+    let r = RangeDecoder.new(frame)
+    if kind.mode == .Celt { d.decode_music(mut r, kind, mut out) } else { d.decode_speech(mut r, kind, frame, mut out) }
+    d.last = .Some(kind.mode)
+}
+
+priv fn OpusDecoder.decode_music(mut d: OpusDecoder, mut r: RangeDecoder, kind: OpusKind, mut out: Vec<f32>) {
+    let bridge: Vec<f32> = []
+    if d.last is .Some(mode) && mode != .Celt && !d.led_over {
+        d.conceal(std.num.min<u64>(kind.samples, 2 * OPUS_FADE), mut bridge)
+        d.celt.reset()
+    }
+    let start = out.len()
+    d.celt.decode(mut r, kind, mut out)
+    d.come_from(bridge, start, mut out)
+    d.led_over = false
+    d.last_range = r.range()
+}
+
+/// A frame with a SILK layer, alone or below a CELT layer.
+priv fn OpusDecoder.decode_speech(mut d: OpusDecoder, mut r: RangeDecoder, kind: OpusKind, frame: [u8], mut out: Vec<f32>) {
+    let after_music = d.last == .Some(.Celt)
+    if after_music { d.silk.reset() }
+    let speech: Vec<f32> = []
+    d.silk.decode(mut r, kind, mut speech)
+    let found = opus_read_bridge(mut r, kind.mode == .Hybrid)
+    // The bridge is a frame of its own behind this one.
+    let bridge_range: u64 = 0
+    let from: Vec<f32> = []
+    if found is .Some(b) && b.at_start {
+        bridge_range = d.decode_bridge(kind, frame[frame.len - b.bytes..frame.len], mut from)
+    } else if found is .None && after_music {
+        d.celt.conceal(2 * OPUS_FADE, mut from)
+    }
+    let start = out.len()
+    if kind.mode == .Hybrid { d.decode_treble(mut r, kind, mut out) } else { d.end_treble(kind, found, mut out) }
+    for i in 0..speech.len() { out[start + i] += speech[i] }
+    d.come_from(from, start, mut out)
+    if found is .Some(b) && !b.at_start {
+        let into: Vec<f32> = []
+        d.celt.reset()
+        bridge_range = d.decode_bridge(kind, frame[frame.len - b.bytes..frame.len], mut into)
+        let half = OPUS_FADE * d.channels
+        d.fade_into(into[half..2 * half], out.len() - half, mut out)
+    }
+    d.led_over = found is .Some(b) && !b.at_start
+    d.last_range = if r.len() <= 1 { 0 } else { r.range() ^ bridge_range }
+}
+
+/// The CELT layer of a hybrid frame.
+priv fn OpusDecoder.decode_treble(mut d: OpusDecoder, mut r: RangeDecoder, kind: OpusKind, mut out: Vec<f32>) {
+    if d.last is .Some(mode) && mode != .Hybrid && !d.led_over { d.celt.reset() }
+    if r.len() <= 1 { d.celt.conceal(kind.samples, mut out) } else { d.celt.decode(mut r, kind, mut out) }
+}
+
+/// Silence, after the rest of the CELT layer if the frame before still had one (RFC 6716, section 4.5).
+priv fn OpusDecoder.end_treble(mut d: OpusDecoder, kind: OpusKind, found: Option<OpusBridge>, mut out: Vec<f32>) {
+    let end = out.len() + kind.samples * d.channels
+    let bridged = d.led_over && found is .Some(b) && b.at_start
+    if d.last == .Some(.Hybrid) && !bridged {
+        let r = RangeDecoder.new([255, 255])
+        d.celt.decode(mut r, OpusKind { mode: .Celt, band: kind.band, stereo: kind.stereo, samples: OPUS_FADE }, mut out)
+    }
+    for _ in out.len()..end { out.push(0.0) }
+}
+
+/// Decodes 5 ms of CELT and returns the range at its end.
+priv fn OpusDecoder.decode_bridge(mut d: OpusDecoder, kind: OpusKind, bytes: [u8], mut out: Vec<f32>) -> u64 {
+    let r = RangeDecoder.new(bytes)
+    let band: OpusBand = if kind.band == .Medium { .Wide } else { kind.band }
+    d.celt.decode(mut r, OpusKind { mode: .Celt, band, stereo: kind.stereo, samples: 2 * OPUS_FADE }, mut out)
+    r.range()
+}
+
+/// Reads whether there is a bridge, and takes its bytes away from the frame (RFC 6716, sections 4.5.1.1
+/// to 4.5.1.3).
+priv fn opus_read_bridge(mut r: RangeDecoder, hybrid: bool) -> Option<OpusBridge> {
+    if r.tell() + (if hybrid { 37 } else { 17 }) > 8 * r.len() { return .None }
+    if hybrid && !r.bit(12) { return .None }
+    let at_start = r.bit(1)
+    let bytes = if hybrid { r.uniform(256) + 2 } else { r.len() - (r.tell() + 7) / 8 }
+    if bytes > r.len() || r.tell() > 8 * (r.len() - bytes) {
+        r.drop_end(r.len())
+        return .None
+    }
+    r.drop_end(bytes)
+    .Some(OpusBridge { at_start, bytes })
+}
+
+/// Makes up `samples` per channel in the way the last frame was coded.
+priv fn OpusDecoder.conceal(mut d: OpusDecoder, samples: u64, mut out: Vec<f32>) {
+    let left = samples
+    while left > 0 {
+        let now = std.num.min<u64>(left, OPUS_LONG_FRAME)
+        let start = out.len()
+        let end = start + now * d.channels
+        if d.last is .Some(mode) && mode != .Celt { d.silk.conceal(std.num.max<u64>(now, OPUS_SILK_FRAME), mut out) }
+        out.truncate(end)
+        let treble: Vec<f32> = []
+        if d.last is .Some(mode) && mode != .Silk { d.celt.conceal(now, mut treble) }
+        for _ in out.len()..end { out.push(0.0) }
+        for i in 0..treble.len() { out[start + i] += treble[i] }
+        left -= now
+    }
+    d.led_over = false
+}
+
+/// Lets `out` from `start` on begin as `bridge`, which is empty, 2.5 ms or 5 ms long.
+priv fn OpusDecoder.come_from(d: OpusDecoder, bridge: [f32], start: u64, mut out: Vec<f32>) {
+    if bridge.len == 0 { return }
+    let half = bridge.len - OPUS_FADE * d.channels
+    for i in 0..half { out[start + i] = bridge[i] }
+    for i in half..bridge.len {
+        let gain = d.fade[(i - half) / d.channels]
+        out[start + i] = gain * out[start + i] + (1.0 - gain) * bridge[i]
+    }
+}
+
+/// Lets 2.5 ms of `out` from `start` on become `next`.
+priv fn OpusDecoder.fade_into(d: OpusDecoder, next: [f32], start: u64, mut out: Vec<f32>) {
+    for i in 0..next.len {
+        let gain = d.fade[i / d.channels]
+        out[start + i] = gain * next[i] + (1.0 - gain) * out[start + i]
+    }
+}

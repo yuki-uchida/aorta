@@ -1,0 +1,27 @@
+namespace sound
+
+test "random packets of every kind give as much audio as they say, never louder than 1" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let decoder = OpusDecoder.new(1 + rng.next() % 2)
+    for _ in 0..60 {
+        let packet: Vec<u8> = [(rng.next() >> 56).to_u8()]
+        for _ in 0..rng.next() % 200 { packet.push((rng.next() >> 56).to_u8()) }
+        let said = OpusPacket.read(packet) catch { BadOpus {} => continue }
+        let out: Vec<f32> = []
+        decoder.decode(packet, mut out)?
+        assert out.len() == said.kind.samples * said.frames.len() * decoder.channels
+        assert out.all(|x| x >= -1.0 && x <= 1.0)
+        if rng.next() % 4 == 0 {
+            let before = out.len()
+            decoder.lost(mut out)
+            assert out.len() == 2 * before
+        }
+    }
+}
+
+test "nothing arrived yet, so a lost packet is 20 ms of silence" {
+    let decoder = OpusDecoder.new(2)
+    let out: Vec<f32> = []
+    decoder.lost(mut out)
+    assert out == Vec.filled<f32>(1920, 0.0)
+}
