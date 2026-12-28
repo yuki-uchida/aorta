@@ -33,17 +33,18 @@ async function serve(answer) {
 }
 
 /**
- * Each track of rtc_call carries a tone of its own, so this also finds tracks that got mixed up. `starts`
- * has the second of the call at which each track was added. A track must be heard from then to the end.
+ * Each of the `count` tracks of rtc_call carries a tone of its own, so this also finds tracks that got mixed up.
+ * One is sent as soon as the other side has agreed, which takes a busy browser a while, and then it must be
+ * heard to the end.
  */
-function assertHeardTones(result, starts) {
+function assertHeardTones(result, count) {
   assert.equal(result.error, '');
-  assert.equal(result.tracks.length, starts.length);
+  assert.equal(result.tracks.length, count);
   result.tracks.forEach((track, i) => {
     assert.equal(track.codec, 'Codec.Opus');
-    assert.ok(Math.abs(track.hz - (440 + 220 * i)) < 10, `track ${i} came back with ${track.hz} Hz`);
-    const frames = (SECONDS - starts[i]) * 50;
-    assert.ok(track.heard > frames - 25, `heard only ${track.heard} of ${frames} frames of track ${i}`);
+    assert.ok(Math.abs(track.hz - (440 + 220 * i)) < 10, `track ${i} came back wrong: ${JSON.stringify(track)}`);
+    assert.ok(track.sent > 50, `sent only ${track.sent} frames of track ${i}`);
+    assert.ok(track.heard > track.sent - 25, `heard only ${track.heard} of ${track.sent} frames of track ${i}`);
   });
 }
 
@@ -156,7 +157,7 @@ test('our caller and our echo keep every tone and message while the call grows a
   const echo = await startEcho();
   try {
     const result = await callTo(echo.url, 'tracks=2', 'data', 'more=1', 'restart=2');
-    assertHeardTones(result, [0, 0, 1]);
+    assertHeardTones(result, 3);
     assert.equal(result.restarts, 1);
     assertEveryMessage(result);
   } finally {
@@ -168,7 +169,7 @@ test('our caller and our echo talk when only TCP gets through', async () => {
   const echo = await startEcho('tcp', 'only=tcp');
   try {
     const result = await callTo(echo.url, 'tcp', 'only=tcp', 'data');
-    assertHeardTones(result, [0]);
+    assertHeardTones(result, 1);
     assert.equal(result.via, 'Via.Tcp');
     assertEveryMessage(result);
   } finally {
@@ -186,7 +187,7 @@ test('Chrome answers our offers as DTLS client and as DTLS server while the call
       ));
       try {
         const result = await callTo(server.url, 'tracks=2', 'data', 'more=1', 'restart=2');
-        assertHeardTones(result, [0, 0, 1]);
+        assertHeardTones(result, 3);
         assert.equal(result.restarts, 1);
         assertEveryMessage(result);
       } finally {

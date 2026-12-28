@@ -8,6 +8,8 @@ priv const SECOND_NS: u64 = 1_000_000_000
 priv const MAX_ANSWER: u64 = 65_536
 /// One second of samples, which is enough to measure the pitch.
 priv const MAX_HEARD: u64 = 16_000
+/// In samples. No tone of ours is that low.
+priv const LONGEST_WAVE: u64 = 160
 
 /// What the command line asks for.
 priv struct Plan {
@@ -289,12 +291,21 @@ priv fn Caller.send_tone(mut c: Caller, i: u64, now: u64, mut out: Vec<rtc.Trans
     c.voices[i].sent += 1
 }
 
-/// The pitch of the last second, from how often the wave crosses zero upwards.
+/// The pitch of the last second, or 0 if there is a tone in less than half of it. A browser that is short of time
+/// leaves gaps and soft noise in what it plays; neither counts.
 priv fn Voice.pitch(v: Voice) -> u64 {
-    if v.heard.len() < 1600 { return 0 }
-    let crossings: u64 = 0
-    for i in 1..v.heard.len() { if v.heard[i - 1] < 0.0 && v.heard[i] >= 0.0 { crossings += 1 } }
-    crossings * 16000 / v.heard.len()
+    let waves: u64 = 0
+    let samples: u64 = 0
+    let start: Option<u64> = .None
+    let was_low = false
+    for i in 0..v.heard.len() {
+        if v.heard[i] < -0.05 { was_low = true }
+        if v.heard[i] <= 0.05 || !was_low { continue }
+        was_low = false
+        if start is .Some(at) && i - at < LONGEST_WAVE { waves += 1; samples += i - at }
+        start = .Some(i)
+    }
+    if samples < MAX_HEARD / 2 { 0 } else { waves * 16000 / samples }
 }
 
 priv fn Voice.write(v: Voice, mut json: std.json.Writer) {
