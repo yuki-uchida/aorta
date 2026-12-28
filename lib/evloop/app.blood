@@ -7,9 +7,10 @@ namespace evloop
 /// A connection number contains a generation, so it is never used for two connections. Requests
 /// for a connection that is already closed are ignored.
 pub trait App {
-    /// A client connected to the listener. The app has heard `closed` for every connection that is gone,
-    /// unless it dials in `closed` again and again and every dial ends at once.
-    fn accepted(mut a: Self, conn: u64, mut io: Io) {}
+    /// A client connected to the address at place `listener` of `Config.listen`. The app has heard `closed`
+    /// for every connection that is gone, unless it dials in `closed` again and again and every dial ends
+    /// at once.
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {}
     /// The connection asked for with `Io.connect` is ready. If it fails, `closed` comes instead.
     fn connected(mut a: Self, conn: u64, mut io: Io) {}
     /// Bytes arrived on the connection.

@@ -28,7 +28,7 @@ pub struct Echo {
 }
 
 impl evloop.App for Echo {
-    fn accepted(mut a: Self, conn: u64, mut io: evloop.Io) {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: evloop.Io) {
         a.requests.push(Request { conn, reader: web.RequestReader.new(16384, 65536) })
     }
     fn received(mut a: Self, conn: u64, bytes: [u8], mut io: evloop.Io) { Echo.read_request(mut a, conn, bytes, mut io) }
@@ -182,7 +182,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
     let unix = (std.time.wall_ns() / 1_000_000_000).to_u64()
     let reachable = call.reachable_address(std.sys.Net.local_addrs()?)
     let opened = evloop.Loop.open(evloop.Config {
-        listen: .Some(std.sys.SocketAddr.localhost(0)),
+        listen: [std.sys.SocketAddr.localhost(0)],
         udp: .Some(std.sys.SocketAddr.v4(reachable, 0)),
     })?
     let octets = reachable.octets()
@@ -191,7 +191,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
     let echo = Echo {
         identity: rtc.Identity.new(key, unix),
         address: rtc.Addr { is_v6: false, ip, port: opened.udp_port() ?? 0 },
-        seed, next_id: 1, requests: [], calls: [], lines: ["http://127.0.0.1:${opened.port() ?? 0}/"],
+        seed, next_id: 1, requests: [], calls: [], lines: ["http://127.0.0.1:${opened.ports()[0]}/"],
     }
     let going = true
     while going {

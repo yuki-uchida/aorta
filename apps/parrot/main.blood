@@ -46,7 +46,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
     }
     let reachable = call.reachable_address(local)
     let opened = evloop.Loop.open(evloop.Config {
-        listen: .Some(std.sys.SocketAddr.localhost(port)),
+        listen: [std.sys.SocketAddr.localhost(port)],
         udp: .Some(std.sys.SocketAddr.v4(reachable, 0)),
     }) catch {
         std.sys.IoError { .. } => {
@@ -54,10 +54,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
             return 1
         },
     }
-    let .Some(bound) = opened.port() else {
-        evloop.Loop.close(move opened)
-        return 1
-    }
+    let bound = opened.ports()[0]
     let .Some(udp_port) = opened.udp_port() else {
         evloop.Loop.close(move opened)
         return 1

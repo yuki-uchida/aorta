@@ -1,8 +1,10 @@
 /// The single-threaded loop that waits for sockets and hands what happens to an `App`.
 namespace evloop
 
-priv const LISTENER_TOKEN: u64 = 0
-priv const UDP_TOKEN: u64 = 1
+priv const UDP_TOKEN: u64 = 0
+/// The token of the first listener. The next ones follow it. All of them are below every connection number.
+priv const LISTENER_TOKENS: u64 = 1
+priv const MAX_LISTENERS: u64 = 16
 priv const READ_PER_TURN: u64 = 65_536
 priv const DATAGRAMS_PER_TURN: u64 = 64
 priv const MAX_DATAGRAM: u64 = 65_536
@@ -21,8 +23,8 @@ priv const MAX_CONNS: u64 = 0xffff_ffff
 /// How the loop binds its sockets and bounds what one connection may queue.
 @derive(Eq, Show)
 pub struct Config {
-    /// TCP listener address, or none for a loop that only dials.
-    pub listen: Option<std.sys.SocketAddr> = .None,
+    /// Addresses to listen on for TCP connections, at most 16. Empty for a loop that only dials.
+    pub listen: Vec<std.sys.SocketAddr> = [],
     /// UDP socket address, or none for a loop with no datagrams.
     pub udp: Option<std.sys.SocketAddr> = .None,
     /// Most connections open at once, accepted and dialed together.
@@ -82,7 +84,7 @@ priv struct Conn {
 /// A loop whose sockets are bound and whose real ports are known, ready to run an `App`.
 pub linear struct Loop {
     priv max_queued: u64,
-    priv listener: Option<std.os.Fd>,
+    priv listeners: Vec<std.os.Fd>,
     priv udp: Option<std.os.Fd>,
     priv poller: std.sys.Poller,
     priv listener_state: ListenerState,
@@ -93,7 +95,7 @@ pub linear struct Loop {
     priv scratch: std.bytes.Bytes,
     priv dgram: std.bytes.Bytes,
     priv io: Io,
-    priv port: Option<u16>,
+    priv ports: Vec<u16>,
     priv udp_port: Option<u16>,
     priv now: u64,
     priv turn: u64,
@@ -105,24 +107,27 @@ pub linear struct Loop {
 }
 
 /// Binds the configured sockets and opens the poller.
-pub fn Loop.open(config: Config) -> Loop needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+pub fn Loop.open(config: Config) -> Loop needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }
+requires config.listen.len() <= MAX_LISTENERS
+{
     let poller: std.sys.Poller = std.sys.Poll.open()?
-    let listening_pair: Result<Option<(std.os.Fd, u16)>, std.sys.IoError> = match config.listen {
-        .None => .Ok(.None),
-        .Some(addr) => try { .Ok(.Some(open_listener(addr)?)) } catch { e => .Err(e) },
-    };
-    let listener_opened: Option<(std.os.Fd, u16)> = match listening_pair {
-        .Ok(value) => value,
-        .Err(e) => {
-            close_poller_quiet(mut poller)
-            fail e
-        },
-    };
-    let (listener, port): (Option<std.os.Fd>, Option<u16>) = match move listener_opened {
-        .None => (.None, .None),
-        .Some((fd, bound)) => (.Some(move fd), .Some(bound)),
-    };
-    let listening: ListenerState = if listener is .Some(_) { .Watching } else { .Absent }
+    let listeners = Vec.new_linear<std.os.Fd>()
+    let ports: Vec<u16> = []
+    for addr in config.listen {
+        let opened: Result<(std.os.Fd, u16), std.sys.IoError> = try open_listener(addr)
+        match move opened {
+            .Ok((fd, bound)) => {
+                listeners.push(move fd)
+                ports.push(bound)
+            },
+            .Err(e) => {
+                close_all_quiet(move listeners)
+                close_poller_quiet(mut poller)
+                fail e
+            },
+        }
+    }
+    let listening: ListenerState = if listeners.is_empty() { .Absent } else { .Watching }
     let dgram_pair: Result<Option<(std.os.Fd, u16)>, std.sys.IoError> = match config.udp {
         .None => .Ok(.None),
         .Some(addr) => try { .Ok(.Some(open_udp(addr)?)) } catch { e => .Err(e) },
@@ -130,7 +135,7 @@ pub fn Loop.open(config: Config) -> Loop needs { std.sys.Net, std.sys.Poll } fai
     let dgram_opened: Option<(std.os.Fd, u16)> = match dgram_pair {
         .Ok(value) => value,
         .Err(e) => {
-            close_listener_quiet(move listener)
+            close_all_quiet(move listeners)
             close_poller_quiet(mut poller)
             fail e
         },
@@ -142,7 +147,7 @@ pub fn Loop.open(config: Config) -> Loop needs { std.sys.Net, std.sys.Poll } fai
     let capacity: u64 = std.num.min(config.max_conns, MAX_CONNS)
     let l = Loop {
         max_queued: config.max_queued,
-        listener,
+        listeners,
         udp,
         poller,
         listener_state: listening,
@@ -153,7 +158,7 @@ pub fn Loop.open(config: Config) -> Loop needs { std.sys.Net, std.sys.Poll } fai
         scratch: std.bytes.Bytes.with_capacity(READ_PER_TURN),
         dgram: std.bytes.Bytes.with_capacity(2048),
         io: io_for_loop(0, capacity),
-        port,
+        ports,
         udp_port,
         now: 0,
         turn: 0,
@@ -163,7 +168,7 @@ pub fn Loop.open(config: Config) -> Loop needs { std.sys.Net, std.sys.Poll } fai
         rest_until: .None,
         stopped: false,
     };
-    if l.listener_state is .Watching && !watch_listener_fd(mut l) {
+    if l.listener_state is .Watching && !watch_listeners(mut l) {
         close_loop(move l)
         fail std.sys.io(std.sys.IoKind.Other { code: std.os.EBADF }, "listener")
     }
@@ -182,9 +187,9 @@ pub fn Loop.open(config: Config) -> Loop needs { std.sys.Net, std.sys.Poll } fai
     l
 }
 
-/// The TCP port the listener bound, or none when the loop has no listener.
-pub fn Loop.port(l: Loop) -> Option<u16> {
-    l.port
+/// The TCP ports the listeners bound, in the order of `Config.listen`.
+pub fn Loop.ports(l: Loop) -> [u16] {
+    l.ports
 }
 
 /// The UDP port the datagram socket bound, or none when the loop has no UDP socket.
@@ -285,21 +290,21 @@ priv fn close_poller_quiet(mut poller: std.sys.Poller) needs { std.sys.Poll } {
     let _ = std.sys.Poll.close(mut poller) ?? ()
 }
 
-priv fn close_listener_quiet(move listener: Option<std.os.Fd>) needs { std.sys.Net } {
-    if move listener is .Some(fd) {
-        std.sys.Net.close_quiet(move fd)
-    }
+priv fn close_all_quiet(move fds: Vec<std.os.Fd>) needs { std.sys.Net } {
+    Vec.drain_with<std.os.Fd>(move fds) { move fd => std.sys.Net.close_quiet(move fd) }
 }
 
 priv fn close_loop(move l: Loop) needs { std.sys.Net, std.sys.Poll } {
-    let Loop { listener, udp, poller, fds, .. } = move l
+    let Loop { listeners, udp, poller, fds, .. } = move l
     Vec.drain_with<Option<std.os.Fd>>(move fds) { move held =>
         if move held is .Some(fd) {
             std.sys.Net.close_quiet(move fd)
         }
     }
-    close_listener_quiet(move listener)
-    close_listener_quiet(move udp)
+    close_all_quiet(move listeners)
+    if move udp is .Some(fd) {
+        std.sys.Net.close_quiet(move fd)
+    }
     close_poller_quiet(mut poller)
 }
 
@@ -308,35 +313,37 @@ priv fn refresh_now(mut l: Loop) needs { std.sys.Clock } {
     if t > l.now { l.now = t }
 }
 
-priv fn watch_listener_fd(mut l: Loop) -> bool needs { std.sys.Poll } {
-    if l.listener is .Some(fd) {
+/// Watches every listener, or none of them and returns false.
+priv fn watch_listeners(mut l: Loop) -> bool needs { std.sys.Poll } {
+    for i in 0..l.listeners.len() {
         let res: Result<(), std.sys.IoError> = try std.sys.Poll.register_fd(
             mut l.poller,
-            fd.borrow(),
-            std.sys.Token { raw: LISTENER_TOKEN },
+            l.listeners[i].borrow(),
+            std.sys.Token { raw: LISTENER_TOKENS + i },
             std.sys.Interest.of(.Readable),
         )
-        match res {
-            .Ok(_) => true,
-            .Err(_) => false,
+        if res is .Err(_) {
+            unwatch_listeners(mut l, i)
+            return false
         }
-    } else {
-        false
+    }
+    true
+}
+
+priv fn unwatch_listeners(mut l: Loop, count: u64) needs { std.sys.Poll } {
+    for i in 0..count {
+        let _ = std.sys.Poll.deregister_fd(mut l.poller, l.listeners[i].borrow()) ?? ()
     }
 }
 
-priv fn stop_watching_listener(mut l: Loop, state: ListenerState) needs { std.sys.Poll } {
-    if l.listener_state is .Watching {
-        if l.listener is .Some(fd) {
-            let _ = std.sys.Poll.deregister_fd(mut l.poller, fd.borrow()) ?? ()
-        }
-    }
+priv fn stop_watching_listeners(mut l: Loop, state: ListenerState) needs { std.sys.Poll } {
+    if l.listener_state is .Watching { unwatch_listeners(mut l, l.listeners.len()) }
     l.listener_state = state
 }
 
-priv fn resume_listener(mut l: Loop) needs { std.sys.Poll } {
+priv fn resume_listeners(mut l: Loop) needs { std.sys.Poll } {
     if l.listener_state is .Absent { return }
-    if watch_listener_fd(mut l) {
+    if watch_listeners(mut l) {
         l.listener_state = .Watching
     } else {
         l.listener_state = .RetryAt { at: l.now + ACCEPT_RETRY_NS }
@@ -398,7 +405,7 @@ priv fn drop_slot(mut l: Loop, slot: u64) -> u64 needs { std.sys.Net, std.sys.Po
     l.conns[slot] = Conn {}
     io_reserve_release(mut l.io, conn)
     if l.listener_state is .Full && io_reserve_can_take(l.io) {
-        resume_listener(mut l)
+        resume_listeners(mut l)
     }
     conn
 }
@@ -506,7 +513,7 @@ priv fn end_our_side(mut l: Loop, slot: u64, heard_end: bool) needs { std.sys.Ne
     if !waits || !sync_interest(mut l, slot) {
         drop_with_notice(mut l, slot)
     } else if l.listener_state is .Full {
-        resume_listener(mut l)
+        resume_listeners(mut l)
     }
 }
 
@@ -754,20 +761,18 @@ priv fn settle<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.sys.Pol
 
 priv fn handle_event<A: App>(mut l: Loop, mut app: A, ev: std.sys.PollEvent) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let token: u64 = ev.token.raw
-    if token == LISTENER_TOKEN {
-        if ev.readable || ev.error {
-            handle_accept(mut l, mut app)
-        }
-        return
-    }
     if token == UDP_TOKEN {
         if ev.readable || ev.error {
             handle_udp(mut l, mut app)
         }
         return
     }
-    let gen: u64 = token >> 32
-    if gen == 0 { return }
+    if token < LISTENER_TOKENS + l.listeners.len() {
+        if ev.readable || ev.error {
+            handle_accept(mut l, mut app, token - LISTENER_TOKENS)
+        }
+        return
+    }
     let slot: u64 = token & MAX_CONNS
     if slot >= l.conns.len() { return }
     if l.conns[slot].state is .Free || l.conns[slot].conn != token { return }
@@ -790,24 +795,20 @@ priv fn make_room<A: App>(mut l: Loop, mut app: A) -> bool needs { std.sys.Net, 
     !l.stopped && io_reserve_can_take(l.io)
 }
 
-priv fn handle_accept<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn handle_accept<A: App>(mut l: Loop, mut app: A, listener: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     if !(l.listener_state is .Watching) { return }
     loop {
         if l.stopped { return }
         if !io_reserve_can_take(l.io) && longest_lingering(l) is .None {
-            stop_watching_listener(mut l, .Full)
+            stop_watching_listeners(mut l, .Full)
             return
         }
-        let accepted: Result<std.os.Fd, std.sys.IoError> = if l.listener is .Some(fd) {
-            try std.sys.Net.accept_nonblocking(fd)
-        } else {
-            return
-        };
+        let accepted: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept_nonblocking(l.listeners[listener])
         match accepted {
             .Ok(fd) => {
                 if !make_room(mut l, mut app) {
                     std.sys.Net.close_quiet(move fd)
-                    if !io_reserve_can_take(l.io) { stop_watching_listener(mut l, .Full) }
+                    if !io_reserve_can_take(l.io) { stop_watching_listeners(mut l, .Full) }
                     return
                 }
                 let conn: u64 = io_reserve_take(mut l.io)
@@ -819,7 +820,7 @@ priv fn handle_accept<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.
                 }
                 refresh_now(mut l)
                 l.io.now = l.now
-                app.accepted(conn, mut l.io)
+                app.accepted(conn, listener, mut l.io)
                 l.deadline = app.deadline()
                 settle(mut l, mut app)
             },
@@ -827,7 +828,7 @@ priv fn handle_accept<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.
                 if e.kind is std.sys.IoKind.WouldBlock { return }
                 if e.is_interrupted() { continue }
                 if (e.kind is std.sys.IoKind.Other { code }) && (code == std.os.EMFILE || code == std.os.ENFILE) {
-                    stop_watching_listener(mut l, .RetryAt { at: l.now + ACCEPT_RETRY_NS })
+                    stop_watching_listeners(mut l, .RetryAt { at: l.now + ACCEPT_RETRY_NS })
                     return
                 }
                 return
@@ -989,7 +990,7 @@ priv fn handle_timers<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.
         .RetryAt { at } => {
             if l.now >= at {
                 if io_reserve_can_take(l.io) {
-                    if watch_listener_fd(mut l) {
+                    if watch_listeners(mut l) {
                         l.listener_state = .Watching
                     } else {
                         l.listener_state = .RetryAt { at: l.now + ACCEPT_RETRY_NS }

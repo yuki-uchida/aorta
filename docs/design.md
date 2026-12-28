@@ -38,7 +38,7 @@ Waits for sockets and timers on one thread. It is the only part that touches the
 
 ```blood
 pub trait App {
-    fn accepted(mut a: Self, conn: u64, mut io: Io)              // a connection we accepted
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io)  // a connection we accepted, and at which of our addresses
     fn connected(mut a: Self, conn: u64, mut io: Io)             // io.connect has connected
     fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io)
     fn closed(mut a: Self, conn: u64, mut io: Io)                // exactly once, whoever closed it
@@ -49,7 +49,7 @@ pub trait App {
 io.now  io.send(conn, bytes)  io.close(conn)  io.abort(conn)  io.connect(addr) -> u64
 io.send_to(addr, bytes)  io.stop()
 evloop.run<A: App>(mut app, config) fails { std.sys.IoError }
-Loop.open(config)  loop.port()  loop.udp_port()  loop.run(mut app)  loop.turn(mut app) -> bool   // waits once; false means it is over
+Loop.open(config)  loop.ports()  loop.udp_port()  loop.run(mut app)  loop.turn(mut app) -> bool   // waits once; false means it is over
 ```
 
 - An `App` can't touch the OS (a Blood trait can't have side effects). For work such as reading and writing files, the app stores a request as data, and `main` does it between calls of `loop.turn` and hands back the result. If the app answers `deadline` with a time that has passed, `tick` is called right away in the next turn.

@@ -144,7 +144,7 @@ priv struct HoldTwo {
 }
 
 impl App for HoldTwo {
-    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
         a.delivered += 1
         if a.delivered == 1 { a.first_conn = conn }
         if a.delivered == 2 { a.due = io.now + 60 * MS }
@@ -169,11 +169,8 @@ impl App for HoldTwo {
 @timeout(ms: 1900)
 test "max_conns stops accepting until a slot frees" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)), max_conns: 2 })?
-        let port: u16 = match l.port() {
-            .Some(value) => value,
-            .None => { assert false; 0 },
-        }
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)], max_conns: 2 })?
+        let port: u16 = l.ports()[0]
         let r1: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
         let c1 = match r1 {
             .Ok(fd) => fd,
@@ -209,7 +206,7 @@ priv struct EchoPair {
 }
 
 impl App for EchoPair {
-    fn accepted(mut a: Self, conn: u64, mut io: Io) {}
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {}
     fn connected(mut a: Self, conn: u64, mut io: Io) {
         assert conn == a.dialed
         a.client = conn
@@ -264,11 +261,8 @@ priv fn echo_payload() -> Vec<u8> {
 @timeout(ms: 1900)
 test "a client app echoes 1 MiB in random pieces through the loop" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
-        let port: u16 = match l.port() {
-            .Some(value) => value,
-            .None => { assert false; 0 },
-        }
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
+        let port: u16 = l.ports()[0]
         let app = EchoPair { target: std.sys.SocketAddr.localhost(port), expected: echo_payload() }
         l.run(mut app)?
     }
@@ -287,7 +281,7 @@ priv struct CloseReply {
 }
 
 impl App for CloseReply {
-    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
         a.server = conn
         io.send(conn, a.reply.view_of())
         io.close(conn)
@@ -338,11 +332,8 @@ priv fn close_payload() -> Vec<u8> {
 @timeout(ms: 1900)
 test "close flushes a large reply before the end" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
-        let port: u16 = match l.port() {
-            .Some(value) => value,
-            .None => { assert false; 0 },
-        }
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
+        let port: u16 = l.ports()[0]
         let app = CloseReply { target: std.sys.SocketAddr.localhost(port), reply: close_payload() }
         l.run(mut app)?
     }
@@ -358,7 +349,7 @@ priv struct Flood {
 }
 
 impl App for Flood {
-    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
         a.conn = conn
         a.due = io.now
         io.send(conn, a.blob.view_of())
@@ -402,13 +393,10 @@ test "a peer that never reads is dropped at max_queued and hears closed once" {
             blob.push_byte(0)
         }
         let l = Loop.open(Config {
-            listen: .Some(std.sys.SocketAddr.localhost(0)),
+            listen: [std.sys.SocketAddr.localhost(0)],
             max_queued: 64 * 1024,
         })?
-        let port: u16 = match l.port() {
-            .Some(value) => value,
-            .None => { assert false; 0 },
-        }
+        let port: u16 = l.ports()[0]
         let connected: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
         let client = match connected {
             .Ok(fd) => fd,
@@ -440,7 +428,7 @@ priv fn open_more(mut a: ManyClients, mut io: Io) {
 }
 
 impl App for ManyClients {
-    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
         assert a.seen.insert(conn)
     }
     fn connected(mut a: Self, conn: u64, mut io: Io) {
@@ -484,11 +472,8 @@ impl App for ManyClients {
 @timeout(ms: 1900)
 test "200 connections open and close without reusing a number" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
-        let port: u16 = match l.port() {
-            .Some(value) => value,
-            .None => { assert false; 0 },
-        }
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
+        let port: u16 = l.ports()[0]
         let app = ManyClients {
             target: std.sys.SocketAddr.localhost(port),
             seen: Set.new<u64>(),
@@ -541,11 +526,8 @@ impl App for BusyTick {
 @timeout(ms: 1900)
 test "a deadline already past still serves the sockets" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
-        let port: u16 = match l.port() {
-            .Some(value) => value,
-            .None => { assert false; 0 },
-        }
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
+        let port: u16 = l.ports()[0]
         let app = BusyTick { target: std.sys.SocketAddr.localhost(port) }
         l.run(mut app)?
     }
@@ -561,7 +543,7 @@ priv struct AbortCall {
 }
 
 impl App for AbortCall {
-    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
         a.inside = true
         io.abort(conn)
         io.send(conn, b"late")
@@ -587,11 +569,8 @@ impl App for AbortCall {
 @timeout(ms: 1900)
 test "abort closes after the call returns and reports closed once" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
-        let port: u16 = match l.port() {
-            .Some(value) => value,
-            .None => { assert false; 0 },
-        }
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
+        let port: u16 = l.ports()[0]
         let app = AbortCall { target: std.sys.SocketAddr.localhost(port) }
         l.run(mut app)?
     }
@@ -613,7 +592,7 @@ impl App for Orders {
 @timeout(ms: 1900)
 test "between two turns a program does what the app ordered, and the app goes on at once" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
         defer Loop.close(move l)
         let app = Orders { wanted: ["menu"] }
         let turns: u64 = 0
@@ -632,7 +611,7 @@ priv struct SlowReply {
 }
 
 impl App for SlowReply {
-    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
         a.conn = conn
         io.send(conn, a.reply.view_of())
         io.close(conn)
@@ -656,9 +635,9 @@ test "review: close keeps sending while a slow peer still reads" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
         provide { SlowLink } {
             let total: u64 = 1_048_576
-            let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+            let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
             defer close_loop(move l)
-            let port: u16 = l.port() ?? 0
+            let port: u16 = l.ports()[0]
             let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
             defer std.sys.Net.close_quiet(move client)
             std.sys.Net.set_nonblocking(client, true)?
@@ -751,8 +730,8 @@ impl App for FireAndClose {
 @timeout(ms: 10000)
 test "review: close right after connect and send still delivers the bytes" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
-        let port: u16 = l.port() ?? 0
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
+        let port: u16 = l.ports()[0]
         let app = FireAndClose { target: std.sys.SocketAddr.localhost(port) }
         l.run(mut app)?
         assert app.heard == 3
@@ -767,7 +746,7 @@ priv struct HalfCloseReply {
 }
 
 impl App for HalfCloseReply {
-    fn accepted(mut a: Self, conn: u64, mut io: Io) { a.server = conn }
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) { a.server = conn }
     fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {
         if !a.sent {
             a.sent = true
@@ -785,9 +764,9 @@ impl App for HalfCloseReply {
 test "a half-closed peer still receives the queued reply and one closed notice" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
         provide { SlowLink } {
-            let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+            let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
             defer Loop.close(move l)
-            let port: u16 = l.port() ?? 0
+            let port: u16 = l.ports()[0]
             let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
             defer std.sys.Net.close_quiet(move client)
             let _ = std.sys.Net.send(client, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")?
@@ -837,9 +816,9 @@ impl App for Refusal {
 @timeout(ms: 10000)
 test "a peer that is refused while it still sends reads the whole answer" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
         defer Loop.close(move l)
-        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.port() ?? 0), .None)?
+        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.ports()[0]), .None)?
         defer std.sys.Net.close_quiet(move client)
         std.sys.Net.set_nonblocking(client, true)?
         let app = Refusal {}
@@ -876,9 +855,9 @@ test "a peer that is refused while it still sends reads the whole answer" {
 @timeout(ms: 10000)
 test "a peer that never ends its side loses the connection after a while" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
         defer Loop.close(move l)
-        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.port() ?? 0), .None)?
+        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.ports()[0]), .None)?
         defer std.sys.Net.close_quiet(move client)
         let _ = std.sys.Net.send(client, b"hello")?
         let app = Refusal {}
@@ -896,9 +875,9 @@ test "a peer that never ends its side loses the connection after a while" {
 test "a peer that has ended its side and reads slowly does not keep the loop busy" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
         provide { SlowLink } {
-            let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+            let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
             defer Loop.close(move l)
-            let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.port() ?? 0), .None)?
+            let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.ports()[0]), .None)?
             defer std.sys.Net.close_quiet(move client)
             let _ = std.sys.Net.send(client, b"hello")?
             let app = HalfCloseReply { reply: Vec.filled<u8>(1_000_000, 5) }
@@ -937,7 +916,7 @@ priv struct Closer {
 }
 
 impl App for Closer {
-    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
         a.accepted_count += 1
         let open = a.accepted_count - a.closed_count
         if open > a.most_at_once { a.most_at_once = open }
@@ -950,9 +929,9 @@ impl App for Closer {
 @timeout(ms: 10000)
 test "peers that don't end their side after a close don't keep others out" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)), max_conns: 2 })?
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)], max_conns: 2 })?
         defer Loop.close(move l)
-        let addr = std.sys.SocketAddr.localhost(l.port() ?? 0)
+        let addr = std.sys.SocketAddr.localhost(l.ports()[0])
         let app = Closer {}
         let started = l.now
         let a: std.os.Fd = std.sys.Net.connect(addr, .None)?
@@ -989,10 +968,10 @@ priv layer InstantLink: std.sys.Net needs { std.sys.Net } {
 test "an app does not hear that a connection it has closed is connected" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
         provide { InstantLink } {
-            let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)) })?
+            let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
             defer Loop.close(move l)
             let app = Closer {}
-            let dialed = l.io.connect(std.sys.SocketAddr.localhost(l.port() ?? 0))
+            let dialed = l.io.connect(std.sys.SocketAddr.localhost(l.ports()[0]))
             l.io.close(dialed)
             settle(mut l, mut app)
             settle(mut l, mut app)
@@ -1020,7 +999,7 @@ priv fn Redialer.count(mut a: Redialer) {
 }
 
 impl App for Redialer {
-    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
         a.accepted_count += 1
         a.count()
         if a.accepted_count == 1 { a.first = conn } else if a.accepted_count == 2 && a.keep { a.victim = conn }
@@ -1043,9 +1022,9 @@ priv fn redial_when_full(keep: bool) -> Redialer needs { std.sys.Net, std.sys.Po
     let sink = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move sink)
     let target = std.sys.SocketAddr.localhost(std.sys.Net.local_port(sink)?)
-    let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)), max_conns: 2 })?
+    let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)], max_conns: 2 })?
     defer Loop.close(move l)
-    let addr = std.sys.SocketAddr.localhost(l.port() ?? 0)
+    let addr = std.sys.SocketAddr.localhost(l.ports()[0])
     let app = Redialer { target, keep }
     let a: std.os.Fd = std.sys.Net.connect(addr, .None)?
     defer std.sys.Net.close_quiet(move a)
@@ -1091,7 +1070,7 @@ priv struct GivesUp {
 }
 
 impl App for GivesUp {
-    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
         a.accepted_count += 1
         a.told_in_time = a.dialed_is_gone
         if a.accepted_count > 1 { return }
@@ -1109,9 +1088,9 @@ impl App for GivesUp {
 @timeout(ms: 10000)
 test "an app hears that a connection it gave up in closed is gone before the next one is accepted" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)), max_conns: 1 })?
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)], max_conns: 1 })?
         defer Loop.close(move l)
-        let addr = std.sys.SocketAddr.localhost(l.port() ?? 0)
+        let addr = std.sys.SocketAddr.localhost(l.ports()[0])
         let app = GivesUp {}
         let a: std.os.Fd = std.sys.Net.connect(addr, .None)?
         defer std.sys.Net.close_quiet(move a)
@@ -1132,7 +1111,7 @@ priv struct NeverStopsDialing {
 }
 
 impl App for NeverStopsDialing {
-    fn accepted(mut a: Self, conn: u64, mut io: Io) {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
         a.accepted_count += 1
         io.abort(conn)
     }
@@ -1144,9 +1123,9 @@ impl App for NeverStopsDialing {
 @timeout(ms: 10000)
 test "an app that dials and gives up without end does not keep new peers out while there is room" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: .Some(std.sys.SocketAddr.localhost(0)), max_conns: 100 })?
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)], max_conns: 100 })?
         defer Loop.close(move l)
-        let addr = std.sys.SocketAddr.localhost(l.port() ?? 0)
+        let addr = std.sys.SocketAddr.localhost(l.ports()[0])
         let app = NeverStopsDialing {}
         let a: std.os.Fd = std.sys.Net.connect(addr, .None)?
         defer std.sys.Net.close_quiet(move a)
@@ -1156,5 +1135,35 @@ test "an app that dials and gives up without end does not keep new peers out whi
         defer std.sys.Net.close_quiet(move b)
         while app.accepted_count < 2 && l.now - started < LINGER_NS / 2 { let _ = l.turn(mut app)? }
         assert app.accepted_count == 2
+    }
+}
+
+/// Writes down which listener each connection came to and ends it. Stops after the second.
+priv struct TwoDoors {
+    seen: Vec<u64> = [],
+}
+
+impl App for TwoDoors {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
+        a.seen.push(listener)
+        io.abort(conn)
+        if a.seen.len() == 2 { io.stop() }
+    }
+}
+
+@timeout(ms: 5000)
+test "a loop listens on several addresses and says which one a connection came to" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let any = std.sys.SocketAddr.localhost(0)
+        let l = Loop.open(Config { listen: [any, any], max_conns: 1 })?
+        defer Loop.close(move l)
+        let app = TwoDoors {}
+        let second: std.os.Fd = std.sys.Net.connect(any.with_port(l.ports()[1]), .None)?
+        defer std.sys.Net.close_quiet(move second)
+        while app.seen.is_empty() { let _ = l.turn(mut app)? }
+        let first: std.os.Fd = std.sys.Net.connect(any.with_port(l.ports()[0]), .None)?
+        defer std.sys.Net.close_quiet(move first)
+        while l.turn(mut app)? {}
+        assert app.seen == [1, 0]
     }
 }

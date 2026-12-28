@@ -179,7 +179,7 @@ priv fn http_reply_text(reqs: [evloop.Request], conn: u64) -> str {
 }
 
 priv fn open_talk(mut app: Studio, conn: u64, mut io: evloop.Io) -> str {
-    app.accepted(conn, mut io)
+    app.accepted(conn, 0, mut io)
     app.received(conn, ws_upgrade_request("localhost:8080", "http://localhost:8080"), mut io)
     let reqs = io.take_requests()
     let texts = ws_texts_for(reqs, conn)
@@ -234,7 +234,7 @@ priv fn speech_samples() -> Vec<f32> {
 test "GET / answers at once with the page and security headers" {
     let app = new_test_studio(Settings { port: 8080 }, .None)
     let io = evloop.Io.for_test(100)
-    app.accepted(1, mut io)
+    app.accepted(1, 0, mut io)
     app.received(1, raw_request("GET", "/", "localhost:8080", [], b""), mut io)
     let reqs = io.take_requests()
     assert reqs.len() == 2
@@ -253,12 +253,12 @@ test "GET / answers at once with the page and security headers" {
 test "flow requests become ordered file jobs and replies wait for tick" {
     let app = new_test_studio(Settings { port: 8080 }, .None)
     let io = evloop.Io.for_test(100)
-    app.accepted(1, mut io)
+    app.accepted(1, 0, mut io)
     app.received(1, raw_request("GET", "/api/flows", "localhost:8080", [], b""), mut io)
-    app.accepted(2, mut io)
+    app.accepted(2, 0, mut io)
     let body = std.bytes.of_str(MAIN_FLOW)
     app.received(2, raw_request("PUT", "/api/flows/booking", "localhost:8080", [], body), mut io)
-    app.accepted(3, mut io)
+    app.accepted(3, 0, mut io)
     app.received(3, raw_request("GET", "/api/flows/booking", "localhost:8080", [], b""), mut io)
     assert io.take_requests().len() == 0
 
@@ -313,7 +313,7 @@ test "flow requests become ordered file jobs and replies wait for tick" {
 test "a file job whose connection closed still finishes without error" {
     let app = new_test_studio(Settings { port: 8080 }, .None)
     let io = evloop.Io.for_test(100)
-    app.accepted(1, mut io)
+    app.accepted(1, 0, mut io)
     app.received(1, raw_request("GET", "/api/flows", "localhost:8080", [], b""), mut io)
     let jobs = app.take_file_jobs()
     assert jobs.len() == 1
@@ -330,7 +330,7 @@ test "a file job whose connection closed still finishes without error" {
 test "a request that does not finish in 10 seconds gets 408" {
     let app = new_test_studio(Settings { port: 8080 }, .None)
     let io = evloop.Io.for_test(1_000)
-    app.accepted(1, mut io)
+    app.accepted(1, 0, mut io)
     assert app.deadline() == Option<u64>.Some(10_000_001_000)
     io.now = 10_000_001_000
     app.tick(mut io)
@@ -345,10 +345,10 @@ test "incoming connections over 64 are aborted and only one request runs per con
     let app = new_test_studio(Settings { port: 8080 }, .None)
     let io = evloop.Io.for_test(100)
     for i in 1..=64 {
-        app.accepted(i, mut io)
+        app.accepted(i, 0, mut io)
         app.received(i, raw_request("GET", "/api/flows", "localhost:8080", [], b""), mut io)
     }
-    app.accepted(65, mut io)
+    app.accepted(65, 0, mut io)
     let reqs = io.take_requests()
     assert abort_count(reqs, 65) == 1
     assert app.take_file_jobs().len() == 64
@@ -408,7 +408,7 @@ test "the 17th /api/talk session gets 503 and a new one works after one leaves" 
         let sid = open_talk(mut app, i, mut io)
         assert sid.len() == 32
     }
-    app.accepted(17, mut io)
+    app.accepted(17, 0, mut io)
     app.received(17, ws_upgrade_request("localhost:8080", "http://localhost:8080"), mut io)
     let reqs = io.take_requests()
     assert http_reply_text(reqs, 17).starts_with("HTTP/1.1 503")
@@ -448,7 +448,7 @@ test "an offer with a wrong session number is refused with 404" {
     let _ = open_talk(mut app, 1, mut io)
     let browser = rtc.FakeBrowser.new([9u8; 32], rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 51000 })
     let offer = browser.offer()
-    app.accepted(2, mut io)
+    app.accepted(2, 0, mut io)
     app.received(2, raw_request("POST", "/api/offer", "localhost:8080", [
         web.Header { name: "Origin", value: "http://localhost:8080" },
         web.Header { name: "Content-Type", value: "application/sdp" },
@@ -484,7 +484,7 @@ test "a full WebRTC voice conversation runs with FakeBrowser and scripted AI fet
 
     let browser = rtc.FakeBrowser.new([7u8; 32], rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 52000 })
     let offer = browser.offer()
-    app.accepted(2, mut io)
+    app.accepted(2, 0, mut io)
     app.received(2, raw_request("POST", "/api/offer", "localhost:8080", [
         web.Header { name: "Origin", value: "http://localhost:8080" },
         web.Header { name: "Content-Type", value: "application/sdp" },
@@ -672,7 +672,7 @@ test "fetch jobs fail on timeout through tick" {
 }
 
 priv fn post_offer(mut app: Studio, conn: u64, sid: str, offer: str, mut io: evloop.Io) -> Vec<evloop.Request> {
-    app.accepted(conn, mut io)
+    app.accepted(conn, 0, mut io)
     let raw = raw_request("POST", "/api/offer", "localhost:8080", [
         web.Header { name: "Origin", value: "http://localhost:8080" },
         web.Header { name: "Content-Type", value: "application/sdp" },
@@ -749,7 +749,7 @@ test "a flow list that fails does not tell where the flows are" {
 
 
 priv fn open_talk_lang(mut app: Studio, conn: u64, lang: str, mut io: evloop.Io) -> str {
-    app.accepted(conn, mut io)
+    app.accepted(conn, 0, mut io)
     let raw = raw_request("GET", "/api/talk", "localhost:8080", [
         web.Header { name: "Origin", value: "http://localhost:8080" },
         web.Header { name: "Upgrade", value: "websocket" },
@@ -793,7 +793,7 @@ test "offer errors follow the request's Accept-Language" {
     let io = evloop.Io.for_test(100)
     for lang in ["en-US,en;q=0.9", "ja-JP,en;q=0.9"] {
         let conn: u64 = if lang.starts_with("en") { 1 } else { 2 }
-        app.accepted(conn, mut io)
+        app.accepted(conn, 0, mut io)
         app.received(conn, raw_request("POST", "/api/offer", "localhost:8080", [
             web.Header { name: "Origin", value: "http://localhost:8080" },
             web.Header { name: "Content-Type", value: "application/sdp" },
@@ -823,7 +823,7 @@ test "main error replies in English have no Japanese characters" {
         let conn: u64 = 1 + i
         let _ = open_talk_lang(mut app, conn, "en", mut io)
     }
-    app.accepted(30, mut io)
+    app.accepted(30, 0, mut io)
     app.received(30, raw_request("GET", "/api/talk", "localhost:8080", [
         web.Header { name: "Origin", value: "http://localhost:8080" },
         web.Header { name: "Upgrade", value: "websocket" },
@@ -837,7 +837,7 @@ test "main error replies in English have no Japanese characters" {
     assert_no_japanese_main(too_many)
 
     let app_bad = new_test_studio(Settings { port: 8080 }, .None)
-    app_bad.accepted(31, mut io)
+    app_bad.accepted(31, 0, mut io)
     app_bad.received(31, raw_request("GET", "/api/talk", "localhost:8080", [
         web.Header { name: "Origin", value: "http://localhost:8080" },
         web.Header { name: "Accept-Language", value: "en" },
@@ -912,7 +912,7 @@ test "DeskFull in English says too many calls are open" {
         let _ = answered
     }
     let browser2 = rtc.FakeBrowser.new([88u8; 32], rtc.Addr { is_v6: false, ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 51000 })
-    app.accepted(2, mut io)
+    app.accepted(2, 0, mut io)
     app.received(2, raw_request("POST", "/api/offer", "localhost:8080", [
         web.Header { name: "Origin", value: "http://localhost:8080" },
         web.Header { name: "Content-Type", value: "application/sdp" },

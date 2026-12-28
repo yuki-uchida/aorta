@@ -159,7 +159,7 @@ priv fn start_fetch(
 }
 
 impl evloop.App for Studio {
-    fn accepted(mut a: Self, conn: u64, mut io: evloop.Io) {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: evloop.Io) {
         if incoming_count(a) + a.file_jobs.len() + a.ready.len() >= MAX_INCOMING {
             io.abort(conn)
             return
@@ -811,7 +811,7 @@ priv fn serve(settings: Settings) -> u8
     let now_unix: u64 = if wall > 0 { (wall / 1_000_000_000).to_u64() } else { 1_700_000_000 }
     let rtc_ip = pick_rtc_ip(settings)
     let config: evloop.Config = evloop.Config {
-        listen: .Some(std.sys.SocketAddr.localhost(settings.port)),
+        listen: [std.sys.SocketAddr.localhost(settings.port)],
         udp: .Some(std.sys.SocketAddr.from_ip(rtc_ip, 0)),
         max_conns: MAX_CONNS,
     };
@@ -824,13 +824,7 @@ priv fn serve(settings: Settings) -> u8
         },
     };
     defer evloop.Loop.close(move l)
-    let port: u16 = match l.port() {
-        .Some(value) => value,
-        .None => {
-            std.sys.Stdio.eprintln("studio_app: could not find the listening port")
-            return 1
-        },
-    };
+    let port: u16 = l.ports()[0]
     let udp_port: u16 = match l.udp_port() {
         .Some(value) => value,
         .None => {
