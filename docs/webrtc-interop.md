@@ -48,7 +48,7 @@ Here we make the offer, except for the last line.
 | LiveKit 1.14.1 (`/whip/v1`, and `/rtc/v1` with one connection) | works | works, see below |
 | LiveKit 1.14.1 (two connections, LiveKit makes the listener's offers) | | works |
 
-- **LiveKit with one connection.** LiveKit asks for one more section (`mediaSectionsRequirement`) when somebody starts to speak. The app has to add a track then and offer again. A listener that came before both speakers heard both of them this way.
+- **LiveKit with one connection.** LiveKit says `mediaSectionsRequirement` when it has a track for us that is not in its last answer. The app has to add as many tracks as that names and offer again, also when it names none. A listener that came before both speakers heard both of them this way. This matters even when the speaker is already there, because LiveKit may answer our first offer before it has added the speaker's track: a listener that ignored the message heard nothing in 6 of 14 calls, and one that offered again heard the speaker in 30 of 30.
 - **LiveKit with two connections.** The first offer has data channels and no audio. Each speaker that comes brings another offer. We heard four that came and went during one call.
 - **A browser on the other side of MediaMTX** works in both directions, with the Opus that it chooses by itself and with G.722 and PCMU.
 
