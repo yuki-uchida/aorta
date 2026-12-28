@@ -1,0 +1,76 @@
+/// G.711 mu-law and A-law companding between bytes and `f32` samples.
+namespace sound
+
+/// In the 14-bit units of G.711 step `s` of mu-law segment `e` stands for `(2 s + 33) 2^e - 33`. This is
+/// that 33 in 16-bit units.
+priv const ULAW_BIAS: i64 = 4 * 33
+/// The last value of the last segment, with the bias.
+priv const ULAW_TOP: i64 = 32767
+
+/// Appends the mu-law decoded samples of `bytes` to `out`.
+pub fn decode_ulaw(bytes: [u8], mut out: Vec<f32>) {
+    for byte in bytes {
+        // All bits are sent inverted, and the first one is the sign.
+        let code = 255 - byte.to_i64()
+        let size = ((2 * (code % 16) + 33) << (code / 16 % 8 + 2)) - ULAW_BIAS
+        out.push((if code < 128 { size } else { -size }).to_f32() / 32768.0)
+    }
+}
+
+/// Appends `samples` as mu-law bytes to `out`. ITU-T G.711 has two zero codes; samples of zero
+/// encode as `0xff`.
+pub fn encode_ulaw(samples: [f32], mut out: std.bytes.Bytes) {
+    for sample in samples {
+        let pcm = pcm16_of(sample)
+        let raised = std.num.min(std.i64.abs(pcm) + ULAW_BIAS, ULAW_TOP)
+        // With the bias every segment starts at a power of two, the first at 128, and has 16 steps.
+        let segment = 56 - raised.to_u64().leading_zeros().to_i64()
+        let step = (raised >> (segment + 3)) - 16
+        let zero: i64 = if pcm < 0 { 127 } else { 255 }
+        out.push_byte((zero - 16 * segment - step).to_u8())
+    }
+}
+
+/// Appends the A-law decoded samples of `bytes` to `out`. This and `encode_alaw` are after Sun
+/// Microsystems' `g711.c`; see THIRD-PARTY-NOTICES.md.
+pub fn decode_alaw(bytes: [u8], mut out: Vec<f32>) {
+    for code in bytes {
+        let a = code ^ 0x55
+        let segment = ((a & 0x70) >> 4).to_i64()
+        let base = (a & 0x0f).to_i64() << 4
+        let magnitude = if segment == 0 {
+            base + 8
+        } else if segment == 1 {
+            base + 0x108
+        } else {
+            (base + 0x108) << (segment - 1)
+        }
+        let sample = if (a & 0x80) != 0 { magnitude } else { -magnitude }
+        out.push(sample.to_f32() / 32768.0)
+    }
+}
+
+/// Appends `samples` as A-law bytes to `out`.
+pub fn encode_alaw(samples: [f32], mut out: std.bytes.Bytes) {
+    let ends: [i64; 8] = [0x1f, 0x3f, 0x7f, 0xff, 0x1ff, 0x3ff, 0x7ff, 0xfff]
+    for sample in samples {
+        let pcm = pcm16_of(sample) >> 3
+        let mask: i64 = if pcm >= 0 { 0xD5 } else { 0x55 }
+        let magnitude = if pcm >= 0 { pcm } else { -pcm - 1 }
+        let segment: i64 = 8
+        for i in 0..8 {
+            if magnitude <= ends[i] {
+                segment = i.to_i64()
+                break
+            }
+        }
+        let code = if segment >= 8 {
+            0x7f ^ mask
+        } else if segment < 2 {
+            ((segment << 4) | ((magnitude >> 1) & 0x0f)) ^ mask
+        } else {
+            ((segment << 4) | ((magnitude >> segment) & 0x0f)) ^ mask
+        }
+        out.push_byte(code.to_u8())
+    }
+}

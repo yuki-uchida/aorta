@@ -1,0 +1,143 @@
+namespace sound
+
+priv fn tone_samples(rate: u64, freq_hz: f64, count: u64) -> Vec<f32> {
+    let samples: Vec<f32> = []
+    for n in 0..count {
+        let phase = std.f64.TAU * freq_hz * n.to_f64() / rate.to_f64()
+        samples.push((0.5 * std.f64.sin(phase)).to_f32())
+    }
+    samples
+}
+
+priv fn rms_of(samples: [f32], from: u64, to: u64) -> f64 {
+    let sum: f64 = 0.0
+    for i in from..to {
+        let value = samples[i].to_f64()
+        sum += value * value
+    }
+    std.f64.sqrt(sum / (to - from).to_f64())
+}
+
+/// Amplitude of one frequency in `samples[from..to]` by the Goertzel recurrence.
+priv fn goertzel_amplitude(samples: [f32], rate: u64, freq_hz: f64, from: u64, to: u64) -> f64 {
+    let omega = std.f64.TAU * freq_hz / rate.to_f64()
+    let coeff = 2.0 * std.f64.cos(omega)
+    let q1: f64 = 0.0
+    let q2: f64 = 0.0
+    for i in from..to {
+        let q0 = samples[i].to_f64() + coeff * q1 - q2
+        q2 = q1
+        q1 = q0
+    }
+    let power = q1 * q1 + q2 * q2 - coeff * q1 * q2
+    if power <= 0.0 { return 0.0 }
+    2.0 * std.f64.sqrt(power) / (to - from).to_f64()
+}
+
+/// Resamples one second of a tone and returns the steady-state output RMS relative to the input RMS
+/// in dB, skipping the first 50 ms of output.
+priv fn tone_level_db(from_hz: u64, to_hz: u64, freq_hz: f64) -> f64 {
+    let input = tone_samples(from_hz, freq_hz, from_hz)
+    let resampler = Resampler.new(from_hz, to_hz)
+    let output: Vec<f32> = []
+    resampler.push(input, mut output)
+    let skip = to_hz / 20
+    let wanted = rms_of(input, 0, input.len())
+    let got = rms_of(output, skip, output.len())
+    20.0 * std.f64.log10(got / wanted)
+}
+
+priv fn tone_attenuation_db(from_hz: u64, to_hz: u64, freq_hz: f64) -> f64 {
+    -tone_level_db(from_hz, to_hz, freq_hz)
+}
+
+test "48000 to 16000 rejects tones at 9500, 11000 and 14000 Hz" {
+    let freqs: [f64; 3] = [9500.0, 11000.0, 14000.0]
+    for k in 0..3 {
+        assert tone_attenuation_db(48000, 16000, freqs[k]) >= 40.0
+    }
+}
+
+test "24000 to 16000 rejects a tone at 10000 Hz" {
+    assert tone_attenuation_db(24000, 16000, 10000.0) >= 40.0
+}
+
+test "16000 to 8000 passes speech tones and rejects 5000 Hz" {
+    let pass: [f64; 3] = [300.0, 1000.0, 3000.0]
+    for k in 0..3 {
+        assert std.f64.abs(tone_level_db(16000, 8000, pass[k])) <= 1.0
+    }
+    assert tone_attenuation_db(16000, 8000, 5000.0) >= 40.0
+}
+
+test "upward conversions keep a 1000 Hz tone within 1 dB" {
+    assert std.f64.abs(tone_level_db(8000, 16000, 1000.0)) <= 1.0
+    assert std.f64.abs(tone_level_db(24000, 48000, 1000.0)) <= 1.0
+    assert std.f64.abs(tone_level_db(16000, 48000, 1000.0)) <= 1.0
+}
+
+test "the 5000 Hz image of a 3000 Hz tone in 8000 to 16000 is 40 dB down" {
+    let input = tone_samples(8000, 3000.0, 8000)
+    let resampler = Resampler.new(8000, 16000)
+    let output: Vec<f32> = []
+    resampler.push(input, mut output)
+    let skip = 800
+    let tone = goertzel_amplitude(output, 16000, 3000.0, skip, output.len())
+    let image = goertzel_amplitude(output, 16000, 5000.0, skip, output.len())
+    assert tone > 0.0
+    assert 20.0 * std.f64.log10(tone / image) >= 40.0
+}
+
+test "one second of input gives about to_hz output samples" {
+    let froms: [u64; 6] = [48000, 24000, 16000, 8000, 24000, 16000]
+    let tos: [u64; 6] = [16000, 16000, 8000, 16000, 48000, 48000]
+    for k in 0..6 {
+        let from_hz = froms[k]
+        let to_hz = tos[k]
+        let input: Vec<f32> = Vec.filled(from_hz, 0.0)
+        let resampler = Resampler.new(from_hz, to_hz)
+        let output: Vec<f32> = []
+        resampler.push(input, mut output)
+        assert output.len() == to_hz
+    }
+}
+
+test "output count stays floor or ceil of the input times the ratio" {
+    let froms: [u64; 6] = [16000, 8000, 24000, 48000, 44100, 11025]
+    let tos: [u64; 6] = [8000, 16000, 16000, 16000, 48000, 8000]
+    let input: Vec<f32> = Vec.filled(5000, 0.0)
+    for k in 0..6 {
+        let from_hz = froms[k]
+        let to_hz = tos[k]
+        let resampler = Resampler.new(from_hz, to_hz)
+        let output: Vec<f32> = []
+        resampler.push(input, mut output)
+        let scaled = 5000 * to_hz
+        let lower = scaled / from_hz
+        let upper = lower + if scaled % from_hz != 0 { 1 } else { 0 }
+        assert output.len() == lower || output.len() == upper
+    }
+}
+
+test "cutting resampler input anywhere gives identical output" {
+    let input = tone_samples(44100, 1000.0, 2000)
+    let whole_resampler = Resampler.new(44100, 16000)
+    let whole: Vec<f32> = []
+    whole_resampler.push(input, mut whole)
+
+    let piece_resampler = Resampler.new(44100, 16000)
+    let pieces: Vec<f32> = []
+    let sizes: [u64; 5] = [1, 7, 3, 11, 5]
+    let at: u64 = 0
+    let k: u64 = 0
+    while at < input.len() {
+        let take = std.num.min(sizes[k % 5], input.len() - at)
+        piece_resampler.push(input[at..at + take], mut pieces)
+        at += take
+        k += 1
+    }
+    assert pieces.len() == whole.len()
+    for i in 0..whole.len() {
+        assert pieces[i] == whole[i]
+    }
+}

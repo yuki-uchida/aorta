@@ -1,0 +1,161 @@
+namespace sound
+
+priv fn wav_next(x: u32) -> u32 {
+    let y = x
+    y ^= y << 13
+    y ^= y >> 17
+    y ^= y << 5
+    y
+}
+
+priv fn wav_streaming(declared: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("RIFF")
+    out.push_u32_le(0)
+    out.push_str("WAVE")
+    out.push_str("fmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(8000)
+    out.push_u32_le(16000)
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(declared)
+    out.push_u16_le(16384)
+    let negative: i16 = -16384
+    out.push_u16_le(negative.to_u16())
+    out
+}
+
+test "write_wav and read_wav roundtrip mono samples" {
+    let input: Vec<f32> = [-1.0, -0.5, 0.0, 0.25, 32767.0 / 32768.0]
+    let bytes = std.bytes.Bytes.new()
+    write_wav(input, 16000, mut bytes)
+    assert bytes.len() == 44 + input.len() * 2
+    let wav = read_wav(bytes.view_of()) ?? assert false
+    assert wav.sample_rate == 16000
+    assert wav.samples.len() == input.len()
+    for i in 0..input.len() {
+        assert wav.samples[i] == input[i]
+    }
+}
+
+test "read_wav averages stereo and skips padded unknown chunks" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("RIFF")
+    bytes.push_u32_le(0)
+    bytes.push_str("WAVE")
+    bytes.push_str("JUNK")
+    bytes.push_u32_le(3)
+    bytes.push_bytes(b"\x01\x02\x03")
+    bytes.push_byte(0)
+    bytes.push_str("fmt ")
+    bytes.push_u32_le(16)
+    bytes.push_u16_le(1)
+    bytes.push_u16_le(2)
+    bytes.push_u32_le(8000)
+    bytes.push_u32_le(32000)
+    bytes.push_u16_le(4)
+    bytes.push_u16_le(16)
+    bytes.push_str("data")
+    bytes.push_u32_le(8)
+    bytes.push_u16_le(1000)
+    bytes.push_u16_le(3000)
+    let left: i16 = -1000
+    let right: i16 = -3000
+    bytes.push_u16_le(left.to_u16())
+    bytes.push_u16_le(right.to_u16())
+    let wav = read_wav(bytes.view_of()) ?? assert false
+    assert wav.sample_rate == 8000
+    assert wav.samples.len() == 2
+    assert wav.samples[0] == 2000.0 / 32768.0
+    assert wav.samples[1] == -2000.0 / 32768.0
+}
+
+test "a data chunk with size zero or all ones takes the rest of the input" {
+    let zero = wav_streaming(0)
+    let wav0 = read_wav(zero.view_of()) ?? assert false
+    assert wav0.sample_rate == 8000
+    assert wav0.samples == [0.5, -0.5]
+
+    let all_ones = wav_streaming(0xffffffff)
+    let wav1 = read_wav(all_ones.view_of()) ?? assert false
+    assert wav1.sample_rate == 8000
+    assert wav1.samples == [0.5, -0.5]
+}
+
+test "malformed WAV bytes fail with BadWav" {
+    let not_wav = try {
+        let _ = read_wav(b"NOPE")?
+        false
+    } catch {
+        BadWav { .. } => true
+    }
+    assert not_wav
+
+    let bytes = std.bytes.Bytes.new()
+    write_wav([0.0, 0.5], 16000, mut bytes)
+    let cut = bytes.view_of()[0..bytes.len() - 1]
+    let truncated = try {
+        let _ = read_wav(cut)?
+        false
+    } catch {
+        BadWav { .. } => true
+    }
+    assert truncated
+}
+
+test "damaged WAV bytes never trap" {
+    let source: Vec<f32> = []
+    for i in 0..24 {
+        source.push((i.to_f32() - 12.0) / 24.0)
+    }
+    let written = std.bytes.Bytes.new()
+    write_wav(source, 16000, mut written)
+    let base = std.bytes.Bytes.into_vec(move written)
+
+    let state: u32 = 0xa5a5_5a5a
+    let reads: u64 = 0
+    for round in 0..2000 {
+        state = wav_next(state)
+        let damaged = base.clone()
+        if round % 2 == 0 {
+            let keep = state.to_u64() % (base.len() + 1)
+            if keep < damaged.len() { damaged.truncate(keep) }
+            let flips = (state % 4) + 1
+            for _ in 0..flips {
+                if damaged.len() > 0 {
+                    state = wav_next(state)
+                    let at = state.to_u64() % damaged.len()
+                    state = wav_next(state)
+                    damaged[at] = (state & 0xff).to_u8()
+                }
+            }
+        } else {
+            damaged.clear()
+            damaged.push('R')
+            damaged.push('I')
+            damaged.push('F')
+            damaged.push('F')
+            for _ in 0..4 {
+                state = wav_next(state)
+                damaged.push((state & 0xff).to_u8())
+            }
+            damaged.push('W')
+            damaged.push('A')
+            damaged.push('V')
+            damaged.push('E')
+            state = wav_next(state)
+            let extra = state % 160
+            for _ in 0..extra {
+                state = wav_next(state)
+                damaged.push((state & 0xff).to_u8())
+            }
+        }
+        let _ = read_wav(damaged) ?? Wav { sample_rate: 0, samples: [] }
+        reads += 1
+    }
+    assert reads == 2000
+}

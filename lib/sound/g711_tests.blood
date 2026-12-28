@@ -1,0 +1,99 @@
+namespace sound
+
+test "mu-law decodes the ITU-T G.711 extremes and both zeros" {
+    let out: Vec<f32> = []
+    decode_ulaw(b"\xff\x7f\x80\x00\xfe\x7e", mut out)
+    assert out[0] == 0.0
+    assert out[1] == 0.0
+    assert out[2] == 32124.0 / 32768.0
+    assert out[3] == -32124.0 / 32768.0
+    assert out[4] == 8.0 / 32768.0
+    assert out[5] == -8.0 / 32768.0
+}
+
+test "every mu-law code survives decode then encode" {
+    let codes = std.bytes.Bytes.new()
+    for i in 0..256 { codes.push_byte(i.to_u8()) }
+    let samples: Vec<f32> = []
+    decode_ulaw(codes, mut samples)
+    let encoded = std.bytes.Bytes.new()
+    encode_ulaw(samples, mut encoded)
+    let back = encoded.view_of()
+    for i in 0..256 {
+        let code = i.to_u8()
+        if code == 0x7f {
+            assert back[i] == 0xff
+        } else {
+            assert back[i] == code
+        }
+    }
+}
+
+test "A-law decodes the ITU-T G.711 extremes and sign" {
+    let out: Vec<f32> = []
+    decode_alaw(b"\xd5\x55\xaa\x2a\x80\x00", mut out)
+    assert out[0] == 8.0 / 32768.0
+    assert out[1] == -8.0 / 32768.0
+    assert out[2] == 32256.0 / 32768.0
+    assert out[3] == -32256.0 / 32768.0
+    assert out[4] == 5504.0 / 32768.0
+    assert out[5] == -5504.0 / 32768.0
+}
+
+test "every A-law code survives decode then encode" {
+    let codes = std.bytes.Bytes.new()
+    for i in 0..256 { codes.push_byte(i.to_u8()) }
+    let samples: Vec<f32> = []
+    decode_alaw(codes, mut samples)
+    let encoded = std.bytes.Bytes.new()
+    encode_alaw(samples, mut encoded)
+    assert encoded.view_of() == codes.view_of()
+}
+
+test "G.711 encoders clamp loud samples and write zero for NaN" {
+    let nan = 0.0 / 0.0
+    let mu = std.bytes.Bytes.new()
+    encode_ulaw([3.0, -3.0, nan], mut mu)
+    assert mu.view_of() == b"\x80\x00\xff"
+    let a = std.bytes.Bytes.new()
+    encode_alaw([3.0, -3.0, nan], mut a)
+    assert a.view_of() == b"\xaa\x2a\xd5"
+}
+
+// The hashes in these three tests come from another implementation, Python 3.10's audioop module.
+
+test "every G.711 code decodes to the same sample as another implementation" {
+    let codes = std.bytes.Bytes.new()
+    for i in 0..256 { codes.push_byte(i.to_u8()) }
+    let mu: Vec<f32> = []
+    decode_ulaw(codes, mut mu)
+    assert pcm16_sha256(mu) == "3dab54339e520bb2c924826e3b72a917a2b612e9fd12fc867500f1d983a75827"
+    let a: Vec<f32> = []
+    decode_alaw(codes, mut a)
+    assert pcm16_sha256(a) == "e04788d110e58ff8c70c93b8480190d973e3b67876b6119abbaec766cc75c174"
+}
+
+test "every 16-bit sample gets the same A-law code as another implementation" {
+    let samples: Vec<f32> = []
+    for i in 0..65536 { samples.push((i.to_i64() - 32768).to_f32() / 32768.0) }
+    let codes = std.bytes.Bytes.new()
+    encode_alaw(samples, mut codes)
+    assert std.enc.hex_str(std.crypto.sha256(codes)) == "38488f6fd710f4686360edc4d38639f96c491595ef93f8eb8d62d5e07ca6ce7b"
+}
+
+test "mu-law codes match another implementation and differ only in the sign bit below zero" {
+    let positive: Vec<f32> = []
+    let negative: Vec<f32> = []
+    for i in 0..32768 {
+        positive.push(i.to_f32() / 32768.0)
+        negative.push(-(i.to_f32()) / 32768.0)
+    }
+    let codes = std.bytes.Bytes.new()
+    encode_ulaw(positive, mut codes)
+    assert std.enc.hex_str(std.crypto.sha256(codes)) == "912062bf9c931c7ebc1dc1fd1d74faf0cfefcd47e8408a3ed4d07aa59f0f1c20"
+    let mirrored = std.bytes.Bytes.new()
+    encode_ulaw(negative, mut mirrored)
+    for i in 1..32768 {
+        assert mirrored.view_of()[i] == codes.view_of()[i] ^ 0x80
+    }
+}

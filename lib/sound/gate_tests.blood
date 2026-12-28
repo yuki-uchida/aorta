@@ -1,0 +1,162 @@
+namespace sound
+
+priv fn gate_noise(count: u64, amplitude: f32) -> Vec<f32> {
+    let state: u32 = 0x9e37_79b9
+    let out: Vec<f32> = []
+    for _ in 0..count {
+        state ^= state << 13
+        state ^= state >> 17
+        state ^= state << 5
+        let value = state.to_i32().to_f64() / 2147483648.0
+        out.push((value * amplitude.to_f64()).to_f32())
+    }
+    out
+}
+
+priv fn gate_tone(rate: u64, count: u64, freq_hz: f64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for n in 0..count {
+        let phase = std.f64.TAU * freq_hz * n.to_f64() / rate.to_f64()
+        out.push((0.5 * std.f64.sin(phase)).to_f32())
+    }
+    out
+}
+
+priv fn gate_modulated(rate: u64, count: u64, freq_hz: f64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for n in 0..count {
+        let t = n.to_f64() / rate.to_f64()
+        let envelope = 0.5 + 0.5 * std.f64.sin(std.f64.TAU * 4.0 * t)
+        let carrier = std.f64.sin(std.f64.TAU * freq_hz * t)
+        out.push((0.5 * envelope * carrier).to_f32())
+    }
+    out
+}
+
+priv fn gate_append(mut target: Vec<f32>, samples: [f32]) {
+    for sample in samples { target.push(sample) }
+}
+
+priv fn gate_compare_edges(whole: [Edge], pieces: [Edge]) -> bool {
+    if whole.len() != pieces.len() { return false }
+    for i in 0..whole.len() {
+        if whole[i] != pieces[i] { return false }
+    }
+    true
+}
+
+test "silence gives no speech edges" {
+    let gate = Gate.new(GateConfig { sample_rate: 16000 })
+    let edges: Vec<Edge> = []
+    let silence: Vec<f32> = Vec.filled(32000, 0.0)
+    gate.push(silence, mut edges)
+    assert edges == []
+}
+
+test "a 4 Hz modulated tone over quiet noise gives one start and one stop" {
+    let rate: u64 = 16000
+    let signal: Vec<f32> = []
+    gate_append(mut signal, gate_noise(8000, 0.01))
+    gate_append(mut signal, gate_modulated(rate, 16000, 440.0))
+    gate_append(mut signal, gate_noise(12800, 0.01))
+    let gate = Gate.new(GateConfig { sample_rate: rate })
+    let edges: Vec<Edge> = []
+    gate.push(signal, mut edges)
+    assert edges == [Edge.Started, Edge.Stopped]
+}
+
+test "someone who talks from the very first sample is heard, but a noisy room is not" {
+    let rate: u64 = 16000
+    let talking = Gate.new(GateConfig { sample_rate: rate })
+    let edges: Vec<Edge> = []
+    talking.push(gate_tone(rate, 1600, 440.0), mut edges)
+    assert edges == [Edge.Started]
+
+    let noisy = Gate.new(GateConfig { sample_rate: rate })
+    let none: Vec<Edge> = []
+    noisy.push(gate_noise(rate * 6, 0.03), mut none)
+    assert none == []
+}
+
+test "short pauses do not end speech" {
+    let rate: u64 = 16000
+    let signal: Vec<f32> = []
+    gate_append(mut signal, gate_noise(8000, 0.01))
+    gate_append(mut signal, gate_tone(rate, 12800, 440.0))
+    gate_append(mut signal, gate_noise(4800, 0.01))
+    gate_append(mut signal, gate_tone(rate, 12800, 440.0))
+    gate_append(mut signal, gate_noise(12800, 0.01))
+    let gate = Gate.new(GateConfig { sample_rate: rate })
+    let edges: Vec<Edge> = []
+    gate.push(signal, mut edges)
+    assert edges == [Edge.Started, Edge.Stopped]
+}
+
+test "steady loud noise stops counting as speech within five seconds" {
+    let rate: u64 = 16000
+    let frame: u64 = 320
+    let lead_frames: u64 = 50
+    let signal: Vec<f32> = []
+    gate_append(mut signal, gate_noise(frame * lead_frames, 0.001))
+    gate_append(mut signal, gate_tone(rate, frame * 300, 440.0))
+    let gate = Gate.new(GateConfig { sample_rate: rate })
+    let edges: Vec<Edge> = []
+    let stop_ms: u64 = 0
+    for f in 0..lead_frames + 300 {
+        gate.push(signal[f * frame..(f + 1) * frame], mut edges)
+        if stop_ms == 0 && edges.len() == 2 {
+            stop_ms = (f + 1 - lead_frames) * 20
+        }
+    }
+    assert edges == [Edge.Started, Edge.Stopped]
+    assert stop_ms > 0 && stop_ms <= 5000
+}
+
+test "cutting gate input anywhere gives the same edges" {
+    let rate: u64 = 16000
+    let signal: Vec<f32> = []
+    gate_append(mut signal, gate_noise(3200, 0.001))
+    gate_append(mut signal, gate_tone(rate, 6400, 440.0))
+    gate_append(mut signal, gate_noise(9600, 0.001))
+
+    let whole_gate = Gate.new(GateConfig { sample_rate: rate })
+    let whole_edges: Vec<Edge> = []
+    whole_gate.push(signal, mut whole_edges)
+
+    let piece_gate = Gate.new(GateConfig { sample_rate: rate })
+    let piece_edges: Vec<Edge> = []
+    let sizes: [u64; 5] = [1, 17, 319, 640, 3]
+    let at: u64 = 0
+    let k: u64 = 0
+    while at < signal.len() {
+        let take = std.num.min(sizes[k % 5], signal.len() - at)
+        piece_gate.push(signal[at..at + take], mut piece_edges)
+        at += take
+        k += 1
+    }
+    assert gate_compare_edges(whole_edges, piece_edges)
+}
+
+test "NaN and infinite samples do not trap or stick the gate" {
+    let rate: u64 = 16000
+    let gate = Gate.new(GateConfig { sample_rate: rate })
+    let edges: Vec<Edge> = []
+    let broken: Vec<f32> = []
+    for i in 0..32000 {
+        if i % 3 == 0 {
+            broken.push(std.f32.NAN)
+        } else if i % 3 == 1 {
+            broken.push(std.f32.INFINITY)
+        } else {
+            broken.push(std.f32.NEG_INFINITY)
+        }
+    }
+    gate.push(broken, mut edges)
+    assert edges == []
+
+    let loud = gate_tone(rate, 8000, 440.0)
+    gate.push(loud, mut edges)
+    assert edges == [Edge.Started]
+    gate.push(broken, mut edges)
+    assert edges == [Edge.Started, Edge.Stopped]
+}

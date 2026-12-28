@@ -1,0 +1,113 @@
+/// Finds where speech starts and ends from frame energy, without a trained model.
+namespace sound
+
+priv const HISTORY_FRAMES: u64 = 200
+/// The mean square of a somewhat noisy room (-40 dBFS). It stands in for the frames of the
+/// history that have not been heard yet, so that speech in the first seconds is not taken for the
+/// noise floor.
+priv const ROOM_ENERGY: f64 = 1.0e-4
+priv const START_FRAMES: u64 = 5
+priv const STOP_FRAMES: u64 = 30
+
+/// Values the gate compares against.
+@derive(Copy, Show)
+pub struct GateConfig {
+    /// Samples per second of the pushed audio. Frames are 20 ms.
+    pub sample_rate: u64
+    /// A frame quieter than this mean square is never loud.
+    pub min_energy: f32 = 3.0e-5
+    /// A frame must also be this many times the noise floor to be loud.
+    pub ratio: f32 = 10.0
+}
+
+/// A change in whether speech is taking place.
+@derive(Copy, Eq, Show)
+pub enum Edge {
+    /// Speech has gone on for 100 ms.
+    Started,
+    /// Speech has been absent for 600 ms.
+    Stopped,
+}
+
+/// Energy-based speech detector that accepts arbitrary slice sizes.
+pub struct Gate {
+    priv config: GateConfig,
+    priv frame_len: u64,
+    priv filled: u64,
+    priv sum_sq: f64,
+    priv history: [f64; 200],
+    priv history_pos: u64,
+    priv speech: bool,
+    priv loud_run: u64,
+    priv quiet_run: u64,
+}
+
+/// A gate for `config.sample_rate` that has heard nothing yet and assumes a somewhat noisy room.
+pub fn Gate.new(config: GateConfig) -> Gate requires config.sample_rate >= 50 {
+    Gate {
+        config,
+        frame_len: config.sample_rate / 50,
+        filled: 0,
+        sum_sq: 0.0,
+        history: [ROOM_ENERGY; 200],
+        history_pos: 0,
+        speech: false,
+        loud_run: 0,
+        quiet_run: 0,
+    }
+}
+
+/// Consumes `samples` and appends any speech edge that completes to `edges`.
+pub fn Gate.push(mut g: Gate, samples: [f32], mut edges: Vec<Edge>) {
+    for sample in samples {
+        let value = if sample.is_finite() { sample.to_f64() } else { 0.0 }
+        g.sum_sq += value * value
+        g.filled += 1
+        if g.filled == g.frame_len {
+            let energy = g.sum_sq / g.frame_len.to_f64()
+            g.sum_sq = 0.0
+            g.filled = 0
+            g.frame(energy, mut edges)
+        }
+    }
+}
+
+priv fn Gate.frame(mut g: Gate, energy: f64, mut edges: Vec<Edge>) {
+    g.history[g.history_pos] = energy
+    g.history_pos = (g.history_pos + 1) % HISTORY_FRAMES
+    let noise_floor = smallest(g.history)
+    let base = g.config.min_energy.to_f64()
+    let scaled = g.config.ratio.to_f64() * noise_floor
+    let threshold = if base > scaled { base } else { scaled }
+    if g.speech {
+        if energy > threshold * 0.5 {
+            g.quiet_run = 0
+        } else {
+            g.quiet_run += 1
+            if g.quiet_run >= STOP_FRAMES {
+                g.speech = false
+                g.quiet_run = 0
+                g.loud_run = 0
+                edges.push(.Stopped)
+            }
+        }
+    } else if energy > threshold {
+        g.loud_run += 1
+        if g.loud_run >= START_FRAMES {
+            g.speech = true
+            g.loud_run = 0
+            g.quiet_run = 0
+            edges.push(.Started)
+        }
+    } else {
+        g.loud_run = 0
+    }
+}
+
+priv fn smallest(values: [f64]) -> f64 {
+    let best = values[0]
+    for i in 1..values.len() {
+        if values[i] < best { best = values[i] }
+    }
+    best
+}

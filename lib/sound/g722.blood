@@ -1,0 +1,260 @@
+/// ITU-T G.722 wideband speech coding at 64 kbit/s (mode 1).
+///
+/// The encoder turns 16 kHz samples into bytes, two samples per byte, and the decoder turns those
+/// bytes back into samples. All state lives in the struct, so a stream may be cut at any point.
+///
+/// The tables and the arithmetic are those of the public-domain codec by Steve Underwood, after
+/// Carnegie Mellon University's; see THIRD-PARTY-NOTICES.md. Names in capitals are the standard's.
+namespace sound
+
+/// Half of the filter that splits the sound into two bands and joins them. The other half mirrors it.
+priv const FILTER: [i64; 12] = [3, -11, 12, 32, -210, 951, 3876, -805, 362, -156, 53, -11]
+
+/// Q6: where one of the 30 low-band steps ends and the next begins, in units of the scale factor.
+priv const LOW_BOUNDS: [i64; 29] = [
+    35, 72, 110, 150, 190, 233, 276, 323, 370, 422, 473, 530, 587, 650, 714,
+    786, 858, 940, 1023, 1121, 1219, 1339, 1458, 1612, 1765, 1980, 2195, 2557, 2919,
+]
+/// The same for the two high-band steps.
+priv const HIGH_BOUND: i64 = 564
+
+/// QM6: the difference that each low-band code stands for, in units of the scale factor.
+priv const LOW_LEVELS: [i64; 64] = [
+    -136, -136, -136, -136, -24808, -21904, -19008, -16704,
+    -14984, -13512, -12280, -11192, -10232, -9360, -8576, -7856,
+    -7192, -6576, -6000, -5456, -4944, -4464, -4008, -3576,
+    -3168, -2776, -2400, -2032, -1688, -1360, -1040, -728,
+    24808, 21904, 19008, 16704, 14984, 13512, 12280, 11192,
+    10232, 9360, 8576, 7856, 7192, 6576, 6000, 5456,
+    4944, 4464, 4008, 3576, 3168, 2776, 2400, 2032,
+    1688, 1360, 1040, 728, 432, 136, -432, -136,
+]
+/// QM4: the same without the last two bits of the code. Only this much steers the predictor.
+priv const LOW_COARSE_LEVELS: [i64; 16] = [
+    0, -20456, -12896, -8968, -6288, -4240, -2584, -1200,
+    20456, 12896, 8968, 6288, 4240, 2584, 1200, 0,
+]
+/// WL by way of RL42: how far each coarse code moves the scale factor.
+priv const LOW_MOVES: [i64; 16] = [
+    -60, 3042, 1198, 538, 334, 172, 58, -30,
+    3042, 1198, 538, 334, 172, 58, -30, -60,
+]
+/// QM2, and WH by way of RH2: the same two for the high band.
+priv const HIGH_LEVELS: [i64; 4] = [-7408, -1616, 7408, 1616]
+priv const HIGH_MOVES: [i64; 4] = [798, -214, 798, -214]
+
+/// ILB: 2048 times two to the power of n / 32.
+priv const POWERS: [i64; 32] = [
+    2048, 2093, 2139, 2186, 2233, 2282, 2332, 2383,
+    2435, 2489, 2543, 2599, 2656, 2714, 2774, 2834,
+    2896, 2960, 3025, 3091, 3158, 3228, 3298, 3371,
+    3444, 3520, 3597, 3676, 3756, 3838, 3922, 4008,
+]
+
+/// One of the two bands: an adaptive scale factor, and a predictor with two poles and six zeros.
+priv struct Band {
+    /// NB, the scale factor's logarithm, and the most it may be.
+    log_scale: i64,
+    log_limit: i64,
+    /// How many bits smaller the scale factor is than the power it is looked up from.
+    shift: i64,
+    /// DET, the scale factor.
+    scale: i64,
+    /// S, the sample the predictor expects next.
+    expected: i64,
+    /// SZ, the zeros' share of `expected`.
+    expected_by_zeros: i64,
+    /// A and B, the weights.
+    poles: [i64; 2],
+    zeros: [i64; 6],
+    /// R, the last sample as the decoder rebuilds it.
+    rebuilt: i64,
+    /// Whether P, the last difference plus the zeros' share, was below zero. Newest first.
+    fell: [bool; 2],
+    /// D, the last differences. Newest first.
+    differences: [i64; 6],
+}
+
+priv fn Band.low() -> Band { new_band(18432, 8) }
+
+priv fn Band.high() -> Band { new_band(22528, 10) }
+
+priv fn new_band(log_limit: i64, shift: i64) -> Band {
+    Band {
+        log_scale: 0,
+        log_limit,
+        shift,
+        scale: scale_of(0, shift),
+        expected: 0,
+        expected_by_zeros: 0,
+        poles: [0; 2],
+        zeros: [0; 6],
+        rebuilt: 0,
+        fell: [false; 2],
+        differences: [0; 6],
+    }
+}
+
+priv fn scale_of(log_scale: i64, shift: i64) -> i64 {
+    let power = POWERS[((log_scale >> 6) & 31).to_u64()]
+    ((power << (log_scale >> 11)) >> shift) << 2
+}
+
+/// The difference that `level` stands for at the present scale.
+priv fn Band.scaled(b: Band, level: i64) -> i64 { (b.scale * level) >> 15 }
+
+/// The sample that a code with this `level` stands for.
+priv fn Band.sample(b: Band, level: i64) -> i64 {
+    std.num.clamp(b.expected + b.scaled(level), -16384, 16383)
+}
+
+/// Follows one code: `level` corrects the predictor and `move_by` changes the scale factor.
+priv fn Band.follow(mut b: Band, level: i64, move_by: i64) {
+    let difference = b.scaled(level)
+    b.log_scale = std.num.clamp(((b.log_scale * 127) >> 7) + move_by, 0, b.log_limit)
+    b.scale = scale_of(b.log_scale, b.shift)
+
+    let before = b.rebuilt
+    b.rebuilt = sat16(b.expected + difference)
+    b.adapt_poles(sat16(b.expected_by_zeros + difference) < 0)
+    b.adapt_zeros(difference)
+    let by_poles = sat16(weighted(b.poles[0], b.rebuilt) + weighted(b.poles[1], before))
+    b.expected = sat16(by_poles + b.expected_by_zeros)
+}
+
+/// UPPOL2 and UPPOL1. The limits keep the filter stable.
+priv fn Band.adapt_poles(mut b: Band, falls: bool) {
+    let pull = sat16(b.poles[0] << 2)
+    let toward = if falls == b.fell[0] { std.num.min(-pull, 32767) } else { pull }
+    let second = (toward >> 7) + signed(128, falls == b.fell[1]) + ((b.poles[1] * 32512) >> 15)
+    b.poles[1] = std.num.clamp(second, -12288, 12288)
+    let room = 15360 - b.poles[1]
+    let first = signed(192, falls == b.fell[0]) + ((b.poles[0] * 32640) >> 15)
+    b.poles[0] = std.num.clamp(first, -room, room)
+    b.fell = [falls, b.fell[0]]
+}
+
+/// UPZERO, then DELAYA and FILTEZ.
+priv fn Band.adapt_zeros(mut b: Band, difference: i64) {
+    let step: i64 = if difference == 0 { 0 } else { 128 }
+    for i in 0..6 {
+        let turn = signed(step, (b.differences[i] < 0) == (difference < 0))
+        b.zeros[i] = sat16(turn + ((b.zeros[i] * 32640) >> 15))
+    }
+    let last = b.differences
+    b.differences = [difference, last[0], last[1], last[2], last[3], last[4]]
+    let sum: i64 = 0
+    for i in 0..6 { sum += weighted(b.zeros[i], b.differences[i]) }
+    b.expected_by_zeros = sat16(sum)
+}
+
+priv fn signed(size: i64, positive: bool) -> i64 { if positive { size } else { -size } }
+
+priv fn weighted(weight: i64, sample: i64) -> i64 { (weight * sat16(2 * sample)) >> 15 }
+
+priv fn sat16(x: i64) -> i64 { std.num.clamp(x, -32768, 32767) }
+
+/// The last 24 samples of the filter that splits and joins the bands, oldest first.
+priv struct Filter {
+    past: [i64; 24],
+}
+
+/// Takes in two samples and returns the sums over every other one, from the first and from the second.
+priv fn Filter.push(mut f: Filter, first: i64, second: i64) -> (i64, i64) {
+    for i in 0..22 { f.past[i] = f.past[i + 2] }
+    f.past[22] = first
+    f.past[23] = second
+    let firsts: i64 = 0
+    let seconds: i64 = 0
+    for i in 0..12 {
+        firsts += f.past[2 * i] * FILTER[i]
+        seconds += f.past[2 * i + 1] * FILTER[11 - i]
+    }
+    (firsts, seconds)
+}
+
+/// Encodes 16 kHz `f32` samples to G.722 bytes. An unpaired final sample waits for the next call.
+pub struct G722Encoder {
+    priv low: Band,
+    priv high: Band,
+    priv filter: Filter,
+    priv pending: Option<f32>,
+}
+
+/// A G.722 encoder in its initial state.
+pub fn G722Encoder.new() -> G722Encoder {
+    G722Encoder { low: Band.low(), high: Band.high(), filter: Filter { past: [0; 24] }, pending: .None }
+}
+
+/// Encodes all complete sample pairs in `samples`, appending one byte per pair to `out`.
+pub fn G722Encoder.encode(mut e: G722Encoder, samples: [f32], mut out: std.bytes.Bytes) {
+    for sample in samples {
+        if e.pending is .Some(first) {
+            e.pending = .None
+            out.push_byte(e.encode_pair(pcm16_of(first), pcm16_of(sample)))
+        } else {
+            e.pending = .Some(sample)
+        }
+    }
+}
+
+priv fn G722Encoder.encode_pair(mut e: G722Encoder, first: i64, second: i64) -> u8 {
+    let (firsts, seconds) = e.filter.push(first, second)
+    let low = low_code(e.low, (seconds + firsts) >> 14)
+    let coarse = low >> 2
+    e.low.follow(LOW_COARSE_LEVELS[coarse], LOW_MOVES[coarse])
+    let high = high_code(e.high, (seconds - firsts) >> 14)
+    e.high.follow(HIGH_LEVELS[high], HIGH_MOVES[high])
+    ((high << 6) | low).to_u8()
+}
+
+/// QUANTL: six bits for how far `sample` is from what the band expects.
+priv fn low_code(b: Band, sample: i64) -> u64 {
+    let off = sat16(sample - b.expected)
+    let size = if off < 0 { -off - 1 } else { off }
+    let step: u64 = 0
+    while step < 29 && size >= (LOW_BOUNDS[step] * b.scale) >> 12 { step += 1 }
+    if off >= 0 { return 61 - step }
+    if step < 2 { 63 - step } else { 33 - step }
+}
+
+/// QUANTH: two bits for the same.
+priv fn high_code(b: Band, sample: i64) -> u64 {
+    let off = sat16(sample - b.expected)
+    let size = if off < 0 { -off - 1 } else { off }
+    let near: u64 = if size < (HIGH_BOUND * b.scale) >> 12 { 1 } else { 0 }
+    if off < 0 { near } else { 2 + near }
+}
+
+/// Decodes G.722 bytes at 64 kbit/s into 16 kHz `f32` samples, two per byte.
+pub struct G722Decoder {
+    priv low: Band,
+    priv high: Band,
+    priv filter: Filter,
+}
+
+/// A G.722 decoder in its initial state.
+pub fn G722Decoder.new() -> G722Decoder {
+    G722Decoder { low: Band.low(), high: Band.high(), filter: Filter { past: [0; 24] } }
+}
+
+/// Decodes `bytes` and appends two samples per byte to `out`. Any byte string is valid input.
+pub fn G722Decoder.decode(mut d: G722Decoder, bytes: [u8], mut out: Vec<f32>) {
+    for byte in bytes {
+        let code = byte.to_u64()
+        let fine = code & 63
+        let low = d.low.sample(LOW_LEVELS[fine])
+        d.low.follow(LOW_COARSE_LEVELS[fine >> 2], LOW_MOVES[fine >> 2])
+        let level = HIGH_LEVELS[code >> 6]
+        let high = d.high.sample(level)
+        d.high.follow(level, HIGH_MOVES[code >> 6])
+        let (firsts, seconds) = d.filter.push(low + high, low - high)
+        out.push(sat16(seconds >> 11).to_f32() / 32768.0)
+        out.push(sat16(firsts >> 11).to_f32() / 32768.0)
+    }
+}
+
+priv fn pcm16_of(sample: f32) -> i64 {
+    if sample.is_nan() { return 0 }
+    std.f32.clamp((sample * 32768.0).round(), -32768.0, 32767.0).to_i64()
+}

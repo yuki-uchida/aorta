@@ -1,0 +1,46 @@
+namespace sound
+
+test "pcm16 decode reads little-endian signed samples" {
+    let out: Vec<f32> = []
+    decode_pcm16(b"\x00\x00\xff\x7f\x00\x80\x01\x00", mut out) ?? assert false
+    assert out.len() == 4
+    assert out[0] == 0.0
+    assert out[1] == 32767.0 / 32768.0
+    assert out[2] == -1.0
+    assert out[3] == 1.0 / 32768.0
+}
+
+test "pcm16 decode refuses a cut sample" {
+    let out: Vec<f32> = []
+    let failed = try {
+        decode_pcm16(b"\x00", mut out)?
+        false
+    } catch {
+        CutSample { .. } => true
+    }
+    assert failed
+    assert out == []
+}
+
+test "pcm16 encode clamps to the 16-bit range" {
+    let out = std.bytes.Bytes.new()
+    encode_pcm16([2.0, -2.0, 1.0, -1.0, 0.0], mut out)
+    assert out.len() == 10
+    assert out == b"\xff\x7f\x00\x80\xff\x7f\x00\x80\x00\x00"
+}
+
+test "pcm16 encode turns NaN into zero and rounds to nearest" {
+    let nan = 0.0 / 0.0
+    let out = std.bytes.Bytes.new()
+    encode_pcm16([nan, 0.5 / 32768.0, -0.5 / 32768.0, 1.5 / 32768.0], mut out)
+    assert out == b"\x00\x00\x01\x00\xff\xff\x02\x00"
+}
+
+test "pcm16 encode and decode meet in the middle" {
+    let out = std.bytes.Bytes.new()
+    let input: Vec<f32> = [-1.0, -0.5, 0.0, 0.25, 32767.0 / 32768.0]
+    encode_pcm16(input, mut out)
+    let back: Vec<f32> = []
+    decode_pcm16(out, mut back) ?? assert false
+    assert back == input
+}

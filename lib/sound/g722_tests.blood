@@ -1,0 +1,199 @@
+namespace sound
+
+priv fn sine_samples(freq_hz: f64, count: u64) -> Vec<f32> {
+    let samples: Vec<f32> = []
+    for n in 0..count {
+        let phase = std.f64.TAU * freq_hz * n.to_f64() / 16000.0
+        samples.push((0.5 * std.f64.sin(phase)).to_f32())
+    }
+    samples
+}
+
+/// Best SNR over the plausible delay window, comparing the middle of the tone.
+priv fn check_best_snr(input: [f32], output: [f32]) -> f64 {
+    let best: f64 = -1000.0
+    for delay in 0..65 {
+        let signal: f64 = 0.0
+        let noise: f64 = 0.0
+        for i in 500..3500 {
+            let wanted = input[i].to_f64()
+            let got = output[i + delay].to_f64()
+            signal += wanted * wanted
+            let error = got - wanted
+            noise += error * error
+        }
+        if noise > 0.0 {
+            let snr = 10.0 * std.f64.log10(signal / noise)
+            if snr > best { best = snr }
+        }
+    }
+    best
+}
+
+priv fn encode_decode(input: [f32], mut output: Vec<f32>) {
+    let encoder = G722Encoder.new()
+    let bytes = std.bytes.Bytes.new()
+    encoder.encode(input, mut bytes)
+    let decoder = G722Decoder.new()
+    decoder.decode(bytes, mut output)
+}
+
+test "silence encodes as the G.722 idle code and decodes quietly" {
+    let input: Vec<f32> = Vec.filled(6000, 0.0)
+    let encoder = G722Encoder.new()
+    let bytes = std.bytes.Bytes.new()
+    encoder.encode(input, mut bytes)
+    for i in 0..5 { assert bytes.view_of()[i] == 0xfa }
+    let decoder = G722Decoder.new()
+    let output: Vec<f32> = []
+    decoder.decode(bytes, mut output)
+    assert output.len() == 6000
+    let peak: f32 = 0.0
+    for sample in output {
+        let magnitude = std.f32.abs(sample)
+        if magnitude > peak { peak = magnitude }
+    }
+    assert peak <= 16.0 / 32768.0
+}
+
+test "a 1 kHz tone at half scale survives G.722 with at least 20 dB SNR" {
+    let input = sine_samples(1000.0, 8000)
+    let output: Vec<f32> = []
+    encode_decode(input, mut output)
+    assert output.len() == 8000
+    assert check_best_snr(input, output) >= 20.0
+}
+
+test "a 5 kHz tone at half scale survives G.722 with at least 20 dB SNR" {
+    let input = sine_samples(5000.0, 8000)
+    let output: Vec<f32> = []
+    encode_decode(input, mut output)
+    assert output.len() == 8000
+    assert check_best_snr(input, output) >= 20.0
+}
+
+test "random bytes never trap the G.722 decoder" {
+    let state: u32 = 0x1234_5678
+    let bytes = std.bytes.Bytes.with_capacity(100_000)
+    for _ in 0..100_000 {
+        state ^= state << 13
+        state ^= state >> 17
+        state ^= state << 5
+        bytes.push_byte(state.to_u8())
+    }
+    let decoder = G722Decoder.new()
+    let output: Vec<f32> = []
+    decoder.decode(bytes, mut output)
+    assert output.len() == 200_000
+    assert output[0].is_finite()
+    assert output[199_999].is_finite()
+}
+
+test "cutting encoder input anywhere gives identical bytes" {
+    let input = sine_samples(700.0, 333)
+    let whole_encoder = G722Encoder.new()
+    let whole = std.bytes.Bytes.new()
+    whole_encoder.encode(input, mut whole)
+
+    let piece_encoder = G722Encoder.new()
+    let pieces = std.bytes.Bytes.new()
+    let sizes: [u64; 5] = [1, 3, 2, 7, 11]
+    let at: u64 = 0
+    let k: u64 = 0
+    while at < input.len() {
+        let take = std.num.min(sizes[(k % 5)], input.len() - at)
+        piece_encoder.encode(input[at..at + take], mut pieces)
+        at += take
+        k += 1
+    }
+    assert pieces.view_of() == whole.view_of()
+}
+
+test "cutting decoder input anywhere gives identical samples" {
+    let input = sine_samples(1300.0, 400)
+    let encoder = G722Encoder.new()
+    let bytes = std.bytes.Bytes.new()
+    encoder.encode(input, mut bytes)
+
+    let whole_decoder = G722Decoder.new()
+    let whole: Vec<f32> = []
+    whole_decoder.decode(bytes, mut whole)
+
+    let piece_decoder = G722Decoder.new()
+    let pieces: Vec<f32> = []
+    let sizes: [u64; 5] = [1, 2, 5, 3, 17]
+    let at: u64 = 0
+    let k: u64 = 0
+    let data = bytes.view_of()
+    while at < data.len() {
+        let take = std.num.min(sizes[(k % 5)], data.len() - at)
+        piece_decoder.decode(data[at..at + take], mut pieces)
+        at += take
+        k += 1
+    }
+    assert pieces.len() == whole.len()
+    for i in 0..whole.len() {
+        assert pieces[i] == whole[i]
+    }
+}
+
+priv fn next_random(mut state: u32) -> u32 {
+    state ^= state << 13
+    state ^= state >> 17
+    state ^= state << 5
+    state
+}
+
+/// One second of rising triangle tones and noise at five loudness levels, in 16-bit steps.
+priv fn reference_signal() -> Vec<f32> {
+    let levels: [i64; 5] = [32767, 9000, 400, 0, 20000]
+    let state: u32 = 0x1234_5678
+    let phase: u64 = 0
+    let samples: Vec<f32> = []
+    for n in 0..16_000 {
+        let noise = (next_random(mut state) & 0xffff).to_i64() - 32768
+        phase = (phase + 100 + (n / 40) * 60) & 0xffff
+        let folded = if phase < 32768 { phase } else { 65535 - phase }
+        let tone = folded.to_i64() * 2 - 32767
+        let value = if (n / 4000) % 2 == 0 { tone } else { noise }
+        let sample = (value * levels[(n / 800) % 5]) >> 15
+        samples.push(sample.to_f32() / 32768.0)
+    }
+    samples
+}
+
+priv fn pcm16_sha256(samples: [f32]) -> str {
+    let bytes = std.bytes.Bytes.new()
+    for sample in samples {
+        let value = (sample * 32768.0).to_i64()
+        bytes.push_byte((value & 0xff).to_u8())
+        bytes.push_byte(((value >> 8) & 0xff).to_u8())
+    }
+    std.enc.hex_str(std.crypto.sha256(bytes))
+}
+
+// The hashes in these two tests come from another implementation, the Python package G722 1.2.8.
+
+test "the encoder's bytes match another G.722 implementation" {
+    let encoder = G722Encoder.new()
+    let bytes = std.bytes.Bytes.new()
+    encoder.encode(reference_signal(), mut bytes)
+    assert std.enc.hex_str(bytes.view_of()[0..16]) == "238420842084048404840444c4c5c5c6"
+    assert std.enc.hex_str(std.crypto.sha256(bytes)) == "73a62617dcc401632888e02226d20ccab81f3a366b3ff3ba94b06b3227a1c11f"
+    let decoder = G722Decoder.new()
+    let samples: Vec<f32> = []
+    decoder.decode(bytes, mut samples)
+    assert pcm16_sha256(samples) == "2beec915e100abfd262113d7d109687ad2f6d10a2c9ebde1a99cbe0a12afdd32"
+}
+
+test "random bytes decode to the same samples as another G.722 implementation" {
+    let state: u32 = 0x9e37_79b9
+    let bytes = std.bytes.Bytes.new()
+    for _ in 0..8000 {
+        bytes.push_byte((next_random(mut state) & 0xff).to_u8())
+    }
+    let decoder = G722Decoder.new()
+    let samples: Vec<f32> = []
+    decoder.decode(bytes, mut samples)
+    assert pcm16_sha256(samples) == "bc38a59b4b923e02d286a9811ff251a33995154f505ec6242721a084e17b6be2"
+}

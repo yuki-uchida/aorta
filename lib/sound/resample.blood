@@ -1,0 +1,104 @@
+/// Streaming sample rate conversion with a windowed-sinc filter.
+namespace sound
+
+/// Half-width of the filter in input samples before the rate ratio is applied.
+priv const BASE_HALF_WIDTH: f32 = 16.0
+/// Cutoff as a fraction of the lower Nyquist frequency.
+priv const CUTOFF_MARGIN: f32 = 0.92
+
+/// Converts a stream of `f32` samples between two rates in 8000..48000 Hz.
+pub struct Resampler {
+    priv upsample: u64,
+    priv downsample: u64,
+    priv taps: u64,
+    priv phases: Vec<f32>,
+    priv history: Vec<f32>,
+    priv write_pos: u64,
+    priv count: u64,
+    priv position: u64,
+}
+
+/// A converter from `from_hz` to `to_hz`, with the filter phases precomputed from the reduced ratio.
+pub fn Resampler.new(from_hz: u64, to_hz: u64) -> Resampler requires from_hz >= 8000 && from_hz <= 48000 && to_hz >= 8000 && to_hz <= 48000 {
+    let g = greatest_common_divisor(from_hz, to_hz)
+    let upsample = to_hz / g
+    let downsample = from_hz / g
+    let lower = if to_hz >= from_hz { 1.0 } else { to_hz.to_f32() / from_hz.to_f32() }
+    let cutoff = lower * CUTOFF_MARGIN
+    let half_width = std.f32.ceil(BASE_HALF_WIDTH / cutoff).to_u64()
+    let taps = half_width * 2
+    let phases: Vec<f32> = Vec.with_capacity(upsample * taps)
+    for r in 0..upsample {
+        let start = phases.len()
+        let frac = r.to_f32() / upsample.to_f32()
+        let sum: f32 = 0.0
+        for k in 0..taps {
+            let lag = taps - 1 - k
+            let d = frac - half_width.to_f32() + lag.to_f32()
+            let x = d / half_width.to_f32()
+            let window = if std.f32.abs(x) >= 1.0 {
+                0.0
+            } else {
+                0.42 + 0.5 * std.f32.cos(std.f32.PI * x) + 0.08 * std.f32.cos(2.0 * std.f32.PI * x)
+            }
+            let coeff = cutoff * sinc(cutoff * d) * window
+            phases.push(coeff)
+            sum += coeff
+        }
+        for k in 0..taps {
+            phases[start + k] = phases[start + k] / sum
+        }
+    }
+    Resampler {
+        upsample,
+        downsample,
+        taps,
+        phases,
+        history: Vec.filled(2 * taps, 0.0),
+        write_pos: 0,
+        count: 0,
+        position: 0,
+    }
+}
+
+/// Resamples `samples` and appends the output to `out`. The result is the same however the input is
+/// split across calls.
+pub fn Resampler.push(mut r: Resampler, samples: [f32], mut out: Vec<f32>) {
+    for sample in samples {
+        let pos = r.write_pos
+        r.history[pos] = sample
+        r.history[pos + r.taps] = sample
+        r.write_pos += 1
+        if r.write_pos == r.taps { r.write_pos = 0 }
+        r.count += 1
+        while r.position / r.upsample < r.count {
+            let phase = (r.position % r.upsample) * r.taps
+            let start = r.write_pos
+            let value: f32 = 0.0
+            let k: u64 = 0
+            while k < r.taps {
+                value += r.history[start + k] * r.phases[phase + k]
+                k += 1
+            }
+            out.push(value)
+            r.position += r.downsample
+        }
+    }
+}
+
+priv fn greatest_common_divisor(a0: u64, b0: u64) -> u64 {
+    let a = a0
+    let b = b0
+    while b != 0 {
+        let t = a % b
+        a = b
+        b = t
+    }
+    a
+}
+
+priv fn sinc(x: f32) -> f32 {
+    if x == 0.0 { return 1.0 }
+    let angle = std.f32.PI * x
+    std.f32.sin(angle) / angle
+}

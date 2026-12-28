@@ -1,0 +1,115 @@
+/// Reading and writing 16-bit PCM WAV files.
+namespace sound
+
+/// Bytes that are not a readable 16-bit PCM WAV file.
+@derive(Copy, Eq, Show)
+pub struct BadWav {}
+
+/// A decoded mono WAV file.
+pub struct Wav {
+    pub sample_rate: u32,
+    pub samples: Vec<f32>,
+}
+
+/// Appends `samples` as a 16-bit mono PCM WAV file to `out`.
+pub fn write_wav(samples: [f32], sample_rate: u32, mut out: std.bytes.Bytes) requires samples.len() <= 2_147_483_629 {
+    let data_len = samples.len() * 2
+    let byte_rate = sample_rate.to_u64() * 2
+    out.push_str("RIFF")
+    out.push_u32_le((36 + data_len).to_u32())
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(sample_rate)
+    out.push_u32_le(byte_rate.to_u32())
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(data_len.to_u32())
+    encode_pcm16(samples, mut out)
+}
+
+/// Reads a 16-bit PCM WAV file, averaging channels to mono. Unknown chunks are skipped and a data
+/// chunk whose size is zero or `0xffffffff` takes the rest of the input.
+pub fn read_wav(bytes: [u8]) -> Wav fails { BadWav } {
+    if bytes.len() < 12 { fail BadWav {} }
+    if bytes[0] != 'R' || bytes[1] != 'I' || bytes[2] != 'F' || bytes[3] != 'F' {
+        fail BadWav {}
+    }
+    if bytes[8] != 'W' || bytes[9] != 'A' || bytes[10] != 'V' || bytes[11] != 'E' {
+        fail BadWav {}
+    }
+    let found_fmt = false
+    let found_data = false
+    let channels: u64 = 0
+    let sample_rate: u32 = 0
+    let samples: Vec<f32> = []
+    let pos: u64 = 12
+    while pos + 8 <= bytes.len() {
+        let size = std.bytes.load_u32_le(bytes, pos + 4).to_u64()
+        let start = pos + 8
+        if is_tag(bytes, pos, "fmt ") {
+            if size < 16 { fail BadWav {} }
+            if start + size > bytes.len() { fail BadWav {} }
+            let format = std.bytes.load_u16_le(bytes, start)
+            let count = std.bytes.load_u16_le(bytes, start + 2).to_u64()
+            let rate = std.bytes.load_u32_le(bytes, start + 4)
+            let bits = std.bytes.load_u16_le(bytes, start + 14)
+            if format != 1 || count == 0 || bits != 16 { fail BadWav {} }
+            channels = count
+            sample_rate = rate
+            found_fmt = true
+            pos = skip_payload(bytes.len(), start, size)?
+        } else if is_tag(bytes, pos, "data") {
+            if !found_fmt { fail BadWav {} }
+            let payload_len = if size == 0 || size == 0xffffffff {
+                bytes.len() - start
+            } else {
+                if start + size > bytes.len() { fail BadWav {} }
+                size
+            }
+            decode_data(bytes, start, payload_len, channels, mut samples)?
+            found_data = true
+            pos = if size == 0 || size == 0xffffffff {
+                bytes.len()
+            } else {
+                skip_payload(bytes.len(), start, payload_len)?
+            }
+        } else {
+            pos = skip_payload(bytes.len(), start, size)?
+        }
+    }
+    if pos != bytes.len() { fail BadWav {} }
+    if !found_fmt || !found_data { fail BadWav {} }
+    Wav { sample_rate, samples }
+}
+
+priv fn is_tag(bytes: [u8], pos: u64, tag: str) -> bool {
+    for i in 0..4 {
+        if bytes[pos + i] != tag.byte(i) { return false }
+    }
+    true
+}
+
+priv fn skip_payload(total: u64, start: u64, payload_len: u64) -> u64 fails { BadWav } {
+    let end = start + payload_len
+    if end > total { fail BadWav {} }
+    let next = end + payload_len % 2
+    if next > total { end } else { next }
+}
+
+priv fn decode_data(bytes: [u8], start: u64, payload_len: u64, channels: u64, mut samples: Vec<f32>) fails { BadWav } {
+    let frame_size = channels * 2
+    if payload_len % frame_size != 0 { fail BadWav {} }
+    let frames = payload_len / frame_size
+    let scale = channels.to_f64() * 32768.0
+    for f in 0..frames {
+        let base = start + f * frame_size
+        let sum: i64 = 0
+        for c in 0..channels {
+            sum += std.bytes.load_i16_le(bytes, base + c * 2).to_i64()
+        }
+        samples.push((sum.to_f64() / scale).to_f32())
+    }
+}

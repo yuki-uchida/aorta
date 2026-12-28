@@ -1,0 +1,27 @@
+/// Samples are `f32` from -1 to 1, one channel.
+namespace sound
+
+/// Audio bytes that end in the middle of a sample.
+@derive(Copy, Eq, Show)
+pub struct CutSample {}
+
+/// Appends the samples of 16-bit little-endian PCM to `out`.
+pub fn decode_pcm16(bytes: [u8], mut out: Vec<f32>) fails { CutSample } {
+    if bytes.len() % 2 != 0 { fail CutSample {} }
+    for i in 0..bytes.len() / 2 {
+        out.push(std.bytes.load_i16_le(bytes, i * 2).to_f32() / 32768.0)
+    }
+}
+
+/// Appends `samples` as 16-bit little-endian PCM, clamping out-of-range values and writing zero
+/// for NaN.
+pub fn encode_pcm16(samples: [f32], mut out: std.bytes.Bytes) {
+    for sample in samples {
+        let value = if sample.is_nan() {
+            0.0
+        } else {
+            std.f32.clamp((sample * 32768.0).round(), -32768.0, 32767.0)
+        }
+        out.push_u16_le(value.to_i16().to_u16())
+    }
+}
