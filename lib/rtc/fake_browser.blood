@@ -743,6 +743,7 @@ pub fn FakeBrowser.send(mut b: FakeBrowser, payload: [u8], mut out: Vec<Transmit
             ssrc: b.ssrc,
             payload: body,
         },
+        [],
         mut plain,
     )
     let wire: Vec<u8> = []

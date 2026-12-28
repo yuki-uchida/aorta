@@ -3,12 +3,8 @@
 namespace rtc
 
 priv const HANDSHAKE_TIMEOUT_NS: u64 = 30_000_000_000
-priv const REORDER_WAIT_NS: u64 = 60_000_000
-priv const LATE_NS: u64 = 1_000_000_000
 priv const RTCP_PERIOD_NS: u64 = 5_000_000_000
 priv const RTCP_JITTER_NS: u64 = 500_000_000
-priv const SILENCE_NS: u64 = 60_000_000
-priv const NTP_OFFSET_SECONDS: u64 = 2_208_988_800
 priv const ICE_ALPHABET: [u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
@@ -23,8 +19,6 @@ pub enum CloseReason {
     DtlsClosed,
     /// DTLS failed.
     DtlsFailed,
-    /// The peer sent RTCP BYE for its source.
-    Bye,
     /// `Peer.close` was called.
     LocalClose,
 }
@@ -60,42 +54,16 @@ pub struct Peer {
     priv dtls: Dtls,
     priv dtls_entropy: [u8; 32],
     priv codec: Codec,
-    priv codec_pt: u8,
-    priv telephone_pt: Option<u8>,
-    priv can_send: bool,
-    priv can_receive: bool,
+    priv direction: Direction,
     priv our_ssrc: u32,
+    priv track: Track,
     priv cname: str,
     priv created_ns: u64,
     priv dtls_addr: Option<Addr>,
     priv media: Option<Media>,
-    priv stats: RtpStats,
-    priv reorder: Reorder,
-    priv peer_ssrc: Option<u32>,
-    priv left: Vec<LeftSource>,
-    priv send_seq: u16,
-    priv send_ts: u32,
-    priv last_sent: Option<u64>,
-    priv last_payload_len: u32,
-    priv sent_packets: u32,
-    priv sent_octets: u32,
     priv next_rtcp_ns: u64,
     priv rng: u64,
-    priv last_sr: Option<LastSr>,
     priv closed: bool,
-}
-
-/// A source from before `peer_ssrc`. What still arrives from it before `until` is only late.
-@derive(Copy)
-priv struct LeftSource {
-    priv ssrc: u32,
-    priv until: u64,
-}
-
-@derive(Copy)
-priv struct LastSr {
-    priv middle: u32,
-    priv at: u64,
 }
 
 priv struct Media {
@@ -113,28 +81,6 @@ priv fn splitmix_step(state: u64) -> (u64, u64) {
     (s, z ^ (z >> 31))
 }
 
-@overflow(wrap)
-priv fn rtp_ticks(delta_ns: u64, hz: u64) -> u32 {
-    (delta_ns / 1_000_000_000 * hz + (delta_ns % 1_000_000_000) * hz / 1_000_000_000).to_u32()
-}
-
-@overflow(wrap)
-priv fn timestamp_add(a: u32, b: u32) -> u32 { a + b }
-
-@overflow(wrap)
-priv fn ntp_from_now(now: u64) -> u64 {
-    let secs = NTP_OFFSET_SECONDS + now / 1_000_000_000
-    let frac = ((now % 1_000_000_000) * 0x1_0000_0000) / 1_000_000_000
-    ((secs & 0xffff_ffff) << 32) | frac
-}
-
-@overflow(wrap)
-priv fn dlsr_units(delta_ns: u64) -> u32 {
-    let secs = delta_ns / 1_000_000_000
-    let rem = delta_ns % 1_000_000_000
-    (secs * 65536 + rem * 65536 / 1_000_000_000).to_u32()
-}
-
 priv fn ice_string(entropy: [u8; 64], start: u64, len: u64) -> str {
     let out: str = ""
     for i in 0..len {
@@ -142,10 +88,6 @@ priv fn ice_string(entropy: [u8; 64], start: u64, len: u64) -> str {
         out.push_byte(ICE_ALPHABET[idx] & 0x7f)
     }
     out
-}
-
-priv fn peer_next_seq(seq: u16) -> u16 {
-    if seq == 65535 { 0 } else { seq + 1 }
 }
 
 priv fn sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> {
@@ -167,11 +109,7 @@ pub fn Peer.answer(identity: Identity, offer: str, address: Addr, entropy: [u8; 
     let local = local_of(identity, address, entropy)
     let sdp = parsed.answer(local, codec)
     let peer = Peer.new(address, entropy, local.ssrc, now)
-    peer.codec = codec
-    peer.codec_pt = parsed.payload_type(codec) ?? 0
-    peer.telephone_pt = parsed.telephone_event
-    peer.can_send = parsed.receive
-    peer.can_receive = parsed.send
+    peer.agree(codec, parsed.payload_type(codec) ?? 0, parsed.telephone_event, parsed.receive, parsed.send)
     peer.connect(now, parsed.remote, parsed.passive)
     Answered { peer, sdp }
 }
@@ -181,8 +119,7 @@ pub fn Peer.answer(identity: Identity, offer: str, address: Addr, entropy: [u8; 
 pub fn Peer.offer(identity: Identity, address: Addr, direction: Direction, entropy: [u8; 64], now: u64) -> Offered {
     let local = local_of(identity, address, entropy)
     let peer = Peer.new(address, entropy, local.ssrc, now)
-    peer.can_send = direction == .SendRecv || direction == .SendOnly
-    peer.can_receive = direction == .SendRecv || direction == .RecvOnly
+    peer.direction = direction
     peer.offered = true
     Offered { peer, sdp: write_offer(local, direction) }
 }
@@ -191,12 +128,19 @@ pub fn Peer.offer(identity: Identity, address: Addr, direction: Direction, entro
 pub fn Peer.accept(mut p: Peer, now: u64, answer: str) fails { BadSdp } {
     if p.closed || !p.waiting() { return }
     let parsed = Answer.parse(answer)?
-    p.codec = parsed.codec
-    p.codec_pt = parsed.payload_type
-    p.can_send = p.can_send && parsed.receive
-    p.can_receive = p.can_receive && parsed.send
+    let send = parsed.receive && sends(p.direction)
+    p.agree(parsed.codec, parsed.payload_type, .None, send, parsed.send && receives(p.direction))
     p.created_ns = now
     p.connect(now, parsed.remote, parsed.passive)
+}
+
+priv fn Peer.agree(mut p: Peer, codec: Codec, number: u8, telephone: Option<u8>, send: bool, receive: bool) {
+    let format = Format { codec, number }
+    p.codec = codec
+    p.track.update(AgreedTrack {
+        track: 0, mid: "", name: "", ssrc: p.our_ssrc, send: if send { .Some(format) } else { .None },
+        receive: if receive { [format] } else { [] }, silent: if telephone is .Some(t) { [t] } else { [] }, sources: [],
+    }, .None)
 }
 
 /// Adds a candidate that came after the SDP: the text `candidate:...`, with or without `a=`.
@@ -238,28 +182,17 @@ priv fn Peer.new(address: Addr, entropy: [u8; 64], our_ssrc: u32, now: u64) -> P
         dtls: .Waiting,
         dtls_entropy,
         codec: .G722,
-        codec_pt: 9,
-        telephone_pt: .None,
-        can_send: false,
-        can_receive: false,
+        direction: .SendRecv,
         our_ssrc,
+        track: Track.new(AgreedTrack {
+            track: 0, mid: "", name: "", ssrc: our_ssrc, send: .None, receive: [], silent: [], sources: [],
+        }, .None, std.bytes.load_u64_le(derived, 12)),
         cname: "rtc-${std.bytes.load_u64_le(derived, 4) & 0x7fff_ffff_ffff_ffff}",
         created_ns: now,
         dtls_addr: .None,
         media: .None,
-        stats: RtpStats.new(8000),
-        reorder: Reorder.new(REORDER_WAIT_NS),
-        peer_ssrc: .None,
-        left: [],
-        send_seq: std.bytes.load_u16_le(derived, 12) & 0x7fff,
-        send_ts: std.bytes.load_u32_le(derived, 14) & 0x7fff_ffff,
-        last_sent: .None,
-        last_payload_len: 0,
-        sent_packets: 0,
-        sent_octets: 0,
         next_rtcp_ns: 0,
         rng: std.bytes.load_u64_le(derived, 18),
-        last_sr: .None,
         closed: false,
     }
 }
@@ -410,13 +343,13 @@ priv fn Peer.handle_srtp(mut p: Peer, now: u64, from: Addr, datagram: [u8], mut 
     if is_rtcp(datagram) {
         let plain_opt = p.unprotect_rtcp(datagram)
         match plain_opt {
-            .Some(plain) => p.handle_rtcp(now, plain.view_of(), mut events),
+            .Some(plain) => p.handle_rtcp(now, plain.view_of()),
             .None => {},
         }
-    } else if p.can_receive {
+    } else {
         let plain_opt = p.unprotect_rtp(datagram)
         match plain_opt {
-            .Some(plain) => p.handle_rtp(now, plain.view_of(), mut events),
+            .Some(plain) => p.handle_rtp(now, plain.view_of()),
             .None => {},
         }
     }
@@ -468,167 +401,52 @@ priv fn Peer.protect_rtcp(mut p: Peer, packet: [u8]) -> Option<Vec<u8>> {
     }
 }
 
-priv fn Peer.handle_rtp(mut p: Peer, now: u64, plain: [u8], mut events: Vec<PeerEvent>) {
-    let packet = match try read_rtp(plain) {
-        .Ok(packet) => packet,
-        .Err(_) => return,
-    }
-    let is_codec = packet.payload_type == p.codec_pt
-    let is_audio_pt = is_codec
-        || packet.payload_type == 13
-        || (p.telephone_pt is .Some(t) && packet.payload_type == t)
-    if !(p.peer_ssrc is .Some(source) && source == packet.ssrc) {
-        if !is_codec { return }
-        if p.left.any(|left| left.ssrc == packet.ssrc && now < left.until) { return }
-        p.follow_source(now, packet.ssrc)
-    }
-    p.stats.observe(packet, now)
-    if !is_audio_pt { return }
-    p.reorder.push(now, move packet)
-}
-
-/// Takes the audio from `ssrc` from now on. A browser may start a new source during a call. Late
-/// packets of the ones before don't bring them back. SRTP takes few sources, which limits `left`.
-priv fn Peer.follow_source(mut p: Peer, now: u64, ssrc: u32) {
-    p.left.retain(|left| now < left.until)
-    if p.peer_ssrc is .Some(old) {
-        p.left.push(LeftSource { ssrc: old, until: now.saturating_add(LATE_NS) })
-    }
-    p.peer_ssrc = .Some(ssrc)
-    p.stats = RtpStats.new(8000)
-    p.last_sr = .None
+priv fn Peer.handle_rtp(mut p: Peer, now: u64, plain: [u8]) {
+    let packet = read_rtp(plain) catch { BadPacket {} => return }
+    p.track.receive(now, packet)
 }
 
 priv fn Peer.drain_audio(mut p: Peer, now: u64, mut events: Vec<PeerEvent>) {
     if !p.talking() || p.closed { return }
-    let more = true
-    while more {
-        match p.reorder.pop(now) {
-            .Some(slot) => match slot {
-                .Packet(packet) => {
-                    if packet.payload_type == p.codec_pt {
-                        events.push(.Audio { payload: packet.payload })
-                    }
-                },
-                .Lost { .. } => events.push(.Lost),
-            },
-            .None => more = false,
+    while p.track.pop(now) is .Some(heard) {
+        match move heard {
+            .Audio { payload, .. } => events.push(.Audio { payload }),
+            .Lost => events.push(.Lost),
         }
     }
 }
 
-priv fn Peer.handle_rtcp(mut p: Peer, now: u64, plain: [u8], mut events: Vec<PeerEvent>) {
-    let rtcp_events: Vec<RtcpEvent> = []
-    let result = try read_rtcp(plain, mut rtcp_events)
-    match result {
-        .Ok(_) => {},
-        .Err(_) => return,
-    }
-    for i in 0..rtcp_events.len() {
-        let event = rtcp_events[i]
-        match event {
-            .SenderReport { sender, ntp, .. } => {
-                if p.peer_ssrc is .Some(peer) && sender == peer {
-                    p.last_sr = .Some(LastSr { middle: ((ntp >> 16) & 0xffff_ffff).to_u32(), at: now })
-                }
-            },
+priv fn Peer.handle_rtcp(mut p: Peer, now: u64, plain: [u8]) {
+    let reports: Vec<RtcpEvent> = []
+    read_rtcp(plain, mut reports) catch { BadPacket {} => return }
+    for report in reports {
+        match report {
+            .SenderReport { sender, ntp, .. } => p.track.heard_report(now, sender, ntp),
             .Report { .. } => {},
-            .Bye { source } => {
-                if p.peer_ssrc is .Some(peer) && source == peer {
-                    p.finish(.Bye, mut events)
-                    return
-                }
-            },
+            .Bye { source } => p.track.source_left(now, source),
         }
     }
 }
 
 /// True while `send` has somewhere to send: the call is connected, open, and the browser listens.
 pub fn Peer.ready(p: Peer) -> bool {
-    !p.closed && p.talking() && p.can_send && p.ice.selected() is .Some(_)
+    !p.closed && p.talking() && p.track.agreed().send is .Some(_) && p.ice.selected() is .Some(_)
 }
 
 /// Sends 20 ms of encoded audio to the selected address. Does nothing unless the call is `ready`.
 pub fn Peer.send(mut p: Peer, now: u64, payload: [u8], mut out: Vec<Transmit>) {
     if !p.ready() || p.ice.expired(now) { return }
     let .Some(to) = p.ice.selected() else { return }
-    let marker: bool = false
-    let ts: u32 = 0
-    if p.last_sent is .Some(last_at) {
-        let delta = now.saturating_sub(last_at)
-        if delta > SILENCE_NS {
-            marker = true
-            ts = timestamp_add(p.send_ts, rtp_ticks(delta, 8000))
-        } else {
-            marker = false
-            ts = timestamp_add(p.send_ts, p.last_payload_len)
-        }
-    } else {
-        marker = true
-        ts = p.send_ts
-    }
-    let body: Vec<u8> = []
-    body.push_bytes(payload)
-    let packet = RtpPacket {
-        payload_type: p.codec_pt,
-        marker,
-        sequence: p.send_seq,
-        timestamp: ts,
-        ssrc: p.our_ssrc,
-        payload: body,
-    }
     let plain: Vec<u8> = []
-    write_rtp(packet, mut plain)
-    let wire_opt = p.protect_rtp(plain.view_of())
-    match wire_opt {
-        .Some(wire) => {
-            out.push(Transmit { to, bytes: wire })
-            p.send_seq = peer_next_seq(p.send_seq)
-            p.send_ts = ts
-            p.last_sent = .Some(now)
-            p.last_payload_len = payload.len().to_u32()
-            p.sent_packets = p.sent_packets.wrapping_add(1)
-            p.sent_octets = p.sent_octets.wrapping_add(payload.len().to_u32())
-        },
-        .None => {},
-    }
+    p.track.write(now, payload, mut plain)
+    if p.protect_rtp(plain) is .Some(bytes) { out.push(Transmit { to, bytes }) }
 }
 
 priv fn Peer.send_rtcp(mut p: Peer, now: u64, mut out: Vec<Transmit>) {
     if !p.talking() || p.closed { return }
     let .Some(to) = p.ice.selected() else { return }
-    let reports: Vec<ReportBlock> = []
-    if p.peer_ssrc is .Some(peer_source) {
-        let lsr_opt = p.last_sr
-        let lsr = match lsr_opt {
-            .Some(sr) => sr.middle,
-            .None => 0,
-        }
-        let dlsr = match lsr_opt {
-            .Some(sr) => dlsr_units(now.saturating_sub(sr.at)),
-            .None => 0,
-        }
-        let block = p.stats.report(peer_source, lsr, dlsr)
-        reports.push(block)
-    }
-    let ntp = ntp_from_now(now)
     let plain: Vec<u8> = []
-    if p.last_sent is .Some(last_at) {
-        let elapsed = now.saturating_sub(last_at)
-        let rtp_ts = timestamp_add(p.send_ts, rtp_ticks(elapsed, 8000))
-        write_sender_report(
-            p.our_ssrc,
-            p.cname,
-            ntp,
-            rtp_ts,
-            p.sent_packets,
-            p.sent_octets,
-            reports.view_of(),
-            mut plain,
-        )
-    } else {
-        write_receiver_report(p.our_ssrc, p.cname, reports.view_of(), mut plain)
-    }
+    p.track.report(now, p.cname, mut plain)
     let wire_opt = p.protect_rtcp(plain.view_of())
     match wire_opt {
         .Some(wire) => out.push(Transmit { to, bytes: wire }),
@@ -673,7 +491,7 @@ pub fn Peer.tick(mut p: Peer, now: u64, mut out: Vec<Transmit>, mut events: Vec<
 pub fn Peer.deadline(p: Peer) -> Option<u64> {
     if p.closed || p.waiting() { return .None }
     let handshake: Option<u64> = if p.dtls_target() is .Some(_) { p.dtls.deadline() } else { .None }
-    let best = sooner(handshake, p.reorder.deadline())
+    let best = sooner(handshake, p.track.deadline())
     let best = if p.talking() {
         sooner(best, .Some(p.next_rtcp_ns))
     } else {

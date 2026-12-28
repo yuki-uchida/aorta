@@ -112,7 +112,7 @@ priv fn pt_browser_raw_rtp(mut b: FakeBrowser, ssrc: u32, pt: u8, seq: u16, ts: 
     let body: Vec<u8> = []
     body.push_bytes(payload)
     let plain: Vec<u8> = []
-    write_rtp(RtpPacket { payload_type: pt, marker: false, sequence: seq, timestamp: ts, ssrc, payload: body }, mut plain)
+    write_rtp(RtpPacket { payload_type: pt, marker: false, sequence: seq, timestamp: ts, ssrc, payload: body }, [], mut plain)
     let Some(media) = std.mem.replace<Option<BrowserMedia>>(mut b.media, .None) else { fail BadPacket {} }
     let wire: Vec<u8> = []
     let res = try media.tx.protect(plain.view_of(), mut wire)
@@ -454,16 +454,6 @@ test "every close reason is reported once and after it the peer is silent" {
     assert s_f.closed == [.DtlsFailed]
     assert p_f.deadline() is .None
 
-    // Real encrypted RTCP BYE
-    let (id_b, p_b, b_b) = pt_open(13, 40014, now)?
-    let first = pt_browser_tx(mut b_b, b"hi")
-    let _ = pt_receive_all(mut p_b, id_b, b_b.addr(), [first], now + PT_MS)
-    let bye_dgs: Vec<Transmit> = []
-    b_b.send_bye(mut bye_dgs)
-    let s_b = pt_receive_all(mut p_b, id_b, b_b.addr(), bye_dgs, now + PT_SEC)
-    assert s_b.closed == [.Bye]
-    assert p_b.deadline() is .None
-
     // Local close emits no Closed event and writes BYE + close_notify
     let (_, p_l, b_l) = pt_open(14, 40015, now)?
     let out_l: Vec<Transmit> = []
@@ -536,16 +526,17 @@ test "comfort noise and telephone events are dropped quietly" {
     assert ev.audio.len() == 1 && std.bytes.eq(ev.audio[0].view_of(), b"real")
 }
 
-test "a Bye from another source is ignored" {
+test "a goodbye ends a source and not the call" {
     let now = 10 * PT_SEC
     let (identity, p, b) = pt_open(18, 40023, now)?
     let first = pt_browser_tx(mut b, b"hi")
     let _ = pt_receive_all(mut p, identity, b.addr(), [first], now + PT_MS)
-    let plain: Vec<u8> = []
-    write_bye(0x7777_7777, "stranger", [0x7777_7777], mut plain)
-    let wire = pt_browser_raw_rtcp(mut b, plain.view_of())?
-    let ev = pt_receive_all(mut p, identity, b.addr(), [Transmit { to: pt_our_addr(), bytes: wire }], now + PT_SEC)
-    assert ev.closed.len() == 0
+    let bye: Vec<Transmit> = []
+    b.send_bye(mut bye)
+    assert pt_receive_all(mut p, identity, b.addr(), bye, now + PT_SEC).closed.len() == 0
+    b.ssrc = b.ssrc.wrapping_add(1)
+    let next = pt_browser_tx(mut b, b"again")
+    assert pt_receive_all(mut p, identity, b.addr(), [next], now + 2 * PT_SEC).audio.len() == 1
 }
 
 test "a receiver report from another SSRC does not fix the audio source" {
@@ -590,7 +581,7 @@ test "late audio of a source from before does not bring it back" {
     // The third overtakes the second and has to wait for it.
     let heard = pt_receive_all(mut p, identity, b.addr(), [new1, new3], now + 40 * PT_MS)
     assert heard.audio.len() == 1
-    let late = pt_browser_raw_rtp(mut b, old, p.codec_pt, late_seq, late_ts, b"old2")?
+    let late = pt_browser_raw_rtp(mut b, old, b.codec_pt, late_seq, late_ts, b"old2")?
     let late = Transmit { to: pt_our_addr(), bytes: late }
     let after = pt_receive_all(mut p, identity, b.addr(), [late, new2], now + 50 * PT_MS)
     assert after.audio.len() == 2 && after.audio[0] == b"new2".to_vec() && after.audio[1] == b"new3".to_vec()

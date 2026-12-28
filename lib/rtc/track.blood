@@ -1,0 +1,247 @@
+/// One audio track in RTP: what goes out gets its numbers and times, what comes in gets its order.
+namespace rtc
+
+priv const REORDER_WAIT_NS: u64 = 60_000_000
+/// How long packets of an earlier source are only late and don't bring it back.
+priv const LATE_NS: u64 = 1_000_000_000
+/// More time than this between two packets is a pause.
+priv const PAUSE_NS: u64 = 40_000_000
+priv const NTP_OFFSET_SECONDS: u64 = 2_208_988_800
+priv const COMFORT_NOISE: u8 = 13
+
+/// What `Track.pop` gives a decoder.
+@derive(Eq, Show)
+pub enum Heard {
+    Audio { codec: Codec, payload: Vec<u8> },
+    /// One packet that did not come.
+    Lost,
+}
+
+pub struct Track {
+    priv agreed: AgreedTrack,
+    /// The header extension of everything we send, or nothing.
+    priv extension: Vec<u8>,
+    priv sending: Sending,
+    priv source: Option<u32>,
+    priv left: Vec<LeftSource>,
+    priv stats: RtpStats,
+    priv reorder: Reorder,
+    priv last_sr: Option<LastSr>,
+}
+
+@derive(Copy)
+priv struct Sending {
+    sequence: u16,
+    timestamp: u32,
+    /// When the last packet went out.
+    at: Option<u64>,
+    /// How long it lasts, in RTP ticks.
+    ticks: u32,
+    packets: u32,
+    octets: u32,
+}
+
+/// A source from before the present one. What still arrives from it before `until` is only late.
+@derive(Copy)
+priv struct LeftSource {
+    ssrc: u32,
+    until: u64,
+}
+
+@derive(Copy)
+priv struct LastSr {
+    middle: u32,
+    at: u64,
+}
+
+/// A track that starts at numbers taken from `random`.
+pub fn Track.new(move agreed: AgreedTrack, mid_extension: Option<u8>, random: u64) -> Track {
+    let extension = extension_of(agreed.mid, mid_extension)
+    Track {
+        agreed, extension,
+        sending: Sending {
+            sequence: (random & 0x7fff).to_u16(), timestamp: ((random >> 16) & 0x7fff_ffff).to_u32(), at: .None, ticks: 0,
+            packets: 0, octets: 0,
+        },
+        source: .None, left: [], stats: RtpStats.new(8000), reorder: Reorder.new(REORDER_WAIT_NS), last_sr: .None,
+    }
+}
+
+/// Goes on under a new agreement about the same track.
+pub fn Track.update(mut t: Track, move agreed: AgreedTrack, mid_extension: Option<u8>) {
+    t.extension = extension_of(agreed.mid, mid_extension)
+    t.agreed = agreed
+}
+
+pub fn Track.agreed(t: Track) -> AgreedTrack { t.agreed.clone() }
+
+priv fn extension_of(mid: str, number: Option<u8>) -> Vec<u8> {
+    match number { .Some(id) => mid_extension(id, mid), .None => [] }
+}
+
+/// RTP counts G.722 at 8000 Hz although it has 16000 samples (RFC 3551, section 4.5.2), and Opus always
+/// at 48000 Hz (RFC 7587, section 4.1).
+priv fn clock_of(codec: Codec) -> u32 {
+    match codec { .Opus => 48_000, .G722 | .Pcmu | .Pcma => 8000 }
+}
+
+/// How long a payload lasts, in RTP ticks.
+priv fn ticks_of(codec: Codec, payload: [u8]) -> u32 {
+    match codec { .Opus => opus_ticks(payload), .G722 | .Pcmu | .Pcma => payload.len.to_u32() }
+}
+
+/// The length of an Opus packet from its first bytes (RFC 6716, section 3.1).
+priv fn opus_ticks(packet: [u8]) -> u32 {
+    if packet.len == 0 { return 0 }
+    let config = (packet[0] >> 3).to_u64()
+    let frame: u32 = if config >= 16 {
+        [120u32, 240, 480, 960][config % 4]
+    } else if config >= 12 {
+        [480u32, 960][config % 2]
+    } else {
+        [480u32, 960, 1920, 2880][config % 4]
+    }
+    let frames: u32 = match packet[0] & 3 {
+        0 => 1,
+        3 => if packet.len > 1 { (packet[1] & 63).to_u32() } else { 0 },
+        _ => 2,
+    }
+    frame * frames
+}
+
+/// Appends one payload as an RTP packet. After a pause it carries the marker, and its timestamp has
+/// moved on by the time that passed. Appends nothing while the track doesn't send.
+pub fn Track.write(mut t: Track, now: u64, payload: [u8], mut out: Vec<u8>) {
+    let .Some(format) = t.agreed.send else { return }
+    let hz = clock_of(format.codec).to_u64()
+    let elapsed: Option<u64> = match t.sending.at { .Some(at) => .Some(now.saturating_sub(at)), .None => .None }
+    let lasted = t.sending.ticks.to_u64() * 1_000_000_000 / hz
+    let marker = match elapsed { .Some(ns) => ns > lasted + PAUSE_NS, .None => true }
+    let step = match elapsed { .Some(ns) => if marker { rtp_ticks(ns, hz) } else { t.sending.ticks }, .None => 0 }
+    t.sending.timestamp = timestamp_add(t.sending.timestamp, step)
+    let packet = RtpPacket {
+        payload_type: format.number, marker, sequence: t.sending.sequence, timestamp: t.sending.timestamp,
+        ssrc: t.agreed.ssrc, payload: std.slice.to_vec(payload),
+    }
+    write_rtp(packet, t.extension, mut out)
+    t.sending.sequence = t.sending.sequence.wrapping_add(1)
+    t.sending.at = .Some(now)
+    t.sending.ticks = ticks_of(format.codec, payload)
+    t.sending.packets = t.sending.packets.wrapping_add(1)
+    t.sending.octets = t.sending.octets.wrapping_add(payload.len.to_u32())
+}
+
+/// Whether the track may get packets with this payload type.
+pub fn Track.takes(t: Track, payload_type: u8) -> bool {
+    t.codec_of(payload_type) is .Some(_) || t.is_silent(payload_type)
+}
+
+priv fn Track.codec_of(t: Track, payload_type: u8) -> Option<Codec> {
+    for format in t.agreed.receive { if format.number == payload_type { return .Some(format.codec) } }
+    .None
+}
+
+priv fn Track.is_silent(t: Track, payload_type: u8) -> bool {
+    !t.agreed.receive.is_empty() && (payload_type == COMFORT_NOISE || t.agreed.silent.contains(payload_type))
+}
+
+/// Whether the track has taken audio from this source, or its SDP announces it.
+pub fn Track.knows(t: Track, ssrc: u32) -> bool {
+    t.source == .Some(ssrc) || t.left.any(|left| left.ssrc == ssrc) || t.agreed.sources.contains(ssrc)
+}
+
+/// Takes one packet that belongs to this track. A packet from a new source with audio in it makes that
+/// the source from now on.
+pub fn Track.receive(mut t: Track, now: u64, move packet: RtpPacket) {
+    let codec = t.codec_of(packet.payload_type)
+    if codec is .None && !t.is_silent(packet.payload_type) { return }
+    if t.source != .Some(packet.ssrc) {
+        let .Some(codec) = codec else { return }
+        let ssrc = packet.ssrc
+        if t.left.any(|left| left.ssrc == ssrc && now < left.until) { return }
+        t.leave(now)
+        t.source = .Some(ssrc)
+        t.stats = RtpStats.new(clock_of(codec))
+    }
+    t.stats.observe(packet, now)
+    t.reorder.push(now, move packet)
+}
+
+/// The source `ssrc` said goodbye (RFC 3550, section 6.6). Another one may follow on the same track.
+pub fn Track.source_left(mut t: Track, now: u64, ssrc: u32) { if t.source == .Some(ssrc) { t.leave(now) } }
+
+/// Lets go of the present source. A browser may start a new one during a call, and late packets of the
+/// one before must not bring it back.
+priv fn Track.leave(mut t: Track, now: u64) {
+    t.left.retain(|left| now < left.until)
+    if t.source is .Some(ssrc) { t.left.push(LeftSource { ssrc, until: now.saturating_add(LATE_NS) }) }
+    t.source = .None
+    t.reorder = Reorder.new(REORDER_WAIT_NS)
+    t.last_sr = .None
+}
+
+/// The next audio in order, until there is no more for now.
+pub fn Track.pop(mut t: Track, now: u64) -> Option<Heard> {
+    while t.reorder.pop(now) is .Some(slot) {
+        match move slot {
+            .Packet(packet) => {
+                if t.codec_of(packet.payload_type) is .Some(codec) {
+                    return .Some(.Audio { codec, payload: packet.payload })
+                }
+            },
+            .Lost { .. } => return .Some(.Lost),
+        }
+    }
+    .None
+}
+
+/// When `pop` will give up waiting for a missing packet.
+pub fn Track.deadline(t: Track) -> Option<u64> { t.reorder.deadline() }
+
+/// Notes a sender report, which the next report of ours refers to.
+pub fn Track.heard_report(mut t: Track, now: u64, sender: u32, ntp: u64) {
+    if t.source == .Some(sender) { t.last_sr = .Some(LastSr { middle: ((ntp >> 16) & 0xffff_ffff).to_u32(), at: now }) }
+}
+
+/// Appends an RTCP packet that tells what we sent and what we received.
+pub fn Track.report(mut t: Track, now: u64, cname: str, mut out: Vec<u8>) requires cname.len() > 0 && cname.len() <= 255 {
+    let reports: Vec<ReportBlock> = []
+    if t.source is .Some(source) {
+        let (middle, delay) = match t.last_sr {
+            .Some(sr) => (sr.middle, dlsr_units(now.saturating_sub(sr.at))),
+            .None => (0u32, 0u32),
+        }
+        reports.push(t.stats.report(source, middle, delay))
+    }
+    if t.agreed.send is .Some(format) && t.sending.at is .Some(at) {
+        let passed = rtp_ticks(now.saturating_sub(at), clock_of(format.codec).to_u64())
+        write_sender_report(
+            t.agreed.ssrc, cname, ntp_from_now(now), timestamp_add(t.sending.timestamp, passed), t.sending.packets,
+            t.sending.octets, reports, mut out,
+        )
+    } else {
+        write_receiver_report(t.agreed.ssrc, cname, reports, mut out)
+    }
+}
+
+@overflow(wrap)
+priv fn rtp_ticks(delta_ns: u64, hz: u64) -> u32 {
+    (delta_ns / 1_000_000_000 * hz + (delta_ns % 1_000_000_000) * hz / 1_000_000_000).to_u32()
+}
+
+@overflow(wrap)
+priv fn timestamp_add(a: u32, b: u32) -> u32 { a + b }
+
+@overflow(wrap)
+priv fn ntp_from_now(now: u64) -> u64 {
+    let secs = NTP_OFFSET_SECONDS + now / 1_000_000_000
+    let frac = ((now % 1_000_000_000) * 0x1_0000_0000) / 1_000_000_000
+    ((secs & 0xffff_ffff) << 32) | frac
+}
+
+@overflow(wrap)
+priv fn dlsr_units(delta_ns: u64) -> u32 {
+    let secs = delta_ns / 1_000_000_000
+    let rem = delta_ns % 1_000_000_000
+    (secs * 65536 + rem * 65536 / 1_000_000_000).to_u32()
+}

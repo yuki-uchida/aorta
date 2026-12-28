@@ -8,7 +8,8 @@ namespace rtc
 priv const SRTP_TAG_LEN: u64 = 10
 priv const SRTP_AUTH_LEN: u64 = 20
 priv const SRTP_SALT_LEN: u64 = 14
-priv const MAX_SOURCES: u64 = 4
+/// None is forgotten while the keys live, because its packets could then be sent again.
+priv const MAX_SOURCES: u64 = 1024
 priv const REPLAY_WINDOW: u64 = 128
 priv const RTCP_INDEX_MASK: u32 = 0x7fffffff
 priv const MAX_SRTP_PACKET: u64 = 65_535
@@ -121,7 +122,7 @@ priv fn find_sent(sources: [Sent], ssrc: u32) -> Option<u64> {
 }
 
 /// Marks packet `index` of `ssrc` as received. Returns false, and changes nothing, for a packet
-/// that came before, one older than the window, and a fifth source.
+/// that came before, one older than the window, and one source too many.
 priv fn note_received(mut sources: Vec<Received>, ssrc: u32, index: u64) -> bool {
     let .Some(i) = find_received(sources, ssrc) else {
         if sources.len() >= MAX_SOURCES { return false }

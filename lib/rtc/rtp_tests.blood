@@ -28,7 +28,7 @@ test "write_rtp and read_rtp keep every field of a simple packet" {
         payload: hex_vec("6869"),
     }
     let bytes: Vec<u8> = []
-    write_rtp(packet, mut bytes)
+    write_rtp(packet, [], mut bytes)
     assert bytes == hex_vec("80ef123401020304deadbeef6869")
     let back = read_rtp(bytes.view_of())?
     assert back.payload_type == 111 && back.marker
@@ -117,5 +117,52 @@ test "random bytes never trap the RTP parser" {
         let bytes: Vec<u8> = []
         for _ in 0..n { bytes.push(std.Draw.draw<u8>(mut t)) }
         rtp_parse_returns(bytes.view_of())
+    }
+}
+
+test "the mid goes through a header extension" {
+    for mid in ["0", "audio", "sixteen-letters!"] {
+        let packet = RtpPacket { payload_type: 111, marker: false, sequence: 1, timestamp: 2, ssrc: 3, payload: [9, 9] }
+        let wire: Vec<u8> = []
+        write_rtp(packet, mid_extension(4, mid), mut wire)
+        assert read_mid(wire, 4) == .Some(mid.clone())
+        assert read_mid(wire, 5) is .None
+        assert read_rtp(wire)? == packet
+    }
+}
+
+test "a mid that does not fit the short form is left out" {
+    assert mid_extension(4, "seventeen-letters").is_empty()
+    assert mid_extension(15, "0").is_empty()
+    assert mid_extension(0, "0").is_empty()
+}
+
+/// An RTP header with the extension `profile` that holds `data`.
+priv fn rtp_with_extension(profile: u16, data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0x90, 111, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3]
+    out.push_u16_be(profile)
+    out.push_u16_be((data.len / 4).to_u16())
+    out.push_bytes(data)
+    out.push(0xff)
+    out
+}
+
+test "the mid is found among other extensions, padding and in the long form" {
+    // RFC 8285, sections 4.2 and 4.3.
+    assert read_mid(rtp_with_extension(0xbede, [0x10, 0xaa, 0, 0x41, 'h', 'i', 0, 0]), 4) == .Some("hi")
+    assert read_mid(rtp_with_extension(0x1000, [1, 0, 0, 4, 2, 'h', 'i', 0]), 4) == .Some("hi")
+    // The number 15 ends the list, and an element can't be longer than the extension.
+    assert read_mid(rtp_with_extension(0xbede, [0xf0, 0x40, 'x', 0]), 4) is .None
+    assert read_mid(rtp_with_extension(0xbede, [0x4f, 'x', 0, 0]), 4) is .None
+}
+
+test "damaged extensions never trap" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..200 {
+        let data: Vec<u8> = []
+        for _ in 0..r.next() % 60 { data.push((r.next() & 255).to_u8()) }
+        if data.len() > 13 && r.next() % 2 == 0 { data[0] = 0x90; data[12] = 0xbe; data[13] = 0xde }
+        let mid = read_mid(data, (r.next() % 16).to_u8()) ?? ""
+        assert mid.len() <= data.len()
     }
 }

@@ -51,16 +51,59 @@ pub fn read_rtp(bytes: [u8]) -> RtpPacket fails { BadPacket } {
     }
 }
 
-/// Appends one RTP packet with no CSRC list, extension or padding.
-pub fn write_rtp(packet: RtpPacket, mut out: Vec<u8>) requires packet.payload_type < 128 {
+/// Appends one RTP packet with no CSRC list and no padding. `extension` is a whole header extension, such
+/// as `mid_extension` makes, or empty.
+pub fn write_rtp(packet: RtpPacket, extension: [u8], mut out: Vec<u8>)
+    requires packet.payload_type < 128 && extension.len % 4 == 0 {
     let header: [u8; 12] = [0; 12]
-    header[0] = 0x80
+    header[0] = if extension.len > 0 { 0x90 } else { 0x80 }
     header[1] = (if packet.marker { 0x80 } else { 0 }) | packet.payload_type
     std.bytes.store_u16_be_slice(mut header, 2, packet.sequence)
     std.bytes.store_u32_be_slice(mut header, 4, packet.timestamp)
     std.bytes.store_u32_be_slice(mut header, 8, packet.ssrc)
     out.push_bytes(header)
+    out.push_bytes(extension)
     out.push_bytes(packet.payload.view_of())
+}
+
+/// The header extension that names the section a packet belongs to (RFC 9143, section 15), in the form
+/// with one-byte headers (RFC 8285, section 4.2). Empty when the number or the name doesn't fit it.
+pub fn mid_extension(number: u8, mid: str) -> Vec<u8> {
+    let name = std.bytes.of_str(mid)
+    if number == 0 || number > 14 || name.len() == 0 || name.len() > 16 { return [] }
+    let words = (1 + name.len() + 3) / 4
+    let out: Vec<u8> = [0xbe, 0xde, 0, words.to_u8(), (number << 4) | (name.len() - 1).to_u8()]
+    out.push_bytes(name)
+    for _ in out.len()..4 + words * 4 { out.push(0) }
+    out
+}
+
+/// The mid in the header extension `number` of an RTP packet (RFC 8285), if there is one.
+pub fn read_mid(packet: [u8], number: u8) -> Option<str> {
+    if packet.len < 12 || packet[0] & 0x10 == 0 { return .None }
+    let at = 12 + (packet[0] & 0x0f).to_u64() * 4
+    if packet.len < at + 4 { return .None }
+    let profile = std.bytes.load_u16_be(packet, at)
+    let end = at + 4 + std.bytes.load_u16_be(packet, at + 2).to_u64() * 4
+    if packet.len < end { return .None }
+    let long = profile & 0xfff0 == 0x1000
+    if !long && profile != 0xbede { return .None }
+    at += 4
+    while at < end {
+        // A zero byte is padding, and the number 15 of a short header ends the list.
+        if packet[at] == 0 { at += 1; continue }
+        let id = if long { packet[at] } else { packet[at] >> 4 }
+        if !long && id == 15 { return .None }
+        if long && at + 1 >= end { return .None }
+        let start = at + (if long { 2 } else { 1 })
+        let len = if long { packet[at + 1].to_u64() } else { (packet[at] & 15).to_u64() + 1 }
+        if start + len > end { return .None }
+        if id == number {
+            return .Some(std.bytes.to_str(packet[start..start + len]) catch { std.Malformed { .. } => return .None })
+        }
+        at = start + len
+    }
+    .None
 }
 
 /// Whether a datagram is RTCP rather than RTP when both share one port (RFC 5761, section 4):

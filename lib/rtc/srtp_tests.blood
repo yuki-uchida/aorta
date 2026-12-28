@@ -37,7 +37,7 @@ priv fn srtp_rtp_bytes(ssrc: u32, seq: u16, ts: u32, payload: [u8]) -> Vec<u8> {
         payload: body,
     }
     let out: Vec<u8> = []
-    write_rtp(packet, mut out)
+    write_rtp(packet, [], mut out)
     out
 }
 
@@ -179,27 +179,20 @@ test "one flipped bit anywhere in an SRTP packet is refused and leaves state unc
     assert srtp_accepts(mut receiver, wire.view_of())
 }
 
-test "a fifth SRTP source is refused and leaves the four sources alone" {
+test "a new SRTP source is refused when the table is full, and none is forgotten for it" {
     let (master_key, master_salt) = srtp_keys()
     let receiver = Srtp.new(master_key, master_salt)
+    let sender = Srtp.new(master_key, master_salt)
     let wires: Vec<Vec<u8>> = []
-    for i in 0..5u32 {
-        let sender = Srtp.new(master_key, master_salt)
-        let plain = srtp_rtp_bytes(0x1000_0000 + i, 7, 0, b"x")
+    for ssrc in [1u32, 2] {
         let wire: Vec<u8> = []
-        sender.protect(plain.view_of(), mut wire)?
+        sender.protect(srtp_rtp_bytes(ssrc, 7, 0, b"x"), mut wire)?
         wires.push(wire)
     }
-    for i in 0..4 { assert srtp_accepts(mut receiver, wires[i].view_of()) }
-    assert receiver.received.len() == 4
-    let before0 = receiver.received[0]
-    let before1 = receiver.received[1]
-    let before2 = receiver.received[2]
-    let before3 = receiver.received[3]
-    assert srtp_refuses(mut receiver, wires[4].view_of())
-    assert receiver.received.len() == 4
-    assert receiver.received[0] == before0 && receiver.received[1] == before1
-    assert receiver.received[2] == before2 && receiver.received[3] == before3
+    assert srtp_accepts(mut receiver, wires[0])
+    for i in 1..MAX_SOURCES { assert note_received(mut receiver.received, 1000 + i.to_u32(), 0) }
+    assert srtp_refuses(mut receiver, wires[1])
+    assert srtp_refuses(mut receiver, wires[0])
 }
 
 test "SRTP protect refuses wrapping the 48-bit index and malformed RTP" {
@@ -403,9 +396,9 @@ test "Srtp.protect must refuse to reuse the same sequence number and keystream" 
     let salt: [u8; 14] = [2u8; 14]
     let s = Srtp.new(key, salt)
     let pkt1: Vec<u8> = []
-    write_rtp(RtpPacket { payload_type: 9, marker: false, sequence: 100, timestamp: 160, ssrc: 0x1234, payload: [1, 2, 3, 4] }, mut pkt1)
+    write_rtp(RtpPacket { payload_type: 9, marker: false, sequence: 100, timestamp: 160, ssrc: 0x1234, payload: [1, 2, 3, 4] }, [], mut pkt1)
     let pkt2: Vec<u8> = []
-    write_rtp(RtpPacket { payload_type: 9, marker: false, sequence: 100, timestamp: 160, ssrc: 0x1234, payload: [9, 8, 7, 6] }, mut pkt2)
+    write_rtp(RtpPacket { payload_type: 9, marker: false, sequence: 100, timestamp: 160, ssrc: 0x1234, payload: [9, 8, 7, 6] }, [], mut pkt2)
     let w1: Vec<u8> = []
     s.protect(pkt1.view_of(), mut w1)?
     let w2: Vec<u8> = []
@@ -433,7 +426,7 @@ test "four SRTCP packets with different SSRCs must not lock out the real audio R
     }
     // Now real audio RTP arrives on SSRC 5.
     let rtp: Vec<u8> = []
-    write_rtp(RtpPacket { payload_type: 9, marker: true, sequence: 1, timestamp: 0, ssrc: 5, payload: Vec.filled(20, 0x55u8) }, mut rtp)
+    write_rtp(RtpPacket { payload_type: 9, marker: true, sequence: 1, timestamp: 0, ssrc: 5, payload: Vec.filled(20, 0x55u8) }, [], mut rtp)
     let srtp: Vec<u8> = []
     sender.protect(rtp.view_of(), mut srtp)?
     let ok = try {

@@ -1,0 +1,157 @@
+/// The RTP side of one track.
+namespace rtc
+
+priv const TT_MS: u64 = 1_000_000
+
+priv fn tt_agreed(codec: Codec, number: u8) -> AgreedTrack {
+    AgreedTrack {
+        track: 1, mid: "a", name: "", ssrc: 77, send: .Some(Format { codec, number }), receive: [Format { codec, number }],
+        silent: [], sources: [],
+    }
+}
+
+/// Writes one packet at `now` and reads it back.
+priv fn tt_sent(mut t: Track, now: u64, payload: [u8]) -> RtpPacket fails { BadPacket } {
+    let wire: Vec<u8> = []
+    t.write(now, payload, mut wire)
+    read_rtp(wire)?
+}
+
+priv fn tt_packet(ssrc: u32, sequence: u16, payload_type: u8) -> RtpPacket {
+    RtpPacket {
+        payload_type, marker: false, sequence, timestamp: sequence.to_u32() * 960, ssrc, payload: [sequence.to_u8()],
+    }
+}
+
+/// The payloads that are ready, with 0 for a lost one.
+priv fn tt_heard(mut t: Track, now: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    while t.pop(now) is .Some(heard) {
+        out.push(match heard { .Audio { payload, .. } => payload[0], .Lost => 0 })
+    }
+    out
+}
+
+test "Opus packets move the time by their own length" {
+    // The first byte is from RFC 6716, table 2, and its last two bits count the frames.
+    let cases: [([u8], u32)] = [
+        ([31 << 3], 960), ([28 << 3], 120), ([16 << 3], 120), ([14 << 3], 480), ([15 << 3], 960), ([0], 480), ([3 << 3], 2880),
+        ([(31 << 3) | 1], 1920), ([(31 << 3) | 2], 1920), ([(31 << 3) | 3, 6], 5760), ([(28 << 3) | 3, 0x80 | 5], 600),
+    ]
+    for (packet, ticks) in cases {
+        let t = Track.new(tt_agreed(.Opus, 111), .None, 5)
+        let first = tt_sent(mut t, 0, packet)?
+        let second = tt_sent(mut t, 1, packet)?
+        assert second.timestamp - first.timestamp == ticks
+        assert second.sequence == first.sequence + 1
+    }
+}
+
+test "G.722 counts one tick for each byte" {
+    let t = Track.new(tt_agreed(.G722, 9), .None, 5)
+    let first = tt_sent(mut t, 0, Vec.filled(160, 0u8))?
+    let second = tt_sent(mut t, 20 * TT_MS, Vec.filled(160, 0u8))?
+    assert first.marker && !second.marker && second.timestamp - first.timestamp == 160
+}
+
+test "a pause moves the time on and sets the marker" {
+    let t = Track.new(tt_agreed(.Opus, 111), .None, 5)
+    let first = tt_sent(mut t, 0, [31 << 3])?
+    let second = tt_sent(mut t, 1000 * TT_MS, [31 << 3])?
+    assert second.marker && second.timestamp - first.timestamp == 48_000
+    // 120 ms between packets of 120 ms is no pause.
+    let long = [(31u8 << 3) | 3, 6]
+    let third = tt_sent(mut t, 1020 * TT_MS, long)?
+    let fourth = tt_sent(mut t, 1140 * TT_MS, long)?
+    assert !third.marker && !fourth.marker && fourth.timestamp - third.timestamp == 5760
+}
+
+test "a track that does not send writes nothing" {
+    let agreed = tt_agreed(.Opus, 111)
+    agreed.send = .None
+    let t = Track.new(agreed, .None, 5)
+    let wire: Vec<u8> = []
+    t.write(0, [1], mut wire)
+    assert wire.is_empty()
+}
+
+test "each packet says its section when that is agreed" {
+    let t = Track.new(tt_agreed(.Opus, 111), .Some(3), 5)
+    let wire: Vec<u8> = []
+    t.write(0, [1], mut wire)
+    assert read_mid(wire, 3) == .Some("a")
+}
+
+test "every listed codec is heard and the rest is not" {
+    let agreed = tt_agreed(.Opus, 111)
+    agreed.receive.push(Format { codec: .Pcmu, number: 0 })
+    let t = Track.new(agreed, .None, 5)
+    t.receive(0, tt_packet(1, 10, 111))
+    t.receive(0, tt_packet(1, 11, 0))
+    t.receive(0, tt_packet(1, 12, 8))
+    assert t.pop(0) == .Some(.Audio { codec: .Opus, payload: [10] })
+    assert t.pop(0) == .Some(.Audio { codec: .Pcmu, payload: [11] })
+    assert t.pop(0) is .None
+}
+
+test "a telephone event between two packets is not a loss" {
+    let agreed = tt_agreed(.Opus, 111)
+    agreed.silent = [101]
+    let t = Track.new(agreed, .None, 5)
+    t.receive(0, tt_packet(1, 10, 111))
+    t.receive(0, tt_packet(1, 11, 101))
+    t.receive(0, tt_packet(1, 12, 111))
+    assert tt_heard(mut t, 0) == [10, 12]
+}
+
+test "a missing packet is lost after 60 ms" {
+    let t = Track.new(tt_agreed(.Opus, 111), .None, 5)
+    t.receive(0, tt_packet(1, 10, 111))
+    t.receive(TT_MS, tt_packet(1, 12, 111))
+    assert tt_heard(mut t, TT_MS) == [10]
+    assert t.deadline() == .Some(61 * TT_MS)
+    assert tt_heard(mut t, 61 * TT_MS) == [0, 12]
+}
+
+test "after a goodbye another source is heard at once, and the old one is only late" {
+    let t = Track.new(tt_agreed(.Opus, 111), .None, 5)
+    t.receive(0, tt_packet(1, 10, 111))
+    t.source_left(0, 2)
+    t.source_left(0, 1)
+    t.receive(0, tt_packet(2, 90, 111))
+    t.receive(0, tt_packet(1, 11, 111))
+    assert tt_heard(mut t, 0) == [90]
+    // After a second the first one may come back.
+    t.receive(1000 * TT_MS, tt_packet(1, 12, 111))
+    assert tt_heard(mut t, 1000 * TT_MS) == [12]
+}
+
+test "a track that is put on hold is silent, and goes on afterwards" {
+    let t = Track.new(tt_agreed(.Opus, 111), .None, 5)
+    t.receive(0, tt_packet(1, 10, 111))
+    assert tt_heard(mut t, 0) == [10]
+    let quiet = tt_agreed(.Opus, 111)
+    quiet.receive = []
+    t.update(quiet, .None)
+    t.receive(0, tt_packet(1, 11, 111))
+    assert tt_heard(mut t, 0).is_empty() && !t.takes(111)
+    t.update(tt_agreed(.Opus, 111), .None)
+    t.receive(0, tt_packet(1, 11, 111))
+    assert tt_heard(mut t, 0) == [11]
+}
+
+test "a report counts what was sent and names the source that was heard" {
+    let t = Track.new(tt_agreed(.Opus, 111), .None, 5)
+    let first = tt_sent(mut t, 0, [31 << 3])?
+    t.receive(0, tt_packet(9, 10, 111))
+    t.heard_report(0, 9, 0x1111_2222_3333_4444)
+    let wire: Vec<u8> = []
+    t.report(500 * TT_MS, "me", mut wire)
+    let events: Vec<RtcpEvent> = []
+    read_rtcp(wire, mut events)?
+    let .SenderReport { sender, rtp_timestamp, packets, octets, .. } = events[0] else { fail BadPacket {} }
+    assert (sender, packets, octets) == (77, 1, 1)
+    assert rtp_timestamp - first.timestamp == 24_000
+    let .Report { source, last_sr, delay_since_last_sr, .. } = events[1] else { fail BadPacket {} }
+    assert (source, last_sr, delay_since_last_sr) == (9, 0x2222_3333, 32768)
+}
