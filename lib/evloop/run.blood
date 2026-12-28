@@ -6,8 +6,11 @@ priv const UDP_TOKEN: u64 = 0
 priv const LISTENER_TOKENS: u64 = 1
 priv const MAX_LISTENERS: u64 = 16
 priv const READ_PER_TURN: u64 = 65_536
+/// How much one read takes. On Windows each read first fills that much of the buffer with zeros.
+priv const READ_AT_ONCE: u64 = 16_384
 priv const DATAGRAMS_PER_TURN: u64 = 64
-priv const MAX_DATAGRAM: u64 = 65_536
+/// The longest datagram that arrives. Most networks carry none over 1500 bytes.
+priv const MAX_DATAGRAM: u64 = 2_048
 priv const CLOSE_TIMEOUT_NS: u64 = 5_000_000_000
 /// How long a closed connection waits for the peer to end its side.
 priv const LINGER_NS: u64 = 2_000_000_000
@@ -155,8 +158,8 @@ requires config.listen.len() <= MAX_LISTENERS
         conns: [],
         events: Vec.with_capacity<std.sys.PollEvent>(64),
         pending: Vec.with_capacity<Notice>(16),
-        scratch: std.bytes.Bytes.with_capacity(READ_PER_TURN),
-        dgram: std.bytes.Bytes.with_capacity(2048),
+        scratch: std.bytes.Bytes.with_capacity(READ_AT_ONCE),
+        dgram: std.bytes.Bytes.with_capacity(MAX_DATAGRAM),
         io: io_for_loop(0, capacity),
         ports,
         udp_port,
@@ -551,7 +554,7 @@ priv fn discard_input(mut l: Loop, slot: u64) needs { std.sys.Net, std.sys.Poll 
     while taken < READ_PER_TURN {
         l.scratch.clear()
         let got: Result<u64, std.sys.IoError> = if l.fds[slot] is .Some(fd) {
-            try std.sys.Net.recv_upto(fd, mut l.scratch, READ_PER_TURN - taken)
+            try std.sys.Net.recv_upto(fd, mut l.scratch, READ_AT_ONCE)
         } else {
             return
         };
@@ -910,10 +913,9 @@ priv fn handle_conn<A: App>(mut l: Loop, mut app: A, slot: u64, conn: u64, ev: s
     }
     while l.conns[slot].read_count < READ_PER_TURN {
         if l.stopped { return }
-        let want: u64 = READ_PER_TURN - l.conns[slot].read_count
         l.scratch.clear()
         let got: Result<u64, std.sys.IoError> = if l.fds[slot] is .Some(fd) {
-            try std.sys.Net.recv_upto(fd, mut l.scratch, want)
+            try std.sys.Net.recv_upto(fd, mut l.scratch, READ_AT_ONCE)
         } else {
             return
         };
@@ -929,6 +931,8 @@ priv fn handle_conn<A: App>(mut l: Loop, mut app: A, slot: u64, conn: u64, ev: s
                 app.received(conn, l.scratch.view_of(), mut l.io)
                 l.deadline = app.deadline()
                 settle(mut l, mut app)
+                // A short read has emptied the socket. The next wait tells of anything that came since.
+                if n < READ_AT_ONCE { return }
                 if slot >= l.conns.len() || l.conns[slot].conn != conn || !(l.conns[slot].state is .Active) {
                     return
                 }

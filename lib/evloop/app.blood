@@ -17,7 +17,7 @@ pub trait App {
     fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {}
     /// The connection is gone, whoever closed it. Comes exactly once per connection.
     fn closed(mut a: Self, conn: u64, mut io: Io) {}
-    /// A datagram arrived on the UDP socket.
+    /// A datagram of at most 2048 bytes arrived on the UDP socket. Longer ones are lost.
     fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: Io) {}
     /// When to call `tick`, in the time of `Io.now`. Asked again after every call.
     fn deadline(a: Self) -> Option<u64> { .None }
