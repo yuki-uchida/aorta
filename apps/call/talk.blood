@@ -1,0 +1,189 @@
+/// One voice conversation: speech detection, recording, and paced reply audio at 16 kHz.
+namespace call
+
+/// The shared audio pipeline around `voice.Agent`, `voice.Player`, `sound.Gate` and the recorder.
+pub struct Talk {
+    priv agent: voice.Agent,
+    priv player: voice.Player,
+    priv gate: sound.Gate,
+    priv recorder: Recorder,
+    priv talking: bool,
+    priv frame_samples: u64,
+    priv frame_filled: u64,
+    priv speaker_active: bool,
+    priv speaker_reply: u64,
+    priv speaker_part: u64,
+    priv speaker_rate: u64,
+    priv speaker_resampler: sound.Resampler,
+}
+
+/// A conversation with an empty agent, player and recorder.
+pub fn Talk.new(config: voice.Config) -> Talk {
+    let own = voice.Config {
+        sample_rate: 16_000,
+        reply_timeout_ns: config.reply_timeout_ns,
+        stall_timeout_ns: config.stall_timeout_ns,
+    }
+    Talk {
+        agent: voice.Agent.new(own),
+        player: voice.Player.new(16_000),
+        gate: sound.Gate.new(sound.GateConfig { sample_rate: 16_000 }),
+        recorder: Recorder.new(16_000),
+        talking: false,
+        frame_samples: 320,
+        frame_filled: 0,
+        speaker_active: false,
+        speaker_reply: 0,
+        speaker_part: 0,
+        speaker_rate: 16_000,
+        speaker_resampler: sound.Resampler.new(16_000, 16_000),
+    }
+}
+
+/// Feeds 16 kHz samples to the gate and recorder in step, turning gate edges into agent inputs.
+pub fn Talk.hear(mut t: Talk, now: u64, samples: [f32], mut out: Vec<voice.Action>) {
+    let at: u64 = 0
+    while at < samples.len() {
+        let need = t.frame_samples - t.frame_filled
+        let take = std.num.min(need, samples.len() - at)
+        let chunk = samples[at..at + take]
+        t.recorder.push(chunk)
+        let edges: Vec<sound.Edge> = []
+        t.gate.push(chunk, mut edges)
+        t.frame_filled += take
+        if t.frame_filled >= t.frame_samples { t.frame_filled = 0 }
+        for edge in move edges {
+            match move edge {
+                .Started => {
+                    t.talking = true
+                    t.recorder.start()
+                    let before = out.len()
+                    t.agent.handle(now, .SpeechStarted, mut out)
+                    t.settle(before, out)
+                },
+                .Stopped => {
+                    t.talking = false
+                    let before = out.len()
+                    t.agent.handle(now, .SpeechStopped, mut out)
+                    let reply: Option<u64> = .None
+                    for i in before..out.len() {
+                        match out[i] {
+                            .Transcribe(id) => reply = .Some(id),
+                            _ => {},
+                        }
+                    }
+                    if reply is .Some(id) {
+                        t.recorder.finish(id)
+                    } else {
+                        t.recorder.discard()
+                    }
+                    t.settle(before, out)
+                },
+            }
+        }
+        at += take
+    }
+}
+
+/// Goes on without sound: speech under way stops, its recording is thrown away, the silence timer
+/// ends, and audio that waits to be played counts as heard. Audio that comes later starts afresh.
+pub fn Talk.stop_sound(mut t: Talk, now: u64, mut out: Vec<voice.Action>) {
+    t.gate = sound.Gate.new(sound.GateConfig { sample_rate: 16_000 })
+    t.recorder = Recorder.new(16_000)
+    t.frame_filled = 0
+    t.agent.stop_expecting()
+    if t.talking {
+        t.talking = false
+        t.handle(now, .SpeechStopped, mut out)
+    }
+    t.player.skip()
+    t.report_played(now, mut out)
+}
+
+/// The finished recording for `reply`, including its pre-roll, or an empty slice.
+pub fn Talk.recording(t: Talk, reply: u64) -> [f32] {
+    t.recorder.recording(reply)
+}
+
+/// Resamples synthesized audio to 16 kHz and queues it for `reply` if the agent still wants it.
+pub fn Talk.speak(mut t: Talk, now: u64, reply: u64, part: u64, rate_hz: u64, samples: [f32]) -> bool requires rate_hz >= 8000 && rate_hz <= 48000 {
+    if !t.agent.audio(now, reply, part, 0) { return false }
+    if !t.speaker_active || t.speaker_reply != reply || t.speaker_part != part || t.speaker_rate != rate_hz {
+        t.speaker_resampler = sound.Resampler.new(rate_hz, 16_000)
+        t.speaker_reply = reply
+        t.speaker_part = part
+        t.speaker_rate = rate_hz
+        t.speaker_active = true
+    }
+    let audio: Vec<f32> = []
+    t.speaker_resampler.push(samples, mut audio)
+    if audio.is_empty() { return true }
+    if !t.player.push(now, reply, audio) { return false }
+    t.agent.audio(now, reply, part, audio.len())
+}
+
+/// Applies `input` to the agent and handles any flush or finished reply that follows.
+pub fn Talk.handle(mut t: Talk, now: u64, input: voice.Input, mut out: Vec<voice.Action>) {
+    let before = out.len()
+    t.agent.handle(now, input, mut out)
+    t.settle(before, out)
+}
+
+/// Speaks `text` through the agent and handles any flush or finished reply that follows.
+pub fn Talk.say(mut t: Talk, now: u64, text: str, barge_in: bool, mut out: Vec<voice.Action>) {
+    let before = out.len()
+    t.agent.say(now, text, barge_in, mut out)
+    t.settle(before, out)
+}
+
+/// Asks the model through the agent and handles any flush or finished reply that follows.
+pub fn Talk.ask(mut t: Talk, now: u64, prompt: voice.Prompt, mut out: Vec<voice.Action>) {
+    let before = out.len()
+    t.agent.ask(now, prompt, mut out)
+    t.settle(before, out)
+}
+
+/// Answers nothing and waits for the next utterance.
+pub fn Talk.pass(mut t: Talk, now: u64) {
+    t.agent.pass(now)
+}
+
+/// Sets the agent's one-shot silence timer.
+pub fn Talk.expect(mut t: Talk, now: u64, silence_ns: u64) {
+    t.agent.expect(now, silence_ns)
+}
+
+/// When to call `tick` next. A time in the past means at once.
+pub fn Talk.deadline(t: Talk) -> Option<u64> {
+    match (t.agent.deadline(), t.player.deadline()) {
+        (.Some(x), .Some(y)) => .Some(if x <= y { x } else { y }),
+        (.Some(x), .None) => .Some(x),
+        (.None, .Some(y)) => .Some(y),
+        (.None, .None) => .None,
+    }
+}
+
+/// Collects due 20 ms frames, reports played samples to the agent, and runs its timers.
+pub fn Talk.tick(mut t: Talk, now: u64, mut frames: Vec<Vec<f32>>, mut out: Vec<voice.Action>) {
+    let frame: Vec<f32> = []
+    while t.player.next(now, mut frame) is .Some(_) {
+        frames.push(frame.clone())
+    }
+    t.report_played(now, mut out)
+    t.handle(now, .Tick, mut out)
+}
+
+priv fn Talk.report_played(mut t: Talk, now: u64, mut out: Vec<voice.Action>) {
+    while t.player.played(now) is .Some(played) {
+        t.handle(now, .Played { reply: played.reply, samples: played.samples }, mut out)
+    }
+}
+
+priv fn Talk.settle(mut t: Talk, before: u64, out: [voice.Action]) {
+    for i in before..out.len() {
+        match out[i] {
+            .Flush { reply } | .Finished { reply, .. } | .GaveUp { reply, .. } => t.player.flush(reply),
+            _ => {},
+        }
+    }
+}

@@ -1,0 +1,74 @@
+/// WebSocket audio line: 16 kHz mono 16-bit PCM in 640-byte messages, and JSON text.
+namespace call
+
+/// One WebSocket connection carrying 20 ms frames of 16 kHz mono PCM both ways.
+pub struct SocketLine {
+    priv ws: web.Ws,
+}
+
+/// Wraps an open or accepted WebSocket as a PCM line.
+pub fn SocketLine.new(move ws: web.Ws) -> SocketLine {
+    SocketLine { ws }
+}
+
+/// Feeds received WebSocket bytes through the line. Binary messages become samples in `heard`,
+/// text messages go to `texts`, and anything the WebSocket must answer goes to `out`. Returns
+/// false once the line is closed.
+pub fn SocketLine.receive(mut l: SocketLine, bytes: [u8], mut out: std.bytes.Bytes, mut heard: Vec<f32>, mut texts: Vec<str>) -> bool {
+    if !l.ws.is_open() { return false }
+    let events: Vec<web.WsEvent> = []
+    l.ws.receive(bytes, mut out, mut events)
+    for event in move events {
+        match move event {
+            .Text(text) => texts.push(text),
+            .Binary(payload) => {
+                if payload.len() > 64000 {
+                    l.ws.close(web.CLOSE_TOO_BIG, mut out)
+                    return false
+                }
+                if payload.len() % 2 != 0 {
+                    l.ws.close(web.CLOSE_UNSUPPORTED, mut out)
+                    return false
+                }
+                if !decode_pcm(payload, mut heard) {
+                    l.ws.close(web.CLOSE_UNSUPPORTED, mut out)
+                    return false
+                }
+            },
+            .Closed { .. } => {},
+        }
+    }
+    l.ws.is_open()
+}
+
+/// Sends `frame` as one binary message of 16-bit little-endian PCM.
+pub fn SocketLine.send(mut l: SocketLine, frame: [f32], mut out: std.bytes.Bytes) {
+    let payload = std.bytes.Bytes.new()
+    sound.encode_pcm16(frame, mut payload)
+    l.ws.send_binary(payload.view_of(), mut out)
+}
+
+/// Sends the text message that tells the page to discard queued audio.
+pub fn SocketLine.flush(mut l: SocketLine, mut out: std.bytes.Bytes) {
+    l.ws.send_text("{\"type\":\"flush\"}", mut out)
+}
+
+/// Sends one text message containing `json`.
+pub fn SocketLine.text(mut l: SocketLine, json: str, mut out: std.bytes.Bytes) {
+    l.ws.send_text(json, mut out)
+}
+
+/// Closes the line normally.
+pub fn SocketLine.close(mut l: SocketLine, mut out: std.bytes.Bytes) {
+    l.ws.close(web.CLOSE_NORMAL, mut out)
+}
+
+priv fn decode_pcm(payload: [u8], mut heard: Vec<f32>) -> bool {
+    let ok = try {
+        sound.decode_pcm16(payload, mut heard)?
+        true
+    } catch {
+        sound.CutSample { .. } => false
+    }
+    ok
+}

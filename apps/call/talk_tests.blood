@@ -1,0 +1,523 @@
+namespace call
+
+priv const TT_MS: u64 = 1_000_000
+priv const TT_FRAME: u64 = 320
+priv const TT_FRAME_NS: u64 = 20 * TT_MS
+
+priv fn tt_filled(count: u64, value: f32) -> Vec<f32> {
+    Vec.filled(count, value)
+}
+
+priv fn tt_tone(rate: u64, freq_hz: f64, count: u64, amplitude: f64, start: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for n in start..start + count {
+        let phase = std.f64.TAU * freq_hz * n.to_f64() / rate.to_f64()
+        out.push((amplitude * std.f64.sin(phase)).to_f32())
+    }
+    out
+}
+
+priv fn tt_add(mut target: Vec<f32>, samples: [f32]) {
+    for sample in samples { target.push(sample) }
+}
+
+priv fn tt_feed_voice(mut t: Talk, start_now: u64, audio: [f32], mut out: Vec<voice.Action>) -> u64 {
+    let at: u64 = 0
+    let now = start_now
+    while at < audio.len() {
+        let take = std.num.min(TT_FRAME, audio.len() - at)
+        t.hear(now, audio[at..at + take], mut out)
+        at += take
+        now += TT_FRAME_NS
+    }
+    now
+}
+
+test "a whole exchange runs from synthetic voice to paced frames and Finished" {
+    let talk = Talk.new(voice.Config {})
+    let audio: Vec<f32> = []
+    tt_add(mut audio, tt_filled(3200, 0.0))
+    tt_add(mut audio, tt_tone(16000, 440.0, 6400, 0.4, 0))
+    tt_add(mut audio, tt_filled(3200, 0.0))
+    tt_add(mut audio, tt_tone(16000, 330.0, 6400, 0.4, 0))
+    tt_add(mut audio, tt_filled(16000, 0.0))
+    let heard_actions: Vec<voice.Action> = []
+    let now = tt_feed_voice(mut talk, 0, audio, mut heard_actions)
+    assert heard_actions == [voice.Action.Transcribe { reply: 1 }]
+
+    let rec = talk.recording(1)
+    assert rec.len() == 28800
+    assert rec[3199] == 0.0
+    let peak: f32 = 0.0
+    for i in 3200..3600 {
+        let magnitude = std.f32.abs(rec[i])
+        if magnitude > peak { peak = magnitude }
+    }
+    assert peak > 0.3
+
+    let after_transcript: Vec<voice.Action> = []
+    talk.handle(now, .Transcript { reply: 1, text: "hello" }, mut after_transcript)
+    assert after_transcript == [voice.Action.UserSaid { reply: 1, text: "hello" }]
+
+    let say_out: Vec<voice.Action> = []
+    let t_say = now + 10 * TT_MS
+    talk.say(t_say, "Hi.", true, mut say_out)
+    assert say_out == [voice.Action.Speak { reply: 1, part: 0, text: "Hi." }]
+
+    let synth = tt_filled(3200, 0.25)
+    assert talk.speak(t_say, 1, 0, 16000, synth)
+    let part_out: Vec<voice.Action> = []
+    talk.handle(t_say, .PartDone { reply: 1, part: 0 }, mut part_out)
+    assert part_out == []
+
+    let frames: Vec<Vec<f32>> = []
+    let tick_out: Vec<voice.Action> = []
+    talk.tick(t_say, mut frames, mut tick_out)
+    assert frames.len() == 1
+    assert frames[0].len() == 320
+    assert tick_out == []
+
+    let frame_times: Vec<u64> = [t_say]
+    let finished_at: Option<u64> = .None
+    let steps: u64 = 0
+    while finished_at is .None && steps < 100 {
+        let .Some(due) = talk.deadline() else { break }
+        let new_frames: Vec<Vec<f32>> = []
+        let step_out: Vec<voice.Action> = []
+        talk.tick(due, mut new_frames, mut step_out)
+        for frame in move new_frames {
+            frames.push(frame)
+            frame_times.push(due)
+        }
+        for i in 0..step_out.len() {
+            match step_out[i] {
+                .Finished { .. } => finished_at = .Some(due),
+                _ => {},
+            }
+        }
+        steps += 1
+    }
+    assert finished_at is .Some(_)
+    assert frames.len() == 10
+    for i in 0..10 {
+        assert frame_times[i] == t_say + i * TT_FRAME_NS
+    }
+    let done_at = finished_at ?? 0
+    assert done_at == frame_times[9] + 100 * TT_MS
+    let total: u64 = 0
+    for frame in frames { total += frame.len() }
+    assert total == 3200
+}
+
+test "three streamed sentences play without a gap and finish after the last sample" {
+    let talk = Talk.new(voice.Config {})
+    let start: Vec<voice.Action> = []
+    talk.ask(0, voice.Prompt { instructions: "", tools: [] }, mut start)
+    assert start.len() == 1
+    let first: Vec<voice.Action> = []
+    talk.handle(0, .Delta { reply: 1, text: "One. " }, mut first)
+    assert first == [voice.Action.Speak { reply: 1, part: 0, text: "One." }]
+    let second_q: Vec<voice.Action> = []
+    talk.handle(0, .Delta { reply: 1, text: "Two. " }, mut second_q)
+    assert second_q == []
+    let third_q: Vec<voice.Action> = []
+    talk.handle(0, .Delta { reply: 1, text: "Three. " }, mut third_q)
+    assert third_q == []
+    let done: Vec<voice.Action> = []
+    talk.handle(0, .ModelDone { reply: 1 }, mut done)
+    assert done == []
+
+    assert talk.speak(0, 1, 0, 16000, tt_filled(480, 0.25))
+    let after0: Vec<voice.Action> = []
+    talk.handle(0, .PartDone { reply: 1, part: 0 }, mut after0)
+    assert after0 == [voice.Action.Speak { reply: 1, part: 1, text: "Two." }]
+    assert talk.speak(0, 1, 1, 16000, tt_filled(480, 0.5))
+    let after1: Vec<voice.Action> = []
+    talk.handle(0, .PartDone { reply: 1, part: 1 }, mut after1)
+    assert after1 == [voice.Action.Speak { reply: 1, part: 2, text: "Three." }]
+    assert talk.speak(0, 1, 2, 16000, tt_filled(480, 0.75))
+    let after2: Vec<voice.Action> = []
+    talk.handle(0, .PartDone { reply: 1, part: 2 }, mut after2)
+    assert after2 == []
+
+    let frames: Vec<Vec<f32>> = []
+    let first_tick: Vec<voice.Action> = []
+    talk.tick(0, mut frames, mut first_tick)
+    assert frames.len() == 1
+    let frame_times: Vec<u64> = [0]
+    let finished_at: Option<u64> = .None
+    let steps: u64 = 0
+    while finished_at is .None && steps < 100 {
+        let .Some(due) = talk.deadline() else { break }
+        let new_frames: Vec<Vec<f32>> = []
+        let step_out: Vec<voice.Action> = []
+        talk.tick(due, mut new_frames, mut step_out)
+        for frame in move new_frames {
+            frames.push(frame)
+            frame_times.push(due)
+        }
+        for i in 0..step_out.len() {
+            match step_out[i] {
+                .Finished { .. } => finished_at = .Some(due),
+                _ => {},
+            }
+        }
+        steps += 1
+    }
+    assert finished_at is .Some(_)
+    assert frames.len() == 5
+    for i in 0..5 {
+        assert frame_times[i] == i * TT_FRAME_NS
+    }
+    let last_frame = frame_times[4]
+    let done_at = finished_at ?? 0
+    assert done_at == last_frame + 100 * TT_MS
+}
+
+test "a later sentence and a second reply still play" {
+    let talk = Talk.new(voice.Config {})
+    let ask_out: Vec<voice.Action> = []
+    talk.ask(0, voice.Prompt { instructions: "", tools: [] }, mut ask_out)
+    assert ask_out.len() == 1
+    let first: Vec<voice.Action> = []
+    talk.handle(0, .Delta { reply: 1, text: "First. " }, mut first)
+    assert first == [voice.Action.Speak { reply: 1, part: 0, text: "First." }]
+    assert talk.speak(0, 1, 0, 16000, tt_filled(480, 0.25))
+    let after0: Vec<voice.Action> = []
+    talk.handle(0, .PartDone { reply: 1, part: 0 }, mut after0)
+    assert after0 == []
+
+    let first_frames: Vec<Vec<f32>> = []
+    let tick0: Vec<voice.Action> = []
+    talk.tick(0, mut first_frames, mut tick0)
+    assert first_frames.len() == 1
+    let now: u64 = 0
+    let finished_early = false
+    while now < 300 * TT_MS {
+        let .Some(due) = talk.deadline() else { break }
+        if due >= 300 * TT_MS { break }
+        let new_frames: Vec<Vec<f32>> = []
+        let step_out: Vec<voice.Action> = []
+        talk.tick(due, mut new_frames, mut step_out)
+        for frame in move new_frames { first_frames.push(frame) }
+        for i in 0..step_out.len() {
+            match step_out[i] {
+                .Finished { .. } => finished_early = true,
+                _ => {},
+            }
+        }
+        now = due
+    }
+    assert !finished_early
+    assert first_frames.len() == 2
+    assert now == 120 * TT_MS
+
+    let t_second = 620 * TT_MS
+    let second: Vec<voice.Action> = []
+    talk.handle(t_second, .Delta { reply: 1, text: "Second. " }, mut second)
+    assert second == [voice.Action.Speak { reply: 1, part: 1, text: "Second." }]
+    let done: Vec<voice.Action> = []
+    talk.handle(t_second, .ModelDone { reply: 1 }, mut done)
+    assert done == []
+    assert talk.speak(t_second, 1, 1, 16000, tt_filled(640, 0.5))
+    let after1: Vec<voice.Action> = []
+    talk.handle(t_second, .PartDone { reply: 1, part: 1 }, mut after1)
+    assert after1 == []
+
+    let second_frames: Vec<Vec<f32>> = []
+    let finished_at: Option<u64> = .None
+    let steps: u64 = 0
+    while finished_at is .None && steps < 100 {
+        let .Some(due) = talk.deadline() else { break }
+        let new_frames: Vec<Vec<f32>> = []
+        let step_out: Vec<voice.Action> = []
+        talk.tick(due, mut new_frames, mut step_out)
+        for frame in move new_frames { second_frames.push(frame) }
+        for i in 0..step_out.len() {
+            match step_out[i] {
+                .Finished { reply, complete, .. } => {
+                    assert reply == 1 && complete
+                    finished_at = .Some(due)
+                },
+                _ => {},
+            }
+        }
+        steps += 1
+    }
+    assert finished_at is .Some(_)
+    assert second_frames.len() == 2
+    let done_at = finished_at ?? 0
+    assert done_at == t_second + 120 * TT_MS
+
+    let next: Vec<voice.Action> = []
+    let t_next = 1_200 * TT_MS
+    talk.say(t_next, "Again.", true, mut next)
+    assert next == [voice.Action.Speak { reply: 2, part: 0, text: "Again." }]
+    assert talk.speak(t_next, 2, 0, 16000, tt_filled(320, 0.25))
+    let after_next: Vec<voice.Action> = []
+    talk.handle(t_next, .PartDone { reply: 2, part: 0 }, mut after_next)
+    assert after_next == []
+
+    let next_frames: Vec<Vec<f32>> = []
+    let next_finished: Option<u64> = .None
+    let steps2: u64 = 0
+    while next_finished is .None && steps2 < 100 {
+        let .Some(due) = talk.deadline() else { break }
+        let new_frames: Vec<Vec<f32>> = []
+        let step_out: Vec<voice.Action> = []
+        talk.tick(due, mut new_frames, mut step_out)
+        for frame in move new_frames { next_frames.push(frame) }
+        for i in 0..step_out.len() {
+            match step_out[i] {
+                .Finished { reply, heard, complete } => {
+                    assert reply == 2 && heard == "Again." && complete
+                    next_finished = .Some(due)
+                },
+                _ => {},
+            }
+        }
+        steps2 += 1
+    }
+    assert next_finished is .Some(_)
+    assert next_frames.len() == 1
+    let next_at = next_finished ?? 0
+    assert next_at == t_next + 100 * TT_MS
+}
+
+test "interrupting a reply flushes old audio and keeps only what was heard in history" {
+    let talk = Talk.new(voice.Config {})
+    let say_out: Vec<voice.Action> = []
+    talk.say(0, "Hello world.", true, mut say_out)
+    assert say_out == [voice.Action.Speak { reply: 1, part: 0, text: "Hello world." }]
+    assert talk.speak(0, 1, 0, 16000, tt_filled(8000, 0.25))
+    let part_out: Vec<voice.Action> = []
+    talk.handle(0, .PartDone { reply: 1, part: 0 }, mut part_out)
+    assert part_out == []
+
+    let old_frames: Vec<Vec<f32>> = []
+    let t: u64 = 0
+    while t <= 320 * TT_MS {
+        let step_frames: Vec<Vec<f32>> = []
+        let step_out: Vec<voice.Action> = []
+        talk.tick(t, mut step_frames, mut step_out)
+        for frame in move step_frames { old_frames.push(frame) }
+        for i in 0..step_out.len() {
+            match step_out[i] {
+                .Finished { .. } => assert false,
+                _ => {},
+            }
+        }
+        t += TT_FRAME_NS
+    }
+    assert old_frames.len() == 17
+
+    let speech: Vec<f32> = []
+    tt_add(mut speech, tt_filled(3200, 0.0))
+    tt_add(mut speech, tt_tone(16000, 440.0, 4800, 0.4, 0))
+    let interrupt: Vec<voice.Action> = []
+    tt_feed_voice(mut talk, 320 * TT_MS, speech, mut interrupt)
+    assert interrupt == [
+        voice.Action.Cancel { reply: 1 },
+        voice.Action.Flush { reply: 1 },
+        voice.Action.Finished { reply: 1, heard: "Hello", complete: false },
+    ]
+
+    let after_frames: Vec<Vec<f32>> = []
+    for k in 0..10 {
+        let step_frames: Vec<Vec<f32>> = []
+        let step_out: Vec<voice.Action> = []
+        talk.tick(640 * TT_MS + k * TT_FRAME_NS, mut step_frames, mut step_out)
+        for frame in move step_frames { after_frames.push(frame) }
+    }
+    assert after_frames.len() == 0
+
+    let late = tt_filled(320, 0.5)
+    assert !talk.speak(680 * TT_MS, 1, 0, 16000, late)
+
+    let ask_out: Vec<voice.Action> = []
+    talk.ask(750 * TT_MS, voice.Prompt { instructions: "probe", tools: [] }, mut ask_out)
+    assert ask_out.len() == 1
+    let found_heard = false
+    match ask_out[0] {
+        .Ask { messages, .. } => {
+            for message in messages {
+                match message {
+                    .Assistant { text, .. } => {
+                        assert text != "Hello world."
+                        if text == "Hello" { found_heard = true }
+                    },
+                    _ => {},
+                }
+            }
+        },
+        _ => { assert false },
+    }
+    assert found_heard
+}
+
+test "speech without a Transcribe is discarded" {
+    let talk = Talk.new(voice.Config {})
+    let hold: Vec<voice.Action> = []
+    talk.say(0, "Hold.", false, mut hold)
+    assert hold == [voice.Action.Speak { reply: 1, part: 0, text: "Hold." }]
+    let audio: Vec<f32> = []
+    tt_add(mut audio, tt_tone(16000, 440.0, 6400, 0.4, 0))
+    tt_add(mut audio, tt_filled(16000, 0.0))
+    let out: Vec<voice.Action> = []
+    let _ = tt_feed_voice(mut talk, 0, audio, mut out)
+    let saw_transcribe = false
+    for i in 0..out.len() {
+        match out[i] {
+            .Transcribe { .. } => saw_transcribe = true,
+            _ => {},
+        }
+    }
+    assert !saw_transcribe
+    assert talk.recording(1).len() == 0
+    assert talk.recording(2).len() == 0
+}
+
+test "a 24 kHz synthesizer keeps its pitch and length" {
+    let talk = Talk.new(voice.Config {})
+    let say_out: Vec<voice.Action> = []
+    talk.say(0, "Tone.", true, mut say_out)
+    assert say_out == [voice.Action.Speak { reply: 1, part: 0, text: "Tone." }]
+    let synth = tt_tone(24000, 1000.0, 12000, 0.4, 0)
+    let at: u64 = 0
+    while at < synth.len() {
+        let take = std.num.min(1000, synth.len() - at)
+        assert talk.speak(0, 1, 0, 24000, synth[at..at + take])
+        at += take
+    }
+    let part_out: Vec<voice.Action> = []
+    talk.handle(0, .PartDone { reply: 1, part: 0 }, mut part_out)
+    assert part_out == []
+
+    let output: Vec<f32> = []
+    let finished = false
+    let steps: u64 = 0
+    while !finished && steps < 300 {
+        let .Some(due) = talk.deadline() else { break }
+        let frames: Vec<Vec<f32>> = []
+        let actions: Vec<voice.Action> = []
+        talk.tick(due, mut frames, mut actions)
+        for frame in frames {
+            for sample in frame { output.push(sample) }
+        }
+        for i in 0..actions.len() {
+            match actions[i] {
+                .Finished { .. } => finished = true,
+                _ => {},
+            }
+        }
+        steps += 1
+    }
+    assert finished
+    assert output.len() == 8000
+    let crossings: u64 = 0
+    for i in 2001..6000 {
+        if output[i - 1] <= 0.0 && output[i] > 0.0 { crossings += 1 }
+    }
+    assert crossings >= 240 && crossings <= 260
+}
+
+test "a loop that only jumps to deadline makes progress and does not spin" {
+    let talk = Talk.new(voice.Config {})
+    let say_out: Vec<voice.Action> = []
+    talk.say(0, "Hi.", true, mut say_out)
+    assert talk.speak(0, 1, 0, 16000, tt_filled(640, 0.25))
+    let part_out: Vec<voice.Action> = []
+    talk.handle(0, .PartDone { reply: 1, part: 0 }, mut part_out)
+    talk.expect(0, 500 * TT_MS)
+
+    let finished = false
+    let saw_silence = false
+    let frames_total: u64 = 0
+    let steps: u64 = 0
+    while steps < 100 {
+        let due = talk.deadline()
+        if due is .None { break }
+        let at = due ?? 0
+        let frames: Vec<Vec<f32>> = []
+        let actions: Vec<voice.Action> = []
+        talk.tick(at, mut frames, mut actions)
+        for frame in frames { frames_total += 1 }
+        for i in 0..actions.len() {
+            match actions[i] {
+                .Finished { .. } => finished = true,
+                .Silence => saw_silence = true,
+                _ => {},
+            }
+        }
+        steps += 1
+    }
+    assert finished
+    assert saw_silence
+    assert frames_total == 2
+    assert steps < 100
+}
+
+test "Talk.speak must not count rejected audio in Agent when Player is full" {
+    let config = voice.Config {
+        sample_rate: 16_000,
+        reply_timeout_ns: 10_000_000_000,
+        stall_timeout_ns: 3_000_000_000,
+    }
+    let talk = Talk.new(config)
+    let text = "a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a "
+    let actions: Vec<voice.Action> = []
+    talk.say(0, text, true, mut actions)
+    let reply: u64 = 0
+    let part: u64 = 0
+    for a in actions {
+        match a {
+            .Speak { reply: r, part: p, .. } => { reply = r; part = p },
+            _ => {},
+        }
+    }
+    assert reply > 0
+    // Fill Player to its 120-second limit (120 * 16000 samples = 1_920_000).
+    let one_sec: Vec<f32> = Vec.filled(16_000, 0.1)
+    for _ in 0..120 {
+        assert talk.speak(0, reply, part, 16_000, one_sec.view_of())
+    }
+    // Push 240 more seconds: Player rejects all of them (returns false).
+    // If Talk.speak already recorded them in Agent, Agent thinks the part is 360s instead of 120s.
+    for _ in 0..240 {
+        assert !talk.speak(0, reply, part, 16_000, one_sec.view_of())
+    }
+    let clean = Talk.new(config)
+    let c_actions: Vec<voice.Action> = []
+    clean.say(0, text, true, mut c_actions)
+    for _ in 0..120 {
+        assert clean.speak(0, reply, part, 16_000, one_sec.view_of())
+    }
+    talk.handle(0, .PartDone { reply, part }, mut actions)
+    clean.handle(0, .PartDone { reply, part }, mut c_actions)
+    // Play ~2.1s of both at 20ms steps and interrupt.
+    let t: u64 = 0
+    while t <= 2_100_000_000 {
+        let f1: Vec<Vec<f32>> = []
+        let a1: Vec<voice.Action> = []
+        talk.tick(t, mut f1, mut a1)
+        let f2: Vec<Vec<f32>> = []
+        let a2: Vec<voice.Action> = []
+        clean.tick(t, mut f2, mut a2)
+        t += 20_000_000
+    }
+    let heard_talk = ""
+    let heard_clean = ""
+    let ia1: Vec<voice.Action> = []
+    let ia2: Vec<voice.Action> = []
+    talk.handle(t, .SpeechStarted, mut ia1)
+    clean.handle(t, .SpeechStarted, mut ia2)
+    for a in move ia1 {
+        if a is .Finished { heard, .. } { heard_talk = heard }
+    }
+    for a in move ia2 {
+        if a is .Finished { heard, .. } { heard_clean = heard }
+    }
+    // At 2s played out of 120s, clean reports 3 chars while talk must match (not drop to 1 char).
+    assert heard_clean.len() >= 3
+    assert heard_talk == heard_clean
+}

@@ -1,0 +1,114 @@
+namespace call
+
+priv fn sl_masked(opcode: u8, payload: [u8], mask: [u8; 4]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x80 | opcode)
+    let len = payload.len()
+    if len < 126 {
+        out.push_byte(0x80 | len.to_u8())
+    } else if len <= 0xffff {
+        out.push_byte(0x80 | 126)
+        out.push_u16_be(len.to_u16())
+    } else {
+        out.push_byte(0x80 | 127)
+        out.push_u64_be(len)
+    }
+    out.push_bytes(mask)
+    for i in 0..len { out.push_byte(payload[i] ^ mask[i & 3]) }
+    out.into_vec()
+}
+
+priv fn sl_big_head(opcode: u8, len: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x80 | opcode)
+    if len <= 0xffff {
+        out.push_byte(0x80 | 126)
+        out.push_u16_be(len.to_u16())
+    } else {
+        out.push_byte(0x80 | 127)
+        out.push_u64_be(len)
+    }
+    out.push_bytes([0, 0, 0, 0])
+    out.into_vec()
+}
+
+priv fn sl_close_code(out: [u8]) -> u16 {
+    if out.len() < 4 || out[0] != 0x88 || out[1] != 2 { return 0xffff }
+    std.bytes.load_u16_be(out, 2)
+}
+
+test "SocketLine sends a 20 ms frame as one 640-byte binary message" {
+    let line = SocketLine.new(web.Ws.new(64000))
+    let frame: Vec<f32> = []
+    for i in 0..320 {
+        frame.push(if i % 2 == 0 { 0.5 } else { -0.5 })
+    }
+    let out = std.bytes.Bytes.new()
+    line.send(frame, mut out)
+    assert out.len() == 644
+    let bytes = out.view_of()
+    assert bytes[0] == 0x82
+    assert bytes[1] == 126
+    assert std.bytes.load_u16_be(bytes, 2) == 640
+    let decoded: Vec<f32> = []
+    sound.decode_pcm16(bytes[4..644], mut decoded) ?? assert false
+    assert decoded.len() == 320
+    for i in 0..320 { assert decoded[i] == frame[i] }
+}
+
+test "SocketLine sends flush, text and close frames" {
+    let line = SocketLine.new(web.Ws.new(64000))
+    let out = std.bytes.Bytes.new()
+    line.flush(mut out)
+    assert out.view_of()[0] == 0x81
+    assert std.bytes.to_str(out.view_of()[2..out.len()])? == "{\"type\":\"flush\"}"
+    let more = std.bytes.Bytes.new()
+    line.text("{\"type\":\"hi\"}", mut more)
+    assert more.view_of()[0] == 0x81
+    assert std.bytes.to_str(more.view_of()[2..more.len()])? == "{\"type\":\"hi\"}"
+    let closing = std.bytes.Bytes.new()
+    line.close(mut closing)
+    assert closing.view_of() == b"\x88\x02\x03\xe8"
+    let after = std.bytes.Bytes.new()
+    line.send(b"", mut after)
+    assert after.len() == 0
+}
+
+test "SocketLine receives PCM, text and frames cut anywhere" {
+    let line = SocketLine.new(web.Ws.new(64000))
+    let mask: [u8; 4] = [1, 2, 3, 4]
+    let pcm = sl_masked(2, b"\x00\x40\x00\xc0", mask)
+    let out = std.bytes.Bytes.new()
+    let heard: Vec<f32> = []
+    let texts: Vec<str> = []
+    assert line.receive(pcm, mut out, mut heard, mut texts)
+    assert heard == [0.5, -0.5]
+    assert texts == []
+
+    let hello = sl_masked(1, b"hello", mask)
+    assert line.receive(hello[0..2], mut out, mut heard, mut texts)
+    assert texts == []
+    assert line.receive(hello[2..hello.len()], mut out, mut heard, mut texts)
+    assert texts == ["hello"]
+    assert out.len() == 0
+}
+
+test "SocketLine closes with 1003 on an odd binary message" {
+    let line = SocketLine.new(web.Ws.new(64000))
+    let wire = sl_masked(2, b"\x01\x02\x03", [9, 8, 7, 6])
+    let out = std.bytes.Bytes.new()
+    let heard: Vec<f32> = []
+    let texts: Vec<str> = []
+    assert !line.receive(wire, mut out, mut heard, mut texts)
+    assert sl_close_code(out.view_of()) == 1003
+}
+
+test "SocketLine closes with 1009 on an oversized binary message" {
+    let line = SocketLine.new(web.Ws.new(64000))
+    let wire = sl_big_head(2, 64002)
+    let out = std.bytes.Bytes.new()
+    let heard: Vec<f32> = []
+    let texts: Vec<str> = []
+    assert !line.receive(wire, mut out, mut heard, mut texts)
+    assert sl_close_code(out.view_of()) == 1009
+}

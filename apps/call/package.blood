@@ -1,0 +1,12 @@
+/// `call`: the wiring shared by the call apps. No sockets, no clock.
+Package {
+    name: "call"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "voice" }
+        Dep { name: "sound" }
+        Dep { name: "web" }
+        Dep { name: "rtc" }
+    ]
+}

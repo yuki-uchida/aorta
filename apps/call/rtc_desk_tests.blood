@@ -1,0 +1,610 @@
+namespace call
+
+priv const DT_SEC: u64 = 1_000_000_000
+priv const DT_MS: u64 = 1_000_000
+
+priv fn dt_bytes32(seed: u8) -> [u8; 32] {
+    let e: [u8; 32] = [0; 32]
+    for i in 0..32 { e[i] = (i * 7 + seed.to_u64()).to_u8() }
+    e
+}
+
+priv fn dt_call_entropy(seed: u8) -> [u8; 64] {
+    let e: [u8; 64] = [0; 64]
+    for i in 0..64 { e[i] = (i * 3 + seed.to_u64() * 11 + 5).to_u8() }
+    e
+}
+
+priv fn dt_our_addr() -> rtc.Addr {
+    rtc.Addr { is_v6: false, ip: [192, 0, 2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 50000 }
+}
+
+priv fn dt_peer_addr(last_octet: u8, port: u16) -> rtc.Addr {
+    rtc.Addr { is_v6: false, ip: [198, 51, 100, last_octet, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port }
+}
+
+priv struct DeskBrowser {
+    priv call: u64,
+    priv inner: rtc.FakeBrowser,
+    priv coder: RtcSound,
+}
+
+priv fn dt_handshake(mut desk: RtcDesk, mut b: rtc.FakeBrowser, now: u64) -> Option<u64> {
+    let from_browser: Vec<rtc.Transmit> = []
+    b.start(now, mut from_browser)
+    let connected: Option<u64> = .None
+    for _ in 0..8 {
+        if from_browser.is_empty() { break }
+        let batch = std.mem.replace<Vec<rtc.Transmit>>(mut from_browser, [])
+        let from_desk: Vec<rtc.Transmit> = []
+        let events: Vec<DeskEvent> = []
+        for tx in move batch {
+            desk.receive(now, b.addr(), tx.bytes.view_of(), mut from_desk, mut events)
+        }
+        for ev in events {
+            if ev is .Connected { call } { connected = .Some(call) }
+        }
+        for tx in move from_desk {
+            b.receive(now, tx.bytes.view_of(), mut from_browser)
+        }
+    }
+    connected
+}
+
+priv fn dt_open_browser(
+    mut desk: RtcDesk,
+    now: u64,
+    pcmu_only: bool,
+    addr: rtc.Addr,
+    seed: u8,
+) -> DeskBrowser fails { rtc.BadOffer, DeskFull } {
+    let browser = rtc.FakeBrowser.new(dt_bytes32(seed + 40), addr)
+    let offer = if pcmu_only { browser.offer_codec(.Pcmu) } else { browser.offer() }
+    let answered = desk.answer(now, offer, dt_our_addr(), dt_call_entropy(seed))?
+    browser.accept(answered.sdp)?
+    assert dt_handshake(mut desk, mut browser, now) == .Some(answered.call)
+    assert browser.connected()
+    let coder = RtcSound.new(browser.codec())
+    DeskBrowser { call: answered.call, inner: browser, coder }
+}
+
+priv fn DeskBrowser.send_frame(mut b: DeskBrowser, frame: [f32]) -> Vec<u8> {
+    let payload = std.bytes.Bytes.new()
+    b.coder.encode(frame, mut payload)
+    let out: Vec<rtc.Transmit> = []
+    b.inner.send(payload.view_of(), mut out)
+    out[0].bytes.clone()
+}
+
+priv fn DeskBrowser.receive_audio(mut b: DeskBrowser, now: u64, wire: [u8], mut samples: Vec<f32>) {
+    let dummy: Vec<rtc.Transmit> = []
+    b.inner.receive(now, wire, mut dummy)
+    for payload in b.inner.take_heard() {
+        b.coder.decode(payload.view_of(), mut samples)
+    }
+}
+
+priv fn dt_tone(hz: f64, count: u64, start: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for n in start..start + count {
+        let phase = std.f64.TAU * hz * n.to_f64() / 16000.0
+        out.push((0.5 * std.f64.sin(phase)).to_f32())
+    }
+    out
+}
+
+priv fn dt_tone_magnitude(samples: [f32], hz: f64) -> f64 {
+    let re: f64 = 0.0
+    let im: f64 = 0.0
+    let n = samples.len()
+    for i in 0..n {
+        let angle = std.f64.TAU * hz * i.to_f64() / 16000.0
+        let x = samples[i].to_f64()
+        re += x * std.f64.cos(angle)
+        im -= x * std.f64.sin(angle)
+    }
+    std.f64.sqrt(re * re + im * im) / n.to_f64()
+}
+
+priv fn dt_assert_tone(samples: [f32], want_hz: f64, other_hz: f64) {
+    assert samples.len() >= 3840
+    let steady = samples[640..3840]
+    let want = dt_tone_magnitude(steady, want_hz)
+    let other = dt_tone_magnitude(steady, other_hz)
+    let low = dt_tone_magnitude(steady, want_hz - 120.0)
+    let high = dt_tone_magnitude(steady, want_hz + 120.0)
+    assert want > 0.1
+    assert want > other * 8.0
+    assert want > low * 8.0
+    assert want > high * 8.0
+}
+
+priv fn dt_collect_heard(move events: Vec<DeskEvent>, want_call: u64, mut into: Vec<f32>) {
+    for event in move events {
+        match move event {
+            .Heard { call, samples } => {
+                assert call == want_call
+                for s in samples { into.push(s) }
+            },
+            .Connected { .. } => assert false,
+            .Closed { .. } => assert false,
+        }
+    }
+}
+
+priv fn dt_count_closed(events: [DeskEvent], want_call: u64) -> u64 {
+    let n: u64 = 0
+    for event in events {
+        if event is .Closed { call, .. } && call == want_call { n += 1 }
+    }
+    n
+}
+
+priv fn dt_round_trip(pcmu_only: bool, seed: u8, last_octet: u8, port: u16) fails { rtc.BadOffer, DeskFull } {
+    let desk = RtcDesk.new(dt_bytes32(seed), 1_700_000_000)
+    let now = 10 * DT_SEC
+    let browser = dt_open_browser(mut desk, now, pcmu_only, dt_peer_addr(last_octet, port), seed)?
+    let heard_by_desk: Vec<f32> = []
+    let heard_by_browser: Vec<f32> = []
+    for f in 0..14 {
+        let t = now + (f + 1) * 20 * DT_MS
+        let frame = dt_tone(440.0, FRAME_SAMPLES, f * FRAME_SAMPLES)
+        let wire = browser.send_frame(frame.view_of())
+        let out: Vec<rtc.Transmit> = []
+        let events: Vec<DeskEvent> = []
+        desk.receive(t, browser.inner.addr(), wire.view_of(), mut out, mut events)
+        assert out.len() == 0
+        dt_collect_heard(move events, browser.call, mut heard_by_desk)
+
+        let tx_out: Vec<rtc.Transmit> = []
+        desk.send(t, browser.call, frame.view_of(), mut tx_out)
+        assert tx_out.len() == 1 && tx_out[0].to == browser.inner.addr()
+        browser.receive_audio(t, tx_out[0].bytes.view_of(), mut heard_by_browser)
+    }
+    dt_assert_tone(heard_by_desk.view_of(), 440.0, 880.0)
+    dt_assert_tone(heard_by_browser.view_of(), 440.0, 880.0)
+}
+
+test "a call from the offer to sound in both directions keeps a 440 Hz tone at 440 Hz" {
+    dt_round_trip(false, 1, 20, 40000)?
+}
+
+test "a PCMU call carries a 440 Hz tone in both directions" {
+    dt_round_trip(true, 2, 21, 40001)?
+}
+
+test "two calls at once from the same IP on different ports do not mix" {
+    let desk = RtcDesk.new(dt_bytes32(3), 1_700_000_000)
+    let now = 10 * DT_SEC
+    let a = dt_open_browser(mut desk, now, false, dt_peer_addr(30, 50001), 10)?
+    let b = dt_open_browser(mut desk, now, false, dt_peer_addr(30, 50002), 20)?
+    assert a.call != b.call
+
+    let desk_a: Vec<f32> = []
+    let desk_b: Vec<f32> = []
+    let brow_a: Vec<f32> = []
+    let brow_b: Vec<f32> = []
+    for f in 0..14 {
+        let t = now + (f + 1) * 20 * DT_MS
+        let tone_a = dt_tone(440.0, FRAME_SAMPLES, f * FRAME_SAMPLES)
+        let tone_b = dt_tone(880.0, FRAME_SAMPLES, f * FRAME_SAMPLES)
+
+        let wire_a = a.send_frame(tone_a.view_of())
+        let wire_b = b.send_frame(tone_b.view_of())
+        let out: Vec<rtc.Transmit> = []
+        let ev_a: Vec<DeskEvent> = []
+        let ev_b: Vec<DeskEvent> = []
+        desk.receive(t, a.inner.addr(), wire_a.view_of(), mut out, mut ev_a)
+        desk.receive(t, b.inner.addr(), wire_b.view_of(), mut out, mut ev_b)
+        dt_collect_heard(move ev_a, a.call, mut desk_a)
+        dt_collect_heard(move ev_b, b.call, mut desk_b)
+
+        let out_a: Vec<rtc.Transmit> = []
+        let out_b: Vec<rtc.Transmit> = []
+        desk.send(t, a.call, tone_a.view_of(), mut out_a)
+        desk.send(t, b.call, tone_b.view_of(), mut out_b)
+        assert out_a.len() == 1 && out_a[0].to == a.inner.addr()
+        assert out_b.len() == 1 && out_b[0].to == b.inner.addr()
+        a.receive_audio(t, out_a[0].bytes.view_of(), mut brow_a)
+        b.receive_audio(t, out_b[0].bytes.view_of(), mut brow_b)
+    }
+    dt_assert_tone(desk_a.view_of(), 440.0, 880.0)
+    dt_assert_tone(desk_b.view_of(), 880.0, 440.0)
+    dt_assert_tone(brow_a.view_of(), 440.0, 880.0)
+    dt_assert_tone(brow_b.view_of(), 880.0, 440.0)
+}
+
+test "a browser that moves to another port during the call keeps talking" {
+    let desk = RtcDesk.new(dt_bytes32(4), 1_700_000_000)
+    let now = 10 * DT_SEC
+    let browser = dt_open_browser(mut desk, now, false, dt_peer_addr(40, 41000), 3)?
+    let new_addr = dt_peer_addr(40, 42000)
+    let move_stun: Vec<rtc.Transmit> = []
+    browser.inner.move_to(new_addr, mut move_stun)
+    let out: Vec<rtc.Transmit> = []
+    let events: Vec<DeskEvent> = []
+    desk.receive(now + DT_SEC, new_addr, move_stun[0].bytes.view_of(), mut out, mut events)
+    assert out.len() == 1 && out[0].to == new_addr
+
+    let heard: Vec<f32> = []
+    let wire = browser.send_frame(dt_tone(440.0, FRAME_SAMPLES, 0).view_of())
+    let out2: Vec<rtc.Transmit> = []
+    let events2: Vec<DeskEvent> = []
+    desk.receive(now + DT_SEC + 20 * DT_MS, new_addr, wire.view_of(), mut out2, mut events2)
+    dt_collect_heard(move events2, browser.call, mut heard)
+    assert heard.len() == FRAME_SAMPLES
+
+    let tx_out: Vec<rtc.Transmit> = []
+    desk.send(now + DT_SEC + 20 * DT_MS, browser.call, dt_tone(440.0, FRAME_SAMPLES, 0).view_of(), mut tx_out)
+    assert tx_out.len() == 1 && tx_out[0].to == new_addr
+}
+
+test "a new call from the address of an old one wins once its STUN arrives" {
+    let desk = RtcDesk.new(dt_bytes32(5), 1_700_000_000)
+    let now = 10 * DT_SEC
+    let shared = dt_peer_addr(50, 43000)
+    let old = dt_open_browser(mut desk, now, false, shared, 4)?
+    let next_browser = rtc.FakeBrowser.new(dt_bytes32(45), shared)
+    let answered_new = desk.answer(now + DT_SEC, next_browser.offer(), dt_our_addr(), dt_call_entropy(5))?
+    next_browser.accept(answered_new.sdp)?
+
+    // A damaged STUN naming the new call must not steal the address from the old call.
+    let bad_stun: Vec<rtc.Transmit> = []
+    next_browser.start(now + DT_SEC, mut bad_stun)
+    let broken = bad_stun[0].bytes.clone()
+    broken[broken.len() - 1] ^= 0xff
+    let out_bad: Vec<rtc.Transmit> = []
+    let ev_bad: Vec<DeskEvent> = []
+    desk.receive(now + DT_SEC, shared, broken.view_of(), mut out_bad, mut ev_bad)
+    assert out_bad.len() == 0 && ev_bad.len() == 0
+
+    let old_wire = old.send_frame(dt_tone(440.0, FRAME_SAMPLES, 0).view_of())
+    let out_old: Vec<rtc.Transmit> = []
+    let ev_old: Vec<DeskEvent> = []
+    desk.receive(now + DT_SEC + 20 * DT_MS, shared, old_wire.view_of(), mut out_old, mut ev_old)
+    let heard_old: Vec<f32> = []
+    dt_collect_heard(move ev_old, old.call, mut heard_old)
+    assert heard_old.len() == FRAME_SAMPLES
+
+    // Feed the undamaged nominated STUN and complete the real handshake for the new call.
+    let from_browser: Vec<rtc.Transmit> = bad_stun
+    let connected: Option<u64> = .None
+    for _ in 0..8 {
+        if from_browser.is_empty() { break }
+        let batch = std.mem.replace<Vec<rtc.Transmit>>(mut from_browser, [])
+        let from_desk: Vec<rtc.Transmit> = []
+        let events: Vec<DeskEvent> = []
+        for tx in move batch { desk.receive(now + 2 * DT_SEC, shared, tx.bytes.view_of(), mut from_desk, mut events) }
+        for ev in events { if ev is .Connected { call } { connected = .Some(call) } }
+        for tx in move from_desk { next_browser.receive(now + 2 * DT_SEC, tx.bytes.view_of(), mut from_browser) }
+    }
+    assert connected == .Some(answered_new.call) && next_browser.connected()
+    let fresh = DeskBrowser { call: answered_new.call, inner: next_browser, coder: RtcSound.new(next_browser.codec()) }
+
+    let new_wire = fresh.send_frame(dt_tone(880.0, FRAME_SAMPLES, 0).view_of())
+    let out_new: Vec<rtc.Transmit> = []
+    let ev_new: Vec<DeskEvent> = []
+    desk.receive(now + 2 * DT_SEC + 20 * DT_MS, shared, new_wire.view_of(), mut out_new, mut ev_new)
+    let heard_new: Vec<f32> = []
+    dt_collect_heard(move ev_new, answered_new.call, mut heard_new)
+    assert heard_new.len() == FRAME_SAMPLES
+
+    // Closing the old call leaves the rebound address working for the new call.
+    let close_out: Vec<rtc.Transmit> = []
+    desk.close(now + 3 * DT_SEC, old.call, mut close_out)
+    let new_wire2 = fresh.send_frame(dt_tone(880.0, FRAME_SAMPLES, FRAME_SAMPLES).view_of())
+    let out_after: Vec<rtc.Transmit> = []
+    let ev_after: Vec<DeskEvent> = []
+    desk.receive(now + 3 * DT_SEC + 20 * DT_MS, shared, new_wire2.view_of(), mut out_after, mut ev_after)
+    let heard_after: Vec<f32> = []
+    dt_collect_heard(move ev_after, answered_new.call, mut heard_after)
+    assert heard_after.len() == FRAME_SAMPLES
+}
+
+test "datagrams from strangers, damaged STUN and random bytes do nothing and do not trap" {
+    let empty = RtcDesk.new(dt_bytes32(60), 1_700_000_000)
+    let stranger = dt_peer_addr(99, 12345)
+    let ghost = rtc.FakeBrowser.new(dt_bytes32(61), stranger)
+    let tmp_desk = RtcDesk.new(dt_bytes32(62), 1_700_000_000)
+    let ghost_ans = tmp_desk.answer(10 * DT_SEC, ghost.offer(), dt_our_addr(), dt_call_entropy(62))?
+    ghost.accept(ghost_ans.sdp)?
+    let ghost_stun: Vec<rtc.Transmit> = []
+    ghost.start(10 * DT_SEC, mut ghost_stun)
+
+    let empty_out: Vec<rtc.Transmit> = []
+    let empty_events: Vec<DeskEvent> = []
+    empty.receive(10 * DT_SEC, stranger, b"", mut empty_out, mut empty_events)
+    empty.receive(10 * DT_SEC, stranger, b"\x00\x01\x00\x00\x21\x12\xa4\x42", mut empty_out, mut empty_events)
+    empty.receive(10 * DT_SEC, stranger, ghost_stun[0].bytes.view_of(), mut empty_out, mut empty_events)
+    empty.receive(10 * DT_SEC, stranger, b"\x16\xfe\xfd\x00\x01\x00\x00", mut empty_out, mut empty_events)
+    assert empty_out.len() == 0 && empty_events.len() == 0
+
+    let desk = RtcDesk.new(dt_bytes32(6), 1_700_000_000)
+    let now = 10 * DT_SEC
+    let browser = dt_open_browser(mut desk, now, false, dt_peer_addr(60, 44000), 6)?
+    let out: Vec<rtc.Transmit> = []
+    let events: Vec<DeskEvent> = []
+    desk.receive(now + DT_MS, stranger, ghost_stun[0].bytes.view_of(), mut out, mut events)
+    desk.receive(now + DT_MS, stranger, b"\x16\xfe\xfd\x00\x01\x00\x00", mut out, mut events)
+    desk.receive(now + DT_MS, stranger, b"\x80\x09\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\xde\xad\xbe\xef", mut out, mut events)
+    desk.receive(now + DT_MS, browser.inner.addr(), b"", mut out, mut events)
+    desk.receive(now + DT_MS, browser.inner.addr(), b"\x00\x01\x00\x00\x21\x12\xa4\x42", mut out, mut events)
+    let valid_stun = ghost_stun[0].bytes.clone()
+    let cut_len = valid_stun.len() / 2
+    desk.receive(now + DT_MS, stranger, valid_stun.view_of()[0..cut_len], mut out, mut events)
+    let flipped = valid_stun.clone()
+    flipped[flipped.len() - 12] ^= 0x01
+    desk.receive(now + DT_MS, stranger, flipped.view_of(), mut out, mut events)
+    let state: u64 = 0x1234_5678_9abc_def0
+    for _ in 0..64 {
+        let len = state % 96
+        let junk: Vec<u8> = []
+        for _ in 0..len {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            junk.push((state >> 56).to_u8())
+        }
+        desk.receive(now + DT_MS, stranger, junk.view_of(), mut out, mut events)
+        desk.receive(now + DT_MS, browser.inner.addr(), junk.view_of(), mut out, mut events)
+    }
+    assert out.len() == 0 && events.len() == 0
+
+    let wire = browser.send_frame(dt_tone(440.0, FRAME_SAMPLES, 0).view_of())
+    let good_events: Vec<DeskEvent> = []
+    desk.receive(now + 20 * DT_MS, browser.inner.addr(), wire.view_of(), mut out, mut good_events)
+    let heard: Vec<f32> = []
+    dt_collect_heard(move good_events, browser.call, mut heard)
+    assert heard.len() == FRAME_SAMPLES
+}
+
+test "a lost packet still emits a 320-sample Heard frame" {
+    let desk = RtcDesk.new(dt_bytes32(7), 1_700_000_000)
+    let now = 10 * DT_SEC
+    let browser = dt_open_browser(mut desk, now, false, dt_peer_addr(70, 45000), 7)?
+    let out: Vec<rtc.Transmit> = []
+    let ev0: Vec<DeskEvent> = []
+    let w0 = browser.send_frame(dt_tone(440.0, FRAME_SAMPLES, 0).view_of())
+    desk.receive(now, browser.inner.addr(), w0.view_of(), mut out, mut ev0)
+    let heard0: Vec<f32> = []
+    dt_collect_heard(move ev0, browser.call, mut heard0)
+    assert heard0.len() == FRAME_SAMPLES
+
+    browser.inner.skip_packet()
+    let w2 = browser.send_frame(dt_tone(440.0, FRAME_SAMPLES, 2 * FRAME_SAMPLES).view_of())
+    let ev_wait: Vec<DeskEvent> = []
+    desk.receive(now + 20 * DT_MS, browser.inner.addr(), w2.view_of(), mut out, mut ev_wait)
+    assert ev_wait.len() == 0
+
+    let ev_tick: Vec<DeskEvent> = []
+    desk.tick(now + 80 * DT_MS, mut out, mut ev_tick)
+    let heard_after: Vec<f32> = []
+    dt_collect_heard(move ev_tick, browser.call, mut heard_after)
+    assert heard_after.len() == 2 * FRAME_SAMPLES
+}
+
+test "the seventeenth offer fails and succeeds after one call closes, with new call numbers" {
+    let desk = RtcDesk.new(dt_bytes32(8), 1_700_000_000)
+    let now = 10 * DT_SEC
+    let ids: Vec<u64> = []
+    for i in 0..MAX_CALLS {
+        let b = rtc.FakeBrowser.new(dt_bytes32((i + 70).to_u8()), dt_peer_addr(75, 48000 + i.to_u16()))
+        let answered = desk.answer(now, b.offer(), dt_our_addr(), dt_call_entropy((i + 10).to_u8()))?
+        ids.push(answered.call)
+    }
+    let extra = rtc.FakeBrowser.new(dt_bytes32(90), dt_peer_addr(75, 49000))
+    let failed = try {
+        let _ = desk.answer(now, extra.offer(), dt_our_addr(), dt_call_entropy(40))?
+        false
+    } catch {
+        DeskFull {} => true,
+        rtc.BadOffer { .. } => false,
+    }
+    assert failed
+
+    let close_out: Vec<rtc.Transmit> = []
+    desk.close(now + DT_MS, ids[0], mut close_out)
+    let seventeenth = desk.answer(now + DT_MS, extra.offer(), dt_our_addr(), dt_call_entropy(41))?
+    for old_id in ids {
+        assert seventeenth.call > old_id
+    }
+}
+
+test "a caller who joins again takes the place of the old call, and a bad offer leaves the old one alone" {
+    let desk = RtcDesk.new(dt_bytes32(1), 1_700_000_000)
+    let calls: Vec<u64> = []
+    for i in 0..MAX_CALLS {
+        let browser = rtc.FakeBrowser.new(dt_bytes32(i.to_u8()), dt_peer_addr(9, 40_000 + i.to_u16()))
+        calls.push(desk.answer(DT_SEC, browser.offer(), dt_our_addr(), dt_call_entropy(i.to_u8()))?.call)
+    }
+    let out: Vec<rtc.Transmit> = []
+    let bad: Option<Call> = try desk.replace(DT_SEC, calls[3], "v=0", dt_our_addr(), dt_call_entropy(70), mut out)
+    assert bad is .None
+    assert find_slot(desk.calls.view_of(), calls[3]) is .Some(_)
+    let again = rtc.FakeBrowser.new(dt_bytes32(80), dt_peer_addr(9, 41_000))
+    let opened = desk.replace(DT_SEC, calls[3], again.offer(), dt_our_addr(), dt_call_entropy(71), mut out)?
+    assert !calls.contains(opened.call)
+    assert find_slot(desk.calls.view_of(), calls[3]) is .None
+    assert desk.calls.len() == MAX_CALLS
+    let gone: Option<Call> = try desk.replace(DT_SEC, calls[3], again.offer(), dt_our_addr(), dt_call_entropy(72), mut out)
+    assert gone is .None
+}
+
+test "Closed is emitted once when a call ends by itself, and desk.close emits no event" {
+    let desk = RtcDesk.new(dt_bytes32(9), 1_700_000_000)
+    let now = 10 * DT_SEC
+    let a = dt_open_browser(mut desk, now, false, dt_peer_addr(80, 46000), 8)?
+    let b = dt_open_browser(mut desk, now, false, dt_peer_addr(81, 46001), 9)?
+
+    let close_dgs: Vec<rtc.Transmit> = []
+    a.inner.close(mut close_dgs)
+    let out: Vec<rtc.Transmit> = []
+    let ev: Vec<DeskEvent> = []
+    desk.receive(now + DT_SEC, a.inner.addr(), close_dgs[0].bytes.view_of(), mut out, mut ev)
+    assert dt_count_closed(ev.view_of(), a.call) == 1
+    assert ev.len() == 1
+
+    let out_again: Vec<rtc.Transmit> = []
+    let ev_again: Vec<DeskEvent> = []
+    desk.receive(now + 2 * DT_SEC, a.inner.addr(), close_dgs[0].bytes.view_of(), mut out_again, mut ev_again)
+    desk.send(now + 2 * DT_SEC, a.call, dt_tone(440.0, FRAME_SAMPLES, 0).view_of(), mut out_again)
+    desk.close(now + 2 * DT_SEC, a.call, mut out_again)
+    desk.tick(now + 100 * DT_SEC, mut out_again, mut ev_again)
+    assert out_again.len() == 0
+    assert dt_count_closed(ev_again.view_of(), a.call) == 0
+    assert dt_count_closed(ev_again.view_of(), b.call) == 1
+    assert desk.deadline() is .None
+
+    // Unknown and closed call ids are ignored.
+    desk.send(now + 101 * DT_SEC, 9999, dt_tone(440.0, FRAME_SAMPLES, 0).view_of(), mut out_again)
+    desk.close(now + 101 * DT_SEC, 9999, mut out_again)
+    assert out_again.len() == 0
+
+    // Closing a live call removes it immediately and emits no Closed event later.
+    let live_b = rtc.FakeBrowser.new(dt_bytes32(95), dt_peer_addr(81, 46099))
+    let live = desk.answer(now + 110 * DT_SEC, live_b.offer(), dt_our_addr(), dt_call_entropy(61))?
+    assert desk.deadline() is .Some(_)
+    let live_out: Vec<rtc.Transmit> = []
+    desk.close(now + 111 * DT_SEC, live.call, mut live_out)
+    assert desk.deadline() is .None
+    let live_ev: Vec<DeskEvent> = []
+    desk.tick(now + 200 * DT_SEC, mut live_out, mut live_ev)
+    assert live_ev.len() == 0
+}
+
+test "a loop that only jumps to deadline ends without spinning and ticks only due calls" {
+    let desk = RtcDesk.new(dt_bytes32(10), 1_700_000_000)
+    let b1 = rtc.FakeBrowser.new(dt_bytes32(96), dt_peer_addr(82, 47001))
+    let b2 = rtc.FakeBrowser.new(dt_bytes32(97), dt_peer_addr(82, 47002))
+    let first = desk.answer(10 * DT_SEC, b1.offer(), dt_our_addr(), dt_call_entropy(50))?
+    let second = desk.answer(20 * DT_SEC, b2.offer(), dt_our_addr(), dt_call_entropy(51))?
+    assert desk.deadline() == .Some(40 * DT_SEC)
+
+    let out: Vec<rtc.Transmit> = []
+    let first_events: Vec<DeskEvent> = []
+    desk.tick(40 * DT_SEC, mut out, mut first_events)
+    assert dt_count_closed(first_events.view_of(), first.call) == 1
+    assert dt_count_closed(first_events.view_of(), second.call) == 0
+    assert desk.deadline() == .Some(50 * DT_SEC)
+
+    let third = dt_open_browser(mut desk, 41 * DT_SEC, false, dt_peer_addr(82, 47003), 52)?
+    let all_events: Vec<DeskEvent> = []
+    let now: u64 = 41 * DT_SEC
+    let steps: u64 = 0
+    while desk.deadline() is .Some(due) {
+        assert steps < 32
+        assert due >= now
+        now = due
+        desk.tick(now, mut out, mut all_events)
+        steps += 1
+    }
+    assert steps > 0 && steps < 32
+    assert desk.deadline() is .None
+    assert dt_count_closed(all_events.view_of(), first.call) == 0
+    assert dt_count_closed(all_events.view_of(), second.call) == 1
+    assert dt_count_closed(all_events.view_of(), third.call) == 1
+}
+
+priv fn rc_rng(state: u64) -> (u64, u64) {
+    let s = state.wrapping_add(0x9e37_79b9_7f4a_7c15)
+    let z = s
+    let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb)
+    (s, z ^ (z >> 31))
+}
+
+priv fn rc_random_bytes(mut rng: u64, max_len: u64) -> Vec<u8> {
+    let step = rc_rng(rng)
+    rng = step.0
+    let len = step.1 % (max_len + 1)
+    let out: Vec<u8> = []
+    for _ in 0..len {
+        let next = rc_rng(rng)
+        rng = next.0
+        out.push((next.1 & 0xff).to_u8())
+    }
+    out
+}
+
+priv fn rc_prefixed_random(mut rng: u64, first_byte: u8, max_len: u64) -> Vec<u8> {
+    let out = rc_random_bytes(mut rng, max_len)
+    if out.len() == 0 {
+        out.push(first_byte)
+    } else {
+        out[0] = first_byte
+    }
+    out
+}
+
+test "RtcDesk.send before Connected must not advance codec or resampler state" {
+    let desk = RtcDesk.new(dt_bytes32(91), 1_700_000_000)
+    let clean_desk = RtcDesk.new(dt_bytes32(91), 1_700_000_000)
+    let browser1 = rtc.FakeBrowser.new(dt_bytes32(92), dt_peer_addr(11, 40000))
+    let browser2 = rtc.FakeBrowser.new(dt_bytes32(92), dt_peer_addr(11, 40000))
+    let c1 = desk.answer(0, browser1.offer(), dt_our_addr(), dt_call_entropy(93))?
+    let c2 = clean_desk.answer(0, browser2.offer(), dt_our_addr(), dt_call_entropy(93))?
+    browser1.accept(c1.sdp)?
+    browser2.accept(c2.sdp)?
+
+    // Send 10 loud frames on desk BEFORE Connected; clean_desk sends nothing yet.
+    let loud = dt_tone(600.0, 320, 0)
+    let pre_out: Vec<rtc.Transmit> = []
+    for _ in 0..10 {
+        desk.send(0, c1.call, loud.view_of(), mut pre_out)
+    }
+    assert pre_out.is_empty()
+
+    assert dt_handshake(mut desk, mut browser1, 0) == .Some(c1.call)
+    assert dt_handshake(mut clean_desk, mut browser2, 0) == .Some(c2.call)
+
+    let frame = dt_tone(440.0, 320, 0)
+    let out1: Vec<rtc.Transmit> = []
+    let out2: Vec<rtc.Transmit> = []
+    desk.send(100_000_000, c1.call, frame.view_of(), mut out1)
+    clean_desk.send(100_000_000, c2.call, frame.view_of(), mut out2)
+    assert out1.len() == 1 && out2.len() == 1
+    assert out1[0].bytes == out2[0].bytes
+}
+
+test "random and damaged datagrams through RtcDesk.receive never trap or disturb a live call" {
+    let desk = RtcDesk.new(dt_bytes32(101), 1_700_000_000)
+    let browser = dt_open_browser(mut desk, 0, false, dt_peer_addr(21, 41000), 102)?
+    let stranger = dt_peer_addr(99, 49999)
+    let rng: u64 = 0x51a7_beef_1234_5678
+    let prefixes: [u8; 6] = [0, 1, 20, 22, 128, 191]
+
+    for i in 0..400u64 {
+        let mode = i % 4
+        let from = if mode == 0 || mode == 2 { stranger } else { browser.inner.addr() }
+        let dg = if mode < 2 {
+            rc_random_bytes(mut rng, 300)
+        } else {
+            rc_prefixed_random(mut rng, prefixes[i % 6], 300)
+        }
+        let out: Vec<rtc.Transmit> = []
+        let events: Vec<DeskEvent> = []
+        desk.receive(i * 1_000_000, from, dg.view_of(), mut out, mut events)
+        // A stranger must never get a reply or emit any event.
+        if from == stranger {
+            assert out.is_empty()
+            assert events.is_empty()
+        } else {
+            // Random garbage from peer's address must never close or feed audio to the call.
+            for ev in events {
+                assert !(ev is .Heard { .. })
+                assert !(ev is .Closed { .. })
+            }
+        }
+    }
+
+    // The live call must still carry audio both ways after the fuzz storm.
+    let frame = dt_tone(600.0, 320, 0)
+    let payload = std.bytes.Bytes.new()
+    browser.coder.encode(frame.view_of(), mut payload)
+    let tx_out: Vec<rtc.Transmit> = []
+    browser.inner.send(payload.view_of(), mut tx_out)
+    let wire = tx_out[0].bytes.clone()
+    let out: Vec<rtc.Transmit> = []
+    let events: Vec<DeskEvent> = []
+    desk.receive(500_000_000, browser.inner.addr(), wire.view_of(), mut out, mut events)
+    assert events.len() == 1
+    assert events[0] is .Heard { .. }
+}

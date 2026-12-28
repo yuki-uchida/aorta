@@ -1,0 +1,14 @@
+namespace call
+
+priv fn ip(text: str) -> std.sys.Ipv4Addr {
+    std.sys.Ipv4Addr.parse(text) catch { std.Malformed { .. } => std.sys.Ipv4Addr.UNSPECIFIED }
+}
+
+test "an address of the network goes before loopback and link-local ones" {
+    assert reachable_address([ip("127.0.0.1"), ip("169.254.3.4"), ip("192.0.2.7"), ip("192.0.2.8")]) == ip("192.0.2.7")
+}
+
+test "a computer without a network offers loopback" {
+    assert reachable_address([ip("127.0.0.1")]) == ip("127.0.0.1")
+    assert reachable_address([]) == ip("127.0.0.1")
+}

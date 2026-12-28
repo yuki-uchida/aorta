@@ -1,0 +1,14 @@
+/// Which of this computer's addresses a browser can reach.
+namespace call
+
+/// The address to write into a WebRTC answer, out of those `Net.local_addrs` found. Once a page may
+/// use the microphone, Chrome and Edge no longer try 127.0.0.1, so any other address goes first.
+pub fn reachable_address(found: [std.sys.Ipv4Addr]) -> std.sys.Ipv4Addr {
+    for address in found {
+        let octets = address.octets()
+        let is_loopback = octets[0] == 127
+        let is_link_local = octets[0] == 169 && octets[1] == 254
+        if !is_loopback && !is_link_local { return address }
+    }
+    std.sys.Ipv4Addr.LOCALHOST
+}
