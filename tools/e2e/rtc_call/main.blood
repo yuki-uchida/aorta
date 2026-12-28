@@ -5,6 +5,8 @@ namespace rtc_call
 
 priv const FRAME_NS: u64 = 20_000_000
 priv const SECOND_NS: u64 = 1_000_000_000
+/// No message goes out later than this before the end, since its answer might come too late.
+priv const LAST_MESSAGE_NS: u64 = 500_000_000
 priv const MAX_ANSWER: u64 = 65_536
 /// One second of samples, which is enough to measure the pitch.
 priv const MAX_HEARD: u64 = 16_000
@@ -71,7 +73,7 @@ pub struct Caller {
     priv next_frame: u64,
     priv channel: Option<u16>,
     priv next_message: u64,
-    /// Messages that went out and that came back.
+    /// Messages that we tried to send, and that came back.
     priv asked: u64,
     priv messages: u64,
     priv via: Option<rtc.Via>,
@@ -257,10 +259,11 @@ priv fn Caller.run_timers(mut c: Caller, mut io: evloop.Io) {
         c.next_frame = std.num.max<u64>(c.next_frame + FRAME_NS, io.now.saturating_sub(FRAME_NS))
         for i in 0..c.voices.len() { c.send_tone(i, io.now, mut out) }
     }
-    if c.channel is .Some(channel) && io.now >= c.next_message {
+    if c.channel is .Some(channel) && io.now >= c.next_message && io.now.saturating_add(LAST_MESSAGE_NS) < c.ends_at {
         c.next_message = io.now.saturating_add(SECOND_NS)
+        c.asked += 1
         let sent = try c.peer.send_message(io.now, channel, .Text("ping ${io.now}"), mut out)
-        if sent is .Err(why) { c.said.push("message not sent: $why") } else { c.asked += 1 }
+        if sent is .Err(why) { c.said.push("message not sent: $why") }
     }
     c.follow(events, mut io)
     let over = io.now >= c.ends_at

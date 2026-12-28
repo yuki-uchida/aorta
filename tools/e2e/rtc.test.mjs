@@ -22,7 +22,7 @@ async function callTo(url, ...words) {
 
 /**
  * Starts a web server on a free port. `answer` gets the request and its body and says what to send back.
- * If it fails, whoever asked gets no answer. An error of its own would hide why the browser has gone.
+ * If it fails, only whoever asked is told. An error of its own would hide why the browser has gone.
  */
 async function serve(answer) {
   const server = http.createServer(async (request, response) => {
@@ -31,8 +31,8 @@ async function serve(answer) {
     try {
       const { headers = {}, text } = await answer(request, body);
       response.writeHead(200, headers).end(text);
-    } catch {
-      response.destroy();
+    } catch (error) {
+      response.writeHead(500).end(String(error));
     }
   });
   server.listen(0, '127.0.0.1');
