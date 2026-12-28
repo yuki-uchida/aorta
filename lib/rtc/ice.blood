@@ -14,6 +14,8 @@ priv const CHECK_RETRY_MAX_NS: u64 = 4_000_000_000
 /// Consent is asked for every 5 seconds, 20% more or less by chance (RFC 7675, section 5.1).
 priv const CONSENT_MIN_NS: u64 = 4_000_000_000
 priv const CONSENT_SPREAD_NS: u64 = 2_000_000_000
+/// All requests for consent of the last 30 seconds.
+priv const MAX_OPEN_REQUESTS: u64 = 8
 /// A peer-reflexive candidate (type preference 110) of component 1 (RFC 8445, section 5.1.2.1).
 priv const CHECK_PRIORITY: u32 = 1_862_270_975
 
@@ -33,7 +35,8 @@ pub struct Ice {
     priv check_count: u64,
     priv next_check: u64,
     priv targets: Vec<Target>,
-    priv heard_at: u64,
+    /// When the peer's consent ends.
+    priv expires_at: u64,
     priv valid: Vec<ValidAddr>,
     priv selected: Option<Addr>,
     /// The peer has sent more than STUN from the selected address, so it uses that address too.
@@ -47,11 +50,11 @@ priv struct ValidAddr {
 }
 
 /// An address we ask, and what for.
-@derive(Copy)
 priv struct Target {
     priv addr: Addr,
     priv purpose: Purpose,
-    priv transaction: [u8; 12],
+    /// The transactions that wait for an answer.
+    priv open: Vec<[u8; 12]>,
     priv due: u64,
     priv wait: u64,
 }
@@ -63,7 +66,7 @@ priv enum Purpose { Probe, Nominate, Consent }
 pub fn Ice.lite(move local: IceLogin, move remote: IceLogin, now: u64) -> Ice {
     Ice {
         local, remote, controlling: false, secret: [0; 32], check_count: 0, next_check: now, targets: [],
-        heard_at: now, valid: [], selected: .None, settled: false,
+        expires_at: now.saturating_add(ICE_TIMEOUT_NS), valid: [], selected: .None, settled: false,
     }
 }
 
@@ -99,20 +102,29 @@ pub fn Ice.heard_from(mut ice: Ice, now: u64, addr: Addr) {
     if ice.selected == .Some(addr) { ice.settled = true }
 }
 
-/// True when the peer has shown no sign of ICE for 30 seconds.
-pub fn Ice.expired(ice: Ice, now: u64) -> bool { now >= ice.heard_at.saturating_add(ICE_TIMEOUT_NS) }
+/// True when the peer has shown no sign of ICE for 30 seconds or took its consent back. Nothing may
+/// be sent to it any more (RFC 7675, section 5).
+pub fn Ice.expired(ice: Ice, now: u64) -> bool { now >= ice.expires_at }
 
-/// When `tick` has work or `expired` turns true.
+/// Whether `datagram` answers a check of ours to `from`.
+pub fn Ice.awaits(ice: Ice, from: Addr, datagram: [u8]) -> bool {
+    if !is_stun(datagram) { return false }
+    let transaction = transaction_of(datagram)
+    ice.targets.any(|t| t.addr == from && t.open.contains(transaction))
+}
+
+/// When `tick` has work or `expired` turns true. Once it is true, this stays in the past.
 pub fn Ice.deadline(ice: Ice) -> u64 {
-    let expiry = ice.heard_at.saturating_add(ICE_TIMEOUT_NS)
-    let i = ice.next_target() ?? return expiry
-    std.num.min<u64>(expiry, std.num.max<u64>(ice.targets[i].due, ice.next_check))
+    let i = ice.next_target() ?? return ice.expires_at
+    std.num.min<u64>(ice.expires_at, std.num.max<u64>(ice.targets[i].due, ice.next_check))
 }
 
 /// Reads a STUN datagram. One that is not signed as it should be changes nothing and gets no answer.
+/// Once `expired`, no datagram does.
 pub fn Ice.receive(mut ice: Ice, now: u64, from: Addr, datagram: [u8], mut out: Vec<Transmit>) {
-    if ice.controlling && read_binding_success(datagram, ice.remote.password) is .Some(transaction) {
-        ice.take_success(now, from, transaction)
+    if ice.expired(now) { return }
+    if ice.controlling && read_binding_response(datagram, ice.remote.password) is .Some(response) {
+        ice.take_response(now, from, response)
         return
     }
     let username = "${ice.local.ufrag}:${ice.remote.ufrag}"
@@ -131,26 +143,33 @@ pub fn Ice.receive(mut ice: Ice, now: u64, from: Addr, datagram: [u8], mut out: 
         },
         .Err(error) => {
             let BadStun.UnknownAttributes(unknown) = error else { return }
-            let transaction: [u8; 12] = [0; 12]
-            let _ = std.slice.copy_bytes(mut transaction, datagram[8..20])
-            write_binding_error_unknown(mut reply, transaction, unknown.view_of(), .Some(ice.local.password.clone()))
+            write_binding_error_unknown(mut reply, transaction_of(datagram), unknown.view_of(), .Some(ice.local.password.clone()))
         },
     }
     if nominated { ice.selected = .Some(from) }
     // Consent is an answer to our own request (RFC 7675, section 5.1). A lite agent makes none.
-    if !ice.controlling { ice.heard_at = now }
+    if !ice.controlling { ice.expires_at = now.saturating_add(ICE_TIMEOUT_NS) }
     ice.trust(now, from)
     ice.add_candidate(now, from)
     out.push(Transmit { to: from, bytes: reply.into_vec() })
 }
 
 /// The address we asked is good when the answer comes from there (RFC 8445, section 7.2.5.2.1).
-priv fn Ice.take_success(mut ice: Ice, now: u64, from: Addr, transaction: [u8; 12]) {
-    let i = ice.targets.find_index(|t| t.addr == from && t.transaction == transaction) ?? return
+priv fn Ice.take_response(mut ice: Ice, now: u64, from: Addr, response: BindingResponse) {
+    let transaction = response.transaction
+    let i = ice.targets.find_index(|t| t.addr == from && t.open.contains(transaction)) ?? return
     let purpose = ice.targets[i].purpose
-    ice.heard_at = now
+    if response.error is .Some(code) {
+        if code == FORBIDDEN { ice.refused(now, i) }
+        return
+    }
+    ice.expires_at = now.saturating_add(ICE_TIMEOUT_NS)
     ice.trust(now, from)
-    if purpose == .Consent { return }
+    if purpose == .Consent {
+        // A late answer to an earlier request counts too (RFC 7675, section 5.1), but only once.
+        ice.targets[i].open.retain(|t| t != transaction)
+        return
+    }
     ice.targets.clear()
     if purpose == .Probe {
         ice.ask(from, .Nominate, now)
@@ -166,33 +185,48 @@ priv fn Ice.take_success(mut ice: Ice, now: u64, from: Addr, transaction: [u8; 1
     }
 }
 
-/// Sends the check that is due, at most one every 50 ms (RFC 8445, section 14.2).
+/// The peer takes no more from us at the address of target `i` (RFC 7675, section 5.2). While others
+/// are still being checked, only this one is out. It stays in the list, so that it is not added again.
+priv fn Ice.refused(mut ice: Ice, now: u64, i: u64) {
+    if ice.targets[i].purpose != .Probe { ice.expires_at = now; return }
+    ice.targets[i].open.clear()
+    ice.targets[i].due = u64.MAX
+}
+
+/// Sends the check that is due, at most one every 50 ms (RFC 8445, section 14.2). Sends nothing once
+/// `expired`.
 pub fn Ice.tick(mut ice: Ice, now: u64, mut out: Vec<Transmit>) {
+    if ice.expired(now) { return }
     let i = ice.next_target() ?? return
     if now < ice.targets[i].due || now < ice.next_check { return }
-    let target = ice.targets[i]
+    let purpose = ice.targets[i].purpose
+    let transaction = ice.open_transaction(i)
     ice.next_check = now.saturating_add(CHECK_PACE_NS)
-    match target.purpose {
-        .Probe => {
-            ice.targets[i].due = now.saturating_add(target.wait)
-            ice.targets[i].wait = std.num.min<u64>(target.wait * 2, CHECK_RETRY_MAX_NS)
-        },
-        .Nominate => ice.targets[i].due = now.saturating_add(CHECK_RETRY_NS),
-        .Consent => {
-            // A request for consent is never repeated: each one is new (RFC 7675, section 5.1).
-            target.transaction = ice.next_transaction()
-            ice.targets[i].transaction = target.transaction
-            ice.targets[i].due = now.saturating_add(consent_wait(target.transaction))
-        },
+    let wait = match purpose {
+        .Probe => ice.targets[i].wait,
+        .Nominate => CHECK_RETRY_NS,
+        .Consent => consent_wait(transaction),
     }
+    ice.targets[i].due = now.saturating_add(wait)
+    ice.targets[i].wait = std.num.min<u64>(wait * 2, CHECK_RETRY_MAX_NS)
     let check = Check {
-        transaction: target.transaction, priority: CHECK_PRIORITY,
+        transaction, priority: CHECK_PRIORITY,
         tie_breaker: std.bytes.load_u64_be(std.crypto.sha256(ice.secret), 0),
-        use_candidate: target.purpose == .Nominate,
+        use_candidate: purpose == .Nominate,
     }
     let bytes = std.bytes.Bytes.new()
     write_binding_request(mut bytes, check, "${ice.remote.ufrag}:${ice.local.ufrag}", ice.remote.password)
-    out.push(Transmit { to: target.addr, bytes: bytes.into_vec() })
+    out.push(Transmit { to: ice.targets[i].addr, bytes: bytes.into_vec() })
+}
+
+/// The transaction of the request that goes out to target `i` now. A check is repeated as it was.
+/// Each request for consent is a new one (RFC 7675, section 5.1).
+priv fn Ice.open_transaction(mut ice: Ice, i: u64) -> [u8; 12] {
+    if ice.targets[i].purpose != .Consent && !ice.targets[i].open.is_empty() { return ice.targets[i].open[0] }
+    if ice.targets[i].open.len() >= MAX_OPEN_REQUESTS { let _ = ice.targets[i].open.try_remove(0) }
+    let transaction = ice.next_transaction()
+    ice.targets[i].open.push(transaction)
+    transaction
 }
 
 priv fn Ice.next_target(ice: Ice) -> Option<u64> {
@@ -205,8 +239,7 @@ priv fn Ice.next_target(ice: Ice) -> Option<u64> {
 }
 
 priv fn Ice.ask(mut ice: Ice, addr: Addr, purpose: Purpose, due: u64) {
-    let transaction = ice.next_transaction()
-    ice.targets.push(Target { addr, purpose, transaction, due, wait: CHECK_RETRY_NS })
+    ice.targets.push(Target { addr, purpose, open: [], due, wait: CHECK_RETRY_NS })
 }
 
 /// The random bytes of a transaction also choose how long to wait after it.

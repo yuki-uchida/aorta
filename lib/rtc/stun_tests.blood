@@ -109,6 +109,20 @@ test "our binding success response is signed and fingerprinted for IPv4 and IPv6
     assert verify_fingerprint(d6, d6.len - 8)
 }
 
+test "a response is read only when its MESSAGE-INTEGRITY has 20 bytes" {
+    let out = std.bytes.Bytes.new()
+    write_binding_success(mut out, [9; 12], Addr { ip: [0; 16], port: 1 }, "secret")
+    // Without FINGERPRINT, MESSAGE-INTEGRITY is the last attribute.
+    let end = out.len() - 8
+    let datagram = std.slice.to_vec(out.view_of()[..end])
+    std.bytes.store_u16_be_slice(mut datagram, 2, (end - 20).to_u16())
+    assert read_binding_response(datagram, "secret") is .Some(_)
+    std.bytes.store_u16_be_slice(mut datagram, end - 22, 24)
+    datagram.push_u32_be(0)
+    std.bytes.store_u16_be_slice(mut datagram, 2, (end - 16).to_u16())
+    assert read_binding_response(datagram, "secret") == .None
+}
+
 test "binding errors carry their code, reason and optional MESSAGE-INTEGRITY" {
     let tx = request_transaction()
     let codes: [[u16; 2]; 4] = [[400, 1], [401, 0], [420, 1], [487, 1]]

@@ -180,6 +180,88 @@ test "consent is asked for every four to six seconds, with a new transaction eac
     assert waits.any(|w| w < 4_600_000_000) && waits.any(|w| w > 5_400_000_000)
 }
 
+/// A caller whose peer uses the nominated address, so that it now asks for consent.
+priv fn it_settled(mut answerer: Ice) -> Ice {
+    let caller = it_caller([it_addr(2, 5000)])
+    it_exchange(mut caller, mut answerer, 0)
+    it_exchange(mut caller, mut answerer, 50 * IT_MS)
+    caller.heard_from(60 * IT_MS, it_addr(2, 5000))
+    it_exchange(mut caller, mut answerer, 550 * IT_MS)
+    caller
+}
+
+test "a lost answer does not hurry the next request for consent, and a late one counts once" {
+    let answerer = it_answerer()
+    let caller = it_settled(mut answerer)
+    let first = caller.deadline()
+    let sent = it_run(mut caller, first, first + 20 * IT_SEC)
+    assert sent.len() >= 4
+    for i in 1..sent.len() {
+        let wait = sent[i].0 - sent[i - 1].0
+        assert wait >= 4 * IT_SEC && wait < 6 * IT_SEC
+        assert sent[i].1.bytes[8..20] != sent[i - 1].1.bytes[8..20]
+    }
+    let replies: Vec<Transmit> = []
+    answerer.receive(first, it_addr(1, 1000), sent[1].1.bytes, mut replies)
+    let heard_at = first + 20 * IT_SEC
+    caller.receive(heard_at, it_addr(2, 5000), replies[0].bytes, mut [])
+    assert !caller.expired(heard_at + 29 * IT_SEC)
+    caller.receive(heard_at + 20 * IT_SEC, it_addr(2, 5000), replies[0].bytes, mut [])
+    assert caller.expired(heard_at + 30 * IT_SEC)
+}
+
+test "an answer that comes after 30 seconds does not bring the consent back" {
+    let answerer = it_answerer()
+    let caller = it_settled(mut answerer)
+    let asked = caller.deadline()
+    let checks: Vec<Transmit> = []
+    caller.tick(asked, mut checks)
+    let replies: Vec<Transmit> = []
+    answerer.receive(asked, it_addr(1, 1000), checks[0].bytes, mut replies)
+    let expiry = 550 * IT_MS + 30 * IT_SEC
+    let late = caller.clone()
+    late.receive(expiry, it_addr(2, 5000), replies[0].bytes, mut [])
+    assert late.expired(expiry)
+    caller.receive(expiry - 1, it_addr(2, 5000), replies[0].bytes, mut [])
+    assert !caller.expired(expiry)
+}
+
+test "a signed 403 to a request for consent ends the call at once" {
+    let caller = it_settled(mut it_answerer())
+    let asked = caller.deadline()
+    let checks: Vec<Transmit> = []
+    caller.tick(asked, mut checks)
+    let transaction = transaction_of(checks[0].bytes)
+    for (code, password) in [(403u16, it_ours().password), (487u16, it_theirs().password), (403u16, it_theirs().password)] {
+        assert !caller.expired(asked)
+        let reply = std.bytes.Bytes.new()
+        write_binding_error(mut reply, transaction, code, .Some(password.clone()))
+        caller.receive(asked, it_addr(2, 5000), reply.view_of(), mut [])
+    }
+    assert caller.expired(asked)
+    assert caller.deadline() <= asked
+    let sent: Vec<Transmit> = []
+    caller.tick(asked + 10 * IT_SEC, mut sent)
+    assert sent.is_empty()
+}
+
+test "a signed 403 to a check rules out that address and no other" {
+    let caller = it_caller([it_addr(2, 5000), it_addr(3, 5000)])
+    let checks = it_run(mut caller, 0, 100 * IT_MS)
+    assert checks.len() == 2
+    let reply = std.bytes.Bytes.new()
+    write_binding_error(mut reply, transaction_of(checks[0].1.bytes), 403, .Some(it_theirs().password))
+    caller.receive(100 * IT_MS, it_addr(2, 5000), reply.view_of(), mut [])
+    assert !caller.expired(100 * IT_MS)
+    caller.add_candidate(100 * IT_MS, it_addr(2, 5000))
+    let later = it_run(mut caller, 100 * IT_MS, 10 * IT_SEC)
+    assert !later.is_empty() && later.all(|sent| sent.1.to == it_addr(3, 5000))
+    assert caller.deadline() <= 30 * IT_SEC
+    caller.receive(10 * IT_SEC, it_addr(3, 5000), it_answer(transaction_of(checks[1].1.bytes), it_theirs().password), mut [])
+    it_exchange(mut caller, mut it_answerer(), 10 * IT_SEC)
+    assert caller.selected() == .Some(it_addr(3, 5000))
+}
+
 test "without an answer to our own checks the call expires, even when the peer still asks" {
     let caller = it_caller([it_addr(2, 5000)])
     let request = std.bytes.Bytes.new()

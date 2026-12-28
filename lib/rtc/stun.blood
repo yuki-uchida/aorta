@@ -23,6 +23,8 @@ priv const ATTR_FINGERPRINT: u16 = 0x8028
 priv const ATTR_ICE_CONTROLLED: u16 = 0x8029
 priv const ATTR_ICE_CONTROLLING: u16 = 0x802a
 
+/// The error code that takes consent back (RFC 7675, section 5.2).
+priv const FORBIDDEN: u16 = 403
 priv const FINGERPRINT_XOR: u32 = 0x5354_554e
 priv const MAX_STUN_BYTES: u64 = 1500
 priv const MAX_UNKNOWN_ATTRS: u64 = 32
@@ -236,27 +238,45 @@ pub fn write_binding_request(mut out: std.bytes.Bytes, check: Check, username: s
     write_integrity_and_fingerprint(mut out, start, password)
 }
 
-/// The transaction of a binding success response that is signed with `password`.
-pub fn read_binding_success(datagram: [u8], password: str) -> Option<[u8; 12]> {
-    let d = datagram
-    if d.len > MAX_STUN_BYTES || !is_stun(d) || std.bytes.load_u16_be(d, 0) != TYPE_BINDING_SUCCESS { return .None }
-    if std.bytes.load_u16_be(d, 2).to_u64() != d.len - 20 { return .None }
-    let integrity_at = find_integrity(d) ?? return .None
-    if !verify_integrity(d, integrity_at, password) { return .None }
-    let transaction: [u8; 12] = [0; 12]
-    let _ = std.slice.copy_bytes(mut transaction, d[8..20])
-    .Some(transaction)
+/// What the peer answers to a check.
+@derive(Copy, Eq, Show)
+pub struct BindingResponse {
+    pub transaction: [u8; 12],
+    /// The ERROR-CODE of an error response.
+    pub error: Option<u16>,
 }
 
-priv fn find_integrity(d: [u8]) -> Option<u64> {
+/// Reads a binding response that is signed with `password`.
+pub fn read_binding_response(datagram: [u8], password: str) -> Option<BindingResponse> {
+    let d = datagram
+    if d.len > MAX_STUN_BYTES || !is_stun(d) || std.bytes.load_u16_be(d, 2).to_u64() != d.len - 20 { return .None }
+    let kind = std.bytes.load_u16_be(d, 0)
+    if kind != TYPE_BINDING_SUCCESS && kind != TYPE_BINDING_ERROR { return .None }
+    let integrity_at = find_attribute(d, d.len, ATTR_MESSAGE_INTEGRITY, 20) ?? return .None
+    if std.bytes.load_u16_be(d, integrity_at + 2) != 20 || !verify_integrity(d, integrity_at, password) { return .None }
+    let error: Option<u16> = .None
+    if kind == TYPE_BINDING_ERROR {
+        let at = find_attribute(d, integrity_at, ATTR_ERROR_CODE, 4) ?? return .None
+        error = .Some((d[at + 6] & 7).to_u16() * 100 + d[at + 7].to_u16())
+    }
+    .Some(BindingResponse { transaction: transaction_of(d), error })
+}
+
+/// The transaction of a datagram that `is_stun`.
+pub fn transaction_of(datagram: [u8]) -> [u8; 12] requires datagram.len >= 20 {
+    let out: [u8; 12] = [0; 12]
+    let _ = std.slice.copy_bytes(mut out, datagram[8..20])
+    out
+}
+
+/// Where the first attribute of this `kind` starts before `end`, if its value has `min_len` bytes.
+priv fn find_attribute(d: [u8], end: u64, kind: u16, min_len: u64) -> Option<u64> {
     let at: u64 = 20
-    while d.len - at >= 4 {
+    while end - at >= 4 {
         let len: u64 = std.bytes.load_u16_be(d, at + 2).to_u64()
         let padded: u64 = ((len + 3) >> 2) << 2
-        if padded > d.len - at - 4 { return .None }
-        if std.bytes.load_u16_be(d, at) == ATTR_MESSAGE_INTEGRITY {
-            return if len == 20 { .Some(at) } else { .None }
-        }
+        if padded > end - at - 4 { return .None }
+        if std.bytes.load_u16_be(d, at) == kind { return if len >= min_len { .Some(at) } else { .None } }
         at = at + 4 + padded
     }
     .None
@@ -271,14 +291,15 @@ pub fn write_binding_success(mut out: std.bytes.Bytes, transaction: [u8; 12], ma
     write_integrity_and_fingerprint(mut out, start, password)
 }
 
-/// Writes a 400, 401, 420 or 487 binding error response. MESSAGE-INTEGRITY is included only when
+/// Writes a 400, 401, 403, 420 or 487 binding error response. MESSAGE-INTEGRITY is included only when
 /// `password` is `.Some`, because a request that failed authentication has no shared secret.
 /// FINGERPRINT is always written.
 pub fn write_binding_error(mut out: std.bytes.Bytes, transaction: [u8; 12], code: u16, password: Option<str>)
-    requires code == 400 || code == 401 || code == 420 || code == 487 {
+    requires code == 400 || code == 401 || code == FORBIDDEN || code == 420 || code == 487 {
     let reason = match code {
         400 => "Bad Request",
         401 => "Unauthenticated",
+        FORBIDDEN => "Forbidden",
         420 => "Unknown Attribute",
         _ => "Role Conflict",
     }
