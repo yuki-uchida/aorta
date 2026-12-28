@@ -77,6 +77,7 @@ All of these are fixed.
   - It refused LiveKit's handshake because of a mark that says "I could speak DTLS 1.3".
   - It forgot a request for consent when it sent the next one, so an answer that took longer than 5 seconds didn't count.
   - `apps/call` dropped the answers to our own checks, because they don't name the call they belong to. An ICE-lite server could not call our apps.
+- Firefox nominates every address of ours that works and then asks for consent at only one of them, which need not be the last. When we took the last one's silence for the end, calls over two paths were cut after 30 seconds. Now we move to the one that Firefox uses after 10 seconds.
 - After an ICE restart we no longer took audio from the old address. Chrome sends one more packet of each track from there. The old address now counts for three more seconds.
 
 ## What is missing
