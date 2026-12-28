@@ -78,35 +78,52 @@ WsConnect.new(nonce, seed, max_message)  .write_request(..)  .accept(head) -> Ws
 
 ## rtc: WebRTC
 
-Audio with browsers and with SFUs, one track each way. We answer offers as ICE-lite, or make the offer and the ICE checks ourselves.
+Calls with browsers and with SFUs: audio tracks and data channels over one connection. Either side may make the offer, the first one and any later one. We answer as ICE-lite when anybody can reach us directly, and make ICE checks ourselves otherwise.
 
 ```blood
 Identity.new(entropy: [u8; 32], now_unix: u64) -> Identity       // a P-256 key and a self-signed certificate; one per process is enough
-Peer.answer(identity, offer: str, address: Addr, entropy: [u8; 64], now) -> Answered { peer, sdp } fails { BadSdp }
-Peer.offer(identity, address: Addr, direction: Direction, entropy: [u8; 64], now) -> Offered { peer, sdp }
-peer.accept(now, answer: str) fails { BadSdp }                    // takes the answer to our offer and starts to connect
-peer.add_candidate(now, candidate: str)                           // one that came after the SDP
-peer.receive(now, identity, from: Addr, datagram, mut out: Vec<Transmit>, mut events: Vec<PeerEvent>)
-peer.send(now, payload: [u8], mut out)                            // 20 ms of encoded audio
-peer.deadline()  peer.tick(now, mut out, mut events)  peer.close(now, mut out)
-peer.codec() -> Codec                                             // G722 / Pcmu / Pcma
-peer.ufrag() -> str   peer_of(datagram) -> Option<str>            // to share one UDP port among many peers
-peer.has(addr) -> bool                                            // has this address sent STUN with a valid signature?
+Reach { udp: Addr, tcp, mapped, relay }                           // where the other side can reach us; only `udp` has to be there
+Peer.new(identity, reach, entropy: [u8; 64]) -> Peer
 
-PeerEvent: Connected / Audio { payload } / Lost / Closed { why }
+peer.answer(now, offer: str) -> str fails { BadSdp }              // the first offer of the other side, or a later one
+peer.add_audio(direction) -> u64   peer.open_channel(label)       // what we want ourselves; `needs_offer` is true until it is agreed on
+peer.restart(now, reach)                                          // we can be reached elsewhere now (ICE restart)
+peer.needs_offer() -> bool   peer.offer() -> str   peer.accept(now, answer: str) fails { BadSdp }
+peer.add_candidate(now, candidate: str)                           // one that came apart from the SDP
+
+peer.claims(from: Addr, datagram) -> bool                         // to share one UDP port among many peers
+peer.receive(now, identity, from: Addr, datagram, mut out: Vec<Transmit>, mut events: Vec<PeerEvent>)
+peer.tracks() -> Vec<AgreedTrack>   peer.sending(track) -> Option<Codec>    // Opus / G722 / Pcmu / Pcma
+peer.send(now, track, payload: [u8], mut out)                     // 20 ms of encoded audio
+peer.send_message(now, channel, message, mut out) fails { ChannelError }    // Text or Binary
+peer.close_channel(now, channel, mut out)
+peer.deadline()  peer.tick(now, mut out, mut events)  peer.close(now, mut out)
+
+PeerEvent: Connected / Audio { track, codec, payload } / Lost { track }
+         / ChannelOpen { channel, label } / Message { channel, message } / ChannelClosed { channel } / Closed { why }
+
+Turn.new(login, stream, family, entropy, now)                     // our place on a TURN server, for all calls together
+turn.send(now, to, data, mut out)  turn.receive(now, packet, mut out) -> TurnEvent  turn.relayed() -> Option<Addr>
+Deframer.new(kind)  .push(bytes, mut packets)   frame(packet, mut out)    // datagrams in a TCP stream
 ```
 
+- `Session` holds what this side wants, what both sides agreed on and an offer of ours without its answer. It gives out an `Agreement`, and `Peer` makes the call match it. So a first offer and a later one take the same way, and a failed one changes nothing.
+- A section keeps its place in the SDP for the whole call. A track that the other side refuses is not asked for again. If both sides offer at once, answering the other's offer drops ours, and `needs_offer` stays true until the next one.
+- An `Addr` says how a datagram goes: over UDP, over a TCP connection or through our TURN server. ICE tries the direct way first and the others a second later. The app moves the bytes (`apps/lines`).
 - The order matters. We speak DTLS only with a peer that has sent STUN with a valid signature, and take audio only from a peer that has finished DTLS. A STUN signature alone doesn't stop a forged source address, so DTLS starts with a `HelloVerifyRequest` that proves the round trip. Anyone can send what arrives before that proof, so it changes no state and gets no refusal. We never send an unproven peer more than we received from it.
-- When we answer, the browser chooses the address. We send to the one that its last valid STUN with `USE-CANDIDATE` came from. The conversation goes on when a phone moves from Wi-Fi to the mobile network.
-- When we offer, or when the other side is ICE-lite, we choose. We check up to 16 candidates and nominate the first that answers, twice a second until the peer sends more than STUN. After that we ask for consent every 4 to 6 seconds (RFC 7675).
+- When we answer as ICE-lite, the browser chooses the address. We send to the one that its last valid STUN with `USE-CANDIDATE` came from. The conversation goes on when a phone moves from Wi-Fi to the mobile network.
+- When we choose, we check up to 32 candidates and nominate the first that answers, twice a second until the peer sends more than STUN. After that we ask for consent every 4 to 6 seconds (RFC 7675).
+- A restart has a login of its own. The old address stays in use until the new login has one.
+- When the first section goes, the others lose the transport they shared, and browsers start ICE and DTLS again. We wait for the new DTLS handshake and use the old keys until it is done, because other peers keep their transport. Data channels end with the old transport.
 - We close when no valid STUN comes for 30 seconds, or no answer to ours when we choose, or when the peer takes its consent back with a 403. We give up when no connection is made within 30 seconds.
 - The first audio that `send` sends after a pause carries the marker, and its timestamp moves on by the time that passed.
-- Inside: STUN (RFC 8489) and ICE (RFC 8445), SDP (RFC 8866, 8829), both sides of DTLS 1.2 (RFC 6347, with use_srtp from RFC 5764), SRTP (RFC 3711), RTP and RTCP (RFC 3550), and a reordering buffer.
+- A packet belongs to the track that its header extension names (RFC 9143), else to the one that knows its source, else to the only one that takes its payload type.
+- Data channels run on our own SCTP over DTLS. It has one path, no heartbeats and no restart, since ICE and DTLS know better whether the peer is there. A message has at most 256 KiB and 1 MiB may wait to be sent.
+- Inside: STUN (RFC 8489), ICE (RFC 8445, and RFC 6544 for TCP), TURN (RFC 8656), SDP (RFC 8866, 8829), both sides of DTLS 1.2 (RFC 6347, with use_srtp from RFC 5764), SRTP (RFC 3711), RTP and RTCP (RFC 3550), SCTP (RFC 9260, 3758 and 6525), data channels (RFC 8831 and 8832), and a reordering buffer.
 - For cryptography we use `std.crypto` (AES-GCM, SHA, HMAC, X25519) and write only what it lacks, P-256 and AES-CM. Calculations that touch secrets take constant time.
 - We check the peer's certificate against the fingerprint in the SDP and don't connect if they differ.
-- The audio codecs are G.722 (16 kHz) and G.711. Every browser has them, and they are small to write. Opus comes later.
 - `FakeBrowser` plays the browser's side, to try a call without a network. Only tests use it.
-- Not included: video, data channels, TURN, a second offer in the same call, DTLS 1.3.
+- Not included: video, simulcast, asking again for lost packets, DTLS 1.3.
 - [webrtc-interop.md](webrtc-interop.md) lists the browsers, libraries and SFUs it has been tried with, and what is missing for more of them.
 
 ## sound: audio processing
@@ -114,12 +131,15 @@ PeerEvent: Connected / Audio { payload } / Lost / Closed { why }
 ```blood
 decode_pcm16 / encode_pcm16        // between 16-bit integers and [f32]
 ulaw / alaw / G722Encoder / G722Decoder
+OpusDecoder.new(channels)  .decode(packet, mut out) fails { BadOpus }  .lost(mut out)   // 48 kHz
+OpusEncoder.new(bytes)     .encode(samples, mut out)                     // 20 ms of 48 kHz mono into packets of that size
 Resampler.new(from_hz, to_hz)      // a windowed sinc without breaks between calls
 Gate                               // finds the start and end of speech from the energy
 write_wav / read_wav
 ```
 
-- A sample is an `f32` from -1 to 1. There is one channel.
+- A sample is an `f32` from -1 to 1. There is one channel, except where Opus has two.
+- `OpusDecoder` reads all of Opus (RFC 6716, RFC 8251): SILK, CELT and both together. It passes the official test vectors. `OpusEncoder` writes only what we need, CELT with 20 ms of one channel and a constant size. `apps/call` sends 32 kbit/s.
 - `Gate` takes the quietest recent time as the noise floor and calls it speech when the sound is 10 dB above that. For the first 4 seconds it assumes a room at -40 dBFS, so it hears someone who speaks right after connecting. It uses no trained model.
 
 ## voice: the conversation engine
@@ -272,9 +292,9 @@ Talk                               // one conversation: finds speech, records it
 SocketLine                         // audio over WebSocket
   line.receive(bytes, mut out: Bytes, mut heard: Vec<f32>, mut texts: Vec<str>) -> bool    // false if it closed
   line.send(frame, mut out)   line.flush(mut out)   line.text(json, mut out)   line.close(mut out)
-RtcDesk                            // all WebRTC calls: sorts what arrives on one UDP port into calls, and encodes and decodes
-  desk.answer(now, offer, address, entropy) -> { call: u64, sdp: str } fails { rtc.BadSdp }
-  desk.replace(now, old, offer, address, entropy, mut out)            // reconnects: ends old if the offer is valid; works even when full
+RtcDesk                            // all WebRTC calls, each with one audio track: sorts what arrives into calls, and encodes and decodes
+  desk.answer(now, offer, reach, entropy) -> { call: u64, sdp: str } fails { rtc.BadSdp }
+  desk.replace(now, old, offer, reach, entropy, mut out)              // reconnects: ends old if the offer is valid; works even when full
   desk.receive(now, from, datagram, mut out: Vec<rtc.Transmit>, mut events: Vec<DeskEvent>)   // Connected / Heard / Closed, each with its call
   desk.send(now, call, frame, mut out)   desk.close(now, call, mut out)   desk.deadline()   desk.tick(now, mut out, mut events)
 ```

@@ -6,8 +6,8 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 | --- | --- |
 | `lib/evloop` | Listens and connects over TCP and UDP, and keeps the time. The only part that touches the OS |
 | `lib/web` | Reads and writes HTTP/1.1, WebSocket and SSE |
-| `lib/rtc` | WebRTC audio with browsers and SFUs (ICE, DTLS, SRTP, RTP) |
-| `lib/sound` | G.722, G.711, resampling, speech detection, WAV |
+| `lib/rtc` | WebRTC with browsers and SFUs: audio tracks, data channels, TURN (ICE, DTLS, SRTP, SCTP) |
+| `lib/sound` | Opus, G.722, G.711, resampling, speech detection, WAV |
 | `lib/voice` | Turns, interruptions, history, and the format of requests to language models, speech recognition and speech synthesis |
 | `lib/studio` | The format of a conversation flow, and its checks, runner and editor |
 
@@ -37,6 +37,8 @@ blood run --release studio_app.main -- \
     --stt http://127.0.0.1:8000/v1 --stt-model whisper-1 \
     --tts http://127.0.0.1:8001/v1 --tts-model tts-1 --voice alloy
 ```
+
+When UDP can't get through, the builder can take calls over TCP (`--tcp-port PORT`) or through a TURN server (`--turn turn:192.0.2.1:3478 --turn-user NAME`, with the password in the environment variable `STUDIO_TURN_PASSWORD`).
 
 `-- --help` lists every option. The pages of both apps open only on your own computer (`127.0.0.1`).
 
