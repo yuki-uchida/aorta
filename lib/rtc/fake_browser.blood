@@ -518,6 +518,7 @@ pub fn FakeBrowser.offer(b: FakeBrowser) -> str {
 pub fn FakeBrowser.offer_codec(b: FakeBrowser, codec: Codec) -> str {
     let fp = Identity.fingerprint(b.client.identity)
     let (pt, name) = match codec {
+        .Opus => ("111", "opus"),
         .G722 => ("9", "G722"),
         .Pcmu => ("0", "PCMU"),
         .Pcma => ("8", "PCMA"),

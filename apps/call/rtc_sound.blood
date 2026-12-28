@@ -29,6 +29,7 @@ pub fn RtcSound.new(codec: rtc.Codec) -> RtcSound {
 /// Encodes 20 ms of 16 kHz samples as one 160-byte payload appended to `out`.
 pub fn RtcSound.encode(mut s: RtcSound, samples: [f32], mut out: std.bytes.Bytes) {
     match s.codec {
+        .Opus => {},
         .G722 => s.g722_enc.encode(samples, mut out),
         .Pcmu => {
             let narrow: Vec<f32> = []
@@ -47,6 +48,7 @@ pub fn RtcSound.encode(mut s: RtcSound, samples: [f32], mut out: std.bytes.Bytes
 pub fn RtcSound.decode(mut s: RtcSound, payload: [u8], mut out: Vec<f32>) {
     let before = out.len()
     match s.codec {
+        .Opus => {},
         .G722 => s.g722_dec.decode(payload, mut out),
         .Pcmu => {
             let narrow: Vec<f32> = []

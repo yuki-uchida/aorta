@@ -69,7 +69,7 @@ priv fn Echo.answer(mut e: Echo, conn: u64, request: web.Request, mut io: evloop
 }
 
 priv fn codec_name(codec: rtc.Codec) -> str {
-    match codec { .G722 => "G722", .Pcmu => "PCMU", .Pcma => "PCMA" }
+    match codec { .Opus => "opus", .G722 => "G722", .Pcmu => "PCMU", .Pcma => "PCMA" }
 }
 
 priv fn Echo.entropy(e: Echo, id: u64) -> [u8; 64] {

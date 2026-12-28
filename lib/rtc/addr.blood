@@ -1,11 +1,34 @@
 namespace rtc
 
+/// How a datagram gets to an address.
+@derive(Copy, Eq, Hash, Show)
+pub enum Via {
+    Udp,
+    /// Over the TCP connection whose other end is the address (RFC 6544).
+    Tcp,
+    /// Through our TURN server (RFC 8656).
+    Relay,
+}
+
 /// Where a datagram came from or goes to. An IPv4 address uses the first four bytes of `ip`.
 @derive(Copy, Eq, Hash, Show)
 pub struct Addr {
+    pub via: Via = .Udp,
     pub is_v6: bool = false,
     pub ip: [u8; 16],
     pub port: u16,
+}
+
+/// Where the other side can reach us.
+@derive(Eq, Show)
+pub struct Reach {
+    pub udp: Addr,
+    /// What a STUN or TURN server sees when we send from `udp`.
+    pub mapped: Option<Addr> = .None,
+    /// Where we accept TCP connections.
+    pub tcp: Option<Addr> = .None,
+    /// Where our TURN server takes datagrams for us.
+    pub relay: Option<Addr> = .None,
 }
 
 /// A datagram to send.

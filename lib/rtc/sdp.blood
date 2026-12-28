@@ -12,9 +12,10 @@ priv const OUR_PROTOCOL: str = "UDP/TLS/RTP/SAVPF"
 priv const OUR_MID: str = "0"
 priv const CANDIDATE_PRIORITY: u64 = 2_130_706_431
 
-/// An audio codec this answerer can speak.
+/// An audio codec, the best one first.
 @derive(Copy, Eq, Hash, Show)
 pub enum Codec {
+    Opus,
     G722,
     Pcmu,
     Pcma,
@@ -350,7 +351,7 @@ pub fn write_offer(local: Local, direction: Direction) -> str {
 
 /// The payload type the offer gives `codec`.
 pub fn Offer.payload_type(o: Offer, codec: Codec) -> Option<u8> {
-    match codec { .G722 => o.g722, .Pcmu => o.pcmu, .Pcma => o.pcma }
+    match codec { .Opus => .None, .G722 => o.g722, .Pcmu => o.pcmu, .Pcma => o.pcma }
 }
 
 priv fn direction_name(d: Direction) -> str {
@@ -394,7 +395,7 @@ priv fn write_answer_section(mut b: std.text.Builder, o: Offer, local: Local, co
     }
     push_connection(mut b, local, if o.passive { "active" } else { "passive" }, o.mid, direction)
     // G.722 samples at 16000 Hz, but RFC 3551, section 4.5.2 fixes its SDP clock rate at 8000.
-    push_rtpmap(mut b, pt, match codec { .G722 => "G722", .Pcmu => "PCMU", .Pcma => "PCMA" })
+    push_rtpmap(mut b, pt, match codec { .Opus => "opus", .G722 => "G722", .Pcmu => "PCMU", .Pcma => "PCMA" })
     if o.telephone_event is .Some(te) {
         push_rtpmap(mut b, te, "telephone-event")
         b.push_str("a=fmtp:")
@@ -842,6 +843,7 @@ priv fn first_codec_of(formats: [str], maps: [RtpmapKind; 128]) -> Option<(Codec
 
 priv fn known_codec_of(formats: [str], maps: [RtpmapKind; 128], codec: Codec) -> Option<u8> {
     let want: RtpmapKind = match codec {
+        .Opus => return .None,
         .G722 => .G722,
         .Pcmu => .Pcmu,
         .Pcma => .Pcma,
@@ -854,6 +856,7 @@ priv fn known_codec_of(formats: [str], maps: [RtpmapKind; 128], codec: Codec) ->
         let entry = maps[raw_pt]
         if entry == .Unset {
             let matched = match codec {
+                .Opus => false,
                 .G722 => pt == 9,
                 .Pcmu => pt == 0,
                 .Pcma => pt == 8,

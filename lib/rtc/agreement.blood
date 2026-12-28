@@ -1,0 +1,60 @@
+/// What an offer and its answer settle, in the form that the rest of a call works with.
+namespace rtc
+
+/// How we take part in ICE (RFC 8445, sections 2.5 and 6.1.1).
+@derive(Copy, Eq, Show)
+pub enum IceRole {
+    /// Answers checks and makes none.
+    Lite,
+    /// Makes checks and chooses the address.
+    Controlling,
+    /// Makes checks and leaves the choice to the other side.
+    Controlled,
+}
+
+/// A codec and the RTP payload type it goes by.
+@derive(Copy, Eq, Show)
+pub struct Format {
+    pub codec: Codec,
+    pub number: u8,
+}
+
+/// One audio track as both sides want it now.
+@derive(Eq, Show)
+pub struct AgreedTrack {
+    pub track: u64,
+    /// The name of its section in the SDP.
+    pub mid: str,
+    /// What the other side calls the stream in `a=msid`, or nothing.
+    pub name: str,
+    /// Our source.
+    pub ssrc: u32,
+    /// What we send, unless the other side or we don't want it.
+    pub send: Option<Format>,
+    /// What may come. Empty when we receive nothing.
+    pub receive: Vec<Format>,
+    /// Payload types that take a sequence number but have no audio for us, such as telephone events.
+    pub silent: Vec<u8>,
+    /// The sources the other side announced in `a=ssrc`.
+    pub sources: Vec<u32>,
+}
+
+/// The other end of the SCTP association (RFC 8841).
+@derive(Copy, Eq, Show)
+pub struct DataSection {
+    pub port: u16,
+    pub max_message: u64,
+}
+
+/// Everything that holds from one answer to the next.
+@derive(Eq)
+pub struct Agreement {
+    pub local: IceLogin,
+    pub remote: Remote,
+    pub ice: IceRole,
+    pub dtls_client: bool,
+    pub tracks: Vec<AgreedTrack>,
+    pub data: Option<DataSection>,
+    /// The number of the RTP header extension that carries the mid (RFC 9143, section 15).
+    pub mid_extension: Option<u8>,
+}
