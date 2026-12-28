@@ -831,19 +831,21 @@ test('the editor page in English shows no Japanese text in any panel', { timeout
       ['reminder', 'Appointment reminder call'],
     ];
     for (const [key, name] of templates) {
+      const beforeId = await page.evaluate('currentId');
       await page.click('#btn-new');
       await page.waitForSelector('#template-dialog[open]', { timeoutMs: 3000 });
       await noJapanese('template dialog for ' + key);
       assert.equal(await page.evaluate('document.querySelectorAll("#template-list .tpl-card").length'), 3);
       await page.click(`.tpl-card[data-template="${key}"]`);
-      await page.waitFor(`!document.getElementById("template-dialog").open && flow.name === ${JSON.stringify(name)} && flow.nodes.length > 3`, { description: 'opened template ' + key });
+      await page.waitFor(`!document.getElementById("template-dialog").open && currentId !== ${JSON.stringify(beforeId)} && flow.name === ${JSON.stringify(name)} && flow.nodes.length > 3`, { timeoutMs: 10_000, description: 'opened template ' + key });
       await noJapanese('template ' + key);
     }
 
+    const beforeNodeTests = await page.evaluate('currentId');
     await page.click('#btn-new');
     await page.waitForSelector('#template-dialog[open]', { timeoutMs: 3000 });
     await page.click('.tpl-card[data-template="clinic"]');
-    await page.waitFor(`!document.getElementById("template-dialog").open && flow.name === "Clinic booking line"`, { description: 'clinic template for node tests' });
+    await page.waitFor(`!document.getElementById("template-dialog").open && currentId !== ${JSON.stringify(beforeNodeTests)} && flow.name === "Clinic booking line"`, { timeoutMs: 10_000, description: 'clinic template for node tests' });
     await page.click('#canvas');
     await page.evaluate('document.getElementById("canvas").focus()');
     await pressMod(page, 'a');
@@ -917,10 +919,11 @@ test('the editor page in English shows no Japanese text in any panel', { timeout
     await page.click('#export-dialog [data-close]');
     await page.waitFor('!document.getElementById("export-dialog").open');
 
+    const beforeTrial = await page.evaluate('currentId');
     await page.click('#btn-new');
     await page.waitForSelector('#template-dialog[open]', { timeoutMs: 3000 });
     await page.click('.tpl-card[data-template="clinic"]');
-    await page.waitFor(`!document.getElementById("template-dialog").open && flow.name === "Clinic booking line" && flow.nodes.length === 22`, { description: 'clinic template for trial run' });
+    await page.waitFor(`!document.getElementById("template-dialog").open && currentId !== ${JSON.stringify(beforeTrial)} && flow.name === "Clinic booking line" && flow.nodes.length === 22`, { timeoutMs: 10_000, description: 'clinic template for trial run' });
     await page.click('#try-open');
     await page.waitFor('!document.getElementById("try-panel").hidden');
     await noJapanese('trial setup');
