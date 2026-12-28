@@ -437,8 +437,8 @@ priv fn dtls_receive_inner(
             _ => progress = p,
         }
         match progress {
-            .Connected | .Closed { .. } => break,
-            .Nothing => {},
+            .Closed { .. } => break,
+            .Connected | .Nothing => {},
         }
         if dtls_state_hello(s.state) && out.len() > sent { break }
     }

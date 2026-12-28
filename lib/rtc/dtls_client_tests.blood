@@ -680,11 +680,59 @@ test "doubled, reversed and every single lost datagram still complete the handsh
     }
 }
 
+priv fn client_test_joined(datagrams: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for d in datagrams { out.push_bytes(d.view_of()) }
+    out
+}
+
+test "a close_notify in the same datagram as Finished closes either side" {
+    let client_identity = Identity.new([1u8; 32], 1_700_000_000u64)
+    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
+    for client_closes in [true, false] {
+        let client = DtlsClient.new(std.crypto.sha256(Identity.certificate(server_identity)), [3u8; 32], 0)
+        let server = DtlsServer.new(std.crypto.sha256(Identity.certificate(client_identity)), [4u8; 32], 0)
+        let flight: Vec<Vec<u8>> = []
+        client.tick(0, mut flight)
+        // The cookie, then the server's flight.
+        for _ in 0..2 {
+            let replies: Vec<Vec<u8>> = []
+            for d in flight { server.receive(0, server_identity, client_test_addr(), d, mut replies) }
+            flight = []
+            for d in replies { client.receive(0, client_identity, d, mut flight) }
+        }
+        let progress: DtlsProgress = .Nothing
+        if client_closes {
+            let goodbye = alert(ALERT_LEVEL_WARNING, Alert { code: ALERT_CLOSE_NOTIFY })
+            flight.push(client.client_keys.seal(CONTENT_ALERT, goodbye.view_of())?)
+            progress = server.receive(0, server_identity, client_test_addr(), client_test_joined(flight), mut [])
+        } else {
+            let last: Vec<Vec<u8>> = []
+            for d in flight { server.receive(0, server_identity, client_test_addr(), d, mut last) }
+            server.close(mut last)
+            progress = client.receive(0, client_identity, client_test_joined(last), mut [])
+        }
+        assert progress == .Closed { failed: false }
+    }
+}
+
 test "a wrong server fingerprint fails with bad_certificate" {
     let st = client_test_stage(true, false)
     let dgs = client_test_write_flight(client_test_copy_flight(st.server_flight.view_of()))?
     let (progress, out) = client_test_feed(mut st.client, st.client_identity, dgs)
     client_test_expect_failure(progress, out, ALERT_BAD_CERTIFICATE)
+}
+
+test "a ServerHello without renegotiation_info fails with handshake_failure" {
+    let st = client_test_stage(false, false)
+    let msgs = client_test_copy_flight(st.server_flight.view_of())
+    let sh = read_server_hello(msgs[0].body.view_of())?
+    msgs[0].body = server_hello(sh.random, sh.session_id.view_of(), ServerHelloExtensions {
+        extended_master_secret: true, use_srtp: true, renegotiation_info: false, ec_point_formats: true,
+    })
+    let dgs = client_test_write_flight(msgs)?
+    let (progress, out) = client_test_feed(mut st.client, st.client_identity, dgs)
+    client_test_expect_failure(progress, out, ALERT_HANDSHAKE_FAILURE)
 }
 
 test "a bad ServerKeyExchange signature fails with decrypt_error" {
@@ -784,13 +832,7 @@ test "a ServerHello random ending in the TLS 1.3 downgrade mark is accepted" {
     assert r.connected && r.keys_equal
 }
 
-test "a ServerHello without renegotiation_info is accepted, but a non-empty one is refused" {
-    let client_identity = Identity.new([1u8; 32], 1_700_000_000u64)
-    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
-    let random: [u8; 32] = [0x33u8; 32]
-    let r = client_test_scripted_server(server_identity, client_identity, random, false, EcdheGroup.X25519)?
-    assert r.connected && r.keys_equal
-
+test "a ServerHello whose renegotiation_info is not empty is refused" {
     let st = client_test_stage(false, false)
     let msgs = client_test_copy_flight(st.server_flight.view_of())
     let sh = read_server_hello(msgs[0].body.view_of())?

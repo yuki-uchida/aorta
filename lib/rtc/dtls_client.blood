@@ -221,6 +221,8 @@ priv fn dtls_client_step_hello(
         if !known { fail Alert { code: ALERT_UNSUPPORTED_EXTENSION } }
     }
     if !sh.extended_master_secret { fail Alert { code: ALERT_HANDSHAKE_FAILURE } }
+    // RFC 9325, section 3.5 asks this even of a client that never renegotiates.
+    if !sh.renegotiation_info { fail Alert { code: ALERT_HANDSHAKE_FAILURE } }
     if !sh.use_srtp { fail Alert { code: ALERT_HANDSHAKE_FAILURE } }
     if sh.srtp_profiles.len() != 1u64 || sh.srtp_profiles[0] != SRTP_AES128_CM_HMAC_SHA1_80
         || sh.srtp_mki.len() != 0u64 {
@@ -492,8 +494,8 @@ priv fn dtls_client_receive_inner(
             _ => progress = p,
         }
         match progress {
-            .Connected | .Closed { .. } => break,
-            .Nothing => {},
+            .Closed { .. } => break,
+            .Connected | .Nothing => {},
         }
     }
     progress
