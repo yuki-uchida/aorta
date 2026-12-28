@@ -208,6 +208,15 @@ test "a message is whole only with all its pieces, and ordered ones wait for the
     assert got.map(|m| std.bytes.to_str(m.bytes) ?? "")[4..] == ["before", "after"]
 }
 
+test "a message whose number has come before counts once" {
+    let i = inbox_of()
+    let got: Vec<SctpMessage> = []
+    for part in [data_of(1, 5, 1, "be", b"second"), data_of(2, 5, 1, "be", b"again"), data_of(3, 5, 0, "be", b"first")] {
+        assert i.take(0, part.clone(), mut got)
+    }
+    assert got.map(|m| std.bytes.to_str(m.bytes) ?? "") == ["first", "second"] && i.bytes == 0
+}
+
 test "a sender without limits ends the association, and one that is only ahead has to wait" {
     let i = inbox_of()
     let piece = Vec.filled(60_000, 1u8)
