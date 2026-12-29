@@ -42,3 +42,4 @@ Our own program in the same trials. The median of five, or of ten for the start.
 - Once, in a run at full load, every attempt to save a flow failed from one moment on. It didn't happen again in 40 more runs, and the cause isn't known. See [todo.md](../todo.md).
 - One test with Chrome over TCP failed once in a run that took three times as long as usual. It didn't happen again either.
 - The programs' own logs weren't kept. Each trial writes over the one before.
+- On a busy computer `meter.py` sometimes took a second for longer than it was when it turned cycles into processor time, and then a trial seemed to have cost too much. That was found and corrected after these trials. It met all contestants alike and is one reason for the wide ranges. Memory and time aren't touched by it.

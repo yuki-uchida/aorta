@@ -22,6 +22,9 @@ for f, res, args in [
     (k32.TerminateJobObject, W.BOOL, [W.HANDLE, W.UINT]),
     (k32.OpenProcess, W.HANDLE, [W.DWORD, W.BOOL, W.DWORD]),
     (k32.CloseHandle, W.BOOL, [W.HANDLE]),
+    (k32.GetCurrentProcess, W.HANDLE, []),
+    (k32.GetPriorityClass, W.DWORD, [W.HANDLE]),
+    (k32.SetPriorityClass, W.BOOL, [W.HANDLE, W.DWORD]),
     (k32.QueryProcessCycleTime, W.BOOL, [W.HANDLE, C.POINTER(C.c_uint64)]),
     (psapi.GetProcessMemoryInfo, W.BOOL, [W.HANDLE, C.c_void_p, W.DWORD]),
     (ntdll.NtResumeProcess, C.c_long, [W.HANDLE]),
@@ -50,17 +53,21 @@ class Limits(C.Structure):
 
 
 def cycles_per_second():
-    """The best of a few short runs, so that a run that lost the processor doesn't count."""
+    """The best of many runs of a millisecond, at high priority. On a busy computer longer ones are nearly all
+    interrupted, and then the whole trial seems to have cost more, once six times as much."""
     me = k32.OpenProcess(0x1000, False, os.getpid())
+    before = k32.GetPriorityClass(me)
+    k32.SetPriorityClass(k32.GetCurrentProcess(), 0x80)
     best = 0
-    for _ in range(8):
+    for _ in range(100):
         a, b = C.c_uint64(), C.c_uint64()
         t0 = time.perf_counter()
         k32.QueryProcessCycleTime(me, C.byref(a))
-        while time.perf_counter() - t0 < 0.03:
+        while time.perf_counter() - t0 < 0.001:
             pass
         k32.QueryProcessCycleTime(me, C.byref(b))
         best = max(best, (b.value - a.value) / (time.perf_counter() - t0))
+    k32.SetPriorityClass(k32.GetCurrentProcess(), before)
     k32.CloseHandle(me)
     return best
 
