@@ -1,0 +1,48 @@
+/// The checksums of SCTP and STUN. The standard library has both, but it is made for files: its tables would be
+/// 32 KB of every program with a call in it.
+namespace rtc
+
+/// `CRC32C[k][b]` is what the byte `b` with `k` bytes behind it adds to the checksum.
+priv const CRC32C: [[u32; 256]; 4] = crc32c_tables()
+
+@overflow(wrap)
+priv fn crc32c_tables() -> [[u32; 256]; 4] {
+    let tables = [[0u32; 256]; 4]
+    for b in 0..256u64 { tables[0][b] = shifted(b.to_u32(), 8, 0x82f6_3b78) }
+    for k in 1..4u64 {
+        for b in 0..256u64 {
+            let before = tables[k - 1][b]
+            tables[k][b] = (before >> 8) ^ tables[0][(before & 0xff).to_u64()]
+        }
+    }
+    tables
+}
+
+/// Divides by the polynomial for `bits` more bits, the lowest first.
+@overflow(wrap)
+priv fn shifted(value: u32, bits: u64, polynomial: u32) -> u32 {
+    let crc = value
+    for _ in 0..bits { crc = (crc >> 1) ^ (polynomial & (0 - (crc & 1))) }
+    crc
+}
+
+/// Goes on with a CRC-32C (RFC 9260, appendix A) that has come to `crc`, which is 0 at the start.
+@overflow(wrap)
+pub fn crc32c(crc: u32, bytes: [u8]) -> u32 {
+    let c = ~crc
+    let at: u64 = 0
+    while at + 4 <= bytes.len {
+        c ^= std.bytes.load_u32_le(bytes, at)
+        c = CRC32C[3][(c & 0xff).to_u64()] ^ CRC32C[2][(c >> 8 & 0xff).to_u64()] ^ CRC32C[1][(c >> 16 & 0xff).to_u64()] ^ CRC32C[0][(c >> 24).to_u64()]
+        at += 4
+    }
+    for byte in bytes[at..] { c = (c >> 8) ^ CRC32C[0][((c ^ byte.to_u32()) & 0xff).to_u64()] }
+    ~c
+}
+
+/// The CRC-32 of a STUN message (RFC 8489, section 14.7). Few and short messages need it, so it has no table.
+pub fn crc32(bytes: [u8]) -> u32 {
+    let c = u32.MAX
+    for byte in bytes { c = shifted(c ^ byte.to_u32(), 8, 0xedb8_8320) }
+    ~c
+}

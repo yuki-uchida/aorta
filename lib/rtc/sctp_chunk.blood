@@ -120,7 +120,7 @@ priv fn padded(size: u64) -> u64 { (size + 3) / 4 * 4 }
 
 /// CRC32c of the packet with a zero in place of the checksum (RFC 9260, section 6.8 and appendix A).
 priv fn sctp_checksum(packet: [u8]) -> u32 {
-    std.hash.crc32c_from(std.hash.crc32c_from(std.hash.crc32c(packet[0..8]), [0u8; 4]), packet[12..])
+    crc32c(crc32c(crc32c(0, packet[0..8]), [0u8; 4]), packet[12..])
 }
 
 /// Appends the chunk, or both if it has two reset parameters. Returns false if it can't be read.

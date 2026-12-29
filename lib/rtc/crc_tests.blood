@@ -1,0 +1,12 @@
+namespace rtc
+
+test "the checksums are those of the standard library, wherever the bytes are cut" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let bytes = Vec.from_fn(rng.next() % 300, |_| rng.next().to_u8())
+    assert crc32(bytes) == std.hash.crc32(bytes)
+    for cut in 0..bytes.len() + 1 { assert crc32c(crc32c(0, bytes[0..cut]), bytes[cut..]) == std.hash.crc32c(bytes) }
+}
+
+test "the check values of CRC-32 and CRC-32C come out" {
+    assert crc32(b"123456789") == 0xcbf4_3926 && crc32c(0, b"123456789") == 0xe306_9283
+}

@@ -408,7 +408,7 @@ priv fn write_fingerprint(mut out: std.bytes.Bytes, start: u64) {
     let fingerprint_at = out.len()
     let total_len: u64 = (fingerprint_at + 8) - (start + 20)
     out.put_u16_be(start + 2, total_len.to_u16())
-    let crc: u32 = std.hash.crc32(out.view_of()[start..fingerprint_at]) ^ FINGERPRINT_XOR
+    let crc: u32 = crc32(out.view_of()[start..fingerprint_at]) ^ FINGERPRINT_XOR
     out.push_u16_be(ATTR_FINGERPRINT)
     out.push_u16_be(4)
     out.push_u32_be(crc)
@@ -437,6 +437,6 @@ priv fn verify_integrity_key(d: [u8], integrity_at: u64, key: [u8]) -> bool {
 priv fn verify_fingerprint(d: [u8], fingerprint_at: u64) -> bool {
     if fingerprint_at < 20 || fingerprint_at + 8 != d.len { return false }
     let want: u32 = std.bytes.load_u32_be(d, fingerprint_at + 4) ^ FINGERPRINT_XOR
-    let got: u32 = std.hash.crc32(d[0..fingerprint_at])
+    let got: u32 = crc32(d[0..fingerprint_at])
     got == want
 }

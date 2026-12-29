@@ -5,8 +5,8 @@ import path from 'node:path';
 import { inWork } from '../work.mjs';
 
 const SCRIPTS = {
-  aiortc: (port) => [inWork('rtc/aiortc/.venv/Scripts/python.exe'), '-O', inWork('rtc/echoes/aiortc/echo.py'), port],
-  werift: (port) => ['node', inWork('rtc/echoes/werift/echo.mjs'), port],
+  aiortc: (port) => [inWork('rtc/work/aiortc/venv/Scripts/python.exe'), '-I', '-OO', inWork('rtc/work/aiortc/echo.py'), port],
+  werift: (port) => ['node', inWork('rtc/work/werift/echo.mjs'), port],
 };
 
 const programOf = (echo) => (echo.endsWith('.exe') ? path.resolve(echo) : inWork('rtc/bin', `${echo}.exe`));
