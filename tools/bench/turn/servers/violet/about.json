@@ -1,0 +1,7 @@
+{ "name": "violet", "language": "C", "license": "MPL-2.0", "site": "https://github.com/paullouisageneau/libjuice",
+  "newest": "github:paullouisageneau/libjuice", "builds": ["violet", "violet_small"],
+  "changed": "Nothing: every version is built as published, with the same main.c.",
+  "releases": {
+    "1.5.9": { "date": "2025-02-14" },
+    "1.7.2": { "date": "2026-05-27", "notes": "The changelogs since 1.5.9 say nothing about the speed, memory or size of the TURN server.", "source": "https://github.com/paullouisageneau/libjuice/releases" },
+    "1.7.6": { "date": "2026-11-29", "notes": "Caches the socket family instead of asking for it on every send.", "source": "https://github.com/paullouisageneau/libjuice/pull/385" } } }
