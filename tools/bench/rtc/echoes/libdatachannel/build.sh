@@ -1,17 +1,19 @@
 #!/bin/sh
-# Builds the libdatachannel echo from nothing: sh build.sh WORK
+# Builds the libdatachannel echo from nothing: sh build.sh WORK [VERSION]
 # Needs git, curl, uv, Visual Studio 2022 (or its Build Tools) and Git Bash.
-# Makes WORK/out/libdatachannel.exe (speed: OpenSSL) and
-# WORK/out/libdatachannel_small.exe (size: Mbed TLS) and copies them to ../../bin
-# next to this folder.
+# Makes BIN/libdatachannel@VERSION.exe (speed: OpenSSL) and
+# BIN/libdatachannel_small@VERSION.exe (size: Mbed TLS), BIN being
+# WORK/../../bin unless set.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd -W)
 mkdir -p "$1"
 WORK=$(cd "$1" && pwd -W)
-BIN=${BIN:-$HERE/../../bin}
+BIN=${BIN:-$WORK/../../bin}
+mkdir -p "$BIN"
+BIN=$(cd "$BIN" && pwd -W)
 
-DATACHANNEL=v0.25.0
+VERSION=${2:-0.25.0}
 VCPKG=2026.10.16
 MBEDTLS=3.6.8
 
@@ -43,9 +45,10 @@ if [ ! -d venv ]; then
 fi
 PATH="$(cd venv/Scripts && pwd):$PATH"
 
-if [ ! -d src ]; then
-  git clone --depth 1 --branch $DATACHANNEL --recurse-submodules --shallow-submodules \
-    https://github.com/paullouisageneau/libdatachannel src
+SOURCE=src-$VERSION
+if [ ! -d $SOURCE ]; then
+  git clone -c advice.detachedHead=false --depth 1 --branch v$VERSION --recurse-submodules --shallow-submodules \
+    https://github.com/paullouisageneau/libdatachannel $SOURCE
 fi
 
 # OpenSSL, static, release only, with vcpkg keeping all its files in WORK.
@@ -82,17 +85,15 @@ configure() {
 }
 
 finish() {
-  mkdir -p out "$BIN"
-  cp "$1/echo.exe" "out/$2.exe"
-  cp "$1/echo.exe" "$BIN/$2.exe"
+  cp "$1/echo.exe" "$BIN/$2@$VERSION.exe"
 }
 
 # Speed.
-configure speed "$HERE" "/O2 /Ob3" -DDATACHANNEL_SOURCE="$WORK/src" \
+configure speed-$VERSION "$HERE" "/O2 /Ob3" -DDATACHANNEL_SOURCE="$WORK/$SOURCE" \
   -DOPENSSL_ROOT_DIR="$WORK/vcpkg/installed/x64-windows-static" -DOPENSSL_USE_STATIC_LIBS=ON \
   -DOPENSSL_MSVC_STATIC_RT=ON
-cmake --build speed -j 4 --target echo >>speed.log
-finish speed libdatachannel
+cmake --build speed-$VERSION -j 4 --target echo >>speed-$VERSION.log
+finish speed-$VERSION libdatachannel
 
 # Size.
 if [ ! -f mbedtls-$MBEDTLS/.unpacked ]; then
@@ -108,11 +109,11 @@ configure mbedtls "$WORK/mbedtls-$MBEDTLS" "/O1 /Gy" -DENABLE_TESTING=OFF -DENAB
   -DCMAKE_INSTALL_PREFIX="$WORK/mbedtls-dist"
 cmake --build mbedtls -j 4 >>mbedtls.log
 cmake --install mbedtls >>mbedtls.log
-configure size "$HERE" "/O1 /Gy" -DDATACHANNEL_SOURCE="$WORK/src" -DUSE_MBEDTLS=ON \
+configure size-$VERSION "$HERE" "/O1 /Gy" -DDATACHANNEL_SOURCE="$WORK/$SOURCE" -DUSE_MBEDTLS=ON \
   -DCMAKE_PREFIX_PATH="$WORK/mbedtls-dist" \
   "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /utf-8 /EHsc /DMBEDTLS_USER_CONFIG_FILE=\\\"$HERE/mbedtls_config.h\\\"" \
   "-DCMAKE_C_FLAGS=/DWIN32 /D_WINDOWS /utf-8 /DMBEDTLS_USER_CONFIG_FILE=\\\"$HERE/mbedtls_config.h\\\""
-cmake --build size -j 4 --target echo >>size.log
-finish size libdatachannel_small
+cmake --build size-$VERSION -j 4 --target echo >>size-$VERSION.log
+finish size-$VERSION libdatachannel_small
 
-ls -l out
+ls -l "$BIN"/libdatachannel*@"$VERSION".exe

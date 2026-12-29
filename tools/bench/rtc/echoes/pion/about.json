@@ -1,0 +1,7 @@
+{ "name": "pion", "language": "Go", "license": "MIT", "site": "https://github.com/pion/webrtc",
+  "newest": "go:github.com/pion/webrtc/v4",
+  "changed": "Nothing is patched; each release is built with the module versions that its own go.mod asks for, all with the same Go.",
+  "releases": {
+    "4.1.6": { "date": "2025-10-15" },
+    "4.2.16": { "date": "2026-06-29", "notes": "4.2.0 turned on RACK in SCTP and lists allocation and atomics work in ice, rtp, interceptor and srtp.", "source": "https://github.com/pion/webrtc/releases/tag/v4.2.0" },
+    "4.2.32": { "date": "2026-12-27", "notes": "Its release notes name no work on speed, memory or size since 4.2.16.", "source": "https://github.com/pion/webrtc/releases" } } }

@@ -1,0 +1,7 @@
+{ "name": "aiortc", "language": "Python", "license": "BSD-3-Clause", "site": "https://github.com/aiortc/aiortc",
+  "newest": "pypi:aiortc",
+  "changed": "Nothing is patched; all run on Python 3.12.13, and each older release with the newest packages that its requirements allowed at its release date.",
+  "releases": {
+    "1.10.1": { "date": "2025-02-02" },
+    "1.15.0": { "date": "2026-07-13", "notes": "Its changelog names no work on speed or size since 1.10.1; 1.15.0 allows PyAV 17, which fixes a per-frame memory leak.", "source": "https://github.com/aiortc/aiortc/blob/main/docs/changelog.rst" },
+    "1.18.0": { "date": "2026-12-21", "notes": "Its changelog names no work on speed, memory or size since 1.15.0.", "source": "https://github.com/aiortc/aiortc/blob/main/docs/changelog.rst" } } }

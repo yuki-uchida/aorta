@@ -1,0 +1,124 @@
+diff --git a/src/dtls_srtp.c b/src/dtls_srtp.c
+index dd54616..e367f7d 100644
+--- a/src/dtls_srtp.c
++++ b/src/dtls_srtp.c
+@@ -158,6 +158,7 @@ int dtls_srtp_init(DtlsSrtp* dtls_srtp, DtlsSrtpRole role, void* user_data) {
+   dtls_srtp->user_data = user_data;
+   dtls_srtp->udp_send = dtls_srtp_udp_send;
+   dtls_srtp->udp_recv = dtls_srtp_udp_recv;
++  pthread_mutex_init(&dtls_srtp->write_lock, NULL);
+ 
+   mbedtls_ssl_config_init(&dtls_srtp->conf);
+   mbedtls_ssl_init(&dtls_srtp->ssl);
+@@ -235,6 +236,8 @@ void dtls_srtp_deinit(DtlsSrtp* dtls_srtp) {
+     srtp_dealloc(dtls_srtp->srtp_in);
+     srtp_dealloc(dtls_srtp->srtp_out);
+   }
++
++  pthread_mutex_destroy(&dtls_srtp->write_lock);
+ }
+ 
+ static int dtls_srtp_key_derivation(DtlsSrtp* dtls_srtp, const unsigned char* master_secret, size_t secret_len, const unsigned char* randbytes, size_t randbytes_len, mbedtls_tls_prf_types tls_prf_type) {
+@@ -369,9 +372,7 @@ static void dtls_srtp_key_derivation_cb(void* context,
+ static int dtls_srtp_do_handshake(DtlsSrtp* dtls_srtp) {
+   int ret;
+ 
+-  static mbedtls_timing_delay_context timer;
+-
+-  mbedtls_ssl_set_timer_cb(&dtls_srtp->ssl, &timer, mbedtls_timing_set_delay, mbedtls_timing_get_delay);
++  mbedtls_ssl_set_timer_cb(&dtls_srtp->ssl, &dtls_srtp->timer, mbedtls_timing_set_delay, mbedtls_timing_get_delay);
+ 
+ #if CONFIG_MBEDTLS_2_X
+   mbedtls_ssl_conf_export_keys_ext_cb(&dtls_srtp->conf, dtls_srtp_key_derivation_cb, dtls_srtp);
+@@ -477,10 +478,12 @@ void dtls_srtp_reset_session(DtlsSrtp* dtls_srtp) {
+ int dtls_srtp_write(DtlsSrtp* dtls_srtp, const unsigned char* buf, size_t len) {
+   int ret;
+ 
++  pthread_mutex_lock(&dtls_srtp->write_lock);
+   do {
+     ret = mbedtls_ssl_write(&dtls_srtp->ssl, buf, len);
+ 
+   } while (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE);
++  pthread_mutex_unlock(&dtls_srtp->write_lock);
+   return ret;
+ }
+ 
+diff --git a/src/dtls_srtp.h b/src/dtls_srtp.h
+index 09d2401..5e8856c 100644
+--- a/src/dtls_srtp.h
++++ b/src/dtls_srtp.h
+@@ -13,6 +13,7 @@
+ #include <mbedtls/x509_crt.h>
+ #include <mbedtls/x509_csr.h>
+ 
++#include <pthread.h>
+ #include <srtp2/srtp.h>
+ 
+ #include "address.h"
+@@ -69,6 +70,9 @@ typedef struct DtlsSrtp {
+ 
+   void* user_data;
+ 
++  pthread_mutex_t write_lock;
++  mbedtls_timing_delay_context timer;
++
+ } DtlsSrtp;
+ 
+ int dtls_srtp_init(DtlsSrtp* dtls_srtp, DtlsSrtpRole role, void* user_data);
+diff --git a/src/peer_connection.c b/src/peer_connection.c
+index 61b8cf6..505d2aa 100644
+--- a/src/peer_connection.c
++++ b/src/peer_connection.c
+@@ -60,8 +60,10 @@ static int peer_connection_dtls_srtp_recv(void* ctx, unsigned char* buf, size_t
+   PeerConnection* pc = (PeerConnection*)dtls_srtp->user_data;
+ 
+   if (pc->agent_ret > 0 && pc->agent_ret <= len) {
+-    memcpy(buf, pc->agent_buf, pc->agent_ret);
+-    return pc->agent_ret;
++    int size = pc->agent_ret;
++    memcpy(buf, pc->agent_buf, size);
++    pc->agent_ret = 0;
++    return size;
+   }
+ 
+   while (recv_max < CONFIG_TLS_READ_TIMEOUT && pc->state == PEER_CONNECTION_CONNECTED) {
+@@ -318,12 +320,14 @@ int peer_connection_loop(PeerConnection* pc) {
+           dtls_srtp_decrypt_rtcp_packet(&pc->dtls_srtp, pc->agent_buf, &pc->agent_ret);
+           peer_connection_incoming_rtcp(pc, pc->agent_buf, pc->agent_ret);
+ 
+-        } else if (dtls_srtp_probe(pc->agent_buf)) {
++        } else if (dtls_srtp_probe(pc->agent_buf) || pc->agent_buf[0] == 0x15) {
+           int ret = dtls_srtp_read(&pc->dtls_srtp, pc->temp_buf, sizeof(pc->temp_buf));
+           LOGD("Got DTLS data %d", ret);
+ 
+           if (ret > 0) {
+             sctp_incoming_data(&pc->sctp, (char*)pc->temp_buf, ret);
++          } else if (ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
++            STATE_CHANGED(pc, PEER_CONNECTION_CLOSED);
+           }
+ 
+         } else if (rtp_packet_validate(pc->agent_buf, pc->agent_ret)) {
+diff --git a/src/sctp.c b/src/sctp.c
+index 9819183..0ce8dca 100644
+--- a/src/sctp.c
++++ b/src/sctp.c
+@@ -428,6 +428,7 @@ static int sctp_handle_incoming_data(Sctp* sctp, char* data, size_t len, uint32_
+ 
+       LOGD("Got message (size = %ld)", len);
+       if (sctp->onmessage) {
++        sctp->ppid = ppid;
+         sctp->onmessage(data, len, sctp->userdata, sid);
+       }
+       break;
+diff --git a/src/sctp.h b/src/sctp.h
+index 1116996..5ec4e01 100644
+--- a/src/sctp.h
++++ b/src/sctp.h
+@@ -165,6 +165,7 @@ typedef struct Sctp {
+   void (*onclose)(void* userdata);
+ 
+   void* userdata;
++  uint32_t ppid; /* of the message being delivered to onmessage */
+   uint8_t buf[CONFIG_MTU];
+ } Sctp;
+ 

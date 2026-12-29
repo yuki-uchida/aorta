@@ -1,11 +1,18 @@
 #!/bin/sh
-# sh build.sh WORK: installs werift into WORK and writes WORK/run.txt. Needs Node 24 and npm.
+# sh build.sh WORK [VERSION]: installs one release of werift into BIN/werift@VERSION, BIN being
+# WORK/../../bin unless set. Needs Node 24 and npm.
 set -eu
+NEWEST=0.29.4
+version=${2:-$NEWEST}
 src=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1" && work=$(cd "$1" && pwd)
-cp "$src/echo.mjs" "$src/package.json" "$src/package-lock.json" "$work/"
-cd "$work"
-npm ci --omit=dev --cache ./npmcache --no-audit --no-fund
-node=$(command -v node)
-if command -v cygpath >/dev/null; then work=$(cygpath -m "$work"); node=$(cygpath -m "$node"); fi
-echo "\"$node\" \"$work/echo.mjs\" PORT" > run.txt
+BIN=${BIN:-$work/../../bin}
+mkdir -p "$BIN/werift@$version" && files=$(cd "$BIN/werift@$version" && pwd)
+# The lock file of the newest release is at the top, those of the others in versions/.
+lock=$src
+[ "$version" = "$NEWEST" ] || lock=$src/versions/$version
+cp "$src/echo.mjs" "$lock/package.json" "$lock/package-lock.json" "$files/"
+cache=$work/npmcache
+if command -v cygpath >/dev/null; then cache=$(cygpath -m "$cache"); fi
+cd "$files"
+npm ci --omit=dev --cache "$cache" --no-audit --no-fund

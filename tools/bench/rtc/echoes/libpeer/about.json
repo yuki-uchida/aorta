@@ -1,0 +1,8 @@
+{ "name": "libpeer", "language": "C", "license": "MIT", "site": "https://github.com/sepfy/libpeer",
+  "newest": "github:sepfy/libpeer",
+  "builds": ["libpeer", "libpeer_small"],
+  "changed": "All versions get the same four fixes in the source (text stays text, close_notify ends a call, a datagram goes to Mbed TLS once, DTLS writes are locked); the two older commits need them in a patch of their own, as the code around them differs.",
+  "releases": {
+    "2025-08-22-db70286": { "date": "2025-08-22" },
+    "2025-09-29-9319aa4": { "date": "2025-09-29", "notes": "libpeer has no changelog; the commits since the one before are fixes.", "source": "https://github.com/sepfy/libpeer/commits/9319aa4" },
+    "2026-08-23-5b849de": { "date": "2026-08-23", "notes": "libpeer has no changelog; the commits since move to Mbed TLS 4.1 and add a Zephyr port, and none names speed, memory or size.", "source": "https://github.com/sepfy/libpeer/commits/5b849de" } } }
