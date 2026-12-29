@@ -1582,6 +1582,22 @@ test "a connection gets no more than its share of a turn, and the next wait come
 }
 
 @timeout(ms: 10000)
+test "a closing connection too gets no more than its share of a turn" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)], read_share: 1000 })?
+        defer Loop.close(move l)
+        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.ports()[0]), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        let app = Closer {}
+        while app.accepted_count == 0 { let _ = l.turn(mut app)? }
+        l.scratch.clear()
+        std.sys.Net.send(client, Vec.filled<u8>(5000, 7))?
+        while l.scratch.len() == 0 { let _ = l.turn(mut app)? }
+        assert l.scratch.len() <= 1000
+    }
+}
+
+@timeout(ms: 10000)
 test "a crowd of new connections is let in over several turns" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
         let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?

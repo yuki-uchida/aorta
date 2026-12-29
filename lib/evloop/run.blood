@@ -41,7 +41,7 @@ pub struct Config {
     pub max_conns: u64 = 1024,
     /// Most unsent bytes one connection may queue before the loop drops it.
     pub max_queued: u64 = 4_194_304,
-    /// Most bytes read from one connection before the others get their turn. Small where few bytes make much work.
+    /// Most bytes read from one connection before the others get their turn, at least 1. Small where few bytes make much work.
     pub read_share: u64 = 65_536,
 }
 
@@ -129,6 +129,7 @@ pub linear struct Loop {
 /// Binds the configured sockets and opens the poller.
 pub fn Loop.open(config: Config) -> Loop needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }
 requires config.listen.len() <= MAX_LISTENERS
+requires config.read_share > 0
 {
     let poller: std.sys.Poller = std.sys.Poll.open()?
     let listeners = Vec.new_linear<std.os.Fd>()
@@ -588,7 +589,7 @@ priv fn discard_input(mut l: Loop, slot: u64) needs { std.sys.Net, std.sys.Poll 
     while taken < l.read_share {
         l.scratch.clear()
         let got: Result<u64, std.sys.IoError> = if l.fds[slot] is .Some(fd) {
-            try std.sys.Net.recv_upto(fd, mut l.scratch, READ_AT_ONCE)
+            try std.sys.Net.recv_upto(fd, mut l.scratch, std.num.min<u64>(READ_AT_ONCE, l.read_share - taken))
         } else {
             return
         };
