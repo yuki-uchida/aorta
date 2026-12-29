@@ -1,5 +1,6 @@
 // Draws the history of a library as an SVG, once for a light and once for a dark page: a panel for each metric with our
-// line over the changes and the nearest rivals as dashed lines, and the list of the changes below.
+// line over the changes and the nearest rivals as dashed lines, and the list of the changes below. A second one shows the
+// versions of every rival.
 export const THEMES = {
   light: { surface: '#ffffff', ink: '#191919', soft: '#666666', grid: '#e7e7e7', axis: '#c2c2c2', ours: '#257de0', behind: '#f47230' },
   dark: { surface: '#191919', ink: '#efefef', soft: '#9c9c9c', grid: '#303030', axis: '#474747', ours: '#338ced', behind: '#e76624' },
@@ -41,7 +42,7 @@ function panel(x, y, metric, points, rivals, c) {
   const [x0, x1, y0, y1] = [x + left, x + width - right, y + height - bottom, y + top];
   const own = points.map((point) => point.values[metric.key]);
   const highest = Math.max(...own.filter(Boolean).map((value) => value[2]));
-  const others = [...rivals].filter(([, values]) => values[metric.key]).map(([name, values]) => ({ name, value: values[metric.key][1] })).sort((a, b) => a.value - b.value);
+  const others = rivals.filter(({ values }) => values[metric.key]).map(({ name, values }) => ({ name, value: values[metric.key][1] })).sort((a, b) => a.value - b.value);
   const near = others.slice(0, MOST_RIVALS).filter((one) => one.value <= 3 * Math.max(highest, others[0].value));
   const scale = Math.max(highest, ...near.map((one) => one.value)) * 1.06;
   const yOf = (value) => y0 - (value / scale) * (y0 - y1);
@@ -111,6 +112,57 @@ export function drawLibrary({ title, metrics }, { points, rivals }, theme) {
     y += LINE;
   });
   return page(y + 4, `${title}: our numbers after each change, next to other implementations`, parts.join(''), c);
+}
+
+/** Round numbers between `low` and `high` for a scale on which each doubling takes the same room. */
+function doublings(low, high) {
+  const ticks = [];
+  for (let power = 10 ** Math.floor(Math.log10(low)); power <= high; power *= 10) ticks.push(...[1, 2, 5].map((x) => Number((x * power).toPrecision(3))));
+  return ticks.filter((x) => x >= low && x <= high);
+}
+
+function versionsPanel(x, y, { key, title, unit }, points, rivals, c) {
+  const ours = points.findLast((point) => point.values[key]).values[key][1];
+  const rows = [
+    { label: 'aorta', dots: [ours], fill: c.ours },
+    ...rivals.map(({ name, versions }) => versions.filter(({ values }) => values[key]).map(({ version, values }) => ({ name, version, value: values[key][1] })))
+      .filter((versions) => versions.length)
+      .map((versions) => ({ label: `${versions[0].name} ${versions.at(-1).version}`, dots: versions.map((one) => one.value), fill: c.soft }))
+      .sort((a, b) => a.dots.at(-1) - b.dots.at(-1)),
+  ];
+  const all = rows.flatMap((row) => row.dots);
+  const [low, high] = [Math.min(...all) / 1.15, Math.max(...all) * 1.15];
+  const [x0, x1] = [x + 160, x + PANEL.width - 48];
+  const xOf = (value) => x0 + (Math.log(value / low) / Math.log(high / low)) * (x1 - x0);
+  const bottom = y + 46 + rows.length * 20;
+  const parts = [text(x, y + 14, title, c.ink, { size: 13, weight: 600 }), text(x, y + 30, `${unit}, less is better`, c.soft, { size: 11 })];
+  for (const tick of doublings(low, high)) parts.push(line(xOf(tick), y + 40, xOf(tick), bottom, c.grid), text(xOf(tick), bottom + 14, tick, c.soft, { size: 10, anchor: 'middle' }));
+  rows.forEach(({ label, dots, fill }, i) => {
+    const at = y + 54 + i * 20;
+    parts.push(text(x0 - 10, at + 4, label, i ? c.soft : c.ink, { size: 11, weight: i ? 400 : 600, anchor: 'end' }));
+    if (dots.length > 1) parts.push(line(xOf(Math.min(...dots)), at, xOf(Math.max(...dots)), at, c.axis, 2));
+    dots.slice(0, -1).forEach((value) => parts.push(`<circle cx="${n(xOf(value))}" cy="${n(at)}" r="3.5" fill="${c.surface}" stroke="${fill}" stroke-width="1.5"/>`));
+    parts.push(`<circle cx="${n(xOf(dots.at(-1)))}" cy="${n(at)}" r="4.5" fill="${fill}"/>`);
+    parts.push(text(x + PANEL.width, at + 4, figure(dots.at(-1)), i ? c.soft : c.ink, { size: 11, weight: i ? 400 : 600, anchor: 'end' }));
+  });
+  return { body: parts.join(''), height: bottom + 22 - y };
+}
+
+/** Every rival with all its versions that were measured, for each metric. */
+export function drawVersions({ title, metrics }, { points, rivals }, theme) {
+  const c = THEMES[theme];
+  const shown = metrics.filter(({ key }) => points.some((point) => point.values[key]) && rivals.some(({ values }) => values[key]));
+  const parts = [
+    text(PAD, 32, `${title}, the others version by version`, c.ink, { size: 17, weight: 600 }),
+    text(PAD, 52, 'A full dot is the newest version, a hollow one is an older one. Each doubling takes the same room.', c.soft),
+  ];
+  let y = 74;
+  for (let i = 0; i < shown.length; i += 2) {
+    const row = shown.slice(i, i + 2).map((metric, k) => versionsPanel(PAD + k * (PANEL.width + 24), y, metric, points, rivals, c));
+    parts.push(...row.map(({ body }) => body));
+    y += Math.max(...row.map(({ height }) => height)) + 16;
+  }
+  return page(y, `${title}: the measured versions of every other implementation`, parts.join(''), c);
 }
 
 /** One bar for each metric of each library: ours in percent of the best of the others. */

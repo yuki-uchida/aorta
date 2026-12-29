@@ -1,6 +1,6 @@
 # How the libraries are tracked
 
-For each library we keep what it cost after each change that mattered, next to other implementations of the same thing. [performance.md](../performance.md) and the charts in the README are drawn from that.
+For each library we keep what it cost after each change that mattered, next to other implementations of the same thing and their versions. [performance.md](../performance.md) and the charts in the README are drawn from that. We use it to decide what to tune next. It is also meant for people who choose a library for a product, so the others are measured as fairly as ours.
 
 ## After a change
 
@@ -13,6 +13,7 @@ It builds our contestant from the commit that was measured last and from the new
 | Command | What it does |
 | --- | --- |
 | `node tools/bench/track.mjs run LIBRARY COMMIT...` | Measures the commits that you name, all in one session |
+| `node tools/bench/track.mjs newest` | Asks the registries which rivals have a release that we haven't measured |
 | `node tools/bench/track.mjs draw` | Draws everything again from the histories |
 | `node tools/bench/track.mjs add LIBRARY FILE COMMIT...` | Adds a session from trials that `run` has already written to FILE |
 
@@ -27,12 +28,19 @@ It builds our contestant from the commit that was measured last and from the new
 
 ## The rivals
 
-Each one has its source and a `build.sh` next to the benchmark: `tools/bench/rtc/echoes`, `tools/bench/turn/servers`. The script starts from an empty work folder and puts the program where the benchmark looks for it. A rival that hasn't been built is left out, and `run` says so. To add one, write such a folder and name it in `tools/bench/track/libraries.mjs`.
+Each one has a folder next to the benchmark, such as `tools/bench/rtc/echoes/str0m`:
+
+- its source, which does the same work as ours,
+- `build.sh WORK [VERSION]`, which starts from an empty folder and puts `NAME@VERSION.exe` where the benchmark looks for it,
+- `about.json` with its language, license and site, the versions that we measure from old to new, their dates, and what the changelog says about speed, memory and size, with a link,
+- `command.json` if it isn't started as `NAME@VERSION.exe PORT`.
+
+For a new release, add it to `about.json`, build it, and call `run`. It measures the new version and the one before in the same session, so that the difference counts. A version that hasn't been built is left out, and `run` says so. To add a rival, write such a folder and name it in `tools/bench/track/libraries.mjs`.
 
 ## In CI
 
-The command is the same: `track.mjs run` for each library on every push to `main`, then a commit of `docs/` and the README. No step needs a person. What to know before:
+The command is the same: `track.mjs run` for each library on every push to `main`, then a commit of `docs/` and the README. `track.mjs newest` once a week tells of new releases of the others. No step needs a person, except adding a version with its notes. What to know before:
 
-- The first run measures the whole history on that computer, which takes about an hour for `rtc`.
+- The first run measures the whole history and all versions on that computer, which takes one to two hours for `rtc`.
 - Runners that a service hosts change their processor from run to run. Set `BENCH_MACHINE` to a fixed name for them, and trust the comparison inside a session more than the line across sessions. A computer of one's own is better.
 - The sizes don't depend on the computer.

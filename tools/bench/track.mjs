@@ -1,59 +1,88 @@
 // node track.mjs run LIBRARY [COMMIT...] : measures our library at each COMMIT next to the others, adds the numbers to its
 //   history and draws everything again. Without a COMMIT it takes the one that this computer measured last and the
-//   newest one, and does nothing if nothing has changed between them that the library is made of. A computer that has
-//   never measured the library takes all commits of its history.
+//   newest one. Of each rival it takes the version measured last and those that were never measured. It does nothing if
+//   there is nothing new. A computer that has never measured the library takes all commits of its history and all versions.
 // node track.mjs add LIBRARY FILE COMMIT... : the same with the trials in FILE, which is what `run` leaves in the work folder.
 // node track.mjs draw : only draws again.
+// node track.mjs newest : tells which rivals have a release that we haven't measured. It asks their registries.
 // LIBRARY is a name in track/libraries.mjs. BENCH_ROUNDS is the number of trials of each contestant, 5 if it isn't set.
-// Rivals take part if they have been built, see docs/benchmark/tracking.md.
+// A rival takes part if it has been built, see docs/benchmark/tracking.md.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { contestantsOf } from './rivals.mjs';
 import { buildAt, git, ROOT } from './track/build.mjs';
-import { addSession, MACHINE, readHistory, readRows } from './track/history.mjs';
+import { aboutOf, addSession, MACHINE, readHistory, readRows } from './track/history.mjs';
 import { LIBRARIES } from './track/libraries.mjs';
+import { reportNewest } from './track/newest.mjs';
 import { writePages } from './track/page.mjs';
 import { HERE, inWork } from './work.mjs';
 
 const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 5);
+const USAGE = `node track.mjs run|add ${Object.keys(LIBRARIES).join('|')} ..., or node track.mjs draw|newest`;
 /** The last commit up to `commit` that changed something of the library. */
 const lastChange = (commit, library) => git('log', '-1', '--format=%h', '--abbrev=7', commit, '--', ...LIBRARIES[library].paths);
 
-/** Whether everything is there that a contestant needs to start. */
-function isBuilt({ run }) {
-  return run.filter((part) => path.isAbsolute(part)).every((part) => fs.existsSync(part));
+/** The commits of ours to measure. `rest` are those that the caller named. */
+function commitsFor(library, history, rest) {
+  const last = history.findLast((row) => row.commit && row.machine === MACHINE)?.commit;
+  const wanted = rest.length ? rest : [...(last ? [last] : history.filter((row) => row.commit).map((row) => row.commit)), 'HEAD'];
+  const commits = [...new Set(wanted.map((commit) => lastChange(commit, library)))];
+  return { commits, isNew: rest.length > 0 || commits.some((commit) => commit !== last) };
 }
 
-async function measure(library, commits) {
-  const { own, load, bench, contestants, bin, runs, rivals } = LIBRARIES[library];
+/** The contestants of the others: of each the version that was measured last, for comparison, and all that never were. */
+function rivalsFor(library, history) {
+  const { home, bin, rivals } = LIBRARIES[library];
+  const { isBuilt } = contestantsOf(home, bin);
+  const missing = [];
+  let isNew = false;
+  const names = rivals.flatMap((rival) => {
+    const { builds, releases } = aboutOf(library, rival);
+    const measured = Object.keys(releases).filter((version) => history.some((row) => row.rival === rival && row.version === version && row.machine === MACHINE));
+    return Object.keys(releases).filter((version) => !measured.includes(version) || version === measured.at(-1)).flatMap((version) => {
+      const built = builds.map((build) => `${build}@${version}`).filter(isBuilt);
+      if (!built.length) missing.push(`${rival}@${version}`);
+      else if (!measured.includes(version)) isNew = true;
+      return built;
+    });
+  });
+  if (missing.length) console.log('not built, so left out:', missing.join(', '));
+  return { names, isNew };
+}
+
+function measure(library, commits, others) {
+  const { own, load, bench, bin, runs } = LIBRARIES[library];
   for (const commit of commits) buildAt(commit, own, bin);
   if (load) execFileSync('blood', ['build', load, '--release', '-o', inWork(bin, 'load.exe')], { cwd: ROOT, stdio: 'ignore' });
-  const { commandOf } = await import(`./${contestants}`);
-  const others = Object.values(rivals).flat();
-  const present = others.filter((name) => isBuilt(commandOf(name, 0)));
-  if (present.length < others.length) console.log('not built, so left out:', others.filter((name) => !present.includes(name)).join(', '));
   const file = inWork('results', `${library}_${new Date().toISOString().replace(/[:.]/g, '-')}.jsonl`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   for (const run of runs) {
-    execFileSync('node', [bench, file, ...run.map(String), String(ROUNDS), ...commits.map((commit) => `aorta@${commit}`), ...present], { cwd: HERE, stdio: 'inherit' });
+    execFileSync('node', [bench, file, ...run.map(String), String(ROUNDS), ...commits.map((commit) => `aorta@${commit}`), ...others], { cwd: HERE, stdio: 'inherit' });
   }
   return file;
 }
 
 const [command, library, ...rest] = process.argv.slice(2);
-if (command !== 'draw') {
-  if (!['run', 'add'].includes(command) || !LIBRARIES[library]) throw new Error(`node track.mjs run|add ${Object.keys(LIBRARIES).join('|')} ..., or node track.mjs draw`);
-  const file = command === 'add' ? rest.shift() : null;
-  const points = readHistory(library).filter((row) => row.commit);
-  const last = points.findLast((row) => row.machine === MACHINE)?.commit;
-  const wanted = rest.length ? rest : [...(last ? [last] : points.map((row) => row.commit)), 'HEAD'];
-  const commits = [...new Set(wanted.map((commit) => lastChange(commit, library)))];
-  if (!rest.length && commits.length === 1 && last) {
-    console.log(`nothing has changed in ${library} since ${last}`);
+if (command === 'newest') {
+  await reportNewest();
+} else if (command === 'draw') {
+  writePages();
+} else if (command === 'add' && LIBRARIES[library]) {
+  const [file, ...commits] = rest;
+  addSession(library, readRows(file), commits.map((commit) => lastChange(commit, library)));
+  writePages();
+} else if (command === 'run' && LIBRARIES[library]) {
+  const history = readHistory(library);
+  const [ours, others] = [commitsFor(library, history, rest), rivalsFor(library, history)];
+  if (!ours.isNew && !others.isNew) {
+    console.log(`nothing is new in ${library}`);
     process.exit(0);
   }
-  const trials = file ?? await measure(library, commits);
-  addSession(library, readRows(trials), commits);
-  console.log(`the trials are in ${trials}`);
+  const file = measure(library, ours.commits, others.names);
+  console.log(`the trials are in ${file}`);
+  addSession(library, readRows(file), ours.commits);
+  writePages();
+} else {
+  throw new Error(USAGE);
 }
-writePages();
