@@ -1,0 +1,21 @@
+[package]
+name = "web-bench-inside"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+# Before 0.25 there is no `read_buffer_size` to set.
+old_config = []
+
+[dependencies]
+httparse = "=1.10.1"
+tungstenite = { version = "=0.30.0", default-features = false }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

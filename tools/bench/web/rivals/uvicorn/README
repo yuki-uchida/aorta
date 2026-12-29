@@ -1,0 +1,5 @@
+uvicorn 0.58.0 (31f156a), 0.49.0 (3ef2e3e), 0.34.0 (7983c1a) with httptools 0.9.0 / 0.8.0 / 0.6.4 and websockets
+17.4 / 16.0 / 14.1, wheels from PyPI pinned by locks/, on CPython 3.12. No patches. BSD-3-Clause.
+Raw ASGI app without a framework, asyncio loop (uvloop is not on Windows), -I -OO, one process. websockets-sansio
+where it exists. No Date or Server header, no logs, no compression. The program size is app.py and site-packages;
+Python must be installed too (runtime_kb).

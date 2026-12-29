@@ -1,0 +1,11 @@
+/// Our own program in the web benchmark: `lib/web` on `lib/evloop`, as an app would join them.
+Package {
+    name: "web_own"
+    version: "0.1.0"
+    entry: "web_own.main"
+    caps: [.Clock, .Net, .Env, .Stdio]
+    deps: [
+        Dep { name: "evloop", caps: [.Clock, .Net] }
+        Dep { name: "web" }
+    ]
+}

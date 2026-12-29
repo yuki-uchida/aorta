@@ -1,0 +1,25 @@
+{
+  "name": "hyper",
+  "language": "Rust",
+  "license": "MIT",
+  "site": "https://github.com/hyperium/hyper",
+  "newest": "crates:hyper",
+  "builds": [
+    "hyper",
+    "hyper_small",
+    "hyper_mt"
+  ],
+  "releases": {
+    "1.5.0": {
+      "date": "2024-10-15"
+    },
+    "1.10.1": {
+      "date": "2026-05-29",
+      "notes": "hyper 1.5.1 made parsing of messages that arrive in parts faster, and the paired tungstenite includes the faster message reading of 0.25.",
+      "source": "https://github.com/hyperium/hyper/blob/master/CHANGELOG.md"
+    },
+    "1.13.1": {
+      "date": "2026-12-07"
+    }
+  }
+}

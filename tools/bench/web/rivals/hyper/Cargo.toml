@@ -1,0 +1,30 @@
+[package]
+name = "web-bench-hyper"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+# tokio-tungstenite before 0.25 has no `read_buffer_size` to set.
+old_config = []
+
+[dependencies]
+bytes = "=1.11.1"
+futures-util = { version = "=0.3.32", default-features = false, features = ["sink"] }
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
+tokio = { version = "=1.55.1", features = ["net", "rt", "rt-multi-thread"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.small]
+inherits = "release"
+opt-level = "z"
+
+[workspace]

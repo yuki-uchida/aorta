@@ -1,0 +1,6 @@
+hyper 1.13.1 (16ac4b5), 1.10.1 (e3bcd37), 1.5.0 (c68d424), each with the tokio and tokio-tungstenite of its time:
+tokio 1.55.1 / 1.52.1 / 1.41.0, tokio-tungstenite 0.30.0 / 0.29.0 / 0.24.0. From crates.io, pinned by locks/. No patches.
+rustc 1.96.0, release, fat LTO, one codegen unit, panic=abort, stripped, static CRT. `hyper_small` is opt-level z.
+MIT. One thread (current-thread runtime); `hyper_mt` is the default runtime with a thread per processor, CPU summed.
+TCP_NODELAY as ours, no Date header. WebSocket read buffer 4 KiB (the default is 128 KiB per connection);
+with 0.24.0, which has no such setting, the defaults (cargo feature old_config).

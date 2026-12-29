@@ -67,8 +67,8 @@ function buildRivals(library, chosen) {
 }
 
 function measure(library, commits, others) {
-  const { own, load, bench, bin, runs, prepare } = LIBRARIES[library];
-  for (const commit of commits) buildAt(commit, own, bin);
+  const { own, paths, load, bench, bin, runs, prepare } = LIBRARIES[library];
+  for (const commit of commits) buildAt(commit, own, bin, paths);
   if (load) execFileSync('blood', ['build', load, '--release', '-o', inWork(bin, 'load.exe')], { cwd: ROOT, stdio: 'ignore' });
   const file = inWork('results', `${library}_${new Date().toISOString().replace(/[:.]/g, '-')}.jsonl`);
   fs.mkdirSync(path.dirname(file), { recursive: true });

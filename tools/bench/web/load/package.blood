@@ -1,0 +1,8 @@
+/// The clients of the web benchmark: many HTTP and WebSocket connections, on one thread.
+Package {
+    name: "web_load"
+    version: "0.1.0"
+    entry: "web_load.main"
+    caps: [.Clock, .Net, .Stdio, .Env]
+    ffi: Ffi { symbols: ["WSAStartup", "socket", "setsockopt", "connect", "send", "recv", "closesocket"] }
+}

@@ -1,0 +1,114 @@
+/// The library without sockets: what one request and one message cost in time and allocations, and where that goes.
+/// Blood can't sample a program on Windows, so the profile is the same work timed in its parts.
+namespace web_own
+
+priv const ROUNDS: u64 = 101
+priv const BATCH: u64 = 2000
+priv const MESSAGE: u64 = 640
+
+/// The request that the load program sends: what a browser sends for a page.
+const REQUEST: str = "GET / HTTP/1.1\r\nHost: 127.0.0.1:46150\r\nConnection: keep-alive\r\nCache-Control: max-age=0\r\nUpgrade-Insecure-Requests: 1\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\r\nSec-Fetch-Site: none\r\nSec-Fetch-Mode: navigate\r\nAccept-Encoding: gzip, deflate, br, zstd\r\nAccept-Language: en-US,en;q=0.9\r\n\r\n"
+/// The least a request can be, to tell the cost of the headers from the rest.
+const SHORT_REQUEST: str = "GET / HTTP/1.1\r\nHost: 127.0.0.1:46150\r\n\r\n"
+
+/// A masked binary frame with a payload of `MESSAGE` bytes, as a browser sends it.
+priv fn frame() -> Vec<u8> {
+    let mask: [u8; 4] = [0x12, 0x34, 0x56, 0x78]
+    let out: Vec<u8> = []
+    out.push(0x82)
+    out.push(0x80 | 126)
+    out.push((MESSAGE >> 8).to_u8())
+    out.push((MESSAGE & 0xff).to_u8())
+    for b in mask { out.push(b) }
+    for i in 0..MESSAGE { out.push((i & 0xff).to_u8() ^ mask[i & 3]) }
+    out
+}
+
+priv struct Times {
+    ns: Vec<u64>,
+    allocs: u64,
+    began: u64,
+    before: u64,
+}
+
+priv fn Times.new() -> Times { Times { ns: Vec.with_capacity<u64>(ROUNDS), allocs: 0, began: 0, before: 0 } }
+
+priv fn Times.start(mut t: Times) needs { std.sys.Clock } {
+    t.before = std.perf.heap_allocs()
+    t.began = std.sys.Clock.now()
+}
+
+priv fn Times.stop(mut t: Times) needs { std.sys.Clock } {
+    let ended = std.sys.Clock.now()
+    t.allocs += std.perf.heap_allocs() - t.before
+    t.ns.push(ended - t.began)
+}
+
+priv fn Times.say(mut t: Times, work: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    t.ns.sort()
+    let per = t.allocs / (ROUNDS * BATCH)
+    let line = "{\"work\":\"$work\",\"ns_per_op\":${t.ns[t.ns.len() / 2] / BATCH},\"best_ns\":${t.ns[0] / BATCH},\"allocs_per_op\":$per}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
+}
+
+/// Parses `wire` `BATCH` times a round, and answers each if `answer` says so.
+priv fn requests(work: str, wire: str, parse: bool, answer: bool) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, web.BadRequest, web.BadHeader } {
+    let bytes = std.bytes.of_str(wire)
+    let body = body()
+    let out = std.bytes.Bytes.new()
+    let reader = web.RequestReader.new(8192, 65_536)
+    let times = Times.new()
+    for _ in 0..ROUNDS {
+        times.start()
+        for _ in 0..BATCH {
+            if parse {
+                let .Some(request) = reader.receive(bytes.view_of())? else { return }
+                assert request.method == "GET"
+            }
+            if answer {
+                out.clear()
+                web.respond(mut out, 200, [web.Header { name: "Content-Type", value: "text/plain" }], body.view_of())?
+                assert out.len() > BODY_SIZE
+            }
+        }
+        times.stop()
+    }
+    times.say(work)?
+}
+
+/// Reads the frame `BATCH` times a round if `read` says so, and writes a message of the same size if `write` does.
+priv fn messages(work: str, read: bool, write: bool) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let wire = frame()
+    let out = std.bytes.Bytes.new()
+    let ws = web.Ws.new(65_536)
+    let kept: Vec<u8> = Vec.filled<u8>(MESSAGE, 7)
+    let times = Times.new()
+    for _ in 0..ROUNDS {
+        times.start()
+        for _ in 0..BATCH {
+            out.clear()
+            if read {
+                let events: Vec<web.WsEvent> = []
+                ws.receive(wire.view_of(), mut out, mut events)
+                for event in move events {
+                    if move event is .Binary(message) { if write { ws.send_binary(message.view_of(), mut out) } }
+                }
+            } else {
+                ws.send_binary(kept.view_of(), mut out)
+            }
+            assert !write || out.len() == MESSAGE + 4
+        }
+        times.stop()
+    }
+    times.say(work)?
+}
+
+fn inside() needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, web.BadRequest, web.BadHeader } {
+    requests("inside_request", REQUEST, true, true)?
+    requests("inside_parse_only", REQUEST, true, false)?
+    requests("inside_parse_1_header", SHORT_REQUEST, true, false)?
+    requests("inside_answer_only", REQUEST, false, true)?
+    messages("inside_message", true, true)?
+    messages("inside_message_read_only", true, false)?
+    messages("inside_message_write_only", false, true)?
+}

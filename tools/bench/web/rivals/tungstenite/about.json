@@ -1,0 +1,22 @@
+{
+  "name": "tungstenite",
+  "language": "Rust",
+  "license": "MIT OR Apache-2.0",
+  "site": "https://github.com/snapview/tungstenite-rs",
+  "newest": "crates:tungstenite",
+  "releases": {
+    "0.24.0": {
+      "date": "2024-08-27"
+    },
+    "0.27.0": {
+      "date": "2025-06-13",
+      "notes": "0.25.0 removed data copies when reading and added a 128 KiB read buffer by default; 0.27.0 made reading large messages faster.",
+      "source": "https://github.com/snapview/tungstenite-rs/blob/master/CHANGELOG.md"
+    },
+    "0.30.0": {
+      "date": "2026-07-11",
+      "notes": "0.28.0 shrank the Error type from 136 to 32 bytes.",
+      "source": "https://github.com/snapview/tungstenite-rs/blob/master/CHANGELOG.md"
+    }
+  }
+}

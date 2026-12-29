@@ -25,6 +25,13 @@ function overlay(tree, folder) {
   if (!members.some(covers)) fs.writeFileSync(list, text.replace(/\]/, `, "${folder}"]`));
 }
 
+/** Leaves only `folders` in the workspace of `tree`, for a commit at which another library doesn't load. */
+function narrow(tree, folders) {
+  const list = path.join(tree, 'workspace.blood');
+  const members = `members: [${folders.map((one) => `"${one}"`).join(', ')}]`;
+  fs.writeFileSync(list, fs.readFileSync(list, 'utf8').replace(/members: \[[^\]]*\]/, members));
+}
+
 function contains(commit, earlier) {
   try {
     git('merge-base', '--is-ancestor', earlier, commit);
@@ -46,8 +53,9 @@ function variantFor(commit, folder) {
     .sort((a, b) => (contains(b.before, a.before) ? -1 : 1))[0]?.files;
 }
 
-/** The program of `folder` at `commit`, in `bin` of the work folder. It is built only once. */
-export function buildAt(commit, folder, bin) {
+/** The program of `folder` at `commit`, in `bin` of the work folder. It is built only once. `paths` are the folders
+ * that it is made of. */
+export function buildAt(commit, folder, bin, paths) {
   const program = inWork(bin, `aorta@${commit}.exe`);
   if (fs.existsSync(program)) return program;
   const tree = inWork('trees', commit);
@@ -56,8 +64,10 @@ export function buildAt(commit, folder, bin) {
   try {
     const first = fs.existsSync(path.join(tree, folder)) ? commit : git('log', '--diff-filter=A', '--format=%h', '--', folder).split('\n').at(-1);
     const variant = variantFor(commit, folder);
+    const today = () => { overlay(tree, folder); if (variant) fs.cpSync(variant, path.join(tree, folder), { recursive: true }); };
     const sources = [
-      () => { overlay(tree, folder); if (variant) fs.cpSync(variant, path.join(tree, folder), { recursive: true }); },
+      today,
+      () => { today(); narrow(tree, [...paths.filter((one) => fs.existsSync(path.join(tree, one))), folder]); },
       () => { fs.rmSync(path.join(tree, folder), { recursive: true }); run('git', ['checkout', first, '--', folder], tree); },
     ];
     const failures = [];

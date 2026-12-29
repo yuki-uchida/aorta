@@ -85,4 +85,22 @@ export const LIBRARIES = {
     ],
     rivals: ['libuv', 'tokio', 'tokio_multi', 'mio', 'go', 'node', 'asyncio'],
   },
+  web: {
+    title: 'web: HTTP and WebSocket',
+    about: 'Every server answers the same requests with 1 KB and echoes the same WebSocket messages, over real sockets. Go serves on all processors, as does hyper in one of its settings, the others on one thread, and CPU is the sum of all threads. With 32 connections or more ours answers up to half a millisecond later to save CPU on Windows, see evloop.',
+    own: 'tools/bench/web/own', paths: ['lib/web', 'lib/evloop'],
+    load: 'tools/bench/web/load', bench: 'web/bench.mjs', home: 'web/rivals', bin: 'web/bin',
+    runs: [['http', 50, 2], ['http_new', 8, 2], ['ws', 100, 3], ['idle', 1000, 2]],
+    metrics: [
+      { key: 'http', title: 'A request on a kept connection', unit: 'µs of CPU', work: 'http', of: 'us_per_request' },
+      { key: 'http_new', title: 'A request on a new connection', unit: 'µs of CPU', work: 'http_new', of: 'us_per_request' },
+      { key: 'ws', title: 'A WebSocket message of 640 bytes', unit: 'µs of CPU', work: 'ws', of: 'us_per_message' },
+      { key: 'ws_delay', title: 'Its delay, median', unit: 'µs', work: 'ws', of: 'median_us' },
+      { key: 'idle', title: 'Memory for one of 1000 idle WebSockets', unit: 'KB', work: 'idle', of: 'kb_per_connection' },
+      { key: 'memory', title: 'Memory with 100 busy WebSockets', unit: 'MB', work: 'ws', of: 'busy_mb' },
+      { key: 'start', title: 'From start to the first answer', unit: 'ms', work: 'http', of: 'startup_ms' },
+      size,
+    ],
+    rivals: ['hyper', 'go', 'node', 'uws', 'uvicorn'],
+  },
 };

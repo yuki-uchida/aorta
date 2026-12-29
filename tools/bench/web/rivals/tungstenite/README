@@ -1,0 +1,3 @@
+httparse 1.10.1 with a hand-written answer, and tungstenite 0.30.0 (7f4aeaf), 0.27.0 (3ffeb33), 0.24.0 (00c00d4) on
+memory: the Rust side of `own inside`. From crates.io, pinned by locks/. No patches. rustc 1.96.0, release, fat LTO,
+static CRT. MIT OR Apache-2.0. Read buffer 4 KiB as in the hyper server; 0.24.0 has its defaults.

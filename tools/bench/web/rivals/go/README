@@ -1,0 +1,4 @@
+net/http of Go 1.27.5 (f5502b7), 1.26.0 (d90b98e), 1.24.0 (3901409) with github.com/coder/websocket v1.8.15 (9c8faad)
+for all three: 1.8.16 and later need Go 1.26. Portable archives from go.dev, checked by SHA-256. No patches.
+-trimpath -ldflags "-s -w", CGO_ENABLED=0. BSD-3-Clause, websocket ISC. Goroutines on all processors, CPU summed.
+No Date header, no compression. TCP_NODELAY is Go's default. The program needs nothing else installed.

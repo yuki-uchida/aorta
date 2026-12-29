@@ -1,0 +1,127 @@
+/// `web_own PORT` answers HTTP requests on 127.0.0.1:PORT with 1 KB and echoes WebSocket messages.
+/// `web_own inside` measures the library without sockets, see `inside.blood`.
+///
+/// `web.respond` always closes the connection, so the head of an answer that keeps it open is written here.
+namespace web_own
+
+priv const MAX_CONNS: u64 = 4096
+priv const MAX_HEAD: u64 = 8192
+priv const MAX_BODY: u64 = 65_536
+priv const MAX_MESSAGE: u64 = 65_536
+const BODY_SIZE: u64 = 1024
+
+priv enum Phase { Http(web.RequestReader), Ws(web.Ws) }
+
+priv struct Conn {
+    conn: u64,
+    phase: Phase,
+}
+
+priv struct Server {
+    conns: Vec<Conn>,
+    /// The place in `conns` of each connection.
+    places: Map<u64, u64>,
+    out: std.bytes.Bytes,
+    body: Vec<u8>,
+}
+
+/// The body of every answer, the same in all programs of the benchmark: the alphabet over and over.
+fn body() -> Vec<u8> {
+    let b: Vec<u8> = Vec.with_capacity<u8>(BODY_SIZE)
+    for i in 0..BODY_SIZE {
+        let a: u8 = 'a'
+        b.push(a + (i % 26).to_u8())
+    }
+    b
+}
+
+priv fn Server.drop_conn(mut s: Server, conn: u64) {
+    let .Some(at) = s.places.remove(conn) else { return }
+    let _ = s.conns.swap_remove(at) catch { std.NotFound { .. } => return }
+    if at < s.conns.len() { s.places.insert(s.conns[at].conn, at) }
+}
+
+impl evloop.App for Server {
+    fn accepted(mut s: Self, conn: u64, listener: u64, mut io: evloop.Io) {
+        s.places.insert(conn, s.conns.len())
+        s.conns.push(Conn { conn, phase: .Http(web.RequestReader.new(MAX_HEAD, MAX_BODY)) })
+    }
+
+    fn received(mut s: Self, conn: u64, bytes: [u8], mut io: evloop.Io) {
+        let .Some(at) = s.places.lookup(conn) else { return }
+        s.out.clear()
+        let phase = std.mem.replace<Phase>(mut s.conns[at].phase, .Ws(web.Ws.new(0)))
+        s.conns[at].phase = match move phase {
+            .Http(reader) => s.requests(conn, move reader, bytes, mut io),
+            .Ws(ws) => s.messages(conn, move ws, bytes, mut io),
+        }
+    }
+
+    fn closed(mut s: Self, conn: u64, mut io: evloop.Io) { s.drop_conn(conn) }
+}
+
+/// Answers the request that `bytes` complete, if they do. A browser sends the next one only after the answer.
+priv fn Server.requests(mut s: Server, conn: u64, move reader: web.RequestReader, bytes: [u8], mut io: evloop.Io) -> Phase {
+    let parsed = reader.receive(bytes) catch { web.BadRequest { status } => {
+        web.refuse(mut s.out, status)
+        io.send(conn, s.out.view_of())
+        io.close(conn)
+        return .Http(reader)
+    } }
+    let .Some(request) = parsed else { return .Http(reader) }
+    if request.lists("upgrade", "websocket") {
+        let ws = web.accept_ws(request, MAX_MESSAGE, mut s.out) catch { web.BadRequest { .. } => {
+            io.abort(conn)
+            return .Http(reader)
+        } }
+        io.send(conn, s.out.view_of())
+        return .Ws(ws)
+    }
+    if request.lists("connection", "close") {
+        web.respond(mut s.out, 200, [web.Header { name: "Content-Type", value: "text/plain" }], s.body.view_of()) catch {
+            web.BadHeader { .. } => io.abort(conn),
+        }
+        io.send(conn, s.out.view_of())
+        io.close(conn)
+    } else {
+        s.out.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1024\r\n\r\n")
+        s.out.push_bytes(s.body.view_of())
+        io.send(conn, s.out.view_of())
+    }
+    .Http(reader)
+}
+
+priv fn Server.messages(mut s: Server, conn: u64, move ws: web.Ws, bytes: [u8], mut io: evloop.Io) -> Phase {
+    let events: Vec<web.WsEvent> = []
+    ws.receive(bytes, mut s.out, mut events)
+    let over = false
+    for event in move events {
+        match move event {
+            .Binary(message) => ws.send_binary(message.view_of(), mut s.out),
+            .Text(message) => ws.send_text(message, mut s.out),
+            .Closed { .. } => over = true,
+        }
+    }
+    if !s.out.is_empty() { io.send(conn, s.out.view_of()) }
+    if over { io.close(conn) }
+    .Ws(ws)
+}
+
+priv fn serve(port: u16) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let server = Server { conns: [], places: Map.new(), out: std.bytes.Bytes.new(), body: body() }
+    evloop.run(mut server, evloop.Config { listen: [std.sys.SocketAddr.localhost(port)], max_conns: MAX_CONNS })?
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, web.BadRequest, web.BadHeader } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    if args[0] == "inside" {
+        inside()?
+        return 0
+    }
+    let port = std.num.parse_u64(args[0])?
+    if port == 0 || port > 65_535 { return 2 }
+    serve(port.to_u16())?
+    0
+}

@@ -1,0 +1,9 @@
+{
+  "name": "web-bench-node",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "bufferutil": "4.1.0",
+    "ws": "8.23.4"
+  }
+}

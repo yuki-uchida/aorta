@@ -1,0 +1,20 @@
+# Benchmark of web on evloop against other servers
+
+HTTP and WebSocket, everything on 127.0.0.1, ports 46150 to 46199. `own/` is our server, `rivals/` the others
+(a README, a `build.sh` and an `about.json` each), `load/` the program that drives and checks them.
+
+    export BENCH_WORK=<a folder outside the repository>
+    node ../track.mjs build web                 # the rivals that aren't there yet
+    node ../track.mjs run web COMMIT...         # ours at each COMMIT next to them, see docs/benchmark/tracking.md
+
+The libraries alone, on memory, by hand (tungstenite is built by its `build.sh`, ours by `run`):
+
+    node bench.mjs $BENCH_WORK/inside.jsonl inside 1 0 5 aorta@COMMIT tungstenite@0.30.0
+    node ../table.mjs $BENCH_WORK/inside.jsonl
+
+`variants/one-listen` is our server for the loop before abd5bc2, which had one address to listen on.
+
+Works: `http` (50 kept connections), `http_new` (a connection per request, 8 load programs), `ws` (100 connections,
+640 bytes 50 times a second each), `idle` (1000 silent WebSockets),
+`inside` (the libraries on memory). hyper_mt and Go serve on more than one thread; their CPU is the sum
+of all threads. `other_cores` in a row says how busy the computer was beside the trial.

@@ -1,0 +1,528 @@
+/// `web_load PORT WORK CONNECTIONS SECONDS` puts HTTP or WebSocket load on a server at 127.0.0.1:PORT and checks
+/// every byte that comes back. A line of JSON says when the measured time begins, one when it ends, and one what
+/// had arrived a moment later.
+///
+/// `http` keeps every connection asking as soon as the last answer is there, `http_new` opens a new connection for
+/// each request, one after the other (see `Load.churn`), `ws` sends a message on each connection 50 times a second, and `idle` only holds
+/// open WebSocket connections and tries each once at the end.
+///
+/// It does not run on `evloop`: with 32 or more sockets that loop waits half a millisecond between turns, which
+/// would make this program the limit.
+namespace web_load
+
+priv const MS: u64 = 1_000_000
+priv const SECOND: u64 = 1_000_000_000
+priv const FRAME: u64 = 20 * MS
+priv const WARMUP: u64 = 500 * MS
+priv const AFTERWARDS: u64 = SECOND
+priv const PATIENCE: u64 = 15 * SECOND
+/// Connections that are being opened at the same time.
+priv const AT_ONCE: u64 = 32
+priv const BODY_SIZE: u64 = 1024
+priv const MESSAGE: u64 = 640
+priv const MOST_FAILURES: u64 = 100
+priv const BUCKETS: u64 = 1_000_000
+
+/// What a browser sends for a page. `REST` follows `Connection`.
+priv const START: str = "GET / HTTP/1.1\r\nHost: 127.0.0.1:46150\r\nConnection: "
+priv const REST: str = "\r\nCache-Control: max-age=0\r\nUpgrade-Insecure-Requests: 1\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36\r\nAccept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\r\nSec-Fetch-Site: none\r\nSec-Fetch-Mode: navigate\r\nAccept-Encoding: gzip, deflate, br, zstd\r\nAccept-Language: en-US,en;q=0.9\r\n\r\n"
+priv const UPGRADE: str = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:46150\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+/// What a server must answer to the key above (RFC 6455, 1.3).
+priv const ACCEPT: str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+
+@derive(Copy, Eq)
+priv enum Work { Http, HttpNew, Ws, Idle }
+
+@derive(Copy, Eq)
+priv enum Stage {
+    Connecting,
+    /// The upgrade request is on its way.
+    Upgrading,
+    Up,
+    Dead,
+}
+
+priv struct Conn {
+    fd: std.os.Fd,
+    stage: Stage,
+    rx: std.bytes.Bytes,
+    tx: std.bytes.Bytes,
+    sent_of_tx: u64,
+    blocked: bool,
+    since: u64,
+    next: u64,
+    /// Messages or requests sent and answered.
+    sent: u64,
+    back: u64,
+}
+
+priv struct Load {
+    port: u16,
+    work: Work,
+    poller: std.sys.Poller,
+    conns: Vec<Conn>,
+    events: Vec<std.sys.PollEvent>,
+    body: Vec<u8>,
+    request: Vec<u8>,
+    sent: u64,
+    back: u64,
+    wrong: u64,
+    failed: u64,
+    up: u64,
+    sending: bool,
+    measuring: bool,
+    times: Vec<u32>,
+    lag: Vec<u32>,
+    handling_ns: u64,
+    started: u64,
+    slot: u64,
+}
+
+priv fn close(move l: Load) needs { std.sys.Net, std.sys.Poll } {
+    let Load { conns, poller, .. } = l
+    for c in move conns {
+        let Conn { fd, .. } = c
+        std.sys.Net.close_quiet(move fd)
+    }
+    let _ = std.sys.Poll.close(mut poller) ?? ()
+}
+
+priv fn add(mut h: Vec<u32>, ns: u64) {
+    let i = std.num.min<u64>(ns / 1000, BUCKETS - 1)
+    h[i] = h[i].saturating_add(1)
+}
+
+priv fn percentile(h: Vec<u32>, percent: u64) -> u64 {
+    let total: u64 = 0
+    for n in h { total += n.to_u64() }
+    let wanted = total * percent / 100
+    let seen: u64 = 0
+    for i in 0..BUCKETS {
+        seen += h[i].to_u64()
+        if seen > wanted { return i }
+    }
+    0
+}
+
+priv fn Load.complain(mut l: Load, i: u64, why: str) needs { std.sys.Stdio } {
+    l.wrong += 1
+    if l.wrong > 8 { return }
+    let line = "{\"event\":\"wrong\",\"why\":\"connection $i: $why\"}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line).view_of()) ?? ()
+}
+
+/// A connection on its way. It is watched for becoming writable.
+priv fn Load.dial(mut l: Load, i: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let started = std.sys.Net.connect_start(std.sys.SocketAddr.localhost(l.port))?
+    let fd = match move started {
+        .Connected { fd } => fd,
+        .InProgress { fd } => fd,
+    }
+    let ready: Result<(), std.sys.IoError> = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        std.sys.Poll.register_fd(mut l.poller, std.os.Fd.borrow(fd), std.sys.Token { raw: i }, std.sys.Interest.of(.Writable))?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    if ready is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    }
+    if i == l.conns.len() {
+        l.conns.push(Conn {
+            fd, stage: .Connecting, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sent_of_tx: 0,
+            blocked: false, since: 0, next: 0, sent: 0, back: 0,
+        })
+        return
+    }
+    let old = std.mem.replace(mut l.conns[i].fd, fd)
+    std.sys.Net.close_quiet(move old)
+    l.conns[i].stage = .Connecting
+    l.conns[i].rx.clear()
+    l.conns[i].tx.clear()
+    l.conns[i].sent_of_tx = 0
+    l.conns[i].blocked = false
+}
+
+priv fn Load.watch(mut l: Load, i: u64, interest: std.sys.Interest) needs { std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Poll.modify_fd(mut l.poller, std.os.Fd.borrow(l.conns[i].fd), std.sys.Token { raw: i }, interest)?
+}
+
+priv fn Load.drop_conn(mut l: Load, i: u64) needs { std.sys.Poll } {
+    let _ = std.sys.Poll.deregister_fd(mut l.poller, std.os.Fd.borrow(l.conns[i].fd)) ?? ()
+    l.conns[i].stage = .Dead
+}
+
+priv fn Load.fail_conn(mut l: Load, i: u64, why: str) needs { std.sys.Poll, std.sys.Stdio } {
+    l.complain(i, why)
+    l.failed += 1
+    l.drop_conn(i)
+}
+
+priv fn Load.flush(mut l: Load, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    while l.conns[i].sent_of_tx < l.conns[i].tx.len() {
+        let from = l.conns[i].sent_of_tx
+        match (try std.sys.Net.send_from(l.conns[i].fd, l.conns[i].tx, from)) {
+            .Ok(n) => l.conns[i].sent_of_tx += n,
+            .Err(e) => {
+                if e.kind is std.sys.IoKind.WouldBlock {
+                    if !l.conns[i].blocked {
+                        l.conns[i].blocked = true
+                        l.watch(i, std.sys.Interest.of(.Readable).with(.Writable))?
+                    }
+                    return
+                }
+                l.fail_conn(i, "send failed: ${e}")
+                return
+            },
+        }
+    }
+    l.conns[i].tx.clear()
+    l.conns[i].sent_of_tx = 0
+    if l.conns[i].blocked {
+        l.conns[i].blocked = false
+        l.watch(i, std.sys.Interest.of(.Readable))?
+    }
+}
+
+priv fn Load.ask(mut l: Load, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    l.conns[i].tx.push_bytes(l.request.view_of())
+    l.conns[i].since = std.sys.Clock.now()
+    l.conns[i].sent += 1
+    l.sent += 1
+    l.flush(i)?
+}
+
+/// The byte at `k` of message `number` of connection `i`, after its 24 bytes of who, which and when.
+priv fn pattern(i: u64, number: u64, k: u64) -> u8 { ((i * 31 + number * 7 + k) % 251).to_u8() }
+
+priv fn Load.message(mut l: Load, i: u64, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let number = l.conns[i].sent
+    let payload: Vec<u8> = Vec.with_capacity<u8>(MESSAGE)
+    payload.push_u64_be(i)
+    payload.push_u64_be(number)
+    payload.push_u64_be(now)
+    for k in 24..MESSAGE { payload.push(pattern(i, number, k)) }
+    let key = (number.wrapping_mul(0x9e37_79b9) ^ i.wrapping_mul(0x85eb_ca6b)) & 0xffff_ffff
+    let mask: [u8; 4] = [(key >> 24).to_u8(), ((key >> 16) & 0xff).to_u8(), ((key >> 8) & 0xff).to_u8(), (key & 0xff).to_u8()]
+    l.conns[i].tx.push_byte(0x82)
+    l.conns[i].tx.push_byte(0x80 | 126)
+    l.conns[i].tx.push_u16_be(MESSAGE.to_u16())
+    for b in mask { l.conns[i].tx.push_byte(b) }
+    for k in 0..MESSAGE { l.conns[i].tx.push_byte(payload[k] ^ mask[k & 3]) }
+    l.conns[i].sent += 1
+    l.sent += 1
+    l.flush(i)?
+}
+
+/// Where the head in `rx` ends, after its blank line.
+priv fn head_end(rx: std.bytes.Bytes) -> Option<u64> {
+    let at = std.bytes.find(rx.view_of(), 0, rx.len(), b"\r\n\r\n")
+    if at == rx.len() { .None } else { .Some(at + 4) }
+}
+
+/// The value of the header `name` (in lower case, with its colon) in `head`.
+priv fn header_of(head: [u8], name: str) -> Option<str> {
+    let text = std.bytes.to_str(head) catch { std.Malformed { .. } => return .None }
+    for line in text.split("\r\n") {
+        if line.len() > name.len() && std.text.eq_ignore_ascii_case(line[0..name.len()], name) {
+            return .Some(line[name.len()..line.len()].trim())
+        }
+    }
+    .None
+}
+
+/// Why the first `end + BODY_SIZE` bytes of `rx` are not the answer a server owes, if they aren't.
+priv fn fault_of(view: [u8], end: u64, body: [u8]) -> Option<str> {
+    if !std.bytes.starts_with(view, b"HTTP/1.1 200 ") { return .Some("not a 200") }
+    if header_of(view[0..end], "content-length:") != .Some("1024") { return .Some("wrong Content-Length") }
+    if header_of(view[0..end], "content-type:") is .None { return .Some("no Content-Type") }
+    if !std.bytes.eq(view[end..end + BODY_SIZE], body) { return .Some("wrong body") }
+    .None
+}
+
+/// Takes the answer to a request out of `rx`, if it is all there.
+priv fn Load.answer(mut l: Load, i: u64, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(end) = head_end(l.conns[i].rx) else { return }
+    if l.conns[i].rx.len() < end + BODY_SIZE { return }
+    if fault_of(l.conns[i].rx.view_of(), end, l.body.view_of()) is .Some(why) { l.fail_conn(i, why); return }
+    if l.conns[i].rx.len() != end + BODY_SIZE || l.conns[i].sent != l.conns[i].back + 1 {
+        l.fail_conn(i, "more than one answer")
+        return
+    }
+    l.conns[i].rx.clear()
+    l.conns[i].back += 1
+    l.back += 1
+    if l.measuring { add(mut l.times, now - l.conns[i].since) }
+    if l.sending { l.ask(i)? }
+}
+
+priv fn Load.echoes(mut l: Load, i: u64, now: u64) needs { std.sys.Poll, std.sys.Stdio } {
+    let at: u64 = 0
+    while l.conns[i].rx.len() - at >= 4 + MESSAGE {
+        let view = l.conns[i].rx.view_of()[at..at + 4 + MESSAGE]
+        if view[0] != 0x82 || view[1] != 126 || std.bytes.load_u16_be(view, 2).to_u64() != MESSAGE {
+            l.fail_conn(i, "not an unmasked binary frame of 640 bytes")
+            return
+        }
+        let payload = view[4..4 + MESSAGE]
+        let number = std.bytes.load_u64_be(payload, 8)
+        let right = std.bytes.load_u64_be(payload, 0) == i && number == l.conns[i].back
+        let same = right
+        for k in 24..MESSAGE { if payload[k] != pattern(i, number, k) { same = false } }
+        if !same { l.fail_conn(i, "a wrong message, or out of order"); return }
+        let since = std.bytes.load_u64_be(payload, 16)
+        l.conns[i].back += 1
+        l.back += 1
+        if l.measuring { add(mut l.times, now - since) }
+        at += 4 + MESSAGE
+    }
+    l.conns[i].rx.consume(at)
+}
+
+priv fn Load.upgraded(mut l: Load, i: u64, now: u64) needs { std.sys.Poll, std.sys.Stdio } {
+    let .Some(end) = head_end(l.conns[i].rx) else { return }
+    let view = l.conns[i].rx.view_of()[0..end]
+    if !std.bytes.starts_with(view, b"HTTP/1.1 101 ") || header_of(view, "sec-websocket-accept:") != .Some(ACCEPT) {
+        l.fail_conn(i, "the upgrade was refused")
+        return
+    }
+    if header_of(view, "sec-websocket-extensions:") is .Some(_) { l.fail_conn(i, "an extension we did not offer"); return }
+    l.conns[i].rx.consume(end)
+    l.conns[i].stage = .Up
+    l.up += 1
+    l.echoes(i, now)
+}
+
+priv fn Load.connected(mut l: Load, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if (try std.sys.Net.connect_finish(l.conns[i].fd)) is .Err(e) { l.fail_conn(i, "connect: ${e}"); return }
+    l.watch(i, std.sys.Interest.of(.Readable))?
+    match l.work {
+        .Http | .HttpNew => {
+            l.conns[i].stage = .Up
+            l.up += 1
+            if l.sending { l.ask(i)? }
+        },
+        .Ws | .Idle => {
+            l.conns[i].stage = .Upgrading
+            l.conns[i].tx.push_str(UPGRADE)
+            l.flush(i)?
+        },
+    }
+}
+
+priv fn Load.readable(mut l: Load, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let rx = std.mem.replace<std.bytes.Bytes>(mut l.conns[i].rx, std.bytes.Bytes.new())
+    let ended = false
+    let broken = false
+    loop {
+        match (try std.sys.Net.recv_upto(l.conns[i].fd, mut rx, 16_384)) {
+            .Ok(0) => { ended = true; break },
+            .Ok(n) => if n < 16_384 { break },
+            .Err(e) => {
+                broken = !(e.kind is std.sys.IoKind.WouldBlock)
+                break
+            },
+        }
+    }
+    l.conns[i].rx = rx
+    if broken { l.fail_conn(i, "recv failed"); return }
+    let now = std.sys.Clock.now()
+    match l.conns[i].stage {
+        .Upgrading => l.upgraded(i, now),
+        .Up => if l.work == .Http { l.answer(i, now)? } else { l.echoes(i, now) },
+        _ => {},
+    }
+    if ended && l.conns[i].stage != .Dead { l.fail_conn(i, "the server closed") }
+}
+
+/// Sends the messages whose moment has come. The connections take turns within a frame.
+priv fn Load.pace(mut l: Load, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    let count = l.conns.len()
+    loop {
+        let due = l.started + l.slot * FRAME / count
+        if due > now { return }
+        let i = l.slot % count
+        l.slot += 1
+        if l.conns[i].stage != .Up { continue }
+        l.message(i, now)?
+        if l.measuring { add(mut l.lag, now - due) }
+    }
+}
+
+/// Handles what the sockets bring until now, waiting at most `wait` nanoseconds.
+priv fn Load.turn(mut l: Load, wait: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let _ = std.sys.Poll.wait(mut l.poller, mut l.events, .Some(wait))?
+    let woke = std.sys.Clock.now()
+    let events = std.mem.replace(mut l.events, [])
+    for event in events {
+        let i = event.token.raw
+        if l.conns[i].stage == .Connecting {
+            if event.writable || event.error || event.hangup { l.connected(i)? }
+            continue
+        }
+        if l.conns[i].stage == .Dead { continue }
+        if event.writable { l.flush(i)? }
+        if l.conns[i].stage != .Dead && (event.readable || event.hangup || event.error) { l.readable(i)? }
+    }
+    let worked = !events.is_empty()
+    l.events = events
+    if l.work == .Ws && l.sending && l.started > 0 { l.pace(std.sys.Clock.now())? }
+    if worked { l.handling_ns += std.sys.Clock.now() - woke }
+}
+
+priv fn Load.report(mut l: Load, event: str, measured: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let busy = if measured > 0 { l.handling_ns * 100 / measured } else { 0 }
+    let line = "{\"event\":\"$event\",\"sent\":${l.sent},\"back\":${l.back},\"wrong\":${l.wrong},\"failed\":${l.failed},\"up\":${l.up},\"median_us\":${percentile(l.times, 50)},\"p99_us\":${percentile(l.times, 99)},\"lag_p99_us\":${percentile(l.lag, 99)},\"handling_percent\":$busy}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())?
+}
+
+priv fn Load.run(mut l: Load, connections: u64, seconds: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let patience = std.sys.Clock.now() + PATIENCE
+    let dialled: u64 = 0
+    while l.up < connections {
+        while dialled < connections && dialled < l.up + l.failed + AT_ONCE {
+            l.dial(dialled)?
+            dialled += 1
+        }
+        l.turn(MS)?
+        if l.failed > MOST_FAILURES || std.sys.Clock.now() > patience {
+            l.report("never_up", 0)?
+            return
+        }
+    }
+    l.sending = true
+    l.started = std.sys.Clock.now()
+    // `http` asks as soon as the answer is there, so what is sent from here on starts the rest.
+    if l.work == .Http { for i in 0..connections { l.ask(i)? } }
+    // Spins while it has work: `WSAPoll` waits whole milliseconds at best.
+    let wait: u64 = if l.work == .Idle { 20 * MS } else { 0 }
+    let warm = l.started + WARMUP
+    while std.sys.Clock.now() < warm { l.turn(wait)? }
+    l.measuring = true
+    l.handling_ns = 0
+    l.report("begin", 0)?
+    let began = std.sys.Clock.now()
+    let until = began + seconds * SECOND
+    while std.sys.Clock.now() < until { l.turn(wait)? }
+    l.report("end", std.sys.Clock.now() - began)?
+    l.measuring = false
+    l.sending = false
+    if l.work == .Idle { for i in 0..connections { if l.conns[i].stage == .Up { l.message(i, std.sys.Clock.now())? } } }
+    let last = std.sys.Clock.now() + AFTERWARDS
+    while std.sys.Clock.now() < last { l.turn(MS)? }
+    l.report("over", 0)?
+}
+
+// `http_new`: a new connection for every request, which the server closes after its answer. This program then resets
+// the connection, because tens of thousands of them in `TIME_WAIT` would use up the computer's ports, for others too.
+// `std` has no call for that option, so these sockets are Winsock's own. They block, so one process has one request
+// on its way, and the benchmark runs several.
+
+priv extern service Winsock {
+    fn startup(version: u16, mut data: [u8]) -> i32 = "WSAStartup";
+    fn socket(family: i32, kind: i32, protocol: i32) -> u64 = "socket";
+    fn setsockopt(socket: u64, level: i32, name: i32, value: [u8]) -> i32 = "setsockopt";
+    fn connect(socket: u64, address: [u8]) -> i32 = "connect";
+    fn send(socket: u64, bytes: [u8], flags: i32) -> i32 = "send";
+    fn recv(socket: u64, mut into: [u8], flags: i32) -> i32 = "recv";
+    fn closesocket(socket: u64) -> i32 = "closesocket";
+}
+
+priv const SOL_SOCKET: i32 = 0xffff
+priv const SO_LINGER: i32 = 0x80
+priv const SO_RCVTIMEO: i32 = 0x1006
+/// Winsock's `linger`: on, for zero seconds. Closing then resets the connection, which leaves no `TIME_WAIT`.
+priv const RESET_ON_CLOSE: [u8; 4] = [1, 0, 0, 0]
+/// Five seconds, in milliseconds.
+priv const GIVE_UP: [u8; 4] = [0x88, 0x13, 0, 0]
+
+/// One request on a connection of its own. Returns why it went wrong, if it did.
+priv fn Load.exchange(mut l: Load, mut rx: std.bytes.Bytes, socket: u64) -> Option<str> needs { Winsock } {
+    let address: [u8; 16] = [2, 0, (l.port >> 8).to_u8(), (l.port & 0xff).to_u8(), 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    if Winsock.setsockopt(socket, SOL_SOCKET, SO_LINGER, RESET_ON_CLOSE) != 0 { return .Some("no SO_LINGER") }
+    if Winsock.setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, GIVE_UP) != 0 { return .Some("no SO_RCVTIMEO") }
+    if Winsock.connect(socket, address) != 0 { return .Some("connect failed") }
+    if Winsock.send(socket, l.request.view_of(), 0) != l.request.len().to_i32() { return .Some("send failed") }
+    l.sent += 1
+    let got: u64 = 0
+    loop {
+        let size = rx.len()
+        let n = Winsock.recv(socket, mut rx.slice_mut(got, size), 0)
+        if n < 0 { return .Some("recv failed") }
+        if n == 0 { break }
+        got += n.to_u64()
+        if got == rx.len() { return .Some("far too long an answer") }
+    }
+    let view = rx.view_of()[0..got]
+    let at = std.bytes.find(view, 0, got, b"\r\n\r\n")
+    if at == got || got != at + 4 + BODY_SIZE { return .Some("not one whole answer") }
+    fault_of(view, at + 4, l.body.view_of())
+}
+
+priv fn Load.churn(mut l: Load, seconds: u64) needs { Winsock, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let data = [0u8; 512]
+    assert Winsock.startup(0x0202, mut data) == 0
+    let rx = std.bytes.Bytes.new()
+    for _ in 0..4096 { rx.push_byte(0) }
+    let warm = std.sys.Clock.now() + WARMUP
+    let until = warm + seconds * SECOND
+    loop {
+        let began = std.sys.Clock.now()
+        if !l.measuring && began >= warm {
+            l.measuring = true
+            l.report("begin", 0)?
+        }
+        if began >= until { break }
+        let socket = Winsock.socket(2, 1, 6)
+        let fault = l.exchange(mut rx, socket)
+        let _ = Winsock.closesocket(socket)
+        if fault is .Some(why) {
+            l.complain(0, why)
+            l.failed += 1
+            if l.failed > MOST_FAILURES { break }
+        } else {
+            l.back += 1
+            l.up += 1
+            if l.measuring { add(mut l.times, std.sys.Clock.now() - began) }
+        }
+    }
+    l.report("end", std.sys.Clock.now() - warm)?
+    l.report("over", 0)?
+}
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() != 4 { return 2 }
+    let port = std.num.parse_u64(args[0])?.to_u16()
+    let work: Work = match args[1] {
+        "http" => .Http,
+        "http_new" => .HttpNew,
+        "ws" => .Ws,
+        "idle" => .Idle,
+        _ => return 2,
+    }
+    let connections = std.num.parse_u64(args[2])?
+    let seconds = std.num.parse_u64(args[3])?
+    let body: Vec<u8> = Vec.with_capacity<u8>(BODY_SIZE)
+    let a: u8 = 'a'
+    for i in 0..BODY_SIZE { body.push(a + (i % 26).to_u8()) }
+    let keep = if work == .HttpNew { "close" } else { "keep-alive" }
+    let request = std.bytes.of_str("$START$keep$REST")
+    let l = Load {
+        port, work, poller: std.sys.Poll.open()?, conns: [], events: Vec.with_capacity<std.sys.PollEvent>(64), body, request,
+        sent: 0, back: 0, wrong: 0, failed: 0, up: 0, sending: false, measuring: false,
+        times: Vec.filled<u32>(BUCKETS, 0), lag: Vec.filled<u32>(BUCKETS, 0), handling_ns: 0, started: 0, slot: 0,
+    }
+    let outcome: Result<(), std.sys.IoError> = try {
+        if work == .HttpNew { provide { Winsock } { l.churn(seconds)? } } else { l.run(connections, seconds)? }
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    close(move l)
+    if outcome is .Err(e) { fail e }
+    0
+}

@@ -1,0 +1,4 @@
+uWebSockets 20.81.0 (045bbc1), 20.78.0 (7fd2be6), 20.72.0 (70ad816) with the uSockets of their submodule (86097c4,
+86097c4, 182b7e4) on libuv 1.53.0 (840404c), from GitHub. No patches. MSVC Visual Studio 17.14.7,
+cl 14.44.35207, /O2 /GL /MT /arch:AVX2, link-time code generation. No TLS, no zlib. Apache-2.0 (libuv MIT). One thread.
+The Date header cannot be turned off without a patch, so its answers are one header longer than the others'.
