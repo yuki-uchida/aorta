@@ -39,15 +39,18 @@ test "PVQ decodes every pulse vector for small dimensions" {
                 e.size = (e.tell() + 7) / 8
                 let frame = e.finish()?
                 let d = RangeDecoder.new(frame)
-                let y: [i64; 8] = [0; 8]
-                celt_decode_pulses(mut d, mut y, n, k)
+                let y: [f32; 8] = [0.0; 8]
+                let energy = celt_decode_pulses(mut d, mut y[0..n], k)
+                let squares: f32 = 0.0
                 let mags: u64 = 0
                 let key: u64 = 0
                 for j in 0..n {
-                    if y[j] < 0 { mags += (-y[j]).to_u64() } else { mags += y[j].to_u64() }
-                    key = key * 9 + (y[j] + 4).to_u64()
+                    mags += std.f32.abs(y[j]).to_u64()
+                    key = key * 9 + (y[j] + 4.0).to_u64()
+                    squares += y[j] * y[j]
                 }
                 assert mags == k
+                assert energy == squares
                 let expected: [i64; 8] = [0; 8]
                 let remain = index
                 let kk = k.to_i64()
@@ -68,7 +71,7 @@ test "PVQ decodes every pulse vector for small dimensions" {
                     remain = (after.to_i64() - pp).to_u64()
                     kk = kcur
                 }
-                for j in 0..n { assert y[j] == expected[j] }
+                for j in 0..n { assert y[j] == expected[j].to_f32() }
                 assert !keys.contains(key)
                 keys.push(key)
             }
@@ -112,7 +115,7 @@ test "any vector of pulses comes back from its number" (seed: u64) {
     let writer = RangeEncoder.new(8)
     encode_pulses(mut writer, sent, k)
     let packet = writer.finish()?
-    let got = Vec.filled<i64>(n, 0)
-    celt_decode_pulses(mut RangeDecoder.new(packet), mut got, n, k)
-    assert got == sent
+    let got = Vec.filled<f32>(n, 0.0)
+    celt_decode_pulses(mut RangeDecoder.new(packet), mut got, k)
+    for i in 0..n { assert got[i] == sent[i].to_f32() }
 }

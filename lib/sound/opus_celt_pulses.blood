@@ -116,21 +116,38 @@ priv fn celt_tails(n: u64, k: u64) -> u64 {
 /// How many vectors of `n` whole numbers have `k` pulses (RFC 6716, section 4.3.4.2).
 priv fn celt_vectors(n: u64, k: u64) -> u64 { celt_tails(n, k) + celt_tails(n, k + 1) }
 
-/// Reads which of all vectors of `n` whole numbers with `pulses` pulses it is, and writes it to `y`.
-priv fn celt_decode_pulses(mut r: RangeDecoder, mut y: [i64], n: u64, pulses: u64) {
-    let index = r.uniform(celt_vectors(n, pulses))
+/// Reads which of all vectors of whole numbers with `pulses` pulses it is, and writes it to `y`. Returns the sum
+/// of its squares.
+priv fn celt_decode_pulses(mut r: RangeDecoder, mut y: [f32], pulses: u64) -> f32 {
+    std.slice.fill(mut y, 0.0)
+    let index = r.uniform(celt_vectors(y.len, pulses))
+    let energy: u64 = 0
     let k = pulses
-    for j in 0..n {
-        let below = celt_tails(n - j, k + 1)
+    let n = y.len
+    while k > 0 && n > 0 {
+        if n > k {
+            // Most numbers are 0. As long as `n` stays above `k`, their counts lie side by side in two rows.
+            let row = k * CELT_TAILS_COLUMNS
+            while n > k {
+                let here = CELT_TAILS[row + n].to_u64()
+                if index < here || index >= CELT_TAILS[row + CELT_TAILS_COLUMNS + n].to_u64() { break }
+                index -= here
+                n -= 1
+            }
+        }
+        let below = celt_tails(n, k + 1)
         let negative = index >= below
         if negative { index -= below }
         let left = k
-        while celt_tails(n - j, left) > index { left -= 1 }
-        index -= celt_tails(n - j, left)
-        let size = (k - left).to_i64()
-        y[j] = if negative { -size } else { size }
+        while celt_tails(n, left) > index { left -= 1 }
+        index -= celt_tails(n, left)
+        let size = k - left
+        energy += size * size
+        y[y.len - n] = if negative { -size.to_f32() } else { size.to_f32() }
         k = left
+        n -= 1
     }
+    energy.to_f32()
 }
 
 priv fn celt_exp_rotation1(mut x: [f32], base: u64, len: u64, stride: u64, c: f32, s: f32) {
@@ -197,23 +214,18 @@ priv fn celt_renormalise_vector(mut x: [f32], base: u64, n: u64, gain: f32) {
 /// Decodes one band's pulse vector and spreads it. Returns the collapse mask.
 priv fn celt_alg_unquant(mut f: CeltFrame, mut r: RangeDecoder, p: CeltBandPiece, k: u64,
         spread: u64) -> u64 {
-    let iy: [i64; 176] = [0; 176]
-    celt_decode_pulses(mut r, mut iy, p.n, k)
-    let ryy: f32 = 0.0
-    for i in 0..p.n {
-        let v = iy[i].to_f32()
-        ryy += v * v
-    }
-    let g = if ryy > 0.0 { p.gain / std.f32.sqrt(ryy) } else { 0.0 }
-    for i in 0..p.n { f.x_buf[p.x_idx + i] = g * iy[i].to_f32() }
-    celt_exp_rotation(mut f.x_buf, p.x_idx, p.n, false, p.blocks, k, spread)
-    if p.blocks <= 1 { return 1 }
-    let n0 = p.n / p.blocks
-    let mask: u64 = 0
-    for i in 0..p.blocks {
-        for j in 0..n0 {
-            if iy[i * n0 + j] != 0 { mask |= 1 << i }
+    let end = p.x_idx + p.n
+    let energy = celt_decode_pulses(mut r, mut f.x_buf[p.x_idx..end], k)
+    let mask: u64 = 1
+    if p.blocks > 1 {
+        mask = 0
+        let part = p.n / p.blocks
+        for i in 0..part * p.blocks {
+            if f.x_buf[p.x_idx + i] != 0.0 { mask |= 1 << i / part }
         }
     }
+    let g = p.gain / std.f32.sqrt(energy)
+    for i in p.x_idx..end { f.x_buf[i] *= g }
+    celt_exp_rotation(mut f.x_buf, p.x_idx, p.n, false, p.blocks, k, spread)
     mask
 }

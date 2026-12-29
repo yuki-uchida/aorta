@@ -127,16 +127,16 @@ pub fn RangeDecoder.uniform(mut r: RangeDecoder, count: u64) -> u64 requires cou
 
 /// The next `count` raw bits from the end of the frame, zeros once it is used up.
 pub fn RangeDecoder.raw(mut r: RangeDecoder, count: u64) -> u64 requires count <= 32 {
-    let out: u64 = 0
-    for i in 0..count {
-        let byte = (r.raw_bits + i) / 8
-        if byte >= r.data.len() { break }
-        let bit = (r.data[r.data.len() - 1 - byte].to_u64() >> ((r.raw_bits + i) % 8)) & 1
-        out |= bit << i
+    let first = r.raw_bits / 8
+    let skip = r.raw_bits % 8
+    let window: u64 = 0
+    for i in 0..(skip + count + 7) / 8 {
+        if first + i >= r.data.len() { break }
+        window |= r.data[r.data.len() - 1 - first - i].to_u64() << 8 * i
     }
     r.raw_bits += count
     r.bits += count
-    out
+    (window >> skip) & ((1 << count) - 1)
 }
 
 /// Takes the last `count` bytes of the frame away. No raw bits may have been read.
