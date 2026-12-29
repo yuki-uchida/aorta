@@ -1,0 +1,7 @@
+{ "name": "node-turn", "language": "JavaScript", "license": "MIT", "site": "https://github.com/Atlantis-Software/node-turn",
+  "newest": "npm:node-turn",
+  "changed": "Nothing: every version runs with the same server.js.",
+  "releases": {
+    "0.0.2": { "date": "2018-09-20" },
+    "0.0.4": { "date": "2018-10-11", "notes": "No changelog.", "source": "https://www.npmjs.com/package/node-turn" },
+    "0.0.6": { "date": "2020-09-25", "notes": "No changelog.", "source": "https://www.npmjs.com/package/node-turn" } } }

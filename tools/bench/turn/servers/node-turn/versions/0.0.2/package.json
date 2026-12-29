@@ -1,0 +1,5 @@
+{
+  "name": "node-turn-server",
+  "private": true,
+  "dependencies": { "node-turn": "0.0.2" }
+}
