@@ -36,7 +36,7 @@ An effect is named where the trials before and after the change don't overlap. A
 | 3 | 2026-12-28 | [616019c](../../../commit/616019c) | Ask an app for its deadline once a turn, not after everything that happens |  |
 | 4 | 2026-12-29 | [6433f14](../../../commit/6433f14) | Hand a datagram to the loop instead of a copy of it |  |
 | 5 | 2026-12-29 | [b925af8](../../../commit/b925af8) | Open and close UDP sockets while the loop runs | size +1 % |
-| 6 | 2026-12-29 | [855e004](../../../commit/855e004) | Let a loop with many sockets wait less often on Windows | tcp −40 %, tcp_delay +907 %, tcp_delay_99 +1106 %, size +1 % |
+| 6 | 2026-12-29 | [855e004](../../../commit/855e004) | Let a loop with many sockets wait less often on Windows | tcp −40 %, tcp delay +907 %, tcp delay 99 +1106 %, size +1 % |
 | 7 | 2026-12-29 | [e03bad8](../../../commit/e03bad8) | Count the pause of a crowded loop as part of its wait, and refuse port 0 |  |
 | 8 | 2026-12-29 | [32f3b6f](../../../commit/32f3b6f) | Let an app say how much one connection may bring in a turn |  |
 | 9 | 2026-12-29 | [1fe077e](../../../commit/1fe077e) | Never read more than its share from a connection in one turn |  |

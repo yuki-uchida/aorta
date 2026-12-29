@@ -85,7 +85,7 @@ export function effectsOf(point, before) {
     const then = before.values[key];
     if (!then || (now[0] <= then[2] && then[0] <= now[2])) return [];
     const percent = Math.round((now[1] / then[1] - 1) * 100);
-    return percent ? [`${key} ${percent > 0 ? '+' : '−'}${Math.abs(percent)} %`] : [];
+    return percent ? [`${key.replaceAll("_", " ")} ${percent > 0 ? '+' : '−'}${Math.abs(percent)} %`] : [];
   });
 }
 
