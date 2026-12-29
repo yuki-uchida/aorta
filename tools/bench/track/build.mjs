@@ -1,7 +1,7 @@
 // Builds our own contestant against the libraries as they were at some commit. It takes today's source of the
-// contestant itself, so that two commits differ in nothing but the libraries. If today's doesn't fit the libraries of
-// then, it tries each folder in `variants` next to the contestant, which has the files that were different, and at last
-// the source of that time, or the first there was.
+// contestant itself, so that two commits differ in nothing but the libraries. Each folder in `variants` next to the
+// contestant has the files that were different for an earlier API, and in `before` the commit that ended it. Without
+// one that fits, a commit for which today's source doesn't build gets the source of that time, or the first there was.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,9 +25,25 @@ function overlay(tree, folder) {
   if (!members.some(covers)) fs.writeFileSync(list, text.replace(/\]/, `, "${folder}"]`));
 }
 
-function variantsOf(folder) {
+function contains(commit, earlier) {
+  try {
+    git('merge-base', '--is-ancestor', earlier, commit);
+    return true;
+  } catch (error) {
+    if (error.status === 1) return false;
+    throw error;
+  }
+}
+
+/** The variant for the libraries at `commit`: of those whose API hadn't ended yet, the one that ended first. A source for
+ * another API may build and then do something else, so that trying them in turn isn't enough. */
+function variantFor(commit, folder) {
   const home = path.join(ROOT, path.dirname(folder), 'variants');
-  return fs.existsSync(home) ? fs.readdirSync(home).map((name) => path.join(home, name)) : [];
+  if (!fs.existsSync(home)) return undefined;
+  return fs.readdirSync(home)
+    .map((name) => ({ files: path.join(home, name), before: fs.readFileSync(path.join(home, name, 'before'), 'utf8').trim() }))
+    .filter(({ before }) => !contains(commit, before))
+    .sort((a, b) => (contains(b.before, a.before) ? -1 : 1))[0]?.files;
 }
 
 /** The program of `folder` at `commit`, in `bin` of the work folder. It is built only once. */
@@ -39,9 +55,9 @@ export function buildAt(commit, folder, bin) {
   git('worktree', 'add', '--force', '--detach', tree, commit);
   try {
     const first = fs.existsSync(path.join(tree, folder)) ? commit : git('log', '--diff-filter=A', '--format=%h', '--', folder).split('\n').at(-1);
+    const variant = variantFor(commit, folder);
     const sources = [
-      () => overlay(tree, folder),
-      ...variantsOf(folder).map((variant) => () => { overlay(tree, folder); fs.cpSync(variant, path.join(tree, folder), { recursive: true }); }),
+      () => { overlay(tree, folder); if (variant) fs.cpSync(variant, path.join(tree, folder), { recursive: true }); },
       () => { fs.rmSync(path.join(tree, folder), { recursive: true }); run('git', ['checkout', first, '--', folder], tree); },
     ];
     const failures = [];

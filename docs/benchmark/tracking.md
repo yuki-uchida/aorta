@@ -25,7 +25,7 @@ It builds our contestant from the commit that was measured last and from the new
 - **A session** is one run in which all contestants took turns, so that all met the same noise. Only numbers of one session can be compared exactly. That is why the line in a chart is broken between sessions, and why each session measures the last commit once more.
 - **Each number** is the median of the trials that did all their work. The history has the lowest and the highest too. An effect of a change is only named if the trials before and after it don't overlap.
 - **Ours is always one program**, built with `--opt s --lto full`. If a rival has a build for speed and one for size, each number is from the better one.
-- **An old library may need an old contestant.** `variants` next to ours has the few lines that were different for an earlier API. They are tried in turn if today's source doesn't build.
+- **An old library may need an old contestant.** `variants` next to ours has the few lines that were different for an earlier API, and in `before` the commit that ended it. Trying which source builds isn't enough: an Opus encoder that wants 48 kHz has the same types as one that wants 16.
 - **Two computers never share a chart.** The charts show the one that measured last. A computer that has never measured a library measures all commits of its history first.
 
 ## The rivals
