@@ -311,6 +311,11 @@ priv fn is_http_version(version: [u8]) -> bool {
     (major >= '0' && major <= '9') && dot == '.' && (minor >= '0' && minor <= '9')
 }
 
+/// The bytes that `is_control` names, for a search of many bytes at once: a byte is one if the
+/// entries of its low and of its high four bits share a bit.
+priv const CONTROL_LOW: [u8; 16] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3, 3, 7]
+priv const CONTROL_HIGH: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0]
+
 /// Reads the field line that starts at `from` in lines that each end in CRLF. A folded line starts
 /// with a space, which is no token, and a bare CR or LF is a control character before the end.
 priv fn scan_field(lines: [u8], from: u64) -> Field fails { BadRequest } {
@@ -322,7 +327,7 @@ priv fn scan_field(lines: [u8], from: u64) -> Field fails { BadRequest } {
     at += 1
     while at < n && is_blank(lines[at]) { at += 1 }
     let value_from = at
-    while at < n && !is_control(lines[at]) { at += 1 }
+    at = std.bytes.find_stop_nibble(lines, at, n, CONTROL_LOW, CONTROL_HIGH)
     if at + 1 >= n || lines[at] != '\r' || lines[at + 1] != '\n' { fail BadRequest { status: 400 } }
     let value_to = at
     while value_to > value_from && is_blank(lines[value_to - 1]) { value_to -= 1 }
