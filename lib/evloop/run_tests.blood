@@ -1549,3 +1549,44 @@ test "the pause of a crowded loop is part of the wait for a deadline" {
         }
     }
 }
+
+/// Counts what it gets from its connections.
+priv struct Tally { accepted: u64 = 0, bytes: u64 = 0 }
+
+impl App for Tally {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) { a.accepted += 1 }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) { a.bytes += bytes.len }
+}
+
+@timeout(ms: 1900)
+test "a connection gets no more than its share of a turn, and the next wait comes at once" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)], read_share: 1000 })?
+        defer close_loop(move l)
+        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.ports()[0]), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        std.sys.Net.send(client, Vec.filled<u8>(3500, 7))?
+        let app = Tally {}
+        while app.bytes < 3500 {
+            let before = app.bytes
+            let _ = l.turn(mut app)?
+            assert app.bytes - before <= 1000
+            assert app.bytes - before < 1000 || l.datagrams > BUSY
+        }
+    }
+}
+
+@timeout(ms: 10000)
+test "a crowd of new connections is let in over several turns" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)] })?
+        defer close_loop(move l)
+        let clients: Vec<std.os.Fd> = []
+        defer close_all_quiet(move clients)
+        for _ in 0..ACCEPTS_PER_TURN + 5 { clients.push(std.sys.Net.connect(std.sys.SocketAddr.localhost(l.ports()[0]), .None)?) }
+        let app = Tally {}
+        let _ = l.turn(mut app)?
+        assert app.accepted == ACCEPTS_PER_TURN
+        while app.accepted < ACCEPTS_PER_TURN + 5 { let _ = l.turn(mut app)? }
+    }
+}

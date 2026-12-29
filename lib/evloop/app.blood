@@ -104,12 +104,7 @@ pub fn Io.stop(mut io: Io) {
 
 /// Moves the requests queued so far, in order, out of `io` and leaves it empty.
 pub fn Io.take_requests(mut io: Io) -> Vec<Request> {
-    let out: Vec<Request> = []
-    while io.requests.len() > 0 {
-        let .Some(req) = io.requests.try_remove(0) else { break }
-        out.push(move req)
-    }
-    out
+    std.mem.replace<Vec<Request>>(mut io.requests, [])
 }
 
 /// Which numbers a loop may still hand out. Free entries carry the generation to use
@@ -167,10 +162,6 @@ priv fn io_reserve_take(mut io: Io) -> u64 {
 
 priv fn io_reserve_release(mut io: Io, conn: u64) {
     io.reserve.release(conn)
-}
-
-priv fn io_next_request(mut io: Io) -> Option<Request> {
-    io.requests.try_remove(0)
 }
 
 priv fn io_request_count(io: Io) -> u64 {

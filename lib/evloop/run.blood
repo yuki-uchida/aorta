@@ -5,11 +5,11 @@ priv const UDP_TOKEN: u64 = 0
 /// The token of the first listener. The next ones follow it. All of them are below every connection number.
 priv const LISTENER_TOKENS: u64 = 1
 priv const MAX_LISTENERS: u64 = 16
-priv const READ_PER_TURN: u64 = 65_536
 /// How much one read takes. On Windows each read first fills that much of the buffer with zeros.
 priv const READ_AT_ONCE: u64 = 16_384
-/// How many datagrams one socket may hand over in a turn.
+/// How many datagrams one socket, and how many connections one listener, may hand over in a turn.
 priv const DATAGRAMS_PER_TURN: u64 = 64
+priv const ACCEPTS_PER_TURN: u64 = 64
 /// Windows looks at every socket in each wait, which costs about 0.4 microseconds of CPU for each. So a loop with
 /// this many sockets waits only so often, and handles together what has come meanwhile.
 priv const CROWD: u64 = 32
@@ -41,6 +41,8 @@ pub struct Config {
     pub max_conns: u64 = 1024,
     /// Most unsent bytes one connection may queue before the loop drops it.
     pub max_queued: u64 = 4_194_304,
+    /// Most bytes read from one connection before the others get their turn. Small where few bytes make much work.
+    pub read_share: u64 = 65_536,
 }
 
 @derive(Copy, Eq)
@@ -97,6 +99,7 @@ priv struct Conn {
 /// A loop whose sockets are bound and whose real ports are known, ready to run an `App`.
 pub linear struct Loop {
     priv max_queued: u64,
+    priv read_share: u64,
     priv listeners: Vec<std.os.Fd>,
     priv udp: Option<std.os.Fd>,
     priv poller: std.sys.Poller,
@@ -112,7 +115,8 @@ pub linear struct Loop {
     priv udp_port: Option<u16>,
     priv now: u64,
     priv turn: u64,
-    /// When the last wait ended, and how many datagrams it brought.
+    /// When the last wait ended, and how many datagrams it brought. More than `BUSY` if a connection had more than
+    /// its share for us.
     priv waited_at: u64,
     priv datagrams: u64,
     /// How many slots are not free.
@@ -163,6 +167,7 @@ requires config.listen.len() <= MAX_LISTENERS
     let capacity: u64 = std.num.min(config.max_conns, MAX_CONNS)
     let l = Loop {
         max_queued: config.max_queued,
+        read_share: config.read_share,
         listeners,
         udp,
         poller,
@@ -580,7 +585,7 @@ priv fn watch_rested(mut l: Loop) needs { std.sys.Net, std.sys.Poll } {
 /// Throws away what the peer of a closing connection still sends.
 priv fn discard_input(mut l: Loop, slot: u64) needs { std.sys.Net, std.sys.Poll } {
     let taken: u64 = 0
-    while taken < READ_PER_TURN {
+    while taken < l.read_share {
         l.scratch.clear()
         let got: Result<u64, std.sys.IoError> = if l.fds[slot] is .Some(fd) {
             try std.sys.Net.recv_upto(fd, mut l.scratch, READ_AT_ONCE)
@@ -818,9 +823,10 @@ priv fn settle<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.sys.Pol
     let delivered: u64 = 0u64
     while !l.stopped {
         if io_request_count(l.io) > 0 {
-            let next = io_next_request(mut l.io)
-            let .Some(req) = next else { break }
-            handle_request(mut l, move req)
+            for req in move l.io.take_requests() {
+                if l.stopped { return }
+                handle_request(mut l, move req)
+            }
             continue
         }
         if delivered >= notices || l.pending.len() == 0 { break }
@@ -874,7 +880,7 @@ priv fn make_room<A: App>(mut l: Loop, mut app: A) -> bool needs { std.sys.Net, 
 
 priv fn handle_accept<A: App>(mut l: Loop, mut app: A, listener: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     if !(l.listener_state is .Watching) { return }
-    loop {
+    for _ in 0..ACCEPTS_PER_TURN {
         if l.stopped { return }
         if !io_reserve_can_take(l.io) && longest_lingering(l) is .None {
             stop_watching_listeners(mut l, .Full)
@@ -984,11 +990,12 @@ priv fn handle_conn<A: App>(mut l: Loop, mut app: A, slot: u64, conn: u64, ev: s
         l.conns[slot].read_turn = l.turn
         l.conns[slot].read_count = 0
     }
-    while l.conns[slot].read_count < READ_PER_TURN {
+    let at_once = std.num.min<u64>(READ_AT_ONCE, l.read_share)
+    while l.conns[slot].read_count < l.read_share {
         if l.stopped { return }
         l.scratch.clear()
         let got: Result<u64, std.sys.IoError> = if l.fds[slot] is .Some(fd) {
-            try std.sys.Net.recv_upto(fd, mut l.scratch, READ_AT_ONCE)
+            try std.sys.Net.recv_upto(fd, mut l.scratch, at_once)
         } else {
             return
         };
@@ -1004,7 +1011,7 @@ priv fn handle_conn<A: App>(mut l: Loop, mut app: A, slot: u64, conn: u64, ev: s
                 app.received(conn, l.scratch.view_of(), mut l.io)
                 settle(mut l, mut app)
                 // A short read has emptied the socket. The next wait tells of anything that came since.
-                if n < READ_AT_ONCE { return }
+                if n < at_once { return }
                 if slot >= l.conns.len() || l.conns[slot].conn != conn || !(l.conns[slot].state is .Active) {
                     return
                 }
@@ -1017,6 +1024,8 @@ priv fn handle_conn<A: App>(mut l: Loop, mut app: A, slot: u64, conn: u64, ev: s
             },
         }
     }
+    // More may be waiting, so the next wait is not put off.
+    l.datagrams = std.num.max<u64>(l.datagrams, BUSY + 1)
 }
 
 priv fn earliest(a: Option<u64>, b: u64) -> Option<u64> {
