@@ -1,0 +1,7 @@
+{ "name": "webrtc-rs", "language": "Rust", "license": "MIT OR Apache-2.0", "site": "https://github.com/webrtc-rs/webrtc",
+  "newest": "crates:turn",
+  "changed": "Nothing: every version is built with the same main.rs, and with the stun and webrtc-util crates released with it.",
+  "releases": {
+    "0.10.0": { "date": "2025-05-14" },
+    "0.17.2": { "date": "2026-07-20", "notes": "Its changelog says nothing about speed, memory or size.", "source": "https://github.com/webrtc-rs/webrtc/blob/v0.17.x/turn/CHANGELOG.md" },
+    "0.17.5": { "date": "2026-12-25", "notes": "The changelog says nothing; in the source the receive buffer of each relay grew from 1500 to 65535 bytes.", "source": "https://docs.rs/turn/0.17.5/src/turn/allocation/mod.rs.html" } } }
