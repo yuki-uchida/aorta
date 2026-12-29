@@ -50,6 +50,11 @@ what each one does and what its public API looks like. Read its section before y
   random or damaged bytes never trap.
 - A test must be able to fail. Break the code once and see it fail.
 
+## Speed, memory and size
+
+After a change that can touch one of them, follow `.claude/skills/track-performance/SKILL.md`. It measures the library next to
+other implementations, logs what the change did, and redraws the charts of the README.
+
 ## Commits
 
 Commit on your own branch in steps that each pass their tests. Say what changed and why in plain
