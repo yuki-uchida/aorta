@@ -26,6 +26,17 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 [docs/performance.md](docs/performance.md) has the numbers behind these charts, and [docs/benchmark/tracking.md](docs/benchmark/tracking.md) says how they are measured and how to add to them.
 
 <!-- performance: written by tools/bench/track.mjs -->
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/overview-dark.svg"><img alt="aorta in percent of the best other implementation, for each library and measure" src="docs/benchmark/charts/overview-light.svg"></picture>
+
+For each library, one chart shows what every change did to our numbers, and one shows the versions of the others.
+
+<details><summary>evloop: the event loop</summary>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/evloop-dark.svg"><img alt="evloop: the event loop: our numbers after each change, next to other implementations" src="docs/benchmark/charts/evloop-light.svg"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/evloop-versions-dark.svg"><img alt="evloop: the event loop: the measured versions of every other implementation" src="docs/benchmark/charts/evloop-versions-light.svg"></picture>
+
+</details>
 <!-- end of performance -->
 
 ## Run it
