@@ -159,6 +159,17 @@ test "a lost hybrid frame adds noise in the bands above 8 kHz" {
     assert conceal_max_diff(concealed, speech) > 0.0001
 }
 
+test "what was heard before a frame made of noise stays right before it" {
+    for size in [120u64, 240, 480, 960] {
+        let c = CeltDecoder.new(1, 1)
+        c.start = 17
+        conceal_fill_tone(mut c, 440.0, 0.1)
+        let heard = c.decode_mem.clone()
+        c.conceal(size, mut [])
+        assert c.decode_mem[0..CELT_DECODE_BUFFER - size] == heard[size..CELT_DECODE_BUFFER]
+    }
+}
+
 test "conceal accepts every CELT frame size" {
     let sizes: [u64; 4] = [120, 240, 480, 960]
     for size in sizes {
