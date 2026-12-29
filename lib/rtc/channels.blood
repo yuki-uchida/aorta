@@ -166,7 +166,8 @@ priv fn Channels.hear(mut c: Channels, now: u64, move message: SctpMessage, mut 
     let i = c.find(stream) ?? u64.MAX
     if i == u64.MAX { c.refuse(stream, mut events); return }
     if c.channels[i].stage is .Closing { .. } { return }
-    let ack = message.kind == KIND_CONTROL && message.bytes == [CONTROL_ACK]
+    // Pion sends three more bytes.
+    let ack = message.kind == KIND_CONTROL && message.bytes[0] == CONTROL_ACK
     let heard: Option<ChannelMessage> = match message.kind {
         KIND_TEXT => match (try std.bytes.to_str(message.bytes)) { .Ok(text) => .Some(.Text(text)), .Err(_) => .None },
         KIND_BINARY => .Some(.Binary(move message.bytes)),

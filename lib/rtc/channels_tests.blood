@@ -338,10 +338,18 @@ priv fn talk_to(mut end: Channels, mut other: Sctp) -> Vec<ChannelEvent> {
     told
 }
 
+test "an answer with zeros behind it opens the channel, as Pion sends it" {
+    let end = Channels.new(true, SCTP_PORT, 1000, [1; 32], 0)
+    let other = Sctp.new(SCTP_PORT, [2; 32], 0)
+    assert end.open(0, "asked", Promise {}, mut []) == .Some(0)
+    assert other.push(0, 0, KIND_CONTROL, true, .None, [CONTROL_ACK, 0, 0, 0])
+    assert talk_to(mut end, mut other) == [.Opened { channel: 0, label: "asked" }]
+}
+
 test "a channel whose rules are broken is closed, and what belongs to none is refused" {
     let good = open_message("good", Promise {})
     let broken: Vec<(u32, Vec<u8>)> = [
-        (KIND_TEXT, [0xff, 0xfe]), (52, [1]), (KIND_CONTROL, [CONTROL_ACK, 0]), (KIND_CONTROL, [9]), (KIND_CONTROL, good.clone()),
+        (KIND_TEXT, [0xff, 0xfe]), (52, [1]), (KIND_CONTROL, [9]), (KIND_CONTROL, good.clone()),
     ]
     for (kind, bytes) in broken {
         let end = Channels.new(true, SCTP_PORT, 1000, [1; 32], 0)
