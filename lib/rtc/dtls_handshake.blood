@@ -61,6 +61,9 @@ priv fn dtls_early_take(mut e: EarlyRecords) -> Vec<Record> {
     out
 }
 
+/// The u-coordinate 9 (RFC 7748, section 6.1).
+priv const X25519_BASE: [u8; 32] = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
 /// An ephemeral ECDHE private key, tagged with its group.
 priv struct EcdhePrivateKey {
     priv group: EcdheGroup,
@@ -84,7 +87,8 @@ priv fn ecdhe_key_generate(group: EcdheGroup, seed: [u8; 32]) -> EcdhePrivateKey
 /// The public value of `key`.
 priv fn ecdhe_key_public(key: EcdhePrivateKey) -> EcdhePublicKey {
     match key.group {
-        .X25519 => .X25519 { bytes: std.crypto.x25519_public(key.x25519) },
+        // `x25519_public` is three times as fast, but its table is 28 KB of the program.
+        .X25519 => .X25519 { bytes: std.crypto.x25519(key.x25519, X25519_BASE) },
         .P256 => {
             let full = p256_key_from_scalar(key.p256_scalar)
             let point = P256Key.public(full)
