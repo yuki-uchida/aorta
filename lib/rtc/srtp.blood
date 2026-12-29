@@ -69,7 +69,7 @@ pub struct Srtp {
 }
 
 /// Derives one session key of `out.len` bytes with label `label` and key derivation rate zero
-/// (RFC 3711, section 4.3). Tests call this for the Appendix B.3 vectors.
+/// (RFC 3711, section 4.3) into `out`, which holds zeros. Tests call this for the Appendix B.3 vectors.
 priv fn srtp_derive_session(master_key: [u8; 16], master_salt: [u8; 14], label: u8, mut out: [u8])
     requires out.len <= 1048576 {
     let master = aes128_new(master_key)
@@ -78,10 +78,9 @@ priv fn srtp_derive_session(master_key: [u8; 16], master_salt: [u8; 14], label: 
 
 priv fn derive_key(master: Aes128, master_salt: [u8; 14], label: u8, mut out: [u8])
     requires out.len <= 1048576 {
-    let iv: [u8; 16] = [0; 16]
-    for i in 0..14 { iv[i] = master_salt[i] }
+    let iv = master_salt
     iv[7] ^= label
-    aes128_cm_keystream(master, iv, mut out)
+    aes128_cm_xor_in_place(master, iv, mut out)
 }
 
 /// The GCM session keys with the labels from `first` on (RFC 3711, section 4.3.2).
@@ -169,15 +168,14 @@ priv fn note_received(mut sources: Vec<Received>, ssrc: u32, index: u64) -> bool
 }
 
 /// XORs the source, from byte `at` on, and the packet index behind it into a salted IV.
-priv fn mix_iv(mut iv: [u8], at: u64, ssrc: u32, index: u64) requires at <= 4 && iv.len >= 12 && iv.len - 12 >= at - 2 {
+priv fn mix_iv(mut iv: [u8], at: u64, ssrc: u32, index: u64) requires at <= 4 && iv.len >= at + 10 {
     for i in 0..4 { iv[at + i] ^= (ssrc >> (24 - 8 * i.to_u32())).to_u8() }
     for i in 0..6 { iv[at + 4 + i] ^= ((index >> (40 - 8 * i)) & 0xff).to_u8() }
 }
 
 /// RFC 3711, section 4.1.1.
-priv fn cm_iv(salt: [u8; 14], ssrc: u32, index: u64) -> [u8; 16] {
-    let iv: [u8; 16] = [0; 16]
-    for i in 0..14 { iv[i] = salt[i] }
+priv fn cm_iv(salt: [u8; 14], ssrc: u32, index: u64) -> [u8; 14] {
+    let iv = salt
     mix_iv(mut iv, 4, ssrc, index)
     iv
 }

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Nothing here is a dependency. Four files and the Opus codec follow the work of others under terms to
+Nothing here is a dependency. Three files and the Opus codec follow the work of others under terms to
 keep or to name. Two more files, `lib/rtc/x509.blood` and `lib/rtc/peer.blood`, name a public-domain source in a comment.
 
 ## G.722 codec: `lib/sound/g722.blood`
@@ -57,34 +57,6 @@ Sun has been advised of the possibility of such damages.
 Sun Microsystems, Inc.
 2550 Garcia Avenue
 Mountain View, California  94043
-```
-
-## AES S-box: `sub_planes` in `lib/rtc/aes_cm.blood`
-
-The circuit is from Boyar and Peralta, "A new combinational logic minimization technique with
-applications to cryptology" ([IACR 2009/191](https://eprint.iacr.org/2009/191)). It is written down
-the way [BearSSL](https://bearssl.org) does in `src/symcipher/aes_ct.c`.
-
-```
-Copyright (c) 2016 Thomas Pornin <pornin@bolet.org>
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 ```
 
 ## P-256 points: the complete addition and doubling in `lib/rtc/p256.blood`

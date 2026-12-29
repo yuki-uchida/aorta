@@ -6,68 +6,72 @@ priv fn hex_arr16(s: str) -> [u8; 16] {
     out
 }
 
-test "AES-128 encrypts the FIPS 197 Appendix B block" {
-    let key = hex_arr16("2b7e151628aed2a6abf7158809cf4f3c")
-    let plain = hex_arr16("3243f6a8885a308d313198a2e0370734")
-    let want = hex_arr16("3925841d02dc09fbdc118597196a0b32")
-    assert aes128_encrypt_block(aes128_new(key), plain) == want
+/// Encrypts `first` and `second` in the two halves of one vector.
+priv fn aes_encrypt_pair(key: [u8; 16], first: [u8; 16], second: [u8; 16]) -> ([u8; 16], [u8; 16]) {
+    let pair: [u8; 32] = [0; 32]
+    for i in 0..16 {
+        pair[i] = first[i]
+        pair[16 + i] = second[i]
+    }
+    let out = std.simd.u8x32.to_array(aes128_encrypt2(aes128_new(key), std.simd.u8x32.load(pair, 0)))
+    let a: [u8; 16] = [0; 16]
+    let b: [u8; 16] = [0; 16]
+    for i in 0..16 {
+        a[i] = out[i]
+        b[i] = out[16 + i]
+    }
+    (a, b)
 }
 
-test "AES-128 encrypts the FIPS 197 Appendix C.1 block" {
-    let key = hex_arr16("000102030405060708090a0b0c0d0e0f")
-    let plain = hex_arr16("00112233445566778899aabbccddeeff")
-    let want = hex_arr16("69c4e0d86a7b0430d8cdb78070b4c55a")
-    assert aes128_encrypt_block(aes128_new(key), plain) == want
+test "AES-128 encrypts the blocks of FIPS 197, appendices B and C.1, in either half of a vector" {
+    let plain_b = hex_arr16("3243f6a8885a308d313198a2e0370734")
+    let cipher_b = hex_arr16("3925841d02dc09fbdc118597196a0b32")
+    let key_b = hex_arr16("2b7e151628aed2a6abf7158809cf4f3c")
+    let plain_c = hex_arr16("00112233445566778899aabbccddeeff")
+    let cipher_c = hex_arr16("69c4e0d86a7b0430d8cdb78070b4c55a")
+    let key_c = hex_arr16("000102030405060708090a0b0c0d0e0f")
+    assert aes_encrypt_pair(key_b, plain_b, plain_b) == (cipher_b, cipher_b)
+    let (first, second) = aes_encrypt_pair(key_c, plain_c, plain_b)
+    assert first == cipher_c && second != cipher_c
+    let (first, second) = aes_encrypt_pair(key_c, plain_b, plain_c)
+    assert second == cipher_c && first != cipher_c
 }
 
-test "AES-CM matches the RFC 3711 Appendix B.2 keystream blocks" {
-    let key = hex_arr16("2B7E151628AED2A6ABF7158809CF4F3C")
-    let aes = aes128_new(key)
-    let c0 = hex_arr16("F0F1F2F3F4F5F6F7F8F9FAFBFCFD0000")
-    let c1 = hex_arr16("F0F1F2F3F4F5F6F7F8F9FAFBFCFD0001")
-    let c2 = hex_arr16("F0F1F2F3F4F5F6F7F8F9FAFBFCFD0002")
-    assert aes128_encrypt_block(aes, c0) == hex_arr16("E03EAD0935C95E80E166B16DD92B4EB4")
-    assert aes128_encrypt_block(aes, c1) == hex_arr16("D23513162B02D0F72A43A2FE4A5F97AB")
-    assert aes128_encrypt_block(aes, c2) == hex_arr16("41E95B3BB0A2E8DD477901E4FCA894C0")
-    let last1 = hex_arr16("F0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF")
-    let last2 = hex_arr16("F0F1F2F3F4F5F6F7F8F9FAFBFCFDFF00")
-    let last3 = hex_arr16("F0F1F2F3F4F5F6F7F8F9FAFBFCFDFF01")
-    assert aes128_encrypt_block(aes, last1) == hex_arr16("EC8CDF7398607CB0F2D21675EA9EA1E4")
-    assert aes128_encrypt_block(aes, last2) == hex_arr16("362B7C3C6773516318A077D7FC5073AE")
-    assert aes128_encrypt_block(aes, last3) == hex_arr16("6A2CC3787889374FBEB4C81B17BA6C44")
+test "AES-CM matches the keystream of RFC 3711, appendix B.2" {
+    let aes = aes128_new(hex_arr16("2B7E151628AED2A6ABF7158809CF4F3C"))
+    let iv: [u8; 14] = [0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd]
+    let stream: Vec<u8> = Vec.filled(0xff02u64 * 16, 0u8)
+    aes128_cm_xor_in_place(aes, iv, mut stream.slice_mut(0, stream.len()))
+    let blocks = [
+        (0u64, "E03EAD0935C95E80E166B16DD92B4EB4"),
+        (1, "D23513162B02D0F72A43A2FE4A5F97AB"),
+        (2, "41E95B3BB0A2E8DD477901E4FCA894C0"),
+        (0xfeff, "EC8CDF7398607CB0F2D21675EA9EA1E4"),
+        (0xff00, "362B7C3C6773516318A077D7FC5073AE"),
+        (0xff01, "6A2CC3787889374FBEB4C81B17BA6C44"),
+    ]
+    for (n, want) in blocks { assert stream[n * 16..n * 16 + 16] == hex_arr16(want) }
 }
 
-test "AES-CM increments its counter across block boundaries" {
-    let key = hex_arr16("2B7E151628AED2A6ABF7158809CF4F3C")
-    let aes = aes128_new(key)
-    let iv = hex_arr16("F0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF")
-    let stream: [u8; 32] = [0; 32]
-    aes128_cm_keystream(aes, iv, mut stream)
-    assert stream[0..16] == hex_arr16("EC8CDF7398607CB0F2D21675EA9EA1E4")
-    assert stream[16..32] == hex_arr16("362B7C3C6773516318A077D7FC5073AE")
-}
-
-test "AES-CM carries the counter through every byte" {
-    let key = hex_arr16("000102030405060708090a0b0c0d0e0f")
-    let aes = aes128_new(key)
-    let all_ff = hex_arr16("ffffffffffffffffffffffffffffffff")
-    let zero = hex_arr16("00000000000000000000000000000000")
-    let stream: [u8; 32] = [0; 32]
-    aes128_cm_keystream(aes, all_ff, mut stream)
-    assert stream[0..16] == aes128_encrypt_block(aes, all_ff)
-    assert stream[16..32] == aes128_encrypt_block(aes, zero)
-}
-
-test "AES-CM xor is its own inverse and leaves trailing bytes alone" {
-    let key = hex_arr16("000102030405060708090a0b0c0d0e0f")
-    let aes = aes128_new(key)
-    let iv = hex_arr16("0f0e0d0c0b0a09080706050403020100")
-    let plain: Vec<u8> = []
-    for i in 0..37 { plain.push(i.to_u8()) }
-    let buf: Vec<u8> = []
-    buf.push_bytes(plain.view_of())
-    aes128_cm_xor_in_place(aes, iv, mut buf)
-    assert buf.view_of() != plain.view_of()
-    aes128_cm_xor_in_place(aes, iv, mut buf)
-    assert buf == plain
+test "AES-CM of every length up to 300 bytes matches the counter mode of std.crypto.AesGcmKey" {
+    for len in 0..=300u64 {
+        let key: [u8; 16] = [0; 16]
+        let iv: [u8; 14] = [0; 14]
+        for i in 0..16 { key[i] = ((len * 7 + i * 13) & 0xff).to_u8() }
+        for i in 0..12 { iv[i] = ((len * 11 + i * 29) & 0xff).to_u8() }
+        let nonce: [u8; 12] = [0; 12]
+        for i in 0..12 { nonce[i] = iv[i] }
+        // GCM encrypts its data with the blocks from 2 on, so two blocks come first here.
+        let plain: Vec<u8> = []
+        for i in 0..len { plain.push(((i * 3) & 0xff).to_u8()) }
+        let gcm = std.crypto.AesGcmKey.new(key) ?? std.crypto.Wipe.wipe_blank()
+        let sealed = std.bytes.Bytes.new()
+        gcm.seal(nonce, [], plain.view_of(), mut sealed)?
+        let data: Vec<u8> = Vec.filled(32, 0u8)
+        data.push_bytes(plain.view_of())
+        data.push(0x77)
+        aes128_cm_xor_in_place(aes128_new(key), iv, mut data.slice_mut(0, 32 + len))
+        assert data[32..32 + len] == sealed.view_of()[0..len]
+        assert data[32 + len] == 0x77
+    }
 }
