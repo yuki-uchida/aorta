@@ -125,6 +125,10 @@ test "a relay tries other ports when one is taken, and gives up after some" {
     none.pass(0)
     assert none.asked.len() == TRIES && none.server.sockets.len() == 0 && none.server.relays.len() == 0
     assert none.client.relayed() is .None && !none.server.turn.holds(lines.rtc_address(at(1, 4000), .Udp))
+    // It asked for no port twice.
+    none.asked.sort()
+    none.asked.dedup()
+    assert none.asked.len() == TRIES
 }
 
 test "a TCP client that leaves takes its relay with it" {

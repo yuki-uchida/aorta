@@ -23,6 +23,8 @@ priv struct Stream {
 @derive(Copy)
 priv struct Socket {
     relay: u64,
+    /// Where in the range of ports the relay began to look for one.
+    start: u64,
     tries: u64,
     is_bound: bool,
 }
@@ -90,7 +92,7 @@ impl evloop.App for Server {
         } else if a.sockets.remove(conn) is .Some(socket) {
             let _ = a.relays.remove(socket.relay)
             if !socket.is_bound && socket.tries < TRIES {
-                a.open(socket.relay, socket.tries, mut io)
+                a.open(socket.relay, socket.start, socket.tries, mut io)
             } else {
                 a.turn.refused(io.now, socket.relay, mut steps)
             }
@@ -99,7 +101,7 @@ impl evloop.App for Server {
     }
     fn bound(mut a: Self, socket: u64, port: u16, mut io: evloop.Io) {
         let .Some(known) = a.sockets.lookup(socket) else { return }
-        a.sockets.insert(socket, Socket { relay: known.relay, tries: known.tries, is_bound: true })
+        a.sockets.insert(socket, Socket { relay: known.relay, start: known.start, tries: known.tries, is_bound: true })
         let at = lines.rtc_address(std.sys.SocketAddr.v4(a.public_address, port), .Udp)
         let steps: Vec<rtc.TurnStep> = []
         a.turn.opened(io.now, known.relay, at, mut steps)
@@ -156,7 +158,10 @@ priv fn Server.act(mut s: Server, move steps: Vec<rtc.TurnStep>, mut io: evloop.
             .ToPeer { relay, to, bytes } => {
                 if s.relays.lookup(relay) is .Some(socket) { io.send_to(socket, lines.socket_address(to), bytes) }
             },
-            .Open { relay, .. } => s.open(relay, 0, mut io),
+            .Open { relay, .. } => {
+                s.picked += 1
+                s.open(relay, s.chance.hash13_le(s.picked, 8) % s.port_count(), 0, mut io)
+            },
             .Close { relay } => {
                 if s.relays.remove(relay) is .Some(socket) {
                     let _ = s.sockets.remove(socket)
@@ -167,12 +172,15 @@ priv fn Server.act(mut s: Server, move steps: Vec<rtc.TurnStep>, mut io: evloop.
     }
 }
 
-/// Asks for a socket at a port nobody can guess, after `tries` others that could not be had.
-priv fn Server.open(mut s: Server, relay: u64, tries: u64, mut io: evloop.Io) {
-    s.picked += 1
-    let count = (s.last_port - s.first_port).to_u64() + 1
-    let port = s.first_port.to_u64() + s.chance.hash13_le(s.picked, 8) % count
+priv fn Server.port_count(s: Server) -> u64 { (s.last_port - s.first_port).to_u64() + 1 }
+
+/// Asks for a socket, after `tries` others that could not be had. The tries are spread over the range from `start` on,
+/// so that none comes twice while there are ports enough.
+priv fn Server.open(mut s: Server, relay: u64, start: u64, tries: u64, mut io: evloop.Io) {
+    let count = s.port_count()
+    let apart = std.num.max<u64>(count / TRIES, 1)
+    let port = s.first_port.to_u64() + (start + tries * apart) % count
     let socket = io.open_udp(std.sys.SocketAddr.v4(s.address, port.to_u16()))
-    s.sockets.insert(socket, Socket { relay, tries: tries + 1, is_bound: false })
+    s.sockets.insert(socket, Socket { relay, start, tries: tries + 1, is_bound: false })
     s.relays.insert(relay, socket)
 }
