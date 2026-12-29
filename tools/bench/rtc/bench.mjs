@@ -43,7 +43,8 @@ async function measure(look, work, calls, seconds) {
       ...cost, busy_mb: after.private_ws_mb, median_us: ended.median_us, p99_us: ended.p99_us,
       sent: over.sent, back: over.back, wrong: over.wrong, other_cores: others / time,
     };
-    const lost = work === 'bulk' ? 0 : over.sent - over.back;
+    // `connect` ends each call as soon as audio comes back, so what it counts belongs to calls that are still being made.
+    const lost = work === 'bulk' || work === 'connect' ? 0 : over.sent - over.back;
     if (troubles.length) row.failed = `${troubles.length} times: ${troubles[0]}`;
     else if (over.wrong) row.failed = `${over.wrong} wrong messages`;
     else if (lost > over.sent / 1000) row.failed = `${lost} of ${over.sent} never came back`;
