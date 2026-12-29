@@ -184,6 +184,12 @@ priv fn Load.note(mut l: Load, event: str, i: u64, why: str) {
     l.said.push(json.finish())
 }
 
+/// Counts a packet of allocation `i` that is not what it should be.
+priv fn Load.garbled(mut l: Load, i: u64, why: str) {
+    l.wrong += 1
+    l.note("wrong", i, why)
+}
+
 /// A socket of this computer that does not wait.
 priv fn udp_socket() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
     let fd: std.os.Fd = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
@@ -334,7 +340,7 @@ priv fn Load.up(mut l: Load, i: u64, now: u64) needs { std.sys.Net } {
 /// Reads an answer to the pending request.
 priv fn Load.answer(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let .Some(reply) = read_message(d) else {
-        l.wrong += 1
+        l.garbled(i, "not a STUN message")
         return
     }
     let .Some(pending) = l.allocs[i].pending else { return }
@@ -472,10 +478,10 @@ priv fn Load.fill(mut l: Load, i: u64, now: u64) needs { std.sys.Net } {
 /// The peer's datagram: what the client sent, without the TURN around it.
 priv fn Load.at_peer(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.Net } {
     let .Some((number, at)) = read_payload(d, i, 0, l.size) else {
-        l.wrong += 1
+        l.garbled(i, "the peer got ${d.len} bytes that are not one of its packets")
         return
     }
-    if number > l.allocs[i].up_number || at > now { l.wrong += 1; return }
+    if number > l.allocs[i].up_number || at > now { l.garbled(i, "the peer got a packet that was not sent"); return }
     if !l.allocs[i].up.accept(number) { l.twice += 1; return }
     l.allocs[i].up_seen += 1
     if l.work == .Channel || l.work == .Indication {
@@ -509,15 +515,15 @@ priv fn Load.at_client(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.N
         return
     }
     let .Some((from, to)) = l.payload_in(i, d) else {
-        l.wrong += 1
+        l.garbled(i, "the client got ${d.len} bytes that are not data from its peer")
         return
     }
     if l.work == .Channel || l.work == .Indication {
         let .Some((number, at)) = read_payload(d[from..to], i, DOWN, l.size) else {
-            l.wrong += 1
+            l.garbled(i, "the client got data that is not a packet of its peer")
             return
         }
-        if number > l.allocs[i].down_number || at > now { l.wrong += 1; return }
+        if number > l.allocs[i].down_number || at > now { l.garbled(i, "the client got a packet that was not sent"); return }
         if !l.allocs[i].down.accept(number) { l.twice += 1; return }
         l.allocs[i].down_seen += 1
         l.back += 1
@@ -525,10 +531,10 @@ priv fn Load.at_client(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.N
         return
     }
     let .Some((number, at)) = read_payload(d[from..to], i, 0, l.size) else {
-        l.wrong += 1
+        l.garbled(i, "the client got back data that is not one of its packets")
         return
     }
-    if number > l.allocs[i].up_number || at > now { l.wrong += 1; return }
+    if number > l.allocs[i].up_number || at > now { l.garbled(i, "the client got back a packet that was not sent"); return }
     if !l.allocs[i].down.accept(number) { l.twice += 1; return }
     l.land(i, number)
     if l.work == .Bulk {
