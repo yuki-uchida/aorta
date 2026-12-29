@@ -36,24 +36,7 @@ priv fn celt_bitexact_log2tan(isin: i64, icos: i64) -> i64 {
 }
 
 /// The exact floor of the square root of a 32-bit unsigned value.
-priv fn celt_isqrt32(value: u64) -> u64 {
-    if value == 0 { return 0 }
-    let bshift0 = (bit_length(value) - 1) >> 1
-    let g: u64 = 0
-    let b: u64 = 1 << bshift0
-    let val = value
-    let bshift = bshift0
-    loop {
-        let t = (((g << 1) + b) << bshift)
-        if t <= val {
-            g += b
-            val -= t
-        }
-        if bshift == 0 { break g }
-        b >>= 1
-        bshift -= 1
-    }
-}
+priv fn celt_isqrt32(value: u64) -> u64 { std.f64.sqrt(value.to_f64()).to_u64() }
 
 /// The pulse count that the cache index `i` stands for (`get_pulses`).
 priv fn celt_get_pulses(i: u64) -> u64 {

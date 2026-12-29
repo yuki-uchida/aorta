@@ -383,23 +383,13 @@ priv fn celt_conceal_noise(mut c: CeltDecoder, samples: u64, mut out: Vec<f32>) 
         for i in (m * CELT_BANDS[end])..samples { f.x_buf[ch_off + i] = 0.0 }
     }
     c.rng = seed
-    let heard = celt_heard_bands(c, end)
-    for ch in 0..channels {
-        let ch_off = ch * samples
-        for i in 0..heard {
-            let g = f.band_e[i + ch * 21]
-            for j in (m * CELT_BANDS[i])..(m * CELT_BANDS[i + 1]) {
-                f.freq[ch_off + j] = f.x_buf[ch_off + j] * g
-            }
-        }
-        for j in (m * CELT_BANDS[heard])..samples { f.freq[ch_off + j] = 0.0 }
-    }
+    celt_denormalise(mut f, channels, celt_heard_bands(c, end))
     for ch in 0..channels {
         // The end of the frame before lies where the start of this one goes.
         let ch_mem = ch * CELT_CHANNEL_MEM
         let start = ch_mem + CELT_DECODE_BUFFER - samples
         std.Vec.copy_within(mut c.decode_mem, start, ch_mem + CELT_DECODE_BUFFER, CELT_OVERLAP)
-        celt_mdct_backward(c.tables, f.freq[ch * samples..(ch + 1) * samples],
+        celt_mdct_backward(c.tables, f.x_buf[ch * samples..(ch + 1) * samples],
             mut c.decode_mem[start..start + samples + CELT_OVERLAP], 3 - lm, 1)
     }
     celt_deemphasis(mut c, samples, mut out)

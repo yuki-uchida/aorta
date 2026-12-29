@@ -396,32 +396,23 @@ priv fn celt_mdct_backward(tables: CeltTables, freq: [f32], mut out: [f32], shif
     let _ = std.slice.copy_from(mut out[CELT_OVERLAP..n2], y[half..n2 - half])
 }
 
-/// Scales the normalized band shapes by their amplitudes into the frequency bins, and leaves the bands
+/// Scales the normalized band shapes by their amplitudes into frequency bins, in place, and leaves the bands
 /// from `end` on silent.
 priv fn celt_denormalise(mut f: CeltFrame, channels: u64, end: u64) {
     let frame_size = f.samples
-    let stream_channels = f.stream_channels
-    let m = 1u64 << f.lm
-    for ch in 0..stream_channels {
-        let ch_base = ch * frame_size
+    for ch in 0..f.stream_channels {
+        let base = ch * frame_size
         for i in 0..end {
             let g = f.band_e[i + ch * 21]
-            let b0 = m * CELT_BANDS[i]
-            let b1 = m * CELT_BANDS[i + 1]
-            for j in b0..b1 {
-                f.freq[ch_base + j] = f.x_buf[ch_base + j] * g
-            }
+            for j in base + (CELT_BANDS[i] << f.lm)..base + (CELT_BANDS[i + 1] << f.lm) { f.x_buf[j] *= g }
         }
-        let tail = m * CELT_BANDS[end]
-        for j in tail..frame_size { f.freq[ch_base + j] = 0.0 }
+        std.slice.fill(mut f.x_buf[base + (CELT_BANDS[end] << f.lm)..base + frame_size], 0.0)
     }
-    if channels == 2 && stream_channels == 1 {
-        for j in 0..frame_size { f.freq[frame_size + j] = f.freq[j] }
+    if channels == 2 && f.stream_channels == 1 {
+        std.slice.copy_within(mut f.x_buf, frame_size, 0, frame_size)
     }
-    if channels == 1 && stream_channels == 2 {
-        for j in 0..frame_size {
-            f.freq[j] = 0.5 * (f.freq[j] + f.freq[frame_size + j])
-        }
+    if channels == 1 && f.stream_channels == 2 {
+        for j in 0..frame_size { f.x_buf[j] = 0.5 * (f.x_buf[j] + f.x_buf[frame_size + j]) }
     }
 }
 
@@ -440,11 +431,11 @@ priv fn celt_synthesise(mut c: CeltDecoder, mut f: CeltFrame) {
         if short_blocks > 0 {
             for b in 0..short_blocks {
                 let at = start + b * CELT_SHORT_MDCT
-                celt_mdct_backward(c.tables, f.freq[bins + b..bins + frame_size],
+                celt_mdct_backward(c.tables, f.x_buf[bins + b..bins + frame_size],
                     mut c.decode_mem[at..at + CELT_SHORT_MDCT + CELT_OVERLAP], 3, short_blocks)
             }
         } else {
-            celt_mdct_backward(c.tables, f.freq[bins..bins + frame_size],
+            celt_mdct_backward(c.tables, f.x_buf[bins..bins + frame_size],
                 mut c.decode_mem[start..start + frame_size + CELT_OVERLAP], 3 - lm, 1)
         }
     }

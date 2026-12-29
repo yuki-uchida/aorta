@@ -62,7 +62,6 @@ priv struct CeltFrame {
     priv balance: i64,
     priv coded_bands: u64,
     priv x_buf: [f32; 1936],
-    priv freq: [f32; 1920],
     priv norm_buf: [f32; 1952],
     priv band_e: [f32; 42],
     priv collapse_masks: [u64; 42],
@@ -109,7 +108,7 @@ priv fn celt_frame_new(samples: u64, stream_channels: u64, start: u64, end: u64)
         intra_ener: false, silence: false, spread: 0, anti_rsv: 0, total_bits: 0,
         postfilter_gain: 0.0, postfilter_pitch: 0, postfilter_tapset: 0,
         intensity: 0, dual_stereo: false, balance: 0, coded_bands: 0,
-        x_buf: [0.0; 1936], freq: [0.0; 1920], norm_buf: [0.0; 1952], band_e: [0.0; 42],
+        x_buf: [0.0; 1936], norm_buf: [0.0; 1952], band_e: [0.0; 42],
         collapse_masks: [0; 42], pulses: [0; 21], fine_quant: [0; 21], fine_priority: [0; 21],
         tf_res: [0; 21], offsets: [0; 21], cap: [0; 21],
     }
@@ -401,7 +400,6 @@ pub fn CeltDecoder.decode(mut c: CeltDecoder, mut r: RangeDecoder, kind: OpusKin
     c.start = start
     c.end = end
     let f = celt_frame_new(frame_size, stream_c, start, end)
-    for i in 0..(stream_c * frame_size) { f.x_buf[i] = 0.0 }
     if stream_c == 1 {
         for i in 0..21 {
             if c.old_band_e[21 + i] > c.old_band_e[i] { c.old_band_e[i] = c.old_band_e[21 + i] }
