@@ -34,6 +34,9 @@ pub struct TurnServerConfig {
     pub logins: TurnLogins,
     /// Which peers a client may reach through us.
     pub peers: TurnPeers = .Public,
+    /// The addresses of the computer we run on, whatever their ports. With `.Public` a client reaches nothing there
+    /// but the relays of others: a firewall may trust what comes from the computer itself.
+    pub own: Vec<Addr> = [],
     /// Whether we also lend IPv6 addresses.
     pub has_v6: bool = false,
     pub max_allocations: u64 = 1024,
@@ -116,6 +119,7 @@ pub struct TurnServer {
     priv realm: str,
     priv logins: TsLogins,
     priv peers: TurnPeers,
+    priv own: Vec<Addr>,
     priv has_v6: bool,
     priv max_allocations: u64,
     priv max_per_user: u64,
@@ -190,7 +194,7 @@ pub fn TurnServer.new(move config: TurnServerConfig, secret: [u8; 32], now: u64,
         .Shared { secret: shared } => TsLogins.Shared(shared.clone()),
     }
     TurnServer {
-        realm: config.realm.clone(), logins, peers: config.peers, has_v6: config.has_v6,
+        realm: config.realm.clone(), logins, peers: config.peers, own: config.own.clone(), has_v6: config.has_v6,
         max_allocations: config.max_allocations, max_per_user: config.max_per_user, secret, start: now,
         unix_start: unix_now, slots: [], free: [], clients: std.SecureMap.with_key(hash_key),
         users: std.SecureMap.with_key(hash_key), hash_key,
@@ -337,6 +341,7 @@ priv fn TurnServer.channel_data(mut s: TurnServer, now: u64, from: Addr, packet:
     if packet.len < 4 + len { return }
     for c in s.slots[i].channels {
         if c.number == number && c.until > now {
+            if s.is_ours_alone(c.peer) { return }
             out.push(.ToPeer { relay: s.relay_of(i), to: c.peer, bytes: std.slice.to_vec(packet[4..4 + len]) })
             return
         }
@@ -469,6 +474,7 @@ priv fn TurnServer.send_indication(mut s: TurnServer, now: u64, from: Addr, d: [
     let .Some(data) = m.data else { return }
     let to = turn_read_xor_addr(d, peer.from, peer.len, m.transaction) ?? return
     if to.is_v6 != s.slots[i].relayed.is_v6 || to.port == 0 || !s.has_permission(i, now, to.ip) { return }
+    if s.is_ours_alone(to) { return }
     out.push(.ToPeer { relay: s.relay_of(i), to, bytes: std.slice.to_vec(d[data.from..data.from + data.len]) })
 }
 
@@ -843,6 +849,12 @@ priv fn may_reach(s: TurnServer, peer: Addr) -> bool {
     !is_tunnel(peer) && (s.peers == .All || is_public(peer))
 }
 
+/// Whether `peer` is at an address of ours, but no relay that we have lent.
+priv fn TurnServer.is_ours_alone(s: TurnServer, peer: Addr) -> bool {
+    if s.peers == .All || !s.own.any(|a| a.ip == peer.ip && a.is_v6 == peer.is_v6) { return false }
+    !s.slots.any(|slot| slot.state == .Open && slot.relayed.port == peer.port)
+}
+
 priv fn TurnServer.has_permission(s: TurnServer, i: u64, now: u64, ip: [u8; 16]) -> bool {
     for p in s.slots[i].permissions {
         if p.ip == ip { return p.until > now }
@@ -941,7 +953,7 @@ priv fn TurnServer.channel_bind(mut s: TurnServer, now: u64, i: u64, d: [u8], m:
         ts_error(client, m.kind, m.transaction, code, key, mut out)
         return
     }
-    if peer.port == 0 {
+    if peer.port == 0 || s.is_ours_alone(peer) {
         ts_error(client, m.kind, m.transaction, 403, key, mut out)
         return
     }

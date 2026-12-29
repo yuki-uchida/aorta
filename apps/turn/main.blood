@@ -2,6 +2,9 @@ namespace turn
 
 /// What one client over TCP may leave unread before we cut it off.
 priv const MAX_QUEUED: u64 = 262_144
+/// What we take from one client over TCP before the others get their turn. An empty ChannelData has 4 bytes and makes
+/// us send a datagram.
+priv const READ_SHARE: u64 = 2048
 
 /// The logins for `settings`, with the password or the secret from the environment.
 priv fn logins_of(settings: Settings) -> Option<rtc.TurnLogins> needs { std.sys.Env } {
@@ -21,7 +24,7 @@ priv fn serve(settings: Settings, move logins: rtc.TurnLogins) needs { std.sys.C
     let chance = std.crypto.SipKey.random()?
     let here = std.sys.SocketAddr.v4(settings.address, settings.port)
     let opened = evloop.Loop.open(evloop.Config {
-        listen: [here], udp: .Some(here), max_conns: settings.max_relays + MAX_STREAMS, max_queued: MAX_QUEUED,
+        listen: [here], udp: .Some(here), max_conns: settings.max_relays + MAX_STREAMS, max_queued: MAX_QUEUED, read_share: READ_SHARE,
     })?
     let unix_now = (std.time.wall_ns() / 1_000_000_000).to_u64()
     let server = Server.new(settings, move logins, secret, chance, std.sys.Clock.now(), unix_now)

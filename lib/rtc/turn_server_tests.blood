@@ -600,6 +600,27 @@ test "a public server reaches no address behind our firewall" {
     }
 }
 
+test "at an address of ours a client reaches the relays of others and nothing else" {
+    let config = tst_config()
+    config.own = [tst_relay_addr(0)]
+    let s = tst_server(move config)
+    let c = tst_alice(1)
+    let _ = tst_allocate(mut s, 0, mut c)
+    let b = tst_bob(2)
+    let other = tst_allocate(mut s, 0, mut b)
+    let relay = tst_relay_addr(other)
+    let service = Addr { via: relay.via, is_v6: false, ip: relay.ip, port: 53 }
+    assert tst_answer(tst_permit(mut s, 0, mut c, [service])).msg_type == TURN_TYPE_PERMISSION_SUCCESS
+    assert tst_receive(mut s, 0, c.from, tst_indication(service, "x")).is_empty()
+    assert tst_code(tst_bind(mut s, 0, mut c, 0x4000, service)) == 403
+    assert tst_goes_to(tst_receive(mut s, 0, c.from, tst_indication(relay, "x")), relay, "x")
+    assert tst_code(tst_bind(mut s, 0, mut c, 0x4001, relay)) == 0
+    assert tst_goes_to(tst_receive(mut s, 0, c.from, tst_channel_data(0x4001, "x")), relay, "x")
+    // The port may belong to another program once the relay is closed.
+    let _ = tst_ask(mut s, 0, mut b, TURN_TYPE_REFRESH_REQUEST, tst_u32_attr(0))
+    assert tst_receive(mut s, 0, c.from, tst_channel_data(0x4001, "x")).is_empty()
+}
+
 test "a server for every peer still refuses tunnels, and a channel to port 0" {
     let s = tst_server(TurnServerConfig { realm: TST_REALM, logins: tst_accounts(), peers: .All })
     assert may_reach(s, tst_addr(127, 0, 0, 1, 1))

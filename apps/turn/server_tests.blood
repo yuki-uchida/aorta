@@ -148,13 +148,40 @@ test "a TCP connection has to get a relay within half a minute" {
     assert w.ended == [78] && w.server.streams.len() == 1
 }
 
-test "a TCP connection that brings something else, or is one too many, ends" {
+test "a TCP connection that keeps talking without a relay ends, and one with a relay goes on" {
+    let w = world(.Some(77))
+    w.pass(0)
+    let binding: [u8; 20] = [0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    w.server.accepted(78, 0, mut w.io)
+    for _ in 0..STRANGER_BYTES / 20 {
+        w.server.received(77, binding, mut w.io)
+        w.server.received(78, binding, mut w.io)
+    }
+    let ended = w.io.take_requests().filter(|r| r is .Abort { .. })
+    assert ended.is_empty()
+    w.server.received(77, binding, mut w.io)
+    w.server.received(78, binding, mut w.io)
+    let ended = w.io.take_requests().filter(|r| r is .Abort { .. })
+    assert ended == [.Abort { conn: 78 }]
+}
+
+test "a TCP connection that brings something else ends" {
     let w = world(.Some(77))
     // The beginning of TLS, which we don't speak.
     w.server.received(77, [0x16, 3, 1, 2, 0, 1, 0, 1], mut w.io)
     w.say([])
     assert w.ended == [77]
-    for conn in 1..=MAX_STREAMS + 1 { w.server.accepted(conn, 0, mut w.io) }
+}
+
+test "when all places for TCP are taken, the oldest connection without a relay makes room" {
+    let w = world(.Some(5000))
+    w.pass(0)
+    for conn in 1..MAX_STREAMS {
+        w.io.now = conn
+        w.server.accepted(conn, 0, mut w.io)
+    }
     w.say([])
-    assert w.ended == [77, MAX_STREAMS + 1]
+    assert w.ended.is_empty()
+    for conn in [6000u64, 6001] { w.server.accepted(conn, 0, mut w.io); w.say([]) }
+    assert w.ended == [1, 2] && w.server.streams.len() == MAX_STREAMS
 }

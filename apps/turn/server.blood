@@ -1,8 +1,10 @@
 /// Joins the TURN server of `rtc` with the sockets of `evloop`.
 namespace turn
 
-/// Most TCP connections at once. They need no login, so they can't be left to grow with the relays.
+/// Most TCP connections at once. Past it, the oldest one without an allocation makes room.
 pub const MAX_STREAMS: u64 = 1024
+/// What a TCP connection may send without having an allocation. A login takes less than 1 KB.
+priv const STRANGER_BYTES: u64 = 4096
 /// A TCP connection without an allocation is closed at the first look after its patience has ended.
 priv const PATIENCE_NS: u64 = 30_000_000_000
 priv const LOOK_NS: u64 = 10_000_000_000
@@ -13,6 +15,8 @@ priv const TRIES: u64 = 16
 priv struct Stream {
     frames: rtc.Deframer,
     patience_ends: u64,
+    /// Bytes since we last saw that it has an allocation.
+    unproven: u64 = 0,
 }
 
 /// The socket of a relay. It has no port until it is bound.
@@ -41,11 +45,14 @@ pub struct Server {
     priv look_at: u64,
 }
 
+priv fn own_address(ip: std.sys.Ipv4Addr) -> rtc.Addr { lines.rtc_address(std.sys.SocketAddr.v4(ip, 0), .Udp) }
+
 /// A server for `settings`. `secret` and `chance` are random, and `unix_now` is the time of day at `now`.
 pub fn Server.new(settings: Settings, move logins: rtc.TurnLogins, secret: [u8; 32], chance: std.crypto.SipKey, now: u64, unix_now: u64) -> Server {
     let config = rtc.TurnServerConfig {
         realm: settings.realm.clone(), logins, peers: if settings.private_peers { .All } else { .Public },
         max_allocations: settings.max_relays, max_per_user: settings.max_per_user,
+        own: [own_address(settings.address), own_address(settings.public_address ?? settings.address)],
     }
     Server {
         turn: rtc.TurnServer.new(move config, secret, now, unix_now), address: settings.address,
@@ -56,12 +63,17 @@ pub fn Server.new(settings: Settings, move logins: rtc.TurnLogins, secret: [u8; 
 
 impl evloop.App for Server {
     fn accepted(mut a: Self, conn: u64, listener: u64, mut io: evloop.Io) {
-        if a.streams.len() >= MAX_STREAMS { io.abort(conn); return }
+        if a.streams.len() >= MAX_STREAMS && !a.make_room(mut io) { io.abort(conn); return }
         if a.streams.len() == 0 { a.look_at = io.now.saturating_add(LOOK_NS) }
         a.streams.insert(conn, Stream { frames: rtc.Deframer.new(.Turn), patience_ends: io.now.saturating_add(PATIENCE_NS) })
     }
     fn received(mut a: Self, conn: u64, bytes: [u8], mut io: evloop.Io) {
         let .Some(stream) = a.streams.remove(conn) else { return }
+        stream.unproven += bytes.len
+        if stream.unproven > STRANGER_BYTES {
+            if !a.turn.holds(lines.stand_in(conn)) { io.abort(conn); return }
+            stream.unproven = 0
+        }
         let packets: Vec<Vec<u8>> = []
         let is_broken = false
         stream.frames.push(bytes, mut packets) catch { rtc.BadFraming { .. } => is_broken = true }
@@ -116,9 +128,22 @@ impl evloop.App for Server {
         a.look_at = io.now.saturating_add(LOOK_NS)
         for conn in a.streams.keys_view() {
             let .Some(stream) = a.streams.get_view(conn) else { continue }
-            if io.now >= stream.patience_ends && !a.turn.holds(lines.stand_in(conn)) { io.close(conn) }
+            if io.now >= stream.patience_ends && !a.turn.holds(lines.stand_in(conn)) { io.abort(conn) }
         }
     }
+}
+
+/// Ends the connection that has waited longest without an allocation. False if there is none.
+priv fn Server.make_room(mut s: Server, mut io: evloop.Io) -> bool {
+    let oldest: Option<(u64, u64)> = .None
+    for conn in s.streams.keys_view() {
+        let .Some(stream) = s.streams.get_view(conn) else { continue }
+        if oldest is .Some(o) && o.1 <= stream.patience_ends { continue }
+        if !s.turn.holds(lines.stand_in(conn)) { oldest = .Some((conn, stream.patience_ends)) }
+    }
+    let .Some((conn, _)) = oldest else { return false }
+    io.abort(conn)
+    true
 }
 
 priv fn Server.act(mut s: Server, move steps: Vec<rtc.TurnStep>, mut io: evloop.Io) {
