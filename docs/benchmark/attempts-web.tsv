@@ -1,0 +1,11 @@
+n	change	metric	before	after	kept	note
+1	HTTP answers written piece by piece, not formatted as strings	answer in memory, ns (median of 10)	470	216	yes	-54%; 5 -> 2 allocations; program +0.7%
+2	Request head read in one pass; the lines are kept as received and strings are made when asked	parse a browser request in memory, ns (median of 12)	1269	848	yes	-33%; 7 -> 2 allocations; program -2.4%; one header only: 173 -> 164, 1 -> 2 allocations
+3	End of a header value found by std.bytes.find_stop_nibble	parse in memory, ns (median of 12)	1328	992	yes	-25%; best 841 -> 559; program +0.3%
+4	End of a header name found by std.bytes.find_stop_nibble_not	parse in memory, ns (median of 40)	726	512	yes	-29%; best 533 -> 378; program +0.5%
+5	Room for 32 header fields at once instead of 16	parse in memory, ns (median of 24)	528	487	no	within noise: best 387 -> 383; costs memory
+6	No UTF-8 check of the header lines	parse in memory, ns (median of 24)	528	502	no	within noise: best 387 -> 379; would let bytes that are no text through
+7	WebSocket masking, copies and allocations	read and answer one message in memory, us	0.24	0.24	no	not changed: 0.24 us and 2 allocations of about 35 us of CPU per message, under 1%
+8	New connection (Winsock probe): close at once instead of shutdown and waiting for the peer	server calls per request, us of wall time, three rounds	83 / 149 / 113	122 / 160 / 93	no	no consistent gain; it would be in lib/evloop
+9	New connection (probe): read right after accept, before waiting	requests served in 3 s, three rounds	41037 / 22819 / 29895	15523 / 18412 / 24191	no	fewer in every round; lib/evloop
+10	New connection (probe): no FIONBIO on the accepted socket, no accept that finds nothing	us of wall time per request in those two calls	1.4 of 113	0	no	about 1%; lib/evloop, left as it is

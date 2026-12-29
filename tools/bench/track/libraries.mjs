@@ -91,6 +91,7 @@ export const LIBRARIES = {
     about: 'Every server answers the same requests with 1 KB and echoes the same WebSocket messages, over real sockets. Go serves on all processors, as does hyper in one of its settings, the others on one thread, and CPU is the sum of all threads. With 32 connections or more ours answers up to half a millisecond later to save CPU on Windows, see evloop.',
     own: 'tools/bench/web/own', paths: ['lib/web', 'lib/evloop'],
     load: 'tools/bench/web/load', bench: 'web/bench.mjs', home: 'web/rivals', bin: 'web/bin',
+    attempts: 'benchmark/attempts-web.tsv',
     runs: [['http', 50, 2], ['http_new', 8, 2], ['ws', 100, 3], ['idle', 1000, 2]],
     metrics: [
       { key: 'http', title: 'A request on a kept connection', unit: 'µs of CPU', work: 'http', of: 'us_per_request' },
