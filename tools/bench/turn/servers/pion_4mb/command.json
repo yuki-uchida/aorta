@@ -1,0 +1,1 @@
+{ "run": ["{bin}/pion.exe", "{port}"], "env": { "PION_READ_BUFFER": "4194304" } }

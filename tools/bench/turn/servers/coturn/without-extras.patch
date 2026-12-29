@@ -1,0 +1,24 @@
+diff --git a/src/apps/relay/CMakeLists.txt b/src/apps/relay/CMakeLists.txt
+index 8ff3e03..4a4d81e 100644
+--- a/src/apps/relay/CMakeLists.txt
++++ b/src/apps/relay/CMakeLists.txt
+@@ -132,6 +132,8 @@ else()
+ 	endif()
+ endif()
+ 
++# Nothing has loaded this yet when every database is off.
++find_package(PkgConfig)
+ pkg_check_modules(HIREDIS IMPORTED_TARGET hiredis)
+ if(HIREDIS_FOUND)
+     list(APPEND turnserver_LIBS PkgConfig::HIREDIS)
+@@ -173,8 +175,8 @@ if(MicroHTTPD_FOUND)
+     list(APPEND turnserver_include_dirs
+         ${CMAKE_SOURCE_DIR}/src/prometheus
+         ${MicroHTTPD_INCLUDE_DIRS})
+-elseif(FUZZER)
+-    message(STATUS "libmicrohttpd not found; building fuzzing targets without the Prometheus exporter")
++elseif(FUZZER OR CMAKE_DISABLE_FIND_PACKAGE_MicroHTTPD)
++    message(STATUS "building without the Prometheus exporter")
+     list(APPEND turnserver_DEFINED TURN_NO_PROMETHEUS)
+ else()
+     message(FATAL_ERROR "libmicrohttpd not found. Install libmicrohttpd-dev "

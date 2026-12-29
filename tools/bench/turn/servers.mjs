@@ -1,6 +1,7 @@
 // How each TURN server of the comparison is started. A server NAME is `turn/bin/NAME.exe PORT` in the work folder,
 // unless `servers/NAME/command.json` says otherwise, here or in the work folder: `{"run": [PROGRAM, ARG...], "env": {}}`,
-// with `{bin}`, `{here}` (the folder of that file) and `{port}` filled in. A path to an .exe works too.
+// with `{bin}`, `{here}` (the folder of that file), `{program}` (`turn/bin/NAME.exe`) and `{port}` filled in. NAME@COMMIT is
+// started like NAME, but is the program NAME@COMMIT.exe. A path to an .exe works too.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,9 +11,11 @@ const BIN = inWork('turn/bin');
 
 export function commandOf(server, port) {
   if (server.endsWith('.exe')) return { run: [path.resolve(server), String(port)], env: {} };
-  const here = [path.join(HERE, 'turn/servers', server), inWork('turn/servers', server)].find((folder) => fs.existsSync(path.join(folder, 'command.json')));
-  if (!here) return { run: [path.join(BIN, `${server}.exe`), String(port)], env: {} };
-  const fill = (text) => text.replaceAll('{bin}', BIN).replaceAll('{here}', here).replaceAll('{port}', String(port));
+  const [name] = server.split('@');
+  const here = [path.join(HERE, 'turn/servers', name), inWork('turn/servers', name)].find((folder) => fs.existsSync(path.join(folder, 'command.json')));
+  const program = path.join(BIN, `${server}.exe`);
+  if (!here) return { run: [program, String(port)], env: {} };
+  const fill = (text) => text.replaceAll('{bin}', BIN).replaceAll('{here}', here).replaceAll('{program}', program).replaceAll('{port}', String(port));
   const { run, env = {} } = JSON.parse(fs.readFileSync(path.join(here, 'command.json'), 'utf8'));
   return { run: run.map(fill), env: Object.fromEntries(Object.entries(env).map(([name, value]) => [name, fill(value)])) };
 }

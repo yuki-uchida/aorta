@@ -1,0 +1,5 @@
+{
+  "run": ["{program}", "--address", "127.0.0.1", "--port", "{port}", "--realm", "bench", "--user", "user", "--private-peers",
+    "--max-relays", "2000", "--max-per-user", "2000", "--relay-ports", "20001-65535"],
+  "env": { "TURN_PASSWORD": "pass" }
+}
