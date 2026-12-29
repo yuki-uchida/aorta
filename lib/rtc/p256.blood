@@ -46,13 +46,6 @@ priv const P256_SC_R2: [u64; 4] = [
     0x83244C95BE79EEA2u64, 0x4699799C49BD6FA6u64, 0x2845B2392B6BEC59u64, 0x66E12D94F3D95620u64,
 ]
 
-priv const P256_GX: [u64; 4] = [
-    0xF4A13945D898C296u64, 0x77037D812DEB33A0u64, 0xF8BCE6E563A440F2u64, 0x6B17D1F2E12C4247u64,
-]
-priv const P256_GY: [u64; 4] = [
-    0xCBB6406837BF51F5u64, 0x2BCE33576B315ECEu64, 0x8EE7EB4A7C0F9E16u64, 0x4FE342E2FE1A7F9Bu64,
-]
-
 priv struct P256Point {
     x: [u64; 4]
     y: [u64; 4]
@@ -393,14 +386,6 @@ priv fn p256_point_inf() -> P256Point {
     P256Point { x: P256_ZERO, y: P256_FE_ONE, z: P256_ZERO }
 }
 
-priv fn p256_generator() -> P256Point {
-    P256Point {
-        x: p256_fe_to_mont(P256_GX),
-        y: p256_fe_to_mont(P256_GY),
-        z: P256_FE_ONE,
-    }
-}
-
 /// The complete addition of Renes, Costello and Batina (IACR 2015/1060) for `a = -3`, in the steps of
 /// RustCrypto's `primeorder`, as is `p256_point_double`; see THIRD-PARTY-NOTICES.md.
 priv fn p256_point_add(p: P256Point, q: P256Point) -> P256Point {
@@ -482,33 +467,42 @@ priv fn p256_point_double(p: P256Point) -> P256Point {
     P256Point { x: x3, y: y3, z: z3 }
 }
 
+/// `scalar` times the finite point `p`, five bits at a time with digits in `-16..=16` (Booth's
+/// recoding). Every read of the table goes over all of it.
 @overflow(wrap)
 priv fn p256_point_mul(p: P256Point, scalar: [u64; 4]) -> P256Point {
-    let tx: [[u64; 4]; 16] = [P256_ZERO; 16]
-    let ty: [[u64; 4]; 16] = [P256_ZERO; 16]
-    let tz: [[u64; 4]; 16] = [P256_ZERO; 16]
+    let tx: [[u64; 4]; 17] = [P256_ZERO; 17]
+    let ty: [[u64; 4]; 17] = [P256_ZERO; 17]
+    let tz: [[u64; 4]; 17] = [P256_ZERO; 17]
     ty[0] = P256_FE_ONE
-    let acc = p256_point_inf()
-    for i in 1..16 {
-        acc = p256_point_add(acc, p)
-        tx[i] = acc.x
-        ty[i] = acc.y
-        tz[i] = acc.z
+    let multiple = p256_point_inf()
+    for i in 1..17 {
+        multiple = p256_point_add(multiple, p)
+        tx[i] = multiple.x
+        ty[i] = multiple.y
+        tz[i] = multiple.z
     }
     let result = p256_point_inf()
-    for w in 0..64 {
-        let bitpos: u64 = 252u64 - 4u64 * w
-        let limb: u64 = bitpos >> 6u64
-        let shift: u64 = bitpos & 63u64
-        let digit: u64 = (scalar[limb] >> shift) & 15u64
-        result = p256_point_double(result)
-        result = p256_point_double(result)
-        result = p256_point_double(result)
-        result = p256_point_double(result)
+    for w in 0..52u64 {
+        for _ in 0..5 { result = p256_point_double(result) }
+        // Six bits of `scalar`, one of them shared with the window below.
+        let at: u64 = 51u64 - w
+        let bits: u64 = if at == 0u64 {
+            (scalar[0] << 1u64) & 63u64
+        } else {
+            let low: u64 = 5u64 * at - 1u64
+            let limb: u64 = low >> 6u64
+            let shift: u64 = low & 63u64
+            let next: u64 = if limb < 3u64 && shift > 58u64 { scalar[limb + 1u64] << (64u64 - shift) } else { 0u64 }
+            ((scalar[limb] >> shift) | next) & 63u64
+        }
+        let minus: u64 = bits >> 5u64
+        let half: u64 = (bits + 1u64) >> 1u64
+        let digit: u64 = std.crypto.ct_select_u64(minus, 32u64 - half, half)
         let rx: [u64; 4] = P256_ZERO
         let ry: [u64; 4] = P256_ZERO
         let rz: [u64; 4] = P256_ZERO
-        for j in 0..16 {
+        for j in 0..17u64 {
             let m: u64 = std.crypto.ct_mask_u64(std.crypto.ct_is_zero_u64(j ^ digit))
             for k in 0..4 {
                 rx[k] = rx[k] | (tx[j][k] & m)
@@ -516,7 +510,7 @@ priv fn p256_point_mul(p: P256Point, scalar: [u64; 4]) -> P256Point {
                 rz[k] = rz[k] | (tz[j][k] & m)
             }
         }
-        result = p256_point_add(result, P256Point { x: rx, y: ry, z: rz })
+        result = p256_point_add(result, P256Point { x: rx, y: p256_fe_negate_if(ry, minus), z: rz })
     }
     result
 }

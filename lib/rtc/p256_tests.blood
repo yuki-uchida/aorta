@@ -434,6 +434,21 @@ test "both inverses give one when multiplied back" {
     }
 }
 
+priv const P256_GX: [u64; 4] = [
+    0xF4A13945D898C296u64, 0x77037D812DEB33A0u64, 0xF8BCE6E563A440F2u64, 0x6B17D1F2E12C4247u64,
+]
+priv const P256_GY: [u64; 4] = [
+    0xCBB6406837BF51F5u64, 0x2BCE33576B315ECEu64, 0x8EE7EB4A7C0F9E16u64, 0x4FE342E2FE1A7F9Bu64,
+]
+
+priv fn p256_generator() -> P256Point {
+    P256Point {
+        x: p256_fe_to_mont(P256_GX),
+        y: p256_fe_to_mont(P256_GY),
+        z: P256_FE_ONE,
+    }
+}
+
 /// The plain double-and-add, to judge the faster multiplications by.
 priv fn slow_point_mul(p: P256Point, scalar: [u64; 4]) -> P256Point {
     let out = p256_point_inf()
@@ -525,4 +540,15 @@ test "the mixed addition handles an equal, an opposite and an infinite point" {
     assert same_point(p256_point_add_affine(minus_g, g.x, g.y), p256_point_inf())
     assert same_point(p256_point_add_affine(p256_point_inf(), g.x, g.y), g)
     assert same_point(p256_point_add_affine(five, g.x, g.y), slow_point_mul(g, [6, 0, 0, 0]))
+}
+
+test "multiplying another point by five-bit digits agrees with doubling and adding" {
+    let p = slow_point_mul(p256_generator(), [0x1234_5678_9abc_def0, 7, 0, 0])
+    let scalars = hard_scalars()
+    // Every digit of the first is +16 or -16, and the last is above `n`, which ECDH never passes.
+    scalars.push([0x0842_1084_2108_4210, 0x1084_2108_4210_8421, 0x2108_4210_8421_0842, 0x4210_8421_0842_1084])
+    scalars.push([0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff])
+    for k in scalars {
+        assert same_point(p256_point_mul(p, k), slow_point_mul(p, k))
+    }
 }
