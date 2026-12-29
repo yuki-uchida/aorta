@@ -16,6 +16,9 @@ const IDLE_MS = 1500;
 const MOST_OTHERS = os.cpus().length / 4;
 /** A computer that is never quiet gets this many times the trials, and no more. */
 const PATIENCE = 3;
+/** One run of `rounds` waits this long in all for other programs to come to rest. */
+const MOST_WAITING_MS = 30 * 60_000;
+const GLANCE_MS = 250;
 /** Steps of this part of a circle never come close to an earlier one. */
 const GOLDEN = 0.618;
 
@@ -101,6 +104,17 @@ export async function untilFree(port, isFree) {
   }
 }
 
+/** Waits until few other processors are busy, for `limit` ms at most, and says how long that took. */
+async function forQuiet(limit) {
+  const began = Date.now();
+  for (;;) {
+    const [busy, at] = [busySeconds(), Date.now()];
+    await sleep(GLANCE_MS);
+    const waited = Date.now() - began;
+    if ((busySeconds() - busy) / ((Date.now() - at) / 1000) <= MOST_OTHERS || waited >= limit) return waited;
+  }
+}
+
 /**
  * Gives each of `names` trials of `work`, in turn, until `file` has `count` from each that did their work while other
  * programs left it alone. Trials that are there already count, so a run that was stopped goes on where it was. The place
@@ -109,6 +123,7 @@ export async function untilFree(port, isFree) {
 export async function rounds(file, count, names, work, trial, summary) {
   const rows = readRows(file).filter((row) => row.work === work);
   const of = (name) => rows.filter((row) => nameOf(row) === name);
+  let patience = MOST_WAITING_MS;
   const quiet = (name) => of(name).filter((row) => !row.failed && !(row.other_cores > MOST_OTHERS));
   for (;;) {
     const wanting = names.filter((name) => quiet(name).length < count && of(name).length < count * PATIENCE);
@@ -117,6 +132,7 @@ export async function rounds(file, count, names, work, trial, summary) {
     const first = Math.floor(((turn * GOLDEN) % 1) * wanting.length);
     for (let i = 0; i < wanting.length; i++) {
       const name = wanting[(first + i) % wanting.length];
+      patience -= await forQuiet(patience);
       const row = { round: of(name).length, ...await trial(name) };
       checkSession([...rows, row]);
       rows.push(row);
