@@ -1,0 +1,7 @@
+{ "name": "coturn", "language": "C", "license": "BSD-3-Clause", "site": "https://github.com/coturn/coturn",
+  "newest": "github:coturn/coturn",
+  "changed": "All three get without-extras.patch, which lets CMake build without the databases and Prometheus on Windows.",
+  "releases": {
+    "4.7.0": { "date": "2025-05-30", "changed": "It has no cpus option, so its configuration sets relay-threads and it starts 65 authentication threads (87 threads in all, the newer ones about 30); its configuration also turns off the admin port, and its patch is only the find_package line." },
+    "4.14.0": { "date": "2026-06-21", "notes": "Since 4.7.0: 4.8.0 checks packets faster, and 4.10.0 and 4.11.0 removed locks, allocations and redundant checks from the relaying path.", "source": "https://github.com/coturn/coturn/releases/tag/4.11.0" },
+    "4.19.2": { "date": "2026-11-18", "notes": "Since 4.14.0: 4.16.0 bounds memory under floods of unauthenticated requests and 4.17.0 answers Binding requests on a faster path.", "source": "https://github.com/coturn/coturn/releases/tag/4.17.0" } } }

@@ -1,0 +1,13 @@
+diff --git a/src/apps/relay/CMakeLists.txt b/src/apps/relay/CMakeLists.txt
+index f8233f0..13baeb9 100644
+--- a/src/apps/relay/CMakeLists.txt
++++ b/src/apps/relay/CMakeLists.txt
+@@ -127,6 +127,8 @@ else()
+ 	endif()
+ endif()
+ 
++# Nothing has loaded this yet when every database is off.
++find_package(PkgConfig)
+ pkg_check_modules(HIREDIS IMPORTED_TARGET hiredis)
+ if(HIREDIS_FOUND)
+     list(APPEND turnserver_LIBS PkgConfig::HIREDIS)
