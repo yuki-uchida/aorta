@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use rtc::ice::mdns::MulticastDnsMode;
 use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::media_engine::{MediaEngine, MIME_TYPE_OPUS};
 use rtc::rtp_transceiver::rtp_sender::{
@@ -146,10 +147,12 @@ async fn call(offer: String) -> webrtc::error::Result<String> {
         },
         RtpCodecKind::Audio,
     )?;
+    // No mDNS: every candidate is an address, and its socket would listen on all of them.
     // No interceptors: no NACK, no reports, no feedback.
     // Full ICE, the default. A call that falls silent fails after 5 + 10 s, not 5 + 25.
     let settings = SettingEngineBuilder::new()
-        .with_ice_timeouts(None, Some(Duration::from_secs(10)), None);
+        .with_ice_timeouts(None, Some(Duration::from_secs(10)), None)
+        .with_multicast_dns_mode(MulticastDnsMode::Disabled);
     let pc = PeerConnectionBuilder::new()
         .with_media_engine(media)
         .with_setting_engine(settings.build())

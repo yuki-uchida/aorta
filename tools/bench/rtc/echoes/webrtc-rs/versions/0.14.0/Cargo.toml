@@ -1,0 +1,21 @@
+[package]
+name = "echo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# The default features: the tokio runtime and ring.
+webrtc = "=0.14.0"
+tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.small]
+inherits = "release"
+opt-level = "z"

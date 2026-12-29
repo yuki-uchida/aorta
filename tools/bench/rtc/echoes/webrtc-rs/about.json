@@ -1,0 +1,26 @@
+{
+  "name": "webrtc-rs",
+  "language": "Rust",
+  "license": "MIT OR Apache-2.0",
+  "site": "https://github.com/webrtc-rs/webrtc",
+  "newest": "crates:webrtc",
+  "builds": [
+    "webrtc-rs",
+    "webrtc-rs_small"
+  ],
+  "releases": {
+    "0.14.0": {
+      "date": "2025-09-20",
+      "notes": ""
+    },
+    "0.20.0": {
+      "date": "2026-07-31",
+      "notes": "A rewrite of the async crate on top of a sans-I/O core; its changelog says nothing about speed, memory or size.",
+      "source": "https://github.com/webrtc-rs/webrtc/blob/master/CHANGELOG.md"
+    },
+    "0.21.5": {
+      "date": "2026-12-22",
+      "notes": ""
+    }
+  }
+}

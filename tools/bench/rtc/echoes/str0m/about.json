@@ -1,0 +1,27 @@
+{
+  "name": "str0m",
+  "language": "Rust",
+  "license": "MIT OR Apache-2.0",
+  "site": "https://github.com/algesten/str0m",
+  "newest": "crates:str0m",
+  "builds": [
+    "str0m",
+    "str0m_small"
+  ],
+  "releases": {
+    "0.9.0": {
+      "date": "2025-06-02",
+      "notes": ""
+    },
+    "0.21.0": {
+      "date": "2026-06-27",
+      "notes": "Allocates less when depacketizing and in the AV1 and aws-lc-rs code paths, and is faster with Apple crypto; none of it is on the path this benchmark uses on Windows.",
+      "source": "https://github.com/algesten/str0m/blob/main/CHANGELOG.md"
+    },
+    "0.26.0": {
+      "date": "2026-11-22",
+      "notes": "Parses SDP about 6 times faster, keeps less RTX receive memory, and builds Mid and Rid from text without allocating.",
+      "source": "https://github.com/algesten/str0m/blob/main/CHANGELOG.md"
+    }
+  }
+}

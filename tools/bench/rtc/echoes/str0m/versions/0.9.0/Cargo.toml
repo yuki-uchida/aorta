@@ -1,0 +1,20 @@
+[package]
+name = "echo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Windows crypto (CNG and Schannel): the fastest and smallest of the four backends.
+str0m = { version = "=0.9.0", default-features = false, features = ["wincrypto"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.small]
+inherits = "release"
+opt-level = "z"
