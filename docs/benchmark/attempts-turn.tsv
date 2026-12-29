@@ -3,3 +3,4 @@ n	change	metric	before	after	kept	note
 2	Read the shared UDP socket again after every 16 datagrams of the others	bulk, packets lost in 3 s	6170	5100	no	the loss comes from bursts larger than the 64 KB that Windows holds for a socket; std has no way to ask for more without FFI
 3	At most 2 KB from one TCP client in a turn, 64 new connections in a turn, requests of the app taken all at once	answers over UDP while 1 and 8 strangers flood over TCP, %	61 to 84 and 8 to 11	100 and 100	yes	for safety; adds 1.5 KB to the program
 -	A larger receive buffer for the shared UDP socket	bulk, lost packets	-	-	not tried	Windows gives 64 KB, and changing it needs FFI, which the libraries don't use
+-	Leave out the task pool of the standard library	size, bytes	450560	-	not possible	it is 23 % of the code before optimization and comes with each call that can wait: sockets, poll and sleep. Only FFI would avoid it. A program that does nothing has 105472 bytes

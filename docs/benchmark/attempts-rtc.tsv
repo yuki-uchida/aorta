@@ -14,3 +14,4 @@ n	change	metric	before	after	kept	note
 11	settle and drop_with_notice of evloop never inlined	size, bytes	766464	766464	no	the compiler did so already
 12	Pause of 0.5 or 1 ms between waits with one socket too	audio 100 calls us/packet, median of 8	19.8	22.7 and 20.5	no	no gain: with one socket a wait is cheap, and the sleep costs a wake-up too
 -	Fewer allocations for each packet	audio	-	-	not tried	our own code is 18 % of the time and allocation a small part of that; the rest is Windows sending, receiving and waiting
+-	Leave out the task pool of the standard library	size, bytes	771584	-	not possible	comes with every socket, wait and sleep of std, see attempts-turn.tsv
