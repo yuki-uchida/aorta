@@ -4,8 +4,10 @@ namespace rtc
 
 /// Most bytes that may wait here for others, by what we tell the other side.
 priv const MAX_INBOX: u64 = 1_048_576
-/// Most chunks and messages that may wait here for others. Each one that comes between them moves the rest.
+/// Most chunks and messages that may wait behind a gap. Each one that comes between them moves the rest.
 priv const MAX_WAITING: u64 = 2048
+/// How many streams share a page of `turns`, so that a high number doesn't cost room for all below it.
+priv const PAGE: u64 = 64
 /// How far a chunk may be ahead, because a SACK has 16 bits for it.
 priv const MAX_AHEAD: u64 = 65_535
 /// A SACK waits this long for a second packet (RFC 9260, section 6.2).
@@ -51,8 +53,8 @@ pub struct Inbox {
     priv parts: Vec<Part>,
     /// By stream, and then by place.
     priv early: Vec<Early>,
-    /// The number each stream goes on with, or 0 if it is not here.
-    priv turns: Vec<u64>,
+    /// The number each stream goes on with, or 0 if it is not here. A page without any is empty.
+    priv turns: Vec<Vec<u64>>,
     /// What `parts` and `early` count together.
     priv bytes: u64,
     /// Whether one packet with data has had no SACK yet.
@@ -76,16 +78,19 @@ pub fn Inbox.take(mut i: Inbox, now: u64, move chunk: DataChunk, mut messages: V
     let at = i.have + ahead
     let size = chunk.bytes.len() + CHUNK_OVERHEAD
     let known = ahead == 0 || ahead > MAX_AHEAD || i.islands.any(|s| s.first <= at && at <= s.last)
-    let waiting = i.parts.len() + i.early.len()
-    let full = ahead > 1 && (i.bytes + size > MAX_INBOX || i.islands.len() >= MAX_GAPS || waiting >= MAX_WAITING)
+    let full = ahead > 1 && (i.bytes + size > MAX_INBOX || i.islands.len() >= MAX_GAPS || i.waiting() >= MAX_WAITING)
     if known || full { i.sack_at = .Some(now); return true }
-    // A sender that keeps to the rules has at most one unfinished message before the first gap.
-    if i.bytes + size > 2 * MAX_INBOX || waiting >= 2 * MAX_WAITING { return false }
+    // A sender that keeps to the rules has at most one unfinished message before the first gap, and none that is
+    // whole and has to wait.
+    if i.bytes + size > 2 * MAX_INBOX || i.early.len() > MAX_WAITING { return false }
     let gap = !i.islands.is_empty() || ahead > 1
     i.note(at)
     i.sack_at = .Some(if gap || i.owed { now } else { now.saturating_add(SACK_DELAY_NS) })
     i.join(at, chunk, mut messages)
 }
+
+/// How many chunks and messages are here from behind the first gap.
+priv fn Inbox.waiting(i: Inbox) -> u64 { i.parts.len() - i.parts[..].partition_point(|x| x.at <= i.have) + i.early.len() }
 
 /// Call this after the chunks of a packet, because SACKs count packets.
 pub fn Inbox.packet_ends(mut i: Inbox) { i.owed = i.sack_at is .Some(_) }
@@ -151,11 +156,17 @@ priv fn Inbox.deliver(mut i: Inbox, number: u16, ordered: bool, move message: Sc
     if ordered { i.deliver_in_turn(number, message, mut messages) } else { messages.push(message) }
 }
 
-priv fn Inbox.turn(i: Inbox, stream: u16) -> u64 { if stream.to_u64() < i.turns.len() { i.turns[stream.to_u64()] } else { 0 } }
+/// The number that `stream` goes on with.
+pub fn Inbox.turn(i: Inbox, stream: u16) -> u64 {
+    let page = stream.to_u64() / PAGE
+    if page >= i.turns.len() || i.turns[page].is_empty() { 0 } else { i.turns[page][stream.to_u64() % PAGE] }
+}
 
-priv fn Inbox.set_turn(mut i: Inbox, stream: u16, turn: u64) {
-    while i.turns.len() <= stream.to_u64() { i.turns.push(0) }
-    i.turns[stream.to_u64()] = turn
+pub fn Inbox.set_turn(mut i: Inbox, stream: u16, turn: u64) {
+    let page = stream.to_u64() / PAGE
+    while i.turns.len() <= page { i.turns.push([]) }
+    if i.turns[page].is_empty() { i.turns[page] = Vec.filled(PAGE, 0u64) }
+    i.turns[page][stream.to_u64() % PAGE] = turn
 }
 
 /// The number of a message of `stream` as we count, or nothing if its turn is over.
@@ -237,7 +248,7 @@ pub fn Inbox.start_over(mut i: Inbox, streams: Vec<u16>) {
     for e in i.early { if all || has(streams, e.message.stream) { i.bytes -= e.message.bytes.len() + CHUNK_OVERHEAD } }
     i.early.retain(|e| !all && !has(streams, e.message.stream))
     if all { i.turns.clear() }
-    for stream in streams { if stream.to_u64() < i.turns.len() { i.turns[stream.to_u64()] = 0 } }
+    for stream in streams { if i.turn(stream) != 0 { i.set_turn(stream, 0) } }
 }
 
 pub fn Inbox.deadline(i: Inbox) -> Option<u64> { i.sack_at }

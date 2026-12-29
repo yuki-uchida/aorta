@@ -44,9 +44,28 @@ test "every chunk reads back as it was written, and packets are filled but not o
     let large = Vec.from_fn(10, |i| Chunk.Data(data_of(i.to_u32(), 0, 0, "be", Vec.filled(500, 1u8))))
     let several = packets_of(77, large)
     assert several.map(|p| p.len()) == [1044, 1044, 1044, 1044, 1044]
-    let full = Chunk.Data(data_of(1, 0, 0, "be", Vec.filled(FRAGMENT, 1u8)))
+    let full = packets_of(77, [.Data(data_of(1, 0, 0, "be", Vec.filled(FRAGMENT, 1u8)))])
+    assert full.map(|p| p.len()) == [SCTP_PACKET]
+    // What DTLS, a TURN channel, UDP and IPv6 add still fits the least that IPv6 networks carry.
+    assert full[0].len() + 37 + 4 + 8 + 40 <= 1280
+}
+
+test "a SACK goes along with data that leaves room for it, or alone" {
     let sack = Chunk.Sack { cumulative: 9, window: 0, gaps: [] }
-    assert packets_of(77, [sack, full.clone(), full]).map(|p| p.len()) == [SCTP_PACKET, SCTP_PACKET - 16]
+    let full = Chunk.Data(data_of(1, 0, 0, "b", Vec.filled(FRAGMENT, 1u8)))
+    let rest = Chunk.Data(data_of(2, 0, 0, "e", b"rest"))
+    assert packets_with(sack, [full.clone(), rest.clone()]) == [[full.clone()], [sack.clone(), rest]]
+    assert packets_with(sack, [full.clone()]) == [[full], [sack.clone()]]
+    assert packets_with(sack, []) == [[sack]]
+}
+
+priv fn packets_with(sack: Chunk, chunks: Vec<Chunk>) -> Vec<Vec<Chunk>> {
+    let packer = Packer.new(SCTP_PORT, 77)
+    packer.add_sack(sack)
+    for chunk in chunks { packer.add(chunk) }
+    let packets: Vec<Vec<u8>> = []
+    Packer.finish(move packer, mut packets)
+    packets.map(|p| match read_sctp(p, SCTP_PORT) { .Some((_, read)) => read, .None => [] })
 }
 
 test "a packet that is damaged, cut off or for another port is dropped" {
@@ -219,7 +238,7 @@ test "a message is whole only with all its pieces, and ordered ones wait for the
     assert got.map(|m| std.bytes.to_str(m.bytes) ?? "") == ["any", "abc", "second", "third"]
     assert i.bytes == 0 && i.have() == 6 && i.islands.is_empty() && i.parts.is_empty()
     // The numbers of messages wrap around too.
-    i.turns = [0, 0, 0, 0, 0, 65_535]
+    i.set_turn(5, 65_535)
     assert i.take(0, data_of(7, 5, 0, "be", b"after"), mut got) && i.take(0, data_of(8, 5, 65_535, "be", b"before"), mut got)
     assert got.map(|m| std.bytes.to_str(m.bytes) ?? "")[4..] == ["before", "after"]
 }
@@ -268,10 +287,10 @@ test "what the other side gives up holds up nothing, and what came in time still
     assert i.have() == 6 && i.sack_at == .Some(5) && i.parts.len() == 1
     // An old one says nothing new.
     i.skip(5, 2, [StreamNumber { stream: 7, number: 9 }], mut got)
-    assert i.have() == 6 && got.len() == 3 && i.turns[7] == 4
+    assert i.have() == 6 && got.len() == 3 && i.turn(7) == 4
     // Neither does a number that has had its turn.
     i.skip(5, 7, [StreamNumber { stream: 7, number: 1 }], mut got)
-    assert i.have() == 7 && i.turns[7] == 4
+    assert i.have() == 7 && i.turn(7) == 4
     let before = i.bytes
     assert i.take(5, data_of(8, 7, 2, "be", b"late"), mut got) && got.len() == 3 && i.bytes == before
 }
@@ -304,7 +323,7 @@ test "a stream that starts over forgets what waited on it" {
         let got: Vec<SctpMessage> = []
         assert i.take(0, data_of(1, 3, 1, "be", b"old"), mut got) && i.take(0, data_of(2, 4, 0, "be", b"other"), mut got)
         i.start_over(if all { [] } else { [3] })
-        assert i.bytes == 0 && (if all { i.turns.is_empty() } else { i.turns[4] == 1 })
+        assert i.bytes == 0 && i.turn(3) == 0 && i.turn(4) == (if all { 0 } else { 1 })
         assert i.take(0, data_of(3, 3, 0, "be", b"new"), mut got) && got.len() == 2
     }
 }
@@ -348,7 +367,29 @@ test "naming every stream again and again takes no time that grows with their nu
         let skipped = Vec.from_fn(4000, |n| StreamNumber { stream: ((round.to_u64() * 4000 + n) & 0xffff).to_u16(), number: 0 })
         i.skip(0, round + 1, skipped, mut [])
     }
-    assert i.turns.len() == 65_536
+    assert i.turn(0) == 1 && i.turn(65_535) == 1
+}
+
+test "a stream with a high number takes little room" {
+    let i = inbox_of()
+    let got: Vec<SctpMessage> = []
+    assert i.take(0, data_of(1, 65_534, 0, "be", b"a"), mut got) && i.take(0, data_of(2, 65_534, 1, "be", b"b"), mut got)
+    assert got.len() == 2 && i.turn(65_533) == 0 && i.turns.count(|page| !page.is_empty()) == 1 && i.turns.len() <= 1024
+}
+
+test "a message may come in very many pieces" {
+    let i = inbox_of()
+    let got: Vec<SctpMessage> = []
+    let piece = Vec.filled(63, 7u8)
+    let count = MAX_MESSAGE.to_u32() / 63
+    // The one that was lost comes when many are here from before and behind it.
+    let lost: u32 = 3000
+    for n in 0..count {
+        if n != lost { assert i.take(0, data_of(1 + n, 0, 0, if n == 0 { "b" } else { "" }, piece), mut got) }
+        if n == lost + 1000 { assert i.take(0, data_of(1 + lost, 0, 0, "", piece), mut got) }
+    }
+    assert got.is_empty() && i.have() == count && i.take(0, data_of(1 + count, 0, 0, "e", b"!"), mut got)
+    assert got.map(|m| m.bytes.len()) == [count.to_u64() * 63 + 1] && i.bytes == 0
 }
 
 /// An outbox that knows the other side, with `count` full chunks in it.

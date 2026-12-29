@@ -7,10 +7,11 @@ priv const SCTP_PORT: u16 = 5000
 /// The largest message we take and send. Browsers take as much.
 priv const MAX_MESSAGE: u64 = 262_144
 priv const SCTP_HEADER: u64 = 12
-/// The largest packet we send. With DTLS, UDP and TURN around it, it still fits everywhere.
-priv const SCTP_PACKET: u64 = 1216
-/// The bytes of a message that fit into one packet beside the headers of a DATA chunk and a SACK.
-priv const FRAGMENT: u64 = 1172
+/// The largest packet we send. With DTLS (37 bytes), a TURN channel (4), UDP (8) and IPv6 (40) around it, it still
+/// fits the 1280 bytes that every IPv6 network carries.
+priv const SCTP_PACKET: u64 = 1188
+/// The bytes of a message that fit into one packet beside the header of a DATA chunk.
+priv const FRAGMENT: u64 = 1160
 /// How many separate gaps a SACK tells of.
 priv const MAX_GAPS: u64 = 256
 
@@ -233,23 +234,39 @@ pub struct Packer {
     priv peer_port: u16,
     priv tag: u32,
     priv open: Vec<u8>,
+    /// Goes along in the first packet that begins with a chunk that leaves room for it, or alone.
+    priv sack: Vec<u8>,
     priv full: Vec<Vec<u8>>,
 }
 
 /// `tag` is the one the other side has chosen.
-pub fn Packer.new(peer_port: u16, tag: u32) -> Packer { Packer { peer_port, tag, open: [], full: [] } }
+pub fn Packer.new(peer_port: u16, tag: u32) -> Packer { Packer { peer_port, tag, open: [], sack: [], full: [] } }
 
 pub fn Packer.add(mut p: Packer, chunk: Chunk) {
     let bytes: Vec<u8> = []
     write_chunk(chunk, mut bytes)
     if p.open.len() + bytes.len() > SCTP_PACKET { p.seal() }
     if p.open.is_empty() {
-        p.open.push_u16_be(SCTP_PORT)
-        p.open.push_u16_be(p.peer_port)
-        p.open.push_u32_be(p.tag)
-        p.open.push_u32_be(0)
+        p.push_header()
+        // Before the data (RFC 9260, section 6.10).
+        if SCTP_HEADER + p.sack.len() + bytes.len() <= SCTP_PACKET { p.push_sack() }
     }
     p.open.push_bytes(bytes)
+}
+
+/// Data that follows may take the SACK along.
+pub fn Packer.add_sack(mut p: Packer, sack: Chunk) { write_chunk(sack, mut p.sack) }
+
+priv fn Packer.push_sack(mut p: Packer) {
+    p.open.push_bytes(p.sack)
+    p.sack.clear()
+}
+
+priv fn Packer.push_header(mut p: Packer) {
+    p.open.push_u16_be(SCTP_PORT)
+    p.open.push_u16_be(p.peer_port)
+    p.open.push_u32_be(p.tag)
+    p.open.push_u32_be(0)
 }
 
 priv fn Packer.seal(mut p: Packer) {
@@ -263,6 +280,11 @@ priv fn Packer.seal(mut p: Packer) {
 pub fn Packer.finish(move p: Packer, mut out: Vec<Vec<u8>>) {
     let packer = p
     packer.seal()
+    if !packer.sack.is_empty() {
+        packer.push_header()
+        packer.push_sack()
+        packer.seal()
+    }
     out.append_move(move packer.full)
 }
 

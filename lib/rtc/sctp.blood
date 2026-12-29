@@ -129,7 +129,7 @@ priv fn Sctp.send_due(mut s: Sctp, now: u64, with_sack: bool, mut out: Vec<Vec<u
 
 priv fn Sctp.send_open(mut s: Sctp, now: u64, with_sack: bool, mut out: Vec<Vec<u8>>) {
     let packer = Packer.new(s.peer_port, s.their_tag())
-    if with_sack && s.inbox.sack() is .Some(sack) { packer.add(sack) }
+    if with_sack && s.inbox.sack() is .Some(sack) { packer.add_sack(sack) }
     s.ask_for_resets(now, mut packer)
     s.outbox.transmit(now, mut packer)
     Packer.finish(move packer, mut out)
