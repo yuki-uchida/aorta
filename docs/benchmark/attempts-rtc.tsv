@@ -1,0 +1,16 @@
+n	change	metric	before	after	kept	note
+1	SACK travels with data; one SACK for packets that arrive together	data 100 calls us/message	35.4	29.4	yes	-17%; bulk 27.1 -> 20.5 ms/MB (-24%); 3 rounds each, no overlap
+2	own CRC-32C with 4 KB of tables, CRC-32 without one	size of the echo (opt z, LTO), bytes	764416	733696	yes	-4%; bulk +3% within noise (best 15.97 vs 16.50 ms/MB)
+3	X25519 public key by the ladder instead of the Ed25519 table	size of the echo (opt z, LTO), bytes	733696	706048	yes	-3.8%; one connection costs 24 us more (+1.6%)
+4	SCTP receiver with sorted lists instead of four trees and maps	size of the echo (opt z, LTO), bytes	706048	653312	yes	-7.5%; data 100 calls best 21.46 -> 19.85 us, 2.25 -> 2.10 MB
+5	P-256 with a comb, joint verification and a field made for the prime	one connection, ms	1.44	0.63	yes	O2+LTO 1193984 -> 1.09 MB together with 6; sign 143 -> 50 us, verify 240 -> 62 us alone
+6	SRTP with AES-GCM first, HMAC pads hashed once, AES-CM by byte shuffles	audio 100 calls us/packet	28.6	18.0-19.6	yes	-33%; memory 2.33 -> 2.50 MB (GCM key tables)
+7	CRC-32C of long packets in three parts at once	bulk, inside: 1216-byte checksum, ns	908	385	yes	opt s 435 ns; opt z gets slower (952 -> 1185); bulk median 17.56 -> 14.91 ms/MB, best 14.49 -> 14.05
+8	evloop takes the datagram instead of a copy of it	audio 100 calls us/packet	-	-	yes	difference within noise; less code; one allocation less for each packet
+-	Skip the receive that finds nothing after a short batch	audio	-	-	not tried	at most 1.5 %: 0.39 us of 27 per packet, and only where one packet came
+9	Small helpers instead of std's split, contains, HMAC-SHA1, HKDF; one writer for STUN attributes and DER	size of the echo (opt s, LTO), bytes	792576	766464	yes	-3.3%; opt z 668672 -> 655872; speed inside the library unchanged within noise
+10	Only P-256, no X25519	one connection inside the library, us	232	339	no	would save 13 KB (1.7%), costs 46% of the time
+-	Own SHA-256 and SHA-1 instead of std's	size, bytes	-	-	not tried	24 KB + 12 KB (4.7%) for slower hashes, and slower still on processors with SHA instructions
+11	settle and drop_with_notice of evloop never inlined	size, bytes	766464	766464	no	the compiler did so already
+12	Pause of 0.5 or 1 ms between waits with one socket too	audio 100 calls us/packet, median of 8	19.8	22.7 and 20.5	no	no gain: with one socket a wait is cheap, and the sleep costs a wake-up too
+-	Fewer allocations for each packet	audio	-	-	not tried	our own code is 18 % of the time and allocation a small part of that; the rest is Windows sending, receiving and waiting

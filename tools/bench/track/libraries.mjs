@@ -3,6 +3,7 @@
 // `own` is our contestant, `load` the program that gives it work, and `bin` where the programs are in the work folder.
 // `bench` runs a trial of each contestant in turn. It writes lines of JSON with `work`, the contestant as `echo` or
 // `server`, the numbers, and `failed` if the trial doesn't count. `rivals` are names of folders in `home`, see rivals.mjs.
+// `attempts` is the list of what was tried, with what was dropped and why.
 // `paths` is what the contestant is made of: a commit that touches none of it changes no number.
 // `runs` are the arguments of `bench` between FILE and the contestants, without the number of rounds.
 // A metric takes the field `of` from the trials of `work`. Without `work` it is the size of the program.
@@ -17,6 +18,7 @@ export const LIBRARIES = {
     about: 'Every program answers calls and sends back all audio and messages that they bring, over real sockets.',
     own: 'tools/bench/rtc/echo', paths: ['lib/rtc', 'lib/evloop', 'lib/web'],
     load: 'tools/bench/rtc/load', bench: 'rtc/bench.mjs', home: 'rtc/echoes', bin: 'rtc/bin',
+    attempts: 'benchmark/attempts-rtc.tsv',
     runs: [['audio', 100, 5], ['data', 100, 5], ['bulk', 1, 3], ['connect', 4, 3]],
     metrics: [
       { key: 'audio', title: 'Audio, 100 calls', unit: 'µs of CPU per packet', work: 'audio', of: 'us_per_packet' },
@@ -33,6 +35,7 @@ export const LIBRARIES = {
     about: 'Every server relays between the same clients and peers, over UDP.',
     own: 'apps/turn', paths: ['lib/rtc', 'lib/evloop', 'apps/turn', 'apps/lines'],
     load: 'tools/bench/turn/load', bench: 'turn/bench.mjs', home: 'turn/servers', bin: 'turn/bin',
+    attempts: 'benchmark/attempts-turn.tsv',
     runs: [['channel', 100, 5], ['indication', 100, 5], ['bulk', 100, 3], ['allocate', 100, 3], ['idle', 1000, 3]],
     metrics: [
       { key: 'channel', title: 'Audio over channels, 100 clients', unit: 'µs of CPU per packet', work: 'channel', of: 'us_per_packet' },
