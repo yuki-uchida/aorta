@@ -1,0 +1,35 @@
+/// `codec.blood` for f675411^ and f675411, where Opus decoded and encoded 48 kHz only: what a call did then,
+/// with `sound.Resampler` between it and 16 kHz.
+namespace codec_own
+
+struct Decoder {
+    priv opus: sound.OpusDecoder,
+    priv resampler: sound.Resampler,
+    priv wide: Vec<f32>,
+}
+
+fn Decoder.new() -> Decoder {
+    Decoder { opus: sound.OpusDecoder.new(1), resampler: sound.Resampler.new(48000, 16000), wide: [] }
+}
+
+fn Decoder.decode(mut d: Decoder, packet: [u8], mut out: Vec<f32>) fails { sound.BadOpus } {
+    d.wide.clear()
+    d.opus.decode(packet, mut d.wide)?
+    d.resampler.push(d.wide, mut out)
+}
+
+struct Encoder {
+    priv opus: sound.OpusEncoder,
+    priv resampler: sound.Resampler,
+    priv wide: Vec<f32>,
+}
+
+fn Encoder.new(bytes: u64) -> Encoder {
+    Encoder { opus: sound.OpusEncoder.new(bytes), resampler: sound.Resampler.new(16000, 48000), wide: [] }
+}
+
+fn Encoder.encode(mut e: Encoder, samples: [f32], mut out: std.bytes.Bytes) {
+    e.wide.clear()
+    e.resampler.push(samples, mut e.wide)
+    e.opus.encode(e.wide, mut out)
+}

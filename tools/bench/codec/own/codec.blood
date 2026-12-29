@@ -1,0 +1,24 @@
+/// The only part that depends on which `sound` this is built against: Opus to and from 16 kHz mono.
+namespace codec_own
+
+struct Decoder {
+    priv opus: sound.OpusDecoder,
+}
+
+fn Decoder.new() -> Decoder { Decoder { opus: sound.OpusDecoder.new(1, 16000) } }
+
+/// Appends the 320 samples of one packet.
+fn Decoder.decode(mut d: Decoder, packet: [u8], mut out: Vec<f32>) fails { sound.BadOpus } {
+    d.opus.decode(packet, mut out)?
+}
+
+struct Encoder {
+    priv opus: sound.OpusEncoder,
+}
+
+fn Encoder.new(bytes: u64) -> Encoder { Encoder { opus: sound.OpusEncoder.new(bytes) } }
+
+/// Appends the packet for 320 samples.
+fn Encoder.encode(mut e: Encoder, samples: [f32], mut out: std.bytes.Bytes) {
+    e.opus.encode(samples, mut out)
+}

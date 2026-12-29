@@ -1,0 +1,159 @@
+/// `own WORK INPUT [OUTPUT]` and `own hold COUNT INPUT`.
+///
+/// Without OUTPUT it does the work on the same FRAMES of 20 ms round after round and prints the time of the fastest
+/// and of the median round as JSON. With OUTPUT it does the work once over the whole input and writes what came out.
+/// INPUT is raw little-endian `f32` for the encoders and resamplers, a G.722 stream for `g722_decode`, and packets,
+/// each after its length in 16 bits, for `opus_decode`. `hold` keeps COUNT decoders and encoders for the memory.
+namespace codec_own
+
+priv const FRAMES: u64 = 250
+priv const MIN_ROUNDS: u64 = 30
+priv const RUN_NS: u64 = 1_500_000_000
+/// 32 kbit/s at 20 ms.
+priv const PACKET_BYTES: u64 = 80
+priv const HOLD_MS: u64 = 4000
+
+@derive(Copy)
+priv struct BadCommand {}
+
+priv fn read_floats(bytes: [u8]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(bytes.len() / 4)
+    for i in 0..bytes.len() / 4 { out.push(std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4))) }
+    out
+}
+
+priv fn float_bytes(samples: [f32], mut out: std.bytes.Bytes) {
+    for x in samples { out.push_u32_le(std.f32.to_bits(x)) }
+}
+
+priv fn read_packets(bytes: [u8]) -> Vec<Vec<u8>> {
+    let packets: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at + 2 <= bytes.len() {
+        let size = std.bytes.load_u16_le(bytes, at).to_u64()
+        packets.push(std.slice.to_vec(bytes[at + 2..at + 2 + size]))
+        at += 2 + size
+    }
+    packets
+}
+
+/// How many pieces of 20 ms the input of `work` holds.
+priv fn frames_in(work: str, raw: [u8], packets: u64) -> u64 fails { BadCommand } {
+    if work == "opus_decode" { return packets }
+    if work == "g722_decode" { return raw.len() / 160 }
+    if work == "opus_encode" || work == "g722_encode" || work == "resample_up" { return raw.len() / 1280 }
+    if work == "resample_down" { return raw.len() / 3840 }
+    fail BadCommand {}
+}
+
+/// One pass over `frames` pieces with a fresh codec. Returns the time it took and adds what came out to `sink`.
+priv fn pass(work: str, frames: u64, raw: [u8], floats: [f32], packets: Vec<Vec<u8>>,
+        mut samples: Vec<f32>, mut bytes: std.bytes.Bytes) -> u64 fails { sound.BadOpus } {
+    samples.clear()
+    bytes.clear()
+    if work == "opus_decode" {
+        let decoder = Decoder.new()
+        let began = std.perf.now_ns()
+        for i in 0..frames { decoder.decode(packets[i], mut samples)? }
+        return std.perf.now_ns() - began
+    }
+    if work == "opus_encode" {
+        let encoder = Encoder.new(PACKET_BYTES)
+        let packet = std.bytes.Bytes.new()
+        let began = std.perf.now_ns()
+        for i in 0..frames {
+            packet.clear()
+            encoder.encode(floats[i * 320..(i + 1) * 320], mut packet)
+            bytes.push_u16_le(packet.len().to_u16())
+            bytes.push_bytes(packet.view_of())
+        }
+        return std.perf.now_ns() - began
+    }
+    if work == "g722_encode" {
+        let encoder = sound.G722Encoder.new()
+        let began = std.perf.now_ns()
+        for i in 0..frames { encoder.encode(floats[i * 320..(i + 1) * 320], mut bytes) }
+        return std.perf.now_ns() - began
+    }
+    if work == "g722_decode" {
+        let decoder = sound.G722Decoder.new()
+        let began = std.perf.now_ns()
+        for i in 0..frames { decoder.decode(raw[i * 160..(i + 1) * 160], mut samples) }
+        return std.perf.now_ns() - began
+    }
+    let down = work == "resample_down"
+    let resampler = if down { sound.Resampler.new(48000, 16000) } else { sound.Resampler.new(16000, 48000) }
+    let size: u64 = if down { 960 } else { 320 }
+    let began = std.perf.now_ns()
+    for i in 0..frames { resampler.push(floats[i * size..(i + 1) * size], mut samples) }
+    std.perf.now_ns() - began
+}
+
+/// What the pass made: the packets, the G.722 bytes or the samples.
+priv fn made(work: str, samples: [f32], bytes: std.bytes.Bytes) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if work == "opus_encode" || work == "g722_encode" { out.push_bytes(bytes.view_of()) } else { float_bytes(samples, mut out) }
+    out
+}
+
+priv fn measure(work: str, frames: u64, raw: [u8], floats: [f32], packets: Vec<Vec<u8>>)
+        needs { std.sys.Stdio } fails { std.sys.IoError, sound.BadOpus } {
+    let samples: Vec<f32> = []
+    let bytes = std.bytes.Bytes.new()
+    let times: Vec<u64> = []
+    let began = std.perf.now_ns()
+    while times.len() < MIN_ROUNDS || std.perf.now_ns() - began < RUN_NS {
+        times.push(pass(work, frames, raw, floats, packets, mut samples, mut bytes)?)
+    }
+    times.sort()
+    let per = frames.to_f64() * 1000.0
+    let made = if work == "opus_encode" || work == "g722_encode" { bytes.len() } else { samples.len() }
+    std.sys.Stdio.write_out("{\"frames\":$frames,\"rounds\":${times.len()},\"min_us\":${times[0].to_f64() / per},\"median_us\":${times[times.len() / 2].to_f64() / per},\"made\":$made}\n")?
+}
+
+/// Makes `count` decoders and encoders, lets each of them work on two frames, and waits.
+priv fn hold(count: u64, floats: [f32]) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, sound.BadOpus } {
+    let decoders: Vec<Decoder> = []
+    let encoders: Vec<Encoder> = []
+    let samples: Vec<f32> = Vec.with_capacity<f32>(1280)
+    let packet = std.bytes.Bytes.with_capacity(PACKET_BYTES + 3)
+    for _ in 0..count {
+        let decoder = Decoder.new()
+        let encoder = Encoder.new(PACKET_BYTES)
+        for frame in 0..2u64 {
+            samples.clear()
+            packet.clear()
+            encoder.encode(floats[frame * 320..(frame + 1) * 320], mut packet)
+            decoder.decode(packet.view_of(), mut samples)?
+        }
+        decoders.push(move decoder)
+        encoders.push(move encoder)
+    }
+    std.sys.Stdio.write_out("{\"held\":${decoders.len() + encoders.len()}}\n")?
+    std.sys.Clock.sleep(std.time.millis(HOLD_MS.to_i64()))
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+        fails { std.sys.IoError, std.Malformed, std.Overflow, sound.BadOpus, BadCommand } {
+    let args = std.os.args()
+    if args.len() < 2 { return 2 }
+    let work: str = args[0].clone()
+    if work == "hold" {
+        if args.len() < 3 { return 2 }
+        hold(std.num.parse_u64(args[1])?, read_floats(std.sys.Fs.read(args[2])?))?
+        return 0
+    }
+    let raw = std.sys.Fs.read(args[1])?
+    let packets: Vec<Vec<u8>> = if work == "opus_decode" { read_packets(raw) } else { [] }
+    let floats: Vec<f32> = if work == "opus_decode" || work == "g722_decode" { [] } else { read_floats(raw) }
+    let frames = frames_in(work, raw, packets.len())?
+    if args.len() > 2 {
+        let samples: Vec<f32> = []
+        let bytes = std.bytes.Bytes.new()
+        pass(work, frames, raw, floats, packets, mut samples, mut bytes)?
+        std.sys.Fs.write(args[2], made(work, samples, bytes).into_vec())?
+        return 0
+    }
+    measure(work, std.num.min<u64>(frames, FRAMES), raw, floats, packets)?
+    0
+}

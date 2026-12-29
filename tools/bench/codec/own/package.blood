@@ -1,0 +1,8 @@
+/// Our own program in the codec benchmark: one piece of work on `sound`, many times, timed.
+Package {
+    name: "codec_own"
+    version: "0.1.0"
+    entry: "codec_own.main"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [Dep { name: "sound" }]
+}
