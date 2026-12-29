@@ -1,6 +1,6 @@
 { "name": "speexdsp", "language": "C", "license": "BSD-3-Clause", "site": "https://gitlab.xiph.org/xiph/speexdsp",
   "builds": ["speexdsp_q4"],
-  "newest": "github:xiph/speexdsp",
+  "newest": "tags:xiph/speexdsp",
   "releases": {
     "1.2rc3": { "date": "2015-01-03", "notes": "", "source": "https://downloads.xiph.org/releases/speex/speexdsp-1.2rc3.tar.gz" },
     "1.2.0": { "date": "2019-06-07", "notes": "", "source": "https://downloads.xiph.org/releases/speex/speexdsp-1.2.0.tar.gz" },

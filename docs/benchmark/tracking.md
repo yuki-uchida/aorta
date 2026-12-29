@@ -34,7 +34,7 @@ Each one has a folder next to the benchmark, such as `tools/bench/rtc/echoes/str
 
 - its source, which does the same work as ours,
 - `build.sh WORK [VERSION]`, which starts from an empty folder and puts `NAME@VERSION.exe` where the benchmark looks for it,
-- `about.json` with its language, license and site, the versions that we measure from old to new, their dates, and what the changelog says about speed, memory and size, with a link,
+- `about.json` with its language, license and site, the versions that we measure from old to new, their dates, and what the changelog says about speed, memory and size, with a link. `newest` in it says where to look for later ones,
 - `command.json` if it isn't started as `NAME@VERSION.exe PORT`.
 
 For a new release, add it to `about.json`, call `build` and then `run`. It measures the new version and the one before in the same session, so that the difference counts. A version that hasn't been built is left out, and `run` says so. To add a rival, write such a folder and name it in `tools/bench/track/libraries.mjs`. A rival that is measured with several settings lists them as `builds`, such as `soxr_hq` for the program `soxr`.

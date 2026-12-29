@@ -1,5 +1,5 @@
 { "name": "libdatachannel", "language": "C++", "license": "MPL-2.0", "site": "https://github.com/paullouisageneau/libdatachannel",
-  "newest": "github:paullouisageneau/libdatachannel",
+  "newest": "tags:paullouisageneau/libdatachannel",
   "builds": ["libdatachannel", "libdatachannel_small"],
   "changed": "Nothing is patched; 0.22.6 (2025-03-17) is not measured, because its OpenSSL build failed the DTLS handshake with 11 of 20 calls.",
   "releases": {

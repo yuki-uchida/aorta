@@ -1,5 +1,5 @@
 { "name": "coturn", "language": "C", "license": "BSD-3-Clause", "site": "https://github.com/coturn/coturn",
-  "newest": "github:coturn/coturn",
+  "newest": "tags:coturn/coturn",
   "changed": "All three get without-extras.patch, which lets CMake build without the databases and Prometheus on Windows.",
   "releases": {
     "4.7.0": { "date": "2025-05-30", "changed": "It has no cpus option, so its configuration sets relay-threads and it starts 65 authentication threads (87 threads in all, the newer ones about 30); its configuration also turns off the admin port, and its patch is only the find_package line." },

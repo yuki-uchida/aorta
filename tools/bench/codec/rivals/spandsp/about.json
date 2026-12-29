@@ -1,5 +1,5 @@
 { "name": "spandsp", "language": "C", "license": "LGPL-2.1", "site": "https://github.com/freeswitch/spandsp",
-  "newest": "github:freeswitch/spandsp",
+  "newest": "tags:freeswitch/spandsp",
   "releases": {
     "3.1.0": { "date": "2026-07-31", "notes": "", "source": "https://github.com/freeswitch/spandsp/releases/tag/v3.1.0" },
     "3.1.2": { "date": "2026-12-03", "notes": "", "source": "https://github.com/freeswitch/spandsp/releases/tag/v3.1.2" } } }

@@ -3,7 +3,7 @@
   "language": "Go",
   "license": "BSD-3-Clause (github.com/coder/websocket: ISC)",
   "site": "https://github.com/golang/go",
-  "newest": "github:golang/go",
+  "newest": "tags:golang/go",
   "releases": {
     "1.24.0": {
       "date": "2025-02-11"

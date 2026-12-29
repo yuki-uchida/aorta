@@ -1,6 +1,6 @@
 { "name": "libopus", "language": "C", "license": "BSD-3-Clause", "site": "https://opus-codec.org",
   "builds": ["libopus", "libopus_celt_c0", "libopus_voip_c10"],
-  "newest": "github:xiph/opus",
+  "newest": "tags:xiph/opus",
   "releases": {
     "1.4": { "date": "2023-04-19", "notes": "", "source": "https://github.com/xiph/opus/releases/tag/v1.4" },
     "1.5.2": { "date": "2024-04-10", "notes": "1.5, in between, improved the x86 (AVX2) and ARM (Neon) optimizations and added machine learning features; 1.5.2 fixes build problems and an AVX2 crash on Windows.", "source": "https://github.com/xiph/opus/releases/tag/v1.5" },

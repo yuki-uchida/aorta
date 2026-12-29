@@ -1,5 +1,5 @@
 { "name": "asyncio", "language": "Python", "license": "PSF-2.0", "site": "https://www.python.org",
-  "newest": "github:python/cpython",
+  "newest": "tags:python/cpython",
   "releases": {
     "3.13.1": {"date": "2024-12-03"},
     "3.15.3": {"date": "2026-12-08", "notes": "3.14 made asyncio 10 to 20 % faster on its standard benchmarks, with less memory.", "source": "https://docs.python.org/3/whatsnew/3.14.html"}

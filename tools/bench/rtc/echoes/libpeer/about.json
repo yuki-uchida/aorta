@@ -1,5 +1,5 @@
 { "name": "libpeer", "language": "C", "license": "MIT", "site": "https://github.com/sepfy/libpeer",
-  "newest": "github:sepfy/libpeer",
+  "newest": "commits:sepfy/libpeer",
   "builds": ["libpeer", "libpeer_small"],
   "changed": "All versions get the same four fixes in the source (text stays text, close_notify ends a call, a datagram goes to Mbed TLS once, DTLS writes are locked); the two older commits need them in a patch of their own, as the code around them differs.",
   "releases": {

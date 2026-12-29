@@ -1,5 +1,5 @@
 { "name": "go", "language": "Go", "license": "BSD-3-Clause", "site": "https://go.dev",
-  "newest": "github:golang/go",
+  "newest": "tags:golang/go",
   "releases": {
     "1.24.13": {"date": "2026-02-04"},
     "1.27.5": {"date": "2026-12-08", "notes": "1.26 made the Green Tea garbage collector the default (10 to 40 % less collection work); 1.27 allocates small objects faster and its programs are about 60 KB larger.", "source": "https://go.dev/doc/go1.27"}

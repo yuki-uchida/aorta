@@ -1,6 +1,6 @@
 { "name": "libuv", "language": "C", "license": "MIT", "site": "https://github.com/libuv/libuv",
   "builds": ["libuv", "libuv_small"],
-  "newest": "github:libuv/libuv",
+  "newest": "tags:libuv/libuv",
   "releases": {
     "1.51.0": {"date": "2025-04-25"},
     "1.52.1": {"date": "2026-03-06", "notes": "1.52.0 shrank the table of file descriptors on Windows from 2592 KB to 162 KB; nothing about the speed of sockets.", "source": "https://github.com/libuv/libuv/blob/v1.53.0/ChangeLog"},
