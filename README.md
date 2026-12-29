@@ -6,7 +6,7 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 | --- | --- |
 | `lib/evloop` | Listens and connects over TCP and UDP, and keeps the time. The only part that touches the OS |
 | `lib/web` | Reads and writes HTTP/1.1, WebSocket and SSE |
-| `lib/rtc` | WebRTC with browsers and SFUs: audio tracks, data channels, TURN (ICE, DTLS, SRTP, SCTP) |
+| `lib/rtc` | WebRTC with browsers and SFUs: audio tracks, data channels, TURN client and server (ICE, DTLS, SRTP, SCTP) |
 | `lib/sound` | Opus, G.722, G.711, resampling, speech detection, WAV |
 | `lib/voice` | Turns, interruptions, history, and the format of requests to language models, speech recognition and speech synthesis |
 | `lib/studio` | The format of a conversation flow, and its checks, runner and editor |
@@ -41,6 +41,14 @@ blood run --release studio_app.main -- \
 `-- --help` lists every option. The pages of both apps open only on your own computer (`127.0.0.1`).
 
 When the builder runs on another computer, forward its port to the same port of yours with SSH. The audio of a call doesn't go through that tunnel. If your network lets no UDP out, start the builder with `--tcp-port PORT` to take calls over TCP too. If the builder's computer can't be reached from outside, give it a TURN server: `--turn turn:192.0.2.1:3478 --turn-user NAME`, with the password in the environment variable `STUDIO_TURN_PASSWORD`.
+
+**The TURN server** passes the packets of WebRTC calls on when the two sides can't reach each other. Give it the address of its computer that clients can reach, and either one user, with the password in the environment variable `TURN_PASSWORD`, or a secret in `TURN_SECRET`, from which your web server makes logins that expire, in the same way as for coturn.
+
+```sh
+blood run --release turn.main -- --address 192.0.2.1 --user NAME
+```
+
+It listens at port 3478 over UDP and TCP and relays from the UDP ports 49152 to 65535. Clients may only reach the public internet, unless you add `--private-peers`.
 
 ## Use one library
 

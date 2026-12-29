@@ -33,6 +33,7 @@ A running call can change, too.
 - The libraries got messages of up to 65,536 bytes back unchanged, and the browsers up to 262,144. On this computer 10 MB went to our echo and back in 1.5 seconds with Firefox and in 5.6 with Chrome.
 - Chrome also calls us over TCP when the page takes the UDP candidates out of our answer. LiveKit's offers work over TCP alone too.
 - Our caller and our echo reach each other over UDP, over TCP alone, and through a TURN server made with Pion, to which we spoke over UDP and over TCP.
+- Our own TURN server (`apps/turn`) carries calls between our caller and our echo, and between Chrome and our echo, with the client's side over UDP and over TCP and with every other way closed.
 - When the first track is stopped, both browsers start ICE and DTLS again, also between themselves. The audio of the other tracks goes on and the data channels close. Chrome can open new ones. Firefox can't, not even to another Firefox.
 
 Our own caller and our own echo work with each other too. Pion sent the echo 75,000 packets in 37 seconds, about 40 times the normal rate, and got all of them back. So both sides agree on what happens when the 16-bit sequence number starts again and SRTP's rollover counter goes up.
@@ -91,7 +92,7 @@ The first ones stop the most calls.
 4. **A reason for `DtlsFailed`.** The caller learns that the handshake failed, not whether it was the fingerprint, the cipher or an alert from the other side.
 5. **DTLS 1.3.** Everything we met still speaks 1.2.
 6. **More than one speaker in `apps/`.** `lib/rtc` takes up to 16 tracks. A conversation in the parrot and the studio has one.
-7. Smaller things: candidates with a `.local` name are skipped, so the other side has to reach us first. IPv6 was not tried, and neither were TURN servers other than Pion's. We can't take a track of ours away again, only the other side can. If only the SCTP of the other side dies, its data channels stay silent until the call ends. We send Opus as one channel at 32 kbit/s, whatever the other side asks for.
+7. Smaller things: candidates with a `.local` name are skipped, so the other side has to reach us first. IPv6 was not tried, and neither were TURN servers other than Pion's and ours. We can't take a track of ours away again, only the other side can. If only the SCTP of the other side dies, its data channels stay silent until the call ends. We send Opus as one channel at 32 kbit/s, whatever the other side asks for.
 
 ## Try it again
 
@@ -112,6 +113,7 @@ More words change the call:
 | `restart=2` | starts ICE again after two seconds |
 | `tcp` | takes TCP connections too (`rtc_echo` as well) |
 | `turn=IP:PORT,NAME,PASSWORD` or `turn-tcp=…` | uses a TURN server (`rtc_echo` as well) |
+| `here` | stays on 127.0.0.1 (`rtc_echo` as well) |
 | `only=udp`, `only=tcp` or `only=relay` | lets nothing else through (`rtc_echo` as well) |
 
-`node --test tools/e2e/rtc.test.mjs` connects the two with each other and both with Chrome.
+`node --test tools/e2e/rtc.test.mjs` connects the two with each other and both with Chrome. `node --test tools/e2e/turn.test.mjs` does it through our TURN server.

@@ -59,6 +59,7 @@ Loop.open(config)  loop.ports()  loop.udp_port()  loop.run(mut app)  loop.turn(m
 - `close` sends what is left, tells the peer that our side has ended, reads and discards for up to 2 seconds until the peer ends too, and then closes. Closing with unread data would cut the connection before the last answer reaches the peer. `abort` closes at once.
 - A connection with too much unsent data is cut off. We don't keep using memory for a slow peer.
 - Each wait reads a limited amount from each connection and each UDP socket, so that a busy one doesn't make the others wait. A datagram of more than 2048 bytes is lost.
+- On Windows a wait costs more with each socket, about 0.5 µs, whether anything arrived or not. So with 32 sockets or more, while datagrams trickle in, the loop waits at most 2000 times a second and reads what has come together. A datagram may then lie there for half a millisecond or a little more.
 - To use several cores, run one loop per thread. A conversation stays within one loop, so no locks are needed.
 
 ## web: HTTP and WebSocket
@@ -145,7 +146,7 @@ TurnStep: ToClient { to, bytes } / ToPeer { relay, to, bytes } / Open { relay, i
 - Not included: video, simulcast, asking again for lost packets, DTLS 1.3.
 - [webrtc-interop.md](webrtc-interop.md) lists the browsers, libraries and SFUs it has been tried with, and what is missing for more of them.
 
-The package also has a TURN server (`TurnServer`, RFC 8656), which calls don't use. So far only our own `Turn` has talked to it, in tests.
+The package also has a TURN server (`TurnServer`, RFC 8656), which calls don't use. `apps/turn` makes a program of it.
 
 - It gives out what to do as `TurnStep`s: what to send to whom, and which UDP socket of a relay to open and close. The app listens on one socket per transport and address family, because a client is known by its address and transport alone. A relay number carries a generation, so that a late word about a closed one is ignored.
 - A login is a long-term credential with MESSAGE-INTEGRITY. The nonce is the time and an HMAC over it and the client's address, so the server keeps none. A request without a good login gets the same 401 for a name that exists and one that doesn't, without SOFTWARE, so that little comes back to a forged address. What is neither STUN nor ChannelData of a client is dropped.
@@ -310,6 +311,7 @@ The JSON of a flow has this fixed form.
 - **`apps/studio`**: draw a flow on the page, save it, and try it right there by talking. For the language model and the rest it connects to OpenAI-compatible HTTP servers (such as Ollama or a local Whisper). Without them you can still try a flow that has no `model`, by text.
 - **`apps/call`**: the wiring of one call, which the two apps share. It only joins the libraries and holds no sockets (`caps: []`).
 - **`apps/lines`**: how the datagrams of calls get in and out, which the apps and the call tools share: one UDP port, up to 128 TCP connections and a TURN server. When all are taken, the oldest that no call uses gives up its place. A call has at most 8. It joins `evloop` and `rtc`.
+- **`apps/turn`**: a TURN server for others to use, over UDP and TCP at one IPv4 address, with a UDP socket of its own for each relay. The port of a relay is random, so that nobody can guess it. A TCP connection that has no allocation after 30 seconds is closed. It joins `evloop` and `rtc`, and `lines` cuts TCP into packets.
 
 ```blood
 Talk                               // one conversation: finds speech, records it, and gives out the reply's audio on time; always 16 kHz
@@ -363,6 +365,7 @@ WS   /api/talk               a trial run
 - The cryptography has not been audited, and neither has `std.crypto`. It needs an audit before use in public.
 - There is no TLS for outgoing connections, so cloud APIs are reached through a local proxy.
 - Blood is not at 1.0 yet, and a new version can mean rewriting. `workspace.blood` pins the version.
+- `apps/turn` uses one core, has neither TLS nor IPv6, and tells a client over TCP a stand-in instead of its own address, because Blood can't ask Windows for it.
 - The TURN server limits no bandwidth and no rate of requests. A forged source address gets a 401 of up to four times what was sent, more with a long realm.
 - Without TLS, who listens to a TURN login can try passwords against it at leisure, so they have to be long and random. A shared secret makes such ones.
 - The TURN server doesn't know its own listening addresses, so a client with a login can reach them as peers. A relay of ours is only refused as a client when it comes from the very address that `opened` was told, which a NAT in between may change.
