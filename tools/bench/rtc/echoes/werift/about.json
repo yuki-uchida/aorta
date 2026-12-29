@@ -1,6 +1,6 @@
 { "name": "werift", "language": "TypeScript", "license": "MIT", "site": "https://github.com/shinyoshiaki/werift-webrtc",
   "newest": "npm:werift",
-  "changed": "Nothing is patched; all run on the same Node, and each older release with the newest packages that its requirements allowed at its release date.",
+  "changed": "0.22.2 and 0.24.0 have their fallback to Google's STUN server cut out, which 0.29.4 turns off by an option; all run on the same Node, and each older release with the newest packages that its requirements allowed at its release date.",
   "releases": {
     "0.22.2": { "date": "2025-06-29" },
     "0.24.0": { "date": "2026-07-24", "notes": "0.22.3 removed dependencies, and 0.23.0 names performance work and new CRC32 and CRC32C code.", "source": "https://github.com/shinyoshiaki/werift-webrtc/releases/tag/v0.23.0" },

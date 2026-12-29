@@ -4,8 +4,8 @@ import asyncio
 import sys
 
 import aioice.ice
+import aiortc
 from aiortc import (
-    RTCBundlePolicy,
     RTCConfiguration,
     RTCPeerConnection,
     RTCSessionDescription,
@@ -17,7 +17,9 @@ MAX_OFFER = 1 << 16
 # aioice leaves loopback out of its candidates and has no option to choose addresses.
 aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: ["127.0.0.1"]
 
-CONFIGURATION = RTCConfiguration(iceServers=[], bundlePolicy=RTCBundlePolicy.MAX_BUNDLE)
+# aiortc can be told how to bundle since 1.12; before, it bundles what the offer bundles.
+bundle = {"bundlePolicy": aiortc.RTCBundlePolicy.MAX_BUNDLE} if hasattr(aiortc, "RTCBundlePolicy") else {}
+CONFIGURATION = RTCConfiguration(iceServers=[], **bundle)
 
 
 def pass_through(transceiver):

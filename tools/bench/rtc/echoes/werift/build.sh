@@ -16,3 +16,9 @@ cache=$work/npmcache
 if command -v cygpath >/dev/null; then cache=$(cygpath -m "$cache"); fi
 cd "$files"
 npm ci --omit=dev --cache "$cache" --no-audit --no-fund
+# Before 0.29 werift asks Google's STUN server when it is given none, and only a change of its source stops that
+# (0.29 has iceUseDefaultStunServer). This benchmark must send to nobody else.
+if [ "$version" != "$NEWEST" ]; then
+  sed -i 's/this\.stunServer = validateAddress(stunServer) ?? \[/this.stunServer = validateAddress(stunServer); void [/' node_modules/werift/lib/index.mjs
+  grep -q 'this.stunServer = validateAddress(stunServer); void \[' node_modules/werift/lib/index.mjs
+fi

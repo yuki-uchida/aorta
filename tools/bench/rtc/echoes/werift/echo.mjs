@@ -11,6 +11,8 @@ const CONFIGURATION = {
   iceServers: [],
   iceUseDefaultStunServer: false,
   iceInterfaceAddresses: { udp4: "127.0.0.1" },
+  // Before 0.29, loopback is only a candidate when it is named here.
+  iceAdditionalHostAddresses: ["127.0.0.1"],
   iceUseIpv6: false,
   // One DTLS certificate for the whole process instead of a key pair per call.
   certificateScope: "process",
