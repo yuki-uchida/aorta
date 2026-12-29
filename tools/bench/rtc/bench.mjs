@@ -1,6 +1,6 @@
 // node bench.mjs FILE WORK CALLS SECONDS ROUNDS ECHO... : gives each echo the same work in turn, and adds a line of JSON per trial to FILE.
 // WORK is audio, data, bulk or connect, see load/main.blood. An ECHO is NAME@VERSION, see `rivals.mjs`, or a path to an .exe.
-// The order moves on by one each round. A trial that went wrong is written down as `failed` and not repeated.
+// `rounds` in ../metered.mjs says how they take turns. A trial that went wrong is written down as `failed`.
 import net from 'node:net';
 import path from 'node:path';
 import { metered, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
@@ -81,7 +81,7 @@ export async function trial(echo, work, calls, seconds) {
 const [file, work, ...rest] = process.argv.slice(2);
 const [calls, seconds, rounds] = rest.map(Number);
 const KEYS = { audio: 'us_per_packet', data: 'us_per_packet', bulk: 'ms_per_mb', connect: 'ms_per_connection' };
-await runRounds(file, rounds, rest.slice(3), (echo) => trial(echo, work, calls, seconds), (row) => [
+await runRounds(file, rounds, rest.slice(3), work, (echo) => trial(echo, work, calls, seconds), (row) => [
   path.basename(row.echo), row.failed ?? `${row[KEYS[work]].toFixed(3)} ${KEYS[work]}, ${row.busy_mb.toFixed(2)} MB, others ${row.other_cores.toFixed(1)}`,
 ]);
 process.exit(0);

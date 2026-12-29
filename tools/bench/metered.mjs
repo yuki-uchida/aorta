@@ -3,12 +3,19 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { HERE, sleep } from './work.mjs';
 
 const START_LIMIT_MS = 60_000;
 const IDLE_MS = 1500;
+/** With more processors busy for other programs than this, a trial is made again: it costs up to twice as much then. */
+const MOST_OTHERS = os.cpus().length / 4;
+/** A computer that is never quiet gets this many times the trials, and no more. */
+const PATIENCE = 3;
+/** Steps of this part of a circle never come close to an earlier one. */
+const GOLDEN = 0.618;
 
 /** A program that prints lines of JSON, and `next` for the next one. */
 export function talker(program, args, { cwd = HERE, env } = {}) {
@@ -79,13 +86,32 @@ export async function untilFree(port, isFree) {
   }
 }
 
-/** Gives each of `names` a trial in every round, the order moving on by one each time, and adds each row to `file`. */
-export async function rounds(file, count, names, trial, summary) {
-  for (let round = 0; round < count; round++) {
-    for (let i = 0; i < names.length; i++) {
-      const row = { round, ...(await trial(names[(i + round) % names.length])) };
-      fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
-      console.log(round, ...summary(row));
+/**
+ * Gives each of `names` trials of `work`, in turn, until `file` has `count` from each that other programs didn't
+ * disturb. Trials that are there already count, so a run that was stopped goes on where it was. The place in the turn
+ * changes a lot from round to round, or the same few would meet every busy hour.
+ */
+export async function rounds(file, count, names, work, trial, summary) {
+  const made = new Map(names.map((name) => [name, { all: 0, quiet: 0 }]));
+  const note = (row) => {
+    const one = made.get(row.echo ?? row.server);
+    if (!one || row.work !== work) return;
+    one.all++;
+    if (!(row.other_cores > MOST_OTHERS)) one.quiet++;
+  };
+  if (fs.existsSync(file)) fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).forEach((line) => note(JSON.parse(line)));
+  for (;;) {
+    const wanting = names.filter((name) => made.get(name).quiet < count && made.get(name).all < count * PATIENCE);
+    if (!wanting.length) return;
+    const turn = Math.min(...wanting.map((name) => made.get(name).all));
+    const first = Math.floor(((turn * GOLDEN) % 1) * wanting.length);
+    for (let i = 0; i < wanting.length; i++) {
+      const name = wanting[(first + i) % wanting.length];
+      const round = made.get(name).all;
+      const rows = [await trial(name)].flat().map((row) => ({ round, ...row }));
+      fs.appendFileSync(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(''));
+      note(rows.at(-1));
+      console.log(round, ...summary(rows.at(-1)));
     }
   }
 }

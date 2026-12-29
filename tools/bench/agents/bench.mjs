@@ -1,7 +1,7 @@
 // node bench.mjs FILE WORK CALLS ROUNDS NAME@VERSION... : gives each contestant the same calls in turn, and adds a line of
 // JSON per trial to FILE. WORK is websocket or webrtc. A contestant that can't do WORK gets no trial. The names are those of
-// the folders here, see `../rivals.mjs`, and `aorta@COMMIT` is our studio. The order moves on by one each round. A trial
-// that went wrong is written down as `failed` and not repeated.
+// the folders here, see `../rivals.mjs`, and `aorta@COMMIT` is our studio. `rounds` in ../metered.mjs says how
+// they take turns. A trial that went wrong is written down as `failed`.
 //
 // The same calls for all: a caller asks a question every ten seconds, and speech recognition, the language model and speech
 // synthesis are one local server that answers at once. Everything listens at 127.0.0.1, and so does all sound, except that
@@ -133,7 +133,7 @@ if (!(calls >= 1 && calls <= MOST_CALLS)) throw new Error(`CALLS is 1 to ${MOST_
 fs.mkdirSync(inWork('agent/logs'), { recursive: true });
 fs.mkdirSync(inWork('agent/flows'), { recursive: true });
 record();
-await runRounds(file, rounds, names.filter((name) => waysOf(name)[work]), (label) => one(label, work, calls), (row) => [
+await runRounds(file, rounds, names.filter((name) => waysOf(name)[work]), work, (label) => one(label, work, calls), (row) => [
   row.server, row.failed ?? `${row.cpu_per_call.toFixed(3)} % per call, ${row.busy_mb.toFixed(1)} MB, ${Math.round(row.startup_ms)} ms start, ${row.answered}/${row.asked}`,
 ]);
 process.exit(0);

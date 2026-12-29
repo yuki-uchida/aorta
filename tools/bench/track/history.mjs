@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { contestantsOf } from '../rivals.mjs';
-import { median } from '../work.mjs';
+import { counted, median } from '../work.mjs';
 import { git, ROOT } from './build.mjs';
 import { LIBRARIES } from './libraries.mjs';
 
@@ -39,7 +39,7 @@ function valuesOf(library, contestant, rows) {
       continue;
     }
     const first = [work].flat().find((one) => good.some((row) => row.work === one));
-    const found = good.filter((row) => row.work === first).map((row) => row[of]);
+    const found = counted(good.filter((row) => row.work === first)).map((row) => row[of]);
     if (found.length) values[key] = [round(Math.min(...found)), round(median(found)), round(Math.max(...found)), found.length];
   }
   return values;

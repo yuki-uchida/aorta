@@ -1,6 +1,6 @@
 // node bench.mjs FILE WORK ROUNDS [NAME...] : adds a line of JSON to FILE for each trial of the codec benchmark.
-// WORK is a name in `contestants.mjs` or `all`; without NAMEs all contestants of a work take part, in turns, the
-// order moving on by one each round. A trial is one process. It times its own rounds of 20 ms pieces; `memory`
+// WORK is a name in `contestants.mjs` or `all`; without NAMEs all contestants of a work take part, in turns, see `rounds`
+// in ../metered.mjs. A trial is one process. It times its own rounds of 20 ms pieces; `memory`
 // holds 200 encoder and decoder pairs and looks at the memory from outside. The file of `prepare.mjs` with the
 // quality, if it is there, fails the trials of a contestant whose output is wrong. BENCH_PYTHON is the Python of `meter.py`.
 import fs from 'node:fs';
@@ -92,12 +92,9 @@ const wrong = new Map((fs.existsSync(quality) ? fs.readFileSync(quality, 'utf8')
 const works = chosen === 'all' ? Object.keys(WORKS) : [chosen];
 const takes = (work) => (names.length ? names : Object.keys(CONTESTANTS)).filter((name) => contestantOf(name).works.includes(work));
 // A round goes through every work, so that a change in the load of the computer meets all of them.
-for (let round = 0; round < Number(count); round++) {
+for (let round = 1; round <= Number(count); round++) {
   for (const work of works) {
-    const all = takes(work);
-    if (!all.length) continue;
-    const turned = all.map((_, i) => all[(i + round) % all.length]);
-    await runRounds(file, 1, turned, async (name) => ({ ...(await trial(name, work, wrong)), round }), (row) => [
+    await runRounds(file, round, takes(work), work, (name) => trial(name, work, wrong), (row) => [
       row.work, row.server, row.failed ?? (row.work === 'memory' ? `${row.kb_per_codec.toFixed(1)} KB` : `${row.us_per_frame.toFixed(3)} us`),
     ]);
   }

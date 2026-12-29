@@ -1,7 +1,7 @@
 // node bench.mjs FILE WORK ALLOCATIONS SECONDS ROUNDS SERVER... : gives each TURN server the same work in turn, and adds
 // a line of JSON per trial to FILE. WORK is channel, indication, bulk, allocate or idle, see load/main.blood, and a
 // SERVER is NAME@VERSION, see `rivals.mjs`. The load program is `turn/bin/load.exe` in the work folder.
-// The order moves on by one each round. A trial that went wrong is written down as `failed` and not repeated.
+// `rounds` in ../metered.mjs says how they take turns. A trial that went wrong is written down as `failed`.
 import { randomBytes } from 'node:crypto';
 import dgram from 'node:dgram';
 import os from 'node:os';
@@ -110,7 +110,7 @@ const [file, work, ...rest] = process.argv.slice(2);
 const [allocations, seconds, rounds] = rest.map(Number);
 const servers = rest.slice(3);
 if (!KEYS[work] || !servers.length) throw new Error('node bench.mjs FILE channel|indication|bulk|allocate|idle ALLOCATIONS SECONDS ROUNDS SERVER...');
-await runRounds(file, rounds, servers, (server) => trial(server, work, allocations, seconds), (row) => [
+await runRounds(file, rounds, servers, work, (server) => trial(server, work, allocations, seconds), (row) => [
   path.basename(row.server), row.failed ?? `${row[KEYS[work]].toFixed(3)} ${KEYS[work]}, ${row.busy_mb.toFixed(2)} MB, p99 ${row.p99_us} us, lost ${row.lost}, others ${row.other_cores.toFixed(1)}`,
 ]);
 process.exit(0);

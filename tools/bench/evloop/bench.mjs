@@ -1,7 +1,7 @@
 // node bench.mjs FILE WORK CONNECTIONS SECONDS ROUNDS NAME... : gives each echo server the same work in turn, and adds a
 // line of JSON per trial to FILE. WORK is tcp, flood, udp or idle, see load/main.blood. A NAME is NAME@VERSION, see
-// ../rivals.mjs, or a path to an .exe. The order moves on by one each round. A trial that went wrong is written down
-// as `failed` and not repeated.
+// ../rivals.mjs, or a path to an .exe. `rounds` in ../metered.mjs says how they take turns. A trial that went wrong is
+// written down as `failed`.
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -107,7 +107,7 @@ const [file, work, ...rest] = process.argv.slice(2);
 const [connections, seconds, rounds] = rest.map(Number);
 const names = rest.slice(3);
 if (!KEYS[work] || !connections || !seconds || !rounds || !names.length) throw new Error('node bench.mjs FILE tcp|flood|udp|idle CONNECTIONS SECONDS ROUNDS NAME...');
-await runRounds(file, rounds, names, (name) => trial(name, work, connections, seconds), (row) => [
+await runRounds(file, rounds, names, work, (name) => trial(name, work, connections, seconds), (row) => [
   row.server,
   row.failed ?? `${row[KEYS[work]].toFixed(2)} ${KEYS[work]}, ${row.cpu_percent.toFixed(1)} % CPU, ${row.busy_mb.toFixed(2)} MB`
     + `${row.median_us === undefined ? '' : `, ${row.median_us}/${row.p99_us} us`}${row.msgs_per_s ? `, ${row.msgs_per_s.toFixed(0)} msg/s, load ${row.load_percent} %` : ''}`

@@ -2,9 +2,8 @@
 // line of JSON per trial to FILE. WORK is http, http_new, ws or idle (see load/main.blood), or inside (the library
 // alone, without sockets: only ours and tungstenite can). For http_new, CONNECTIONS is how many load programs run, each
 // with one request on its way. A NAME is NAME@VERSION, see ../rivals.mjs; `NAME_mt` is that program with more threads.
-// The order moves on by one each round. A trial that went wrong is written down as `failed` and not repeated.
+// `rounds` in ../metered.mjs says how they take turns. A trial that went wrong is written down as `failed`.
 import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import { metered, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
@@ -121,15 +120,7 @@ const KEYS = { http: 'us_per_request', http_new: 'us_per_request', ws: 'us_per_m
 
 const [file, work, connections, seconds, count, ...servers] = process.argv.slice(2);
 if (!KEYS[work] || !servers.length) throw new Error('node bench.mjs FILE http|http_new|ws|idle|inside CONNECTIONS SECONDS ROUNDS NAME...');
-// A contestant has one trial in each round, so the number of its turns so far is the round.
-const turns = new Map();
-await runRounds(file, Number(count), servers, async (server) => {
-  const round = turns.get(server) ?? 0;
-  turns.set(server, round + 1);
-  const rows = await trial(server, work, Number(connections), Number(seconds));
-  for (const row of rows.slice(0, -1)) fs.appendFileSync(file, `${JSON.stringify({ round, ...row })}\n`);
-  return rows.at(-1);
-}, (row) => [
+await runRounds(file, Number(count), servers, work, (server) => trial(server, work, Number(connections), Number(seconds)), (row) => [
   work === 'inside' ? row.server : `${work} ${row.server}`,
   row.failed ?? `${row[KEYS[work]].toFixed(2)} ${KEYS[work]}${row.busy_mb ? `, ${row.busy_mb.toFixed(2)} MB` : ''}${row.p99_us ? `, p99 ${row.p99_us} us` : ''}`,
 ]);

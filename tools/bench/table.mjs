@@ -1,9 +1,9 @@
 // node table.mjs FILE... : the tables of a benchmark that runs a server under a load program (rtc/bench.mjs, turn/bench.mjs).
-// One table for each kind of work, with the median of the trials and the lowest and the highest in brackets.
-// Trials that went wrong are counted and left out.
+// One table for each kind of work, with the median of the trials that count, see `counted`, and the lowest and the highest
+// in brackets.
 import fs from 'node:fs';
 import path from 'node:path';
-import { median } from './work.mjs';
+import { counted, median } from './work.mjs';
 
 const COSTS = {
   ms_per_mb: 'CPU per MB, ms', us_per_packet: 'CPU per packet, µs', ms_per_connection: 'CPU per connection, ms',
@@ -28,7 +28,7 @@ for (const [title, all] of tables) {
   const key = Object.keys(COSTS).find((name) => good.some((row) => name in row));
   if (!key) continue;
   const names = [...Map.groupBy(all, (row) => path.basename(row.echo ?? row.server, '.exe'))]
-    .map(([name, trials]) => ({ name, trials: trials.filter((row) => !row.failed), failed: trials.filter((row) => row.failed).length }))
+    .map(([name, trials]) => ({ name, trials: counted(trials), failed: trials.filter((row) => row.failed).length }))
     .map((one) => ({ ...one, cost: one.trials.length ? median(one.trials.map((row) => row[key])) : Infinity }))
     .sort((a, b) => a.cost - b.cost);
   console.log(`\n${title}\n\n| | ${COSTS[key]} | Memory, MB | Delay, median, ms | 99 %, ms | Lost, % | Trials |`);
@@ -37,7 +37,7 @@ for (const [title, all] of tables) {
     console.log(`| ${[
       name, cell(trials, (row) => row[key]), cell(trials, (row) => row.busy_mb), cell(trials, (row) => (row.median_us || undefined) / 1000),
       cell(trials, (row) => (row.p99_us || undefined) / 1000), cell(trials, (row) => (row.sent ? (1 - row.back / row.sent) * 100 : undefined)),
-      failed ? `${trials.length}, ${failed} failed` : trials.length,
+      failed ? `${trials.length}, and ${failed} failed` : trials.length,
     ].join(' | ')} |`);
   }
 }
