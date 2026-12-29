@@ -69,7 +69,12 @@ pub fn OpusDecoder.lost(mut d: OpusDecoder, mut out: Vec<f32>) {
 
 /// A damaged packet can ask for a level a million times too high.
 priv fn opus_limit(start: u64, mut out: Vec<f32>) {
-    for i in start..out.len() { out[i] = std.num.clamp<f32>(out[i], -1.0, 1.0) }
+    let at = start
+    while at + 8 <= out.len() {
+        std.simd.f32x8.store_slice(std.simd.f32x8.clamp(std.simd.f32x8.load_slice(out, at), -1.0, 1.0), mut out, at)
+        at += 8
+    }
+    for i in at..out.len() { out[i] = std.num.clamp<f32>(out[i], -1.0, 1.0) }
 }
 
 /// The size of the range after the last packet, which is the encoder's if every symbol was read right.
@@ -105,8 +110,8 @@ priv fn OpusDecoder.decode_music(mut d: OpusDecoder, mut r: RangeDecoder, kind: 
 priv fn OpusDecoder.decode_speech(mut d: OpusDecoder, mut r: RangeDecoder, kind: OpusKind, frame: [u8], mut out: Vec<f32>) {
     let after_music = d.last == .Some(.Celt)
     if after_music { d.silk.reset() }
-    let speech: Vec<f32> = []
-    d.silk.decode(mut r, kind, mut speech)
+    let start = out.len()
+    d.silk.decode(mut r, kind, mut out)
     let found = opus_read_bridge(mut r, kind.mode == .Hybrid)
     // The bridge is a frame of its own behind this one.
     let bridge_range: u64 = 0
@@ -118,13 +123,13 @@ priv fn OpusDecoder.decode_speech(mut d: OpusDecoder, mut r: RangeDecoder, kind:
     } else if found is .None && after_music {
         d.celt.conceal(2 * OPUS_FADE, mut from)
     }
-    let start = out.len()
+    let treble: Vec<f32> = []
     if kind.mode == .Hybrid && d.hears_celt() {
-        d.decode_treble(mut r, kind, mut out)
+        d.decode_treble(mut r, kind, mut treble)
     } else {
-        d.end_treble(kind, found, mut out)
+        d.end_treble(kind, found, mut treble)
     }
-    for i in 0..speech.len() { out[start + i] += speech[i] }
+    for i in 0..treble.len() { out[start + i] += treble[i] }
     d.come_from(from, start, mut out)
     if found is .Some(b) && !b.at_start {
         let into: Vec<f32> = []
@@ -153,15 +158,13 @@ priv fn OpusDecoder.decode_treble(mut d: OpusDecoder, mut r: RangeDecoder, kind:
     if r.len() <= 1 { d.celt.conceal(kind.samples, mut out) } else { d.celt.decode(mut r, kind, mut out) }
 }
 
-/// Silence, after the rest of the CELT layer if the frame before still had one (RFC 6716, section 4.5).
+/// The rest of the CELT layer if the frame before still had one (RFC 6716, section 4.5).
 priv fn OpusDecoder.end_treble(mut d: OpusDecoder, kind: OpusKind, found: Option<OpusBridge>, mut out: Vec<f32>) {
-    let end = out.len() + kind.samples / d.step * d.channels
     let bridged = d.led_over && found is .Some(b) && b.at_start
     if d.last == .Some(.Hybrid) && d.hears_celt() && !bridged {
         let r = RangeDecoder.new([255, 255])
         d.celt.decode(mut r, OpusKind { mode: .Celt, band: kind.band, stereo: kind.stereo, samples: OPUS_FADE }, mut out)
     }
-    for _ in out.len()..end { out.push(0.0) }
 }
 
 /// Decodes 5 ms of CELT and returns the range at its end.
