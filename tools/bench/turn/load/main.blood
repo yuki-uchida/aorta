@@ -722,6 +722,7 @@ priv fn Load.run(mut l: Load, count: u64, time: u64) -> bool needs { std.sys.Net
     l.cycling = false
     if l.work == .Idle {
         // One packet each way shows that the allocations are still there.
+        l.work = .Channel
         let now = std.sys.Clock.now()
         for i in 0..l.allocs.len() {
             if l.allocs[i].phase != .Up { continue }
@@ -729,7 +730,6 @@ priv fn Load.run(mut l: Load, count: u64, time: u64) -> bool needs { std.sys.Net
             if l.send_down(i, now) { l.sent += 1 }
             if i % 32 == 31 { l.turn(std.sys.Clock.now())? }
         }
-        l.work = .Channel
     }
     l.go_on(std.sys.Clock.now() + AFTERWARDS)?
     l.print("over")

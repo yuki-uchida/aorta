@@ -1,0 +1,70 @@
+// What the benchmarks that drive a server with a load program share: the server runs under `meter.py`, the load
+// program prints lines of JSON, and each trial becomes one line of a file.
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { HERE, sleep } from './work.mjs';
+
+const START_LIMIT_MS = 60_000;
+const IDLE_MS = 1500;
+
+/** A program that prints lines of JSON, and `next` for the next one. */
+export function talker(program, args, { cwd = HERE, env } = {}) {
+  const child = spawn(program, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] });
+  const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const next = async () => {
+    const line = await lines.next();
+    if (line.done) throw new Error(`${path.basename(program)} ended early`);
+    return JSON.parse(line.value);
+  };
+  return { child, next, ended: once(child, 'exit') };
+}
+
+/** The first line about `event`. What went wrong before it goes to `troubles`. */
+export async function wait(load, event, troubles) {
+  for (;;) {
+    const line = await load.next();
+    if (line.event === event) return line;
+    troubles.push(`${line.event}${line.why ? `: ${line.why}` : ''}`);
+  }
+}
+
+/**
+ * Runs `run` under `meter.py`, waits until `ready` says so, lets it rest, and adds to `row` what `measure(look)`
+ * found, `startup_ms`, `idle_mb` and `peak_commit_mb`. A trial that went wrong gets `failed`.
+ */
+export async function metered(row, { run, env, log, ready, measure }) {
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  const meter = talker(process.env.BENCH_PYTHON ?? 'python', ['-I', 'meter.py', HERE, ...run], { env: { ...env, METER_LOG: log } });
+  const look = () => { meter.child.stdin.write('look\n'); return meter.next(); };
+  try {
+    const { began } = await meter.next();
+    while (!(await ready())) {
+      if (Date.now() - began * 1000 > START_LIMIT_MS) throw new Error('it never answered');
+      await sleep(2);
+    }
+    row.startup_ms = Date.now() - began * 1000;
+    await sleep(IDLE_MS);
+    row.idle_mb = (await look()).private_ws_mb;
+    Object.assign(row, await measure(look));
+  } catch (error) {
+    row.failed = error.message;
+  }
+  meter.child.stdin.write('stop\n');
+  row.peak_commit_mb = (await meter.next().catch(() => ({}))).peak_commit_mb;
+  await meter.ended;
+  return row;
+}
+
+/** Gives each of `names` a trial in every round, the order moving on by one each time, and adds each row to `file`. */
+export async function rounds(file, count, names, trial, summary) {
+  for (let round = 0; round < count; round++) {
+    for (let i = 0; i < names.length; i++) {
+      const row = { round, ...(await trial(names[(i + round) % names.length])) };
+      fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
+      console.log(round, ...summary(row));
+    }
+  }
+}

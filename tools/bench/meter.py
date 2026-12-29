@@ -1,7 +1,7 @@
 """Starts a program in a Windows job object and says what the whole tree of its processes has used.
 
 python meter.py CWD PROGRAM ARG...   then one line of JSON for every line on stdin; "stop" ends the tree.
-The program's own output goes to the file named by METER_LOG. Standard library only.
+The program's own output goes to the file named by METER_LOG, and METER_PRIORITY_CLASS is its priority. Standard library only.
 """
 import ctypes as C
 import ctypes.wintypes as W
@@ -93,7 +93,7 @@ def main():
     k32.SetInformationJobObject(job, 9, C.byref(lim), C.sizeof(lim))
     log = open(os.environ["METER_LOG"], "wb")
     began = time.time()
-    p = subprocess.Popen(sys.argv[2:], cwd=sys.argv[1], stdin=subprocess.DEVNULL, stdout=log, stderr=log, creationflags=0x4)
+    p = subprocess.Popen(sys.argv[2:], cwd=sys.argv[1], stdin=subprocess.DEVNULL, stdout=log, stderr=log, creationflags=0x4 | int(os.environ.get("METER_PRIORITY_CLASS", "0")))
     k32.AssignProcessToJobObject(job, int(p._handle))
     ntdll.NtResumeProcess(int(p._handle))
     print(json.dumps({"began": began}), flush=True)
