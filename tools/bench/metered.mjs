@@ -58,6 +58,13 @@ export async function metered(row, { run, env, log, ready, measure }) {
   return row;
 }
 
+/** Waits until `isFree` says that a port can be used. On a busy computer the last contestant takes a while to go. */
+export async function untilFree(port, isFree) {
+  for (const began = Date.now(); !(await isFree()); await sleep(100)) {
+    if (Date.now() - began > START_LIMIT_MS) throw new Error(`port ${port} is taken`);
+  }
+}
+
 /** Gives each of `names` a trial in every round, the order moving on by one each time, and adds each row to `file`. */
 export async function rounds(file, count, names, trial, summary) {
   for (let round = 0; round < count; round++) {

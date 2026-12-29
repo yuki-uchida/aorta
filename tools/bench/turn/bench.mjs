@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import dgram from 'node:dgram';
 import os from 'node:os';
 import path from 'node:path';
-import { metered, rounds as runRounds, talker, wait } from '../metered.mjs';
+import { metered, rounds as runRounds, talker, untilFree, wait } from '../metered.mjs';
 import { busySeconds } from '../trial.mjs';
 import { contestantsOf } from '../rivals.mjs';
 import { inWork } from '../work.mjs';
@@ -97,7 +97,7 @@ async function measure(look, idle_mb, work, allocations, seconds) {
 }
 
 export async function trial(server, work, allocations, seconds) {
-  if (!(await isFree())) throw new Error(`port ${PORT} is taken`);
+  await untilFree(PORT, isFree);
   const { run, env } = commandOf(server, PORT);
   const row = { server, build: buildOf(server, PORT), work, allocations, seconds };
   return metered(row, {
