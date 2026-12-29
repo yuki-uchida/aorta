@@ -179,6 +179,7 @@ priv fn Load.follow(mut l: Load, i: u64, now: u64, move out: Vec<rtc.Transmit>, 
             .Message { message, .. } => {
                 if message is .Binary(bytes) { l.check(i, now, bytes, if l.work == .Bulk { LARGE } else { SMALL }) } else { l.wrong += 1 }
             },
+            .ChannelClosed { .. } => l.note("channel closed", i, ""),
             .Closed { why } => {
                 l.note("closed", i, "${why}")
                 l.failed += 1

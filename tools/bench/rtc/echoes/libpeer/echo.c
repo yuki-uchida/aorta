@@ -63,7 +63,9 @@ static void* run_call(void* argument) {
     peer_connection_loop(call->pc);
     PeerConnectionState state = peer_connection_get_state(call->pc);
     if (state == PEER_CONNECTION_CLOSED || state == PEER_CONNECTION_FAILED) break;
-    if (state != PEER_CONNECTION_CONNECTED && GetTickCount64() > deadline) break;
+    /* A call that is up is CONNECTED, and was COMPLETED in the older versions. */
+    int is_new = state == PEER_CONNECTION_NEW || state == PEER_CONNECTION_CHECKING;
+    if (is_new && GetTickCount64() > deadline) break;
   }
   end_call(call);
   return NULL;
