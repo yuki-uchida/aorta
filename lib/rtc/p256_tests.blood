@@ -433,3 +433,96 @@ test "both inverses give one when multiplied back" {
         assert p256_limbs_eq(slow_mul(value, p256_sc_inv(value), P256_N), P256_ONE)
     }
 }
+
+/// The plain double-and-add, to judge the faster multiplications by.
+priv fn slow_point_mul(p: P256Point, scalar: [u64; 4]) -> P256Point {
+    let out = p256_point_inf()
+    for i in 0..256 {
+        let bit = 255 - i
+        out = p256_point_double(out)
+        if (scalar[bit / 64] >> (bit % 64)) & 1 == 1 { out = p256_point_add(out, p) }
+    }
+    out
+}
+
+priv fn same_point(a: P256Point, b: P256Point) -> bool {
+    if p256_limbs_zero(a.z) || p256_limbs_zero(b.z) {
+        return p256_limbs_zero(a.z) && p256_limbs_zero(b.z)
+    }
+    let ea = p256_uncompressed(a)
+    let eb = p256_uncompressed(b)
+    for i in 0..65 {
+        if ea[i] != eb[i] { return false }
+    }
+    true
+}
+
+/// Scalars below `n`: the smallest and largest, long runs of zeros and of ones, and 30 digests.
+priv fn hard_scalars() -> Vec<[u64; 4]> {
+    let ones: u64 = 0xffff_ffff_ffff_ffff
+    let out: Vec<[u64; 4]> = [
+        [0; 4],
+        [1, 0, 0, 0],
+        [2, 0, 0, 0],
+        [3, 0, 0, 0],
+        P256_N_MINUS_1,
+        P256_N_MINUS_2,
+        [0, 0, 0, 0x8000_0000_0000_0000],
+        [1, 0, 0, 0x8000_0000_0000_0000],
+        [ones, ones, ones, 0x7fff_ffff_ffff_ffff],
+        [ones, 0, ones, 0],
+        [0, ones, 0, 0xffff_ffff_0000_0000],
+        [ones, ones, 0, 0],
+        [0x5555_5555_5555_5555, 0x5555_5555_5555_5555, 0x5555_5555_5555_5555, 0x5555_5555_5555_5555],
+        [0xaaaa_aaaa_aaaa_aaaa, 0xaaaa_aaaa_aaaa_aaaa, 0xaaaa_aaaa_aaaa_aaaa, 0xaaaa_aaaa_aaaa_aaaa],
+    ]
+    for i in 0..30u64 {
+        let label = "rtc p256 scalar ${i}"
+        out.push(p256_sc_mod_n(std.crypto.sha256(std.bytes.of_str(label))))
+    }
+    out
+}
+
+test "the comb gives the same multiples of the generator as doubling and adding" {
+    let g = p256_generator()
+    for k in hard_scalars() {
+        assert same_point(p256_base_mul(k), slow_point_mul(g, k))
+    }
+}
+
+test "every entry of the comb table is the multiple of the generator that its place says" {
+    let g = p256_generator()
+    for u in 0..2u64 {
+        for m in 0..16u64 {
+            let k: [u64; 4] = [0; 4]
+            for tooth in 0..5u64 {
+                let at = 26 * (u + 2 * tooth)
+                let power: [u64; 4] = [0; 4]
+                power[at / 64] = 1u64 << (at % 64)
+                if tooth == 4 || (m >> tooth) & 1 == 1 {
+                    k = slow_add(k, power, P256_N)
+                } else {
+                    let (minus, _) = p256_sub4(P256_N, power)
+                    k = slow_add(k, minus, P256_N)
+                }
+            }
+            let row = P256_COMB[16 * u + m]
+            let entry = P256Point {
+                x: [row[0], row[1], row[2], row[3]],
+                y: [row[4], row[5], row[6], row[7]],
+                z: P256_FE_ONE,
+            }
+            assert same_point(entry, slow_point_mul(g, k))
+        }
+    }
+}
+
+test "the mixed addition handles an equal, an opposite and an infinite point" {
+    let g = p256_generator()
+    let minus_g = P256Point { x: g.x, y: p256_fe_sub(P256_ZERO, g.y), z: g.z }
+    let five = slow_point_mul(g, [5, 0, 0, 0])
+    assert same_point(p256_point_add_affine(g, g.x, g.y), slow_point_mul(g, [2, 0, 0, 0]))
+    assert same_point(p256_point_add_affine(minus_g, g.x, g.y), p256_point_inf())
+    assert same_point(p256_point_add_affine(p256_point_inf(), g.x, g.y), g)
+    assert same_point(p256_point_add_affine(five, g.x, g.y), slow_point_mul(g, [6, 0, 0, 0]))
+}
