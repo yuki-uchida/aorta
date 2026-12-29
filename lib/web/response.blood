@@ -15,17 +15,32 @@ pub fn respond(mut out: std.bytes.Bytes, status: u16, headers: [Header], body: [
             fail BadHeader { name: h.name.clone() }
         }
     }
-    out.push_str("HTTP/1.1 $status ${reason(status)}\r\n")
-    for h in headers { out.push_str("${h.name}: ${h.value}\r\n") }
-    out.push_str("Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+    push_status_line(mut out, status)
+    for h in headers {
+        out.push_str(h.name)
+        out.push_str(": ")
+        out.push_str(h.value)
+        out.push_str("\r\n")
+    }
+    out.push_str("Content-Length: ")
+    out.push_u64(body.len())
+    out.push_str("\r\nConnection: close\r\n\r\n")
     out.push_bytes(body)
 }
 
 /// Appends the answer to a request that can't be served, with an empty body.
 pub fn refuse(mut out: std.bytes.Bytes, status: u16) {
-    out.push_str("HTTP/1.1 $status ${reason(status)}\r\n")
+    push_status_line(mut out, status)
     if status == 426 { out.push_str("Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n") }
     out.push_str("Content-Length: 0\r\nConnection: close\r\n\r\n")
+}
+
+priv fn push_status_line(mut out: std.bytes.Bytes, status: u16) {
+    out.push_str("HTTP/1.1 ")
+    out.push_u64(status.to_u64())
+    out.push_byte(' ')
+    out.push_str(reason(status))
+    out.push_str("\r\n")
 }
 
 /// The text after a status code. Clients ignore it, so an unknown code gets none.
