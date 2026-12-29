@@ -1,0 +1,8 @@
+{ "name": "tokio-multi", "language": "Rust", "license": "MIT", "site": "https://github.com/tokio-rs/tokio",
+  "builds": ["tokio_multi", "tokio_multi_small"],
+  "newest": "crates:tokio",
+  "releases": {
+    "1.46.0": {"date": "2025-07-02"},
+    "1.53.0": {"date": "2026-07-17", "notes": "Faster AtomicWaker wake (1.47.0), less code for Timeout (1.48.0); 1.52.0 sharded the queue of spawn_blocking and 1.52.1 took that back.", "source": "https://github.com/tokio-rs/tokio/blob/tokio-1.55.1/tokio/CHANGELOG.md"},
+    "1.55.1": {"date": "2026-12-27", "notes": "1.54.0 added an opt-in sharded queue for spawn_blocking; nothing about the speed of sockets.", "source": "https://github.com/tokio-rs/tokio/blob/tokio-1.55.1/tokio/CHANGELOG.md"}
+  } }

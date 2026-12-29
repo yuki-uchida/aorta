@@ -68,4 +68,21 @@ export const LIBRARIES = {
     ],
     rivals: ['libopus', 'pion', 'soxr', 'speexdsp', 'rubato', 'spandsp'],
   },
+  evloop: {
+    title: 'evloop: the event loop',
+    about: 'Every program is an echo server on 127.0.0.1 over TCP and UDP, under the same clients, and the CPU of all its threads counts. On Windows ours waits with WSAPoll, all that the standard library of Blood has, which looks at every socket each time. With 32 sockets or more it therefore pauses for up to half a millisecond between two waits: less CPU for more delay, so read the two together.',
+    own: 'tools/bench/evloop/own', paths: ['lib/evloop'],
+    load: 'tools/bench/evloop/load', bench: 'evloop/bench.mjs', home: 'evloop/rivals', bin: 'evloop/bin',
+    runs: [['tcp', 100, 2], ['flood', 50, 2], ['udp', 100, 2], ['idle', 1000, 2]],
+    metrics: [
+      { key: 'tcp', title: 'Short messages, 100 connections', unit: 'µs of CPU per message', work: 'tcp', of: 'us_per_message' },
+      { key: 'tcp_delay', title: 'Their delay, median', unit: 'µs', work: 'tcp', of: 'median_us' },
+      { key: 'tcp_delay_99', title: 'Their delay, 99 %', unit: 'µs', work: 'tcp', of: 'p99_us' },
+      { key: 'flood', title: 'As fast as they come back, 50 connections', unit: 'µs of CPU per message', work: 'flood', of: 'us_per_message' },
+      { key: 'udp', title: 'Datagrams, 100 senders', unit: 'µs of CPU per datagram', work: 'udp', of: 'us_per_packet' },
+      { key: 'memory', title: 'Memory for one of 1000 idle connections', unit: 'KB', work: 'idle', of: 'kb_per_connection' },
+      size,
+    ],
+    rivals: ['libuv', 'tokio', 'tokio_multi', 'mio', 'go', 'node', 'asyncio'],
+  },
 };

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(echo C)
+set(LIBUV_BUILD_SHARED OFF CACHE BOOL "")
+set(BUILD_TESTING OFF CACHE BOOL "")
+add_subdirectory(${LIBUV_SOURCE} libuv EXCLUDE_FROM_ALL)
+add_executable(echo echo.c)
+target_link_libraries(echo uv_a)

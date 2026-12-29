@@ -1,0 +1,4 @@
+Node.js 22.12.0 and 26.15.1 (portable zips from https://nodejs.org, checked against SHASUMS256.txt), MIT license,
+`net` and `dgram` only, no packages. A script: it needs Node, whose node.exe is counted as its size. TCP_NODELAY on,
+listen backlog 128, default flags otherwise. The JavaScript runs on one thread; V8 and libuv have helper threads, and
+CPU is summed over all of them.

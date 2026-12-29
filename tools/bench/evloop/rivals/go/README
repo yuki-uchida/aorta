@@ -1,0 +1,5 @@
+Go 1.24.13 and 1.27.5 (https://go.dev/dl/), standard library `net` only, BSD license. The runtime is the contestant,
+so its version is the version. `-trimpath -ldflags "-s -w"`, CGO off: one static program that needs nothing else
+installed. go.mod says `go 1.24` so that both build the same source. A goroutine for each connection with a buffer of
+4096 bytes, GOMAXPROCS left at its default of all processors: it has several threads and its CPU is the sum over
+them. TCP_NODELAY is on by default in Go.

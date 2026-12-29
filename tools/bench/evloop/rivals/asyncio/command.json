@@ -1,0 +1,1 @@
+{ "run": ["{files}/python/python.exe", "-I", "{here}/echo.py", "{port}"] }

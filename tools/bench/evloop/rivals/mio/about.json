@@ -1,0 +1,8 @@
+{ "name": "mio", "language": "Rust", "license": "MIT", "site": "https://github.com/tokio-rs/mio",
+  "builds": ["mio", "mio_small"],
+  "newest": "crates:mio",
+  "releases": {
+    "1.0.3": {"date": "2024-11-29"},
+    "1.2.2": {"date": "2026-07-13", "notes": "Nothing about the speed, memory or size of sockets.", "source": "https://github.com/tokio-rs/mio/blob/master/CHANGELOG.md"},
+    "1.2.6": {"date": "2026-12-11", "notes": "1.2.5 rewrote named pipes on Windows, a little faster; nothing about sockets.", "source": "https://github.com/tokio-rs/mio/blob/master/CHANGELOG.md"}
+  } }

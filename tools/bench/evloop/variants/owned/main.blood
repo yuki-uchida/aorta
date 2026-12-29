@@ -1,0 +1,30 @@
+/// Sends back what it gets on 127.0.0.1:PORT, over TCP and over UDP.
+namespace own
+
+/// The most connections a kind of work makes, and some to spare.
+priv const MAX_CONNS: u64 = 1100
+
+@derive(Copy)
+pub struct Echo {}
+
+impl evloop.App for Echo {
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: evloop.Io) { io.send(conn, bytes) }
+    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
+        let back: Vec<u8> = Vec.with_capacity<u8>(bytes.len())
+        back.push_bytes(bytes)
+        io.send_to(from, move back)
+    }
+}
+
+/// Usage: own PORT
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let port = std.num.parse_u64(args[0])?.to_u16()
+    if port == 0 { return 2 }
+    let here = std.sys.SocketAddr.localhost(port)
+    let echo = Echo {}
+    evloop.run(mut echo, evloop.Config { listen: [here], udp: .Some(here), max_conns: MAX_CONNS })?
+    0
+}

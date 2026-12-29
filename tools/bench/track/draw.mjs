@@ -136,7 +136,14 @@ function versionsPanel(x, y, { key, title, unit }, points, rivals, c) {
   const xOf = (value) => x0 + (Math.log(value / low) / Math.log(high / low)) * (x1 - x0);
   const bottom = y + 46 + rows.length * 20;
   const parts = [text(x, y + 14, title, c.ink, { size: 13, weight: 600 }), text(x, y + 30, `${unit}, less is better`, c.soft, { size: 11 })];
-  for (const tick of doublings(low, high)) parts.push(line(xOf(tick), y + 40, xOf(tick), bottom, c.grid), text(xOf(tick), bottom + 14, tick, c.soft, { size: 10, anchor: 'middle' }));
+  let labelled = -Infinity;
+  for (const tick of doublings(low, high)) {
+    parts.push(line(xOf(tick), y + 40, xOf(tick), bottom, c.grid));
+    // A label needs room after the one before it.
+    if (xOf(tick) - labelled < 32) continue;
+    labelled = xOf(tick);
+    parts.push(text(labelled, bottom + 14, tick, c.soft, { size: 10, anchor: 'middle' }));
+  }
   rows.forEach(({ label, dots, fill }, i) => {
     const at = y + 54 + i * 20;
     parts.push(text(x0 - 10, at + 4, label, i ? c.soft : c.ink, { size: 11, weight: i ? 400 : 600, anchor: 'end' }));
@@ -188,7 +195,10 @@ export function drawOverview(groups, theme) {
       bars.push(
         text(left - 10, y + 12, label, c.soft, { anchor: 'end' }),
         `<path d="M${left} ${y + 2}H${n(end - 4)}a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4H${left}z" fill="${percent > 100 ? c.behind : c.ours}"/>`,
-        text(Math.max(end, percent > 60 && percent < 100 ? xOf(100) : 0) + 8, y + 13, `${Math.round(percent)} %`, c.ink, { weight: 600 }),
+        // Past the end of the scale the number goes into the bar, or it would run into the words on the right.
+        percent > most
+          ? text(end - 8, y + 13, `${Math.round(percent)} %`, c.surface, { weight: 600, anchor: 'end' })
+          : text(Math.max(end, percent > 60 && percent < 100 ? xOf(100) : 0) + 8, y + 13, `${Math.round(percent)} %`, c.ink, { weight: 600 }),
         text(WIDTH - PAD, y + 13, `${ours} against ${theirs}, ${rival}`, c.soft, { size: 11, anchor: 'end' }),
       );
       y += 20;

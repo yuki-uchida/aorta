@@ -1,0 +1,8 @@
+tokio 1.46.0, 1.53.0 and 1.55.1 (crates.io, every version in locks/, https://github.com/tokio-rs/tokio), MIT license.
+All three build with mio 1.2.6, what a new project gets. Rust 1.96.0 with MSVC, release, fat LTO, one codegen unit,
+panic=abort, stripped, static C runtime, no patches, the same main.rs for every version. `tokio_small` and
+`tokio_multi_small` are opt-level "z".
+`tokio` runs on the current-thread runtime. `tokio_multi` runs on the default multi-thread runtime, a worker thread
+for each processor: its CPU is the sum over them.
+A task for each connection, TCP_NODELAY on. Reads go to a buffer on the stack after `readable()`, so a waiting
+connection holds no buffer.

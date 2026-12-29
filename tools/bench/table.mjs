@@ -8,6 +8,7 @@ import { median } from './work.mjs';
 const COSTS = {
   ms_per_mb: 'CPU per MB, ms', us_per_packet: 'CPU per packet, µs', ms_per_connection: 'CPU per connection, ms',
   ms_per_allocation: 'CPU per allocation, ms', kb_per_allocation: 'Memory per allocation, KB',
+  us_per_message: 'CPU per message, µs', kb_per_connection: 'Memory per connection, KB',
   us_per_frame: 'CPU per 20 ms of audio, µs', kb_per_codec: 'Memory per decoder and encoder, KB',
 };
 

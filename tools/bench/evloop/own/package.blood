@@ -1,0 +1,10 @@
+/// Our own program in the event loop benchmark: it sends back what it gets, over TCP and UDP.
+Package {
+    name: "own"
+    version: "0.1.0"
+    entry: "own.main"
+    caps: [.Clock, .Net, .Env]
+    deps: [
+        Dep { name: "evloop", caps: [.Clock, .Net] }
+    ]
+}

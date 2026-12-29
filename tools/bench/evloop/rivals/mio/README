@@ -1,0 +1,5 @@
+mio 1.0.3, 1.2.2 and 1.2.6 (crates.io, every version in locks/, https://github.com/tokio-rs/mio), MIT license.
+Rust 1.96.0 with MSVC, release, fat LTO, one codegen unit, panic=abort, stripped, static C runtime, no patches.
+`mio_small` is opt-level "z". The same main.rs for every version. One thread. TCP_NODELAY on, the backlog that mio
+sets. One read buffer for all connections; a connection keeps only what didn't go out, and asks to be told when it
+can write only while something is left.

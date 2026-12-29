@@ -1,0 +1,4 @@
+libuv 1.51.0, 1.52.1 and 1.53.0 (commits pinned in build.sh, https://github.com/libuv/libuv), MIT license.
+MSVC 14.44, CMake Release, link-time code generation, static C runtime, no patches. `libuv_small` is MinSizeRel.
+The same echo.c for every version. One thread. TCP_NODELAY on, listen backlog 128. One read buffer for all
+connections; it answers with `uv_try_write` and `uv_udp_try_send` and copies only what didn't go out.

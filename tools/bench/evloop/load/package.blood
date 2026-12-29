@@ -1,0 +1,7 @@
+/// The clients of the event loop benchmark: many connections or UDP senders at once, on one thread.
+Package {
+    name: "evloop_load"
+    version: "0.1.0"
+    entry: "evloop_load.main"
+    caps: [.Clock, .Net, .Stdio, .Env]
+}

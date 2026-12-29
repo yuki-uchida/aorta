@@ -1,0 +1,297 @@
+/// Plays the clients of an echo server on 127.0.0.1:PORT and checks every byte that comes back.
+///
+/// `tcp` sends a message of 160 bytes on every connection 50 times a second, spread over time, and `udp` does the
+/// same with one socket for each sender. `flood` sends the next message as soon as the last has come back. `idle`
+/// only holds its connections, and at the end sends one message on each to show that they are still there. A line
+/// of JSON says when the measured time begins and ends, and another one what had arrived a little later.
+///
+/// It asks `std.sys.Poll` itself and doesn't run on `evloop`, whose pause between waits would be part of every delay.
+namespace evloop_load
+
+priv const MS: u64 = 1_000_000
+priv const SECOND: u64 = 1_000_000_000
+priv const FRAME: u64 = 20 * MS
+priv const WARMUP: u64 = SECOND
+priv const AFTERWARDS: u64 = 500 * MS
+priv const PROBE_PATIENCE: u64 = 5 * SECOND
+priv const SIZE: u64 = 160
+priv const HEADER: u64 = 24
+priv const MOST_PEERS: u64 = 2_000
+/// The times are counted in steps of a microsecond up to a second.
+priv const BUCKETS: u64 = 1_000_000
+
+@derive(Copy, Eq)
+priv enum Work { Tcp, Flood, Udp, Idle }
+
+/// Counts of times in microseconds.
+priv struct Times {
+    buckets: Vec<u32>,
+    count: u64,
+}
+
+priv fn Times.new() -> Times { Times { buckets: Vec.filled<u32>(BUCKETS, 0), count: 0 } }
+
+priv fn Times.add(mut t: Times, us: u64) {
+    let i = std.num.min<u64>(us, BUCKETS - 1)
+    t.buckets[i] = t.buckets[i].saturating_add(1)
+    t.count += 1
+}
+
+priv fn Times.percentile(t: Times, percent: u64) -> u64 {
+    if t.count == 0 { return 0 }
+    let wanted = t.count * percent / 100
+    let seen: u64 = 0
+    for i in 0..BUCKETS {
+        seen += t.buckets[i].to_u64()
+        if seen > wanted { return i }
+    }
+    BUCKETS
+}
+
+priv fn Times.clear(mut t: Times) {
+    for i in 0..BUCKETS { t.buckets[i] = 0 }
+    t.count = 0
+}
+
+priv struct Peer {
+    fd: std.os.Fd,
+    /// What has arrived and is not yet a whole message.
+    inbox: std.bytes.Bytes,
+    sent: u64,
+    back: u64,
+    /// A connection that ended or failed is not read any more.
+    gone: bool,
+}
+
+priv struct Load {
+    work: Work,
+    poller: std.sys.Poller,
+    peers: Vec<Peer>,
+    ready: Vec<std.sys.PollEvent>,
+    out: std.bytes.Bytes,
+    sent: u64,
+    back: u64,
+    wrong: u64,
+    lost_peers: u64,
+    unsent: u64,
+    sending: bool,
+    times: Times,
+    /// How long after its moment a paced message left.
+    lag: Times,
+    started: u64,
+    slot: u64,
+    handling_ns: u64,
+    since_report: u64,
+}
+
+priv fn word(i: u64, number: u64, k: u64) -> u64 {
+    (i.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ number.wrapping_add(k).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+}
+
+/// Sends the next message of peer `i`.
+priv fn Load.send(mut l: Load, i: u64, now: u64) -> bool needs { std.sys.Net } {
+    if l.peers[i].gone { return false }
+    let number = l.peers[i].sent
+    l.out.clear()
+    l.out.push_u64_be(i)
+    l.out.push_u64_be(number)
+    l.out.push_u64_be(now)
+    for k in 0..(SIZE - HEADER) / 8 { l.out.push_u64_be(word(i, number, k)) }
+    let out = std.mem.replace(mut l.out, std.bytes.Bytes.new())
+    let sent = try std.sys.Net.send(l.peers[i].fd, out.view_of())
+    l.out = out
+    if sent is .Err(_) {
+        l.unsent += 1
+        return false
+    }
+    l.peers[i].sent += 1
+    l.sent += 1
+    true
+}
+
+/// Checks a message that came back to peer `i`: it has to be the next one, byte for byte. A datagram may be lost,
+/// so a later one is right too.
+priv fn Load.check(mut l: Load, i: u64, d: [u8], now: u64) -> bool {
+    if d.len != SIZE || std.bytes.load_u64_be(d, 0) != i { l.wrong += 1; return false }
+    let number = std.bytes.load_u64_be(d, 8)
+    let at = std.bytes.load_u64_be(d, 16)
+    let in_order = if l.work == .Udp { number >= l.peers[i].back } else { number == l.peers[i].back }
+    if !in_order || number >= l.peers[i].sent || at > now { l.wrong += 1; return false }
+    for k in 0..(SIZE - HEADER) / 8 {
+        if std.bytes.load_u64_be(d, HEADER + 8 * k) != word(i, number, k) { l.wrong += 1; return false }
+    }
+    l.peers[i].back = number + 1
+    l.back += 1
+    l.times.add((now - at) / 1000)
+    true
+}
+
+priv fn Load.drop_peer(mut l: Load, i: u64) needs { std.sys.Poll } fails { std.sys.IoError } {
+    l.peers[i].gone = true
+    l.lost_peers += 1
+    std.sys.Poll.deregister_fd(mut l.poller, std.os.Fd.borrow(l.peers[i].fd))?
+}
+
+priv fn Load.receive(mut l: Load, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    if l.peers[i].gone { return }
+    let inbox = std.mem.replace(mut l.peers[i].inbox, std.bytes.Bytes.new())
+    let got = try std.sys.Net.recv_upto(l.peers[i].fd, mut inbox, 2_048)
+    let now = std.sys.Clock.now()
+    match got {
+        .Ok(0) => l.drop_peer(i)?,
+        .Ok(_) => {
+            if l.work == .Udp {
+                let _ = l.check(i, inbox.view_of(), now)
+                inbox.clear()
+            } else {
+                while inbox.len() >= SIZE {
+                    let right = l.check(i, inbox.view_of()[0..SIZE], now)
+                    inbox.consume(SIZE)
+                    if right && l.work == .Flood && l.sending { let _ = l.send(i, std.sys.Clock.now()) }
+                }
+            }
+        },
+        .Err(e) => if !(e.kind is .WouldBlock) { l.drop_peer(i)? },
+    }
+    l.peers[i].inbox = inbox
+}
+
+/// Sends the messages whose moment has come. Every peer has one moment in a frame.
+priv fn Load.pace(mut l: Load, now: u64) needs { std.sys.Net } {
+    let count = l.peers.len()
+    loop {
+        let due = l.started + l.slot * FRAME / count
+        if due > now { return }
+        let i = l.slot % count
+        l.slot += 1
+        if l.send(i, now) { l.lag.add((now - due) / 1000) }
+    }
+}
+
+/// Waits for what comes, and handles it and everything that is due. While it sends, it asks again at once:
+/// `WSAPoll` waits whole milliseconds at best.
+priv fn Load.turn(mut l: Load) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let wait = if l.sending { 0 } else { 10 * MS }
+    let _ = std.sys.Poll.wait(mut l.poller, mut l.ready, .Some(wait))?
+    let woke = std.sys.Clock.now()
+    let worked = l.ready.len() > 0
+    let ready = std.mem.replace(mut l.ready, [])
+    for event in ready { l.receive(event.token.raw)? }
+    l.ready = ready
+    if l.sending && (l.work == .Tcp || l.work == .Udp) { l.pace(std.sys.Clock.now()) }
+    if worked { l.handling_ns += std.sys.Clock.now() - woke }
+}
+
+priv fn Load.go_on(mut l: Load, time: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + time
+    while std.sys.Clock.now() < until { l.turn()? }
+}
+
+/// Says `event` with the counts since the start and the times since the last report.
+priv fn Load.report(mut l: Load, event: str) needs { std.sys.Clock, std.sys.Stdio } {
+    let now = std.sys.Clock.now()
+    let json = std.json.Writer.new()
+    json.begin_object()
+    json.field_str("event", event)
+    json.field_u64("sent", l.sent)
+    json.field_u64("back", l.back)
+    json.field_u64("wrong", l.wrong)
+    json.field_u64("lost_peers", l.lost_peers)
+    json.field_u64("unsent", l.unsent)
+    json.field_u64("median_us", l.times.percentile(50))
+    json.field_u64("p99_us", l.times.percentile(99))
+    json.field_u64("lag_p99_us", l.lag.percentile(99))
+    json.field_u64("handling_percent", l.handling_ns * 100 / std.num.max<u64>(now - l.since_report, 1))
+    json.end_object()
+    std.sys.Stdio.write_out(std.bytes.of_str("${json.finish()}\n")) ?? ()
+    l.times.clear()
+    l.lag.clear()
+    l.handling_ns = 0
+    l.since_report = now
+}
+
+/// A socket to the server that does not wait.
+priv fn open_peer(work: Work, port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let server = std.sys.SocketAddr.localhost(port)
+    let fd: std.os.Fd = if work == .Udp {
+        std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+    } else {
+        std.sys.Net.connect(server, .None)?
+    }
+    let ready: Result<(), std.sys.IoError> = try {
+        if work == .Udp { std.sys.Net.connect_fd(fd, server)? }
+        std.sys.Net.set_nonblocking(fd, true)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if ready is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    }
+    fd
+}
+
+priv fn Load.add(mut l: Load, port: u16) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let i = l.peers.len()
+    l.peers.push(Peer { fd: open_peer(l.work, port)?, inbox: std.bytes.Bytes.new(), sent: 0, back: 0, gone: false })
+    std.sys.Poll.register_fd(mut l.poller, std.os.Fd.borrow(l.peers[i].fd), std.sys.Token { raw: i }, std.sys.Interest.of(.Readable))?
+}
+
+priv fn Load.run(mut l: Load, port: u16, count: u64, time: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    for i in 0..count {
+        l.add(port)?
+        // A server takes what is waiting before the queue of its listener is full.
+        if i % 32 == 31 { l.go_on(2 * MS)? }
+    }
+    l.started = std.sys.Clock.now()
+    l.sending = l.work != .Idle
+    if l.work == .Flood {
+        for i in 0..count { let _ = l.send(i, std.sys.Clock.now()) }
+    }
+    l.go_on(WARMUP)?
+    l.report("begin")
+    l.go_on(time)?
+    l.report("end")
+    l.sending = false
+    if l.work == .Idle {
+        for i in 0..count {
+            let _ = l.send(i, std.sys.Clock.now())
+            if i % 32 == 31 { l.turn()? }
+        }
+        let until = std.sys.Clock.now() + PROBE_PATIENCE
+        while l.back < l.sent && std.sys.Clock.now() < until { l.turn()? }
+    } else {
+        l.go_on(AFTERWARDS)?
+    }
+    l.report("over")
+}
+
+priv fn close(move l: Load) needs { std.sys.Net, std.sys.Poll } {
+    let Load { peers, poller, .. } = l
+    for p in move peers {
+        let Peer { fd, .. } = p
+        std.sys.Net.close_quiet(move fd)
+    }
+    std.sys.Poll.close(mut poller) ?? ()
+}
+
+/// Usage: evloop_load PORT tcp|flood|udp|idle CONNECTIONS SECONDS
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() != 4 { return 2 }
+    let work: Work = match args[1] { "tcp" => .Tcp, "flood" => .Flood, "udp" => .Udp, "idle" => .Idle, _ => return 2 }
+    let port = std.num.parse_u64(args[0])?.to_u16()
+    let count = std.num.parse_u64(args[2])?
+    let time = std.num.parse_u64(args[3])? * SECOND
+    if port == 0 || count == 0 || count > MOST_PEERS { return 2 }
+    let l = Load {
+        work, poller: std.sys.Poll.open()?, peers: [], ready: [], out: std.bytes.Bytes.new(), sent: 0, back: 0, wrong: 0,
+        lost_peers: 0, unsent: 0, sending: false, times: Times.new(), lag: Times.new(), started: 0, slot: 0, handling_ns: 0,
+        since_report: std.sys.Clock.now(),
+    }
+    let outcome = try l.run(port, count, time)
+    if outcome is .Err(e) { std.sys.Stdio.write_out(std.bytes.of_str("{\"event\":\"load_failed\",\"why\":\"${e.kind}\"}\n")) ?? () }
+    close(move l)
+    if outcome is .Ok(_) { 0 } else { 1 }
+}

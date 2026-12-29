@@ -1,0 +1,5 @@
+CPython 3.13.1 and 3.15.3 (python-build-standalone releases 20241205 and 20261215,
+https://github.com/astral-sh/python-build-standalone, PSF license), `asyncio` only, no packages. A script: it needs
+Python, whose folder is counted as its size. The default event loop of Windows (Proactor, on I/O completion ports),
+with protocols and not streams, which is the cheaper way. uvloop does not exist for Windows. TCP_NODELAY on, listen
+backlog 128, one thread.
