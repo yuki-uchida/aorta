@@ -508,6 +508,7 @@ test "data goes both ways on a channel for ten minutes" {
     let peer = tst_peer_addr(1)
     assert tst_answer(tst_bind(mut s, 0, mut c, 0x4abc, peer)).msg_type == TURN_TYPE_CHANNEL_SUCCESS
     assert tst_goes_to(tst_receive(mut s, 0, c.from, tst_channel_data(0x4abc, "up")), peer, "up")
+    assert tst_receive(mut s, 0, c.from, tst_channel_data(0x4abd, "up")).is_empty()
     assert tst_from_peer(mut s, 0, relay, peer, "down") == [TurnStep.ToClient { to: c.from, bytes: tst_channel_data(0x4abc, "down") }]
     // Another port of the same address has no channel.
     assert tst_answer(tst_from_peer(mut s, 0, relay, tst_addr(93, 184, 1, 1, 9), "d")).msg_type == TURN_TYPE_DATA_INDICATION
