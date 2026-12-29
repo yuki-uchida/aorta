@@ -19,11 +19,12 @@ get() {
   echo "$2  $3" | sha256sum -c --quiet -
 }
 
-# A CMake and a Ninja of our own.
+# A CMake and a Ninja of our own, one for all builds, in BENCH_WORK/codec/cmake: a folder per version would make
+# the paths of CMake's own files longer than the 260 characters that Ninja can open.
 cmake_tools() {
-  [ -x "$work/venv/Scripts/cmake.exe" ] || {
-    uv venv -q "$work/venv"
-    VIRTUAL_ENV="$work/venv" uv pip install -q cmake==3.31.6 ninja==1.11.1.4
+  [ -x "$bin/../cmake/Scripts/cmake.exe" ] || {
+    uv venv -q --allow-existing "$bin/../cmake"
+    VIRTUAL_ENV="$bin/../cmake" uv pip install -q cmake==3.31.6 ninja==1.11.1.4
   }
 }
 
@@ -36,7 +37,7 @@ msvc() {
     # Git Bash drops variables with brackets in their names, and setuptools looks for Visual Studio with this one.
     echo "set \"ProgramFiles(x86)=C:\\Program Files (x86)\""
     echo "call \"$vs\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul || exit /b 1"
-    [ ! -d "$work/venv" ] || echo "set PATH=$(cygpath -w "$work/venv/Scripts");%PATH%"
+    [ ! -d "$bin/../cmake" ] || echo "set PATH=$(cygpath -w "$bin/../cmake/Scripts");%PATH%"
     echo "cd /d \"$(cygpath -w "$work")\" || exit /b 1"
     for line in "$@"; do echo "$line || exit /b 1"; done
   } > "$work/build.bat"
