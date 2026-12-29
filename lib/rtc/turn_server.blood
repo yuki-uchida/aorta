@@ -1,0 +1,968 @@
+/// A TURN server that lends UDP relays (RFC 8656) to clients over UDP or TCP, with long-term credentials (RFC 8489,
+/// section 9.2).
+///
+/// The caller feeds what arrives to `receive` and `from_peer` and does the `TurnStep`s that come out. It listens on one
+/// socket per `Via` and address family, because a client is known by its address and `Via` alone. Time is nanoseconds.
+namespace rtc
+
+priv const TS_SEC_NS: u64 = 1_000_000_000
+/// RFC 8656, section 7.2.
+priv const TS_MIN_LIFETIME: u32 = 600
+priv const TS_MAX_LIFETIME: u32 = 3600
+/// RFC 8656, section 9.
+priv const TS_PERMISSION_NS: u64 = 300 * TS_SEC_NS
+/// RFC 8656, section 12.
+priv const TS_CHANNEL_NS: u64 = 600 * TS_SEC_NS
+/// RFC 8656, section 5: a nonce is replaced at least once an hour.
+priv const TS_NONCE_SECS: u32 = 3600
+/// `Turn` has this many peers on one allocation.
+priv const TS_MAX_PERMISSIONS: u64 = 256
+priv const TS_MAX_CHANNELS: u64 = 256
+/// Room for a CreatePermission with every permission there can be.
+priv const TS_MAX_REQUEST: u64 = 8192
+/// What fits a Data indication, whose length has 16 bits.
+priv const TS_MAX_DATA: u64 = 65_503
+priv const TS_MAX_UNKNOWN: u64 = 8
+
+priv const TS_BINDING: u16 = 0x0001
+priv const TS_ATTR_EVEN_PORT: u16 = 0x0018
+priv const TS_ATTR_RESERVATION_TOKEN: u16 = 0x0022
+
+/// How the server is set up.
+pub struct TurnServerConfig {
+    pub realm: str,
+    pub logins: TurnLogins,
+    /// Which peers a client may reach through us.
+    pub peers: TurnPeers = .Public,
+    /// Whether we also lend IPv6 addresses.
+    pub has_v6: bool = false,
+    pub max_allocations: u64 = 1024,
+    /// For `Shared`, per part of the name after the colon.
+    pub max_per_user: u64 = 32,
+}
+
+/// Who may have an allocation.
+pub enum TurnLogins {
+    /// These, and no others.
+    Accounts(Vec<TurnLogin>),
+    /// Everybody whose name is `TIME:NAME` with a time to come, in seconds since 1970, and whose password is the Base64
+    /// of HMAC-SHA1(secret, name). What coturn calls use-auth-secret (draft-uberti-behave-turn-rest). The time is
+    /// checked when an allocation is made: a call that runs is not cut off.
+    Shared { secret: Vec<u8> },
+}
+
+/// Which peers a client may reach.
+@derive(Copy, Eq, Show)
+pub enum TurnPeers {
+    /// Only addresses of the public internet, so that nobody gets behind our firewall through us.
+    Public,
+    /// All, also in our own network and on this computer.
+    All,
+}
+
+/// What the caller of a `TurnServer` has to do, in the order given.
+@derive(Eq, Show)
+pub enum TurnStep {
+    /// Send `bytes` to a client, the way it came.
+    ToClient { to: Addr, bytes: Vec<u8> },
+    /// Send `bytes` to a peer from the socket of `relay`.
+    ToPeer { relay: u64, to: Addr, bytes: Vec<u8> },
+    /// Open a UDP socket and call `opened` with its address, or `refused`.
+    Open { relay: u64, is_v6: bool },
+    /// Close the socket of `relay`.
+    Close { relay: u64 },
+}
+
+priv enum TsLogins {
+    /// The key of each account.
+    Accounts(std.SecureMap<str, [u8; 16]>),
+    Shared(Vec<u8>),
+}
+
+@derive(Copy, Eq)
+priv enum TsState { Free, Opening, Open }
+
+@derive(Copy)
+priv struct TsPermission {
+    priv ip: [u8; 16],
+    priv until: u64,
+}
+
+@derive(Copy)
+priv struct TsChannel {
+    priv number: u16,
+    priv peer: Addr,
+    priv until: u64,
+}
+
+priv struct TsAllocation {
+    /// Goes up when the slot is freed, so that an old relay number means nothing.
+    priv generation: u32,
+    priv state: TsState,
+    priv client: Addr,
+    priv username: str,
+    priv key: [u8; 16],
+    /// Of the Allocate, to know it when it is sent again.
+    priv transaction: [u8; 12],
+    /// The address we told the client, once `Open`.
+    priv relayed: Addr,
+    priv until: u64,
+    priv permissions: Vec<TsPermission>,
+    priv channels: Vec<TsChannel>,
+}
+
+/// A TURN server without its sockets.
+pub struct TurnServer {
+    priv realm: str,
+    priv logins: TsLogins,
+    priv peers: TurnPeers,
+    priv has_v6: bool,
+    priv max_allocations: u64,
+    priv max_per_user: u64,
+    priv secret: [u8; 32],
+    priv start: u64,
+    priv unix_start: u64,
+    priv slots: Vec<TsAllocation>,
+    priv free: Vec<u64>,
+    priv clients: std.SecureMap<Addr, u64>,
+    priv users: std.SecureMap<str, u64>,
+    /// The addresses we have lent. None of them may become a client, or relays could be chained into a loop.
+    priv relays: std.SecureMap<Addr, u64>,
+    priv hash_key: std.crypto.SipKey,
+    priv indications: u64,
+    /// No allocation ends before this.
+    priv next_end: u64,
+    priv walked: u64,
+}
+
+/// Where the value of an attribute lies.
+@derive(Copy)
+priv struct TsSpan {
+    priv from: u64,
+    priv len: u64,
+}
+
+/// The attributes of a message that is well formed, without their values being checked.
+priv struct TsMessage {
+    priv kind: u16,
+    priv transaction: [u8; 12],
+    /// Where the attributes that count end: at MESSAGE-INTEGRITY, if there is one.
+    priv end: u64,
+    priv integrity_at: Option<u64>,
+    priv username: Option<TsSpan>,
+    priv realm: Option<TsSpan>,
+    priv nonce: Option<TsSpan>,
+    priv lifetime: Option<TsSpan>,
+    priv transport: Option<TsSpan>,
+    priv family: Option<TsSpan>,
+    priv channel: Option<TsSpan>,
+    priv peer: Option<TsSpan>,
+    priv data: Option<TsSpan>,
+    priv even_port: bool,
+    priv token: bool,
+    /// It has an attribute that we must understand and don't.
+    priv has_unknown: bool,
+}
+
+impl std.SipHash for Addr {
+    fn sip_hash(a: Addr, key: std.crypto.SipKey) -> u64 {
+        let bytes: [u8; 20] = [0; 20]
+        for i in 0..16 { bytes[i] = a.ip[i] }
+        std.bytes.store_u16_be_slice(mut bytes, 16, a.port)
+        bytes[18] = if a.is_v6 { 1 } else { 0 }
+        bytes[19] = match a.via { .Udp => 0, .Tcp => 1, .Relay => 2 }
+        key.hash13(bytes)
+    }
+}
+
+/// `secret` signs the nonces and keys the tables, so it must be random. `unix_now` is the time of day in seconds since
+/// 1970 at `now`.
+pub fn TurnServer.new(move config: TurnServerConfig, secret: [u8; 32], now: u64, unix_now: u64) -> TurnServer
+    requires config.realm.len() <= 763 {
+    let derived = std.crypto.hmac_sha256(secret, "table key")
+    let half: [u8; 16] = [0; 16]
+    let _ = std.slice.copy_bytes(mut half, derived[0..16])
+    let hash_key = std.crypto.SipKey.from_bytes(half)
+    let logins = match config.logins {
+        .Accounts(accounts) => {
+            let keys: std.SecureMap<str, [u8; 16]> = std.SecureMap.with_key(hash_key)
+            for a in accounts { keys.insert(a.username.clone(), turn_key(a.username, config.realm, a.password)) }
+            TsLogins.Accounts(move keys)
+        },
+        .Shared { secret: shared } => TsLogins.Shared(shared.clone()),
+    }
+    TurnServer {
+        realm: config.realm.clone(), logins, peers: config.peers, has_v6: config.has_v6,
+        max_allocations: config.max_allocations, max_per_user: config.max_per_user, secret, start: now,
+        unix_start: unix_now, slots: [], free: [], clients: std.SecureMap.with_key(hash_key),
+        users: std.SecureMap.with_key(hash_key), relays: std.SecureMap.with_key(hash_key), hash_key,
+        indications: 0, next_end: u64.MAX, walked: 0,
+    }
+}
+
+/// Takes one UDP datagram of a client, or one packet that `Deframer` has cut out of its TCP stream. What is neither
+/// STUN nor ChannelData of a client with an allocation is dropped without an answer.
+pub fn TurnServer.receive(mut s: TurnServer, now: u64, from: Addr, packet: [u8], mut out: Vec<TurnStep>) {
+    if packet.len < 4 { return }
+    if packet[0] & 0xf0 == 0x40 {
+        s.channel_data(now, from, packet, mut out)
+    } else if is_stun(packet) {
+        s.stun(now, from, packet, mut out)
+    }
+}
+
+/// Takes a datagram that arrived on the socket of `relay`. It is dropped unless the client has given its sender a
+/// permission.
+pub fn TurnServer.from_peer(mut s: TurnServer, now: u64, relay: u64, from: Addr, bytes: [u8], mut out: Vec<TurnStep>) {
+    let i = s.slot_of(relay) ?? return
+    if s.slots[i].state != .Open || s.slots[i].until <= now || bytes.len > TS_MAX_DATA { return }
+    if from.is_v6 != s.slots[i].relayed.is_v6 || !s.has_permission(i, now, from.ip) { return }
+    let to = s.slots[i].client
+    for c in s.slots[i].channels {
+        if c.peer.port == from.port && c.peer.ip == from.ip && c.until > now {
+            out.push(.ToClient { to, bytes: channel_data_of(c.number, bytes, to.via == .Tcp) })
+            return
+        }
+    }
+    out.push(.ToClient { to, bytes: s.data_indication(from, bytes) })
+}
+
+/// The socket of `relay` is open, and `at` is what we tell the client. Ignored if the client has gone meanwhile: its
+/// `Close` has been given out.
+pub fn TurnServer.opened(mut s: TurnServer, now: u64, relay: u64, at: Addr, mut out: Vec<TurnStep>) {
+    let i = s.slot_of(relay) ?? return
+    if s.slots[i].state != .Opening { return }
+    if s.slots[i].until <= now {
+        s.release(i, mut out)
+        return
+    }
+    let relayed = Addr { via: .Udp, is_v6: at.is_v6, ip: at.ip, port: at.port }
+    s.slots[i].state = .Open
+    s.slots[i].relayed = relayed
+    s.relays.insert(relayed, i)
+    s.allocated(now, i, s.slots[i].transaction, mut out)
+}
+
+/// No socket could be opened for `relay`.
+pub fn TurnServer.refused(mut s: TurnServer, now: u64, relay: u64, mut out: Vec<TurnStep>) {
+    let i = s.slot_of(relay) ?? return
+    if s.slots[i].state != .Opening { return }
+    if s.slots[i].until > now {
+        ts_error(s.slots[i].client, TURN_TYPE_ALLOCATE_REQUEST, s.slots[i].transaction, 508, s.slots[i].key, mut out)
+    }
+    s.forget_allocation(i)
+}
+
+/// The TCP connection of this client has ended (RFC 8656, section 3.1).
+pub fn TurnServer.gone(mut s: TurnServer, from: Addr, mut out: Vec<TurnStep>) {
+    let i = s.clients.get_cloned(from) ?? return
+    s.release(i, mut out)
+}
+
+/// When `tick` next has something to do, or earlier.
+pub fn TurnServer.deadline(s: TurnServer) -> Option<u64> {
+    if s.clients.is_empty() { return .None }
+    .Some(std.num.max<u64>(s.next_end, s.walked.saturating_add(TS_SEC_NS)))
+}
+
+/// Ends the allocations whose time is over, at most once a second.
+pub fn TurnServer.tick(mut s: TurnServer, now: u64, mut out: Vec<TurnStep>) {
+    if s.clients.is_empty() || now < s.next_end || now < s.walked.saturating_add(TS_SEC_NS) { return }
+    s.walked = now
+    s.next_end = u64.MAX
+    for i in 0..s.slots.len() {
+        if s.slots[i].state == .Free { continue }
+        if s.slots[i].until <= now {
+            s.release(i, mut out)
+        } else {
+            s.next_end = std.num.min<u64>(s.next_end, s.slots[i].until)
+        }
+    }
+}
+
+priv fn TurnServer.relay_of(s: TurnServer, i: u64) -> u64 {
+    (s.slots[i].generation.to_u64() << 32) | i
+}
+
+priv fn TurnServer.slot_of(s: TurnServer, relay: u64) -> Option<u64> {
+    let i = relay & 0xffff_ffff
+    if i >= s.slots.len() || s.slots[i].state == .Free || s.relay_of(i) != relay { return .None }
+    .Some(i)
+}
+
+/// The allocation of this client, ending it first if its time is over.
+priv fn TurnServer.find(mut s: TurnServer, now: u64, from: Addr, mut out: Vec<TurnStep>) -> Option<u64> {
+    let i = s.clients.get_cloned(from) ?? return .None
+    if s.slots[i].until > now { return .Some(i) }
+    s.release(i, mut out)
+    .None
+}
+
+priv fn TurnServer.release(mut s: TurnServer, i: u64, mut out: Vec<TurnStep>) {
+    out.push(.Close { relay: s.relay_of(i) })
+    s.forget_allocation(i)
+}
+
+priv fn TurnServer.forget_allocation(mut s: TurnServer, i: u64) {
+    let _ = s.clients.remove(s.slots[i].client)
+    if s.slots[i].state == .Open { let _ = s.relays.remove(s.slots[i].relayed) }
+    let user = s.user_of(s.slots[i].username)
+    let count = s.users.get_cloned(user) ?? 0
+    if count <= 1 {
+        let _ = s.users.remove(user)
+    } else {
+        s.users.insert(user, count - 1)
+    }
+    s.slots[i].generation = s.slots[i].generation.wrapping_add(1)
+    s.slots[i].state = .Free
+    s.slots[i].username = ""
+    s.slots[i].permissions = []
+    s.slots[i].channels = []
+    s.free.push(i)
+}
+
+/// What the limit per user counts.
+priv fn TurnServer.user_of(s: TurnServer, username: str) -> str {
+    if s.logins is .Shared(_) {
+        let colon = username.find(":") catch { std.NotFound { .. } => return username.clone() }
+        return username[colon + 1..].clone()
+    }
+    username.clone()
+}
+
+priv fn TurnServer.channel_data(mut s: TurnServer, now: u64, from: Addr, packet: [u8], mut out: Vec<TurnStep>) {
+    let i = s.clients.get_cloned(from) ?? return
+    if s.slots[i].state != .Open || s.slots[i].until <= now { return }
+    let number = std.bytes.load_u16_be(packet, 0)
+    let len = std.bytes.load_u16_be(packet, 2).to_u64()
+    if packet.len < 4 + len { return }
+    for c in s.slots[i].channels {
+        if c.number == number && c.until > now {
+            out.push(.ToPeer { relay: s.relay_of(i), to: c.peer, bytes: std.slice.to_vec(packet[4..4 + len]) })
+            return
+        }
+    }
+}
+
+priv fn channel_data_of(number: u16, data: [u8], padded: bool) -> Vec<u8> requires data.len <= 65_535 {
+    let pad = if padded { (4 - data.len % 4) % 4 } else { 0 }
+    let out: Vec<u8> = Vec.with_capacity(4 + data.len + pad)
+    out.push_u16_be(number)
+    out.push_u16_be(data.len.to_u16())
+    out.push_bytes(data)
+    for _ in 0..pad { out.push(0) }
+    out
+}
+
+/// RFC 8656, section 11.3.
+priv fn TurnServer.data_indication(mut s: TurnServer, from: Addr, data: [u8]) -> Vec<u8> requires data.len <= TS_MAX_DATA {
+    s.indications = s.indications.wrapping_add(1)
+    let random = s.hash_key.hash13_le(s.indications, 8)
+    let tx: [u8; 12] = [0; 12]
+    std.bytes.store_u64_be_slice(mut tx, 0, random)
+    std.bytes.store_u32_be_slice(mut tx, 8, s.indications.to_u32())
+    let msg = std.bytes.Bytes.with_capacity(52 + data.len)
+    push_header(mut msg, TURN_TYPE_DATA_INDICATION, tx)
+    push_xor_address(mut msg, TURN_ATTR_XOR_PEER_ADDRESS, tx, from)
+    msg.push_u16_be(TURN_ATTR_DATA)
+    msg.push_u16_be(data.len.to_u16())
+    msg.push_bytes(data)
+    while msg.len() % 4 != 0 { msg.push_byte(0) }
+    msg.put_u16_be(2, (msg.len() - 20).to_u16())
+    msg.into_vec()
+}
+
+/// `.None` unless the whole of `d` is one STUN message. A wrong FINGERPRINT makes it none (RFC 8489, section 6.3).
+priv fn ts_read(d: [u8]) -> Option<TsMessage> requires d.len >= 20 {
+    let body = std.bytes.load_u16_be(d, 2).to_u64()
+    if body % 4 != 0 || d.len != 20 + body { return .None }
+    let m = TsMessage {
+        kind: std.bytes.load_u16_be(d, 0), transaction: transaction_of(d), end: d.len, integrity_at: .None,
+        username: .None, realm: .None, nonce: .None, lifetime: .None, transport: .None, family: .None,
+        channel: .None, peer: .None, data: .None, even_port: false, token: false, has_unknown: false,
+    }
+    let at: u64 = 20
+    while at < d.len {
+        let kind = std.bytes.load_u16_be(d, at)
+        let len = std.bytes.load_u16_be(d, at + 2).to_u64()
+        let padded = (len + 3) / 4 * 4
+        if padded > d.len - at - 4 { return .None }
+        let value = TsSpan { from: at + 4, len }
+        if kind == ATTR_FINGERPRINT {
+            if len != 4 || at + 8 != d.len || !verify_fingerprint(d, at) { return .None }
+        } else if m.integrity_at is .Some(_) {
+            // RFC 8489, section 14.5: what follows MESSAGE-INTEGRITY is ignored.
+        } else if kind == ATTR_MESSAGE_INTEGRITY {
+            if len != 20 { return .None }
+            m.integrity_at = .Some(at)
+            m.end = at
+        } else if kind == ATTR_USERNAME {
+            if m.username is .None { m.username = .Some(value) }
+        } else if kind == ATTR_REALM {
+            if m.realm is .None { m.realm = .Some(value) }
+        } else if kind == ATTR_NONCE {
+            if m.nonce is .None { m.nonce = .Some(value) }
+        } else if kind == TURN_ATTR_LIFETIME {
+            if m.lifetime is .None { m.lifetime = .Some(value) }
+        } else if kind == TURN_ATTR_REQUESTED_TRANSPORT {
+            if m.transport is .None { m.transport = .Some(value) }
+        } else if kind == TURN_ATTR_REQUESTED_ADDRESS_FAMILY {
+            if m.family is .None { m.family = .Some(value) }
+        } else if kind == TURN_ATTR_CHANNEL_NUMBER {
+            if m.channel is .None { m.channel = .Some(value) }
+        } else if kind == TURN_ATTR_XOR_PEER_ADDRESS {
+            if m.peer is .None { m.peer = .Some(value) }
+        } else if kind == TURN_ATTR_DATA {
+            if m.data is .None { m.data = .Some(value) }
+        } else if kind == TS_ATTR_EVEN_PORT {
+            m.even_port = true
+        } else if kind == TS_ATTR_RESERVATION_TOKEN {
+            m.token = true
+        } else if is_unknown(kind) {
+            m.has_unknown = true
+        }
+        at = at + 4 + padded
+    }
+    .Some(m)
+}
+
+/// Whether an attribute must be understood and isn't one of those read above or known from responses.
+priv fn is_unknown(kind: u16) -> bool {
+    kind < 0x8000 && !is_known_required(kind) && kind != TURN_ATTR_CHANNEL_NUMBER && kind != TURN_ATTR_LIFETIME
+        && kind != TURN_ATTR_XOR_PEER_ADDRESS && kind != TURN_ATTR_DATA && kind != TURN_ATTR_XOR_RELAYED_ADDRESS
+        && kind != TURN_ATTR_REQUESTED_ADDRESS_FAMILY && kind != TS_ATTR_EVEN_PORT
+        && kind != TURN_ATTR_REQUESTED_TRANSPORT && kind != TS_ATTR_RESERVATION_TOKEN
+}
+
+priv fn TurnServer.stun(mut s: TurnServer, now: u64, from: Addr, d: [u8], mut out: Vec<TurnStep>) {
+    let m = ts_read(d) ?? return
+    if m.kind == TURN_TYPE_SEND_INDICATION {
+        s.send_indication(now, from, d, m, mut out)
+        return
+    }
+    if d.len > TS_MAX_REQUEST { return }
+    if m.kind == TS_BINDING {
+        s.binding(from, d, m, mut out)
+    } else if m.kind == TURN_TYPE_ALLOCATE_REQUEST || m.kind == TURN_TYPE_REFRESH_REQUEST
+        || m.kind == TURN_TYPE_PERMISSION_REQUEST || m.kind == TURN_TYPE_CHANNEL_REQUEST {
+        s.request(now, from, d, m, mut out)
+    }
+}
+
+/// RFC 8489, section 6.3.1: a Binding request needs no login.
+priv fn TurnServer.binding(s: TurnServer, from: Addr, d: [u8], m: TsMessage, mut out: Vec<TurnStep>) {
+    if m.has_unknown {
+        ts_unknown(from, d, m, .None, mut out)
+        return
+    }
+    let msg = std.bytes.Bytes.new()
+    push_header(mut msg, TS_BINDING | 0x0100, m.transaction)
+    push_xor_address(mut msg, ATTR_XOR_MAPPED_ADDRESS, m.transaction, from)
+    ts_send(from, move msg, .None, mut out)
+}
+
+/// RFC 8656, section 11.2.
+priv fn TurnServer.send_indication(mut s: TurnServer, now: u64, from: Addr, d: [u8], m: TsMessage, mut out: Vec<TurnStep>) {
+    if m.has_unknown { return }
+    let i = s.clients.get_cloned(from) ?? return
+    if s.slots[i].state != .Open || s.slots[i].until <= now { return }
+    let .Some(peer) = m.peer else { return }
+    let .Some(data) = m.data else { return }
+    let to = turn_read_xor_addr(d, peer.from, peer.len, m.transaction) ?? return
+    if to.is_v6 != s.slots[i].relayed.is_v6 || to.port == 0 || !s.has_permission(i, now, to.ip) { return }
+    out.push(.ToPeer { relay: s.relay_of(i), to, bytes: std.slice.to_vec(d[data.from..data.from + data.len]) })
+}
+
+/// Checks the login of a request (RFC 8489, section 9.2.4) and what all methods have in common (RFC 8656, section 5).
+priv fn TurnServer.request(mut s: TurnServer, now: u64, from: Addr, d: [u8], m: TsMessage, mut out: Vec<TurnStep>) {
+    let .Some(integrity_at) = m.integrity_at else {
+        s.challenge(now, from, m, 401, mut out)
+        return
+    }
+    let .Some(name) = m.username else {
+        ts_refuse(from, m, 400, mut out)
+        return
+    }
+    let .Some(realm) = m.realm else {
+        ts_refuse(from, m, 400, mut out)
+        return
+    }
+    let .Some(nonce) = m.nonce else {
+        ts_refuse(from, m, 400, mut out)
+        return
+    }
+    if name.len > TURN_MAX_USERNAME {
+        ts_refuse(from, m, 400, mut out)
+        return
+    }
+    let username = std.bytes.to_str(d[name.from..name.from + name.len]) catch {
+        std.Malformed { .. } => {
+            ts_refuse(from, m, 400, mut out)
+            return
+        },
+    }
+    let held = s.find(now, from, mut out)
+    let own: Option<u64> = .None
+    if held is .Some(i) && s.slots[i].username == username { own = .Some(i) }
+    let found = match own {
+        .Some(i) => Option.Some(s.slots[i].key),
+        .None => key_of(s, username),
+    }
+    let expected: [u8] = s.realm
+    if found is .None || !std.bytes.eq(d[realm.from..realm.from + realm.len], expected) {
+        s.challenge(now, from, m, 401, mut out)
+        return
+    }
+    let key = found ?? [0; 16]
+    if !verify_integrity_key(d, integrity_at, key) {
+        s.challenge(now, from, m, 401, mut out)
+        return
+    }
+    // RFC 8656, section 7.2: an Allocate that is sent again gets the same answer.
+    if m.kind == TURN_TYPE_ALLOCATE_REQUEST && own is .Some(i) && s.slots[i].transaction == m.transaction {
+        if s.slots[i].state == .Open { s.allocated(now, i, m.transaction, mut out) }
+        return
+    }
+    if !s.is_fresh(now, from, d[nonce.from..nonce.from + nonce.len]) {
+        s.stale(now, from, m, key, mut out)
+        return
+    }
+    if m.kind == TURN_TYPE_ALLOCATE_REQUEST {
+        if held is .Some(_) {
+            ts_error(from, m.kind, m.transaction, 437, key, mut out)
+        } else if s.has_run_out(now, username) {
+            s.challenge(now, from, m, 401, mut out)
+        } else if m.has_unknown {
+            ts_unknown(from, d, m, .Some(key), mut out)
+        } else {
+            s.allocate(now, from, d, m, username, key, mut out)
+        }
+        return
+    }
+    let .Some(i) = held else {
+        ts_error(from, m.kind, m.transaction, 437, key, mut out)
+        return
+    }
+    if own is .None {
+        ts_error(from, m.kind, m.transaction, 441, key, mut out)
+    } else if s.slots[i].state != .Open {
+        ts_error(from, m.kind, m.transaction, 437, key, mut out)
+    } else if m.has_unknown {
+        ts_unknown(from, d, m, .Some(key), mut out)
+    } else if m.kind == TURN_TYPE_REFRESH_REQUEST {
+        s.refresh(now, i, d, m, mut out)
+    } else if m.kind == TURN_TYPE_PERMISSION_REQUEST {
+        s.create_permission(now, i, d, m, mut out)
+    } else {
+        s.channel_bind(now, i, d, m, mut out)
+    }
+}
+
+priv fn key_of(s: TurnServer, username: str) -> Option<[u8; 16]> {
+    match s.logins {
+        .Accounts(keys) => keys.get_cloned(username),
+        .Shared(secret) => {
+            if time_of(username) is .None { return .None }
+            let name: [u8] = username
+            let password = std.enc.base64_str(std.crypto.hmac_sha1(secret, name), .Standard)
+            .Some(turn_key(username, s.realm, password))
+        },
+    }
+}
+
+/// The `TIME` of `TIME:NAME`.
+priv fn time_of(username: str) -> Option<u64> {
+    let colon = username.find(":") catch { std.NotFound { .. } => return .None }
+    let time = std.num.parse_u64(username[..colon]) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    .Some(time)
+}
+
+priv fn TurnServer.has_run_out(s: TurnServer, now: u64, username: str) -> bool {
+    if !(s.logins is .Shared(_)) { return false }
+    let unix_now = s.unix_start.saturating_add(now.saturating_sub(s.start) / TS_SEC_NS)
+    (time_of(username) ?? 0) <= unix_now
+}
+
+/// The time and a MAC over it and the client's address, so that we need not remember what we gave out.
+priv fn TurnServer.nonce_for(s: TurnServer, secs: u32, from: Addr) -> str {
+    let bytes: [u8; 24] = [0; 24]
+    std.bytes.store_u32_be_slice(mut bytes, 0, secs)
+    std.bytes.store_u16_be_slice(mut bytes, 4, from.port)
+    bytes[6] = if from.is_v6 { 1 } else { 0 }
+    bytes[7] = if from.via == .Tcp { 1 } else { 0 }
+    for i in 0..16 { bytes[8 + i] = from.ip[i] }
+    let mac = std.crypto.hmac_sha256(s.secret, bytes)
+    let out: str = ""
+    std.text.push_hex_u64(mut out, secs.to_u64(), 8)
+    std.text.push_hex_u64(mut out, std.bytes.load_u64_be(mac, 0), 16)
+    out
+}
+
+priv fn seconds(now: u64) -> u32 { (now / TS_SEC_NS).to_u32() }
+
+/// Whether `nonce` is one of ours for this client and less than an hour old.
+priv fn TurnServer.is_fresh(s: TurnServer, now: u64, from: Addr, nonce: [u8]) -> bool {
+    if nonce.len != 24 { return false }
+    let secs: u32 = 0
+    for c in nonce[0..8] {
+        let digit: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return false }
+        secs = (secs << 4) | digit.to_u32()
+    }
+    let ours: [u8] = s.nonce_for(secs, from)
+    seconds(now).wrapping_sub(secs) < TS_NONCE_SECS && std.crypto.ct_eq(ours, nonce)
+}
+
+/// Appends the header's length, MESSAGE-INTEGRITY if there is a key, and gives the message out.
+priv fn ts_send(to: Addr, move msg: std.bytes.Bytes, key: Option<[u8; 16]>, mut out: Vec<TurnStep>) {
+    match key {
+        .Some(k) => write_integrity_and_fingerprint_key(mut msg, 0, k),
+        .None => msg.put_u16_be(2, (msg.len() - 20).to_u16()),
+    }
+    out.push(.ToClient { to, bytes: msg.into_vec() })
+}
+
+/// An error response without a reason phrase and without SOFTWARE, to stay small.
+priv fn ts_error_message(method: u16, transaction: [u8; 12], code: u16) -> std.bytes.Bytes {
+    let msg = std.bytes.Bytes.new()
+    push_header(mut msg, method | 0x0110, transaction)
+    msg.push_u16_be(ATTR_ERROR_CODE)
+    msg.push_u16_be(4)
+    msg.push_u16_be(0)
+    msg.push_byte((code / 100).to_u8())
+    msg.push_byte((code % 100).to_u8())
+    msg
+}
+
+priv fn ts_error(to: Addr, method: u16, transaction: [u8; 12], code: u16, key: [u8; 16], mut out: Vec<TurnStep>) {
+    ts_send(to, ts_error_message(method, transaction, code), .Some(key), mut out)
+}
+
+/// An error to a request whose login we have not checked.
+priv fn ts_refuse(to: Addr, m: TsMessage, code: u16, mut out: Vec<TurnStep>) {
+    ts_send(to, ts_error_message(m.kind, m.transaction, code), .None, mut out)
+}
+
+priv fn TurnServer.push_realm_and_nonce(s: TurnServer, now: u64, from: Addr, mut msg: std.bytes.Bytes) {
+    turn_push_attr_text(mut msg, ATTR_REALM, s.realm)
+    turn_push_attr_text(mut msg, ATTR_NONCE, s.nonce_for(seconds(now), from))
+}
+
+/// The answer to a request without a good login. It is the same whether the name exists or not.
+priv fn TurnServer.challenge(s: TurnServer, now: u64, from: Addr, m: TsMessage, code: u16, mut out: Vec<TurnStep>) {
+    let msg = ts_error_message(m.kind, m.transaction, code)
+    s.push_realm_and_nonce(now, from, mut msg)
+    ts_send(from, move msg, .None, mut out)
+}
+
+priv fn TurnServer.stale(s: TurnServer, now: u64, from: Addr, m: TsMessage, key: [u8; 16], mut out: Vec<TurnStep>) {
+    let msg = ts_error_message(m.kind, m.transaction, 438)
+    s.push_realm_and_nonce(now, from, mut msg)
+    ts_send(from, move msg, .Some(key), mut out)
+}
+
+/// 420 with the first few attributes we don't understand (RFC 8489, section 6.3.1).
+priv fn ts_unknown(to: Addr, d: [u8], m: TsMessage, key: Option<[u8; 16]>, mut out: Vec<TurnStep>) {
+    let unknown: Vec<u16> = []
+    let at: u64 = 20
+    while at < m.end && unknown.len() < TS_MAX_UNKNOWN {
+        let kind = std.bytes.load_u16_be(d, at)
+        if is_unknown(kind) && !unknown.contains(kind) { unknown.push(kind) }
+        at += 4 + (std.bytes.load_u16_be(d, at + 2).to_u64() + 3) / 4 * 4
+    }
+    let msg = ts_error_message(m.kind, m.transaction, 420)
+    msg.push_u16_be(ATTR_UNKNOWN_ATTRIBUTES)
+    msg.push_u16_be((unknown.len() * 2).to_u16())
+    for kind in unknown { msg.push_u16_be(kind) }
+    if unknown.len() % 2 != 0 { msg.push_u16_be(0) }
+    ts_send(to, move msg, key, mut out)
+}
+
+/// The lifetime a client gets for what it asks (RFC 8656, sections 7.2 and 8.2).
+priv fn lifetime_of(d: [u8], asked: Option<TsSpan>) -> Option<u32> {
+    let .Some(span) = asked else { return .Some(TS_MIN_LIFETIME) }
+    if span.len != 4 { return .None }
+    let value = std.bytes.load_u32_be(d, span.from)
+    .Some(std.num.min<u32>(std.num.max<u32>(value, TS_MIN_LIFETIME), TS_MAX_LIFETIME))
+}
+
+priv fn TurnServer.set_end(mut s: TurnServer, now: u64, i: u64, lifetime: u32) {
+    s.slots[i].until = now.saturating_add(lifetime.to_u64() * TS_SEC_NS)
+    s.next_end = std.num.min<u64>(s.next_end, s.slots[i].until)
+}
+
+/// The checks of RFC 8656, section 7.2, in its order.
+priv fn TurnServer.allocate(mut s: TurnServer, now: u64, from: Addr, d: [u8], m: TsMessage, username: str, key: [u8; 16],
+    mut out: Vec<TurnStep>) {
+    let method = m.kind
+    let tx = m.transaction
+    let lifetime = lifetime_of(d, m.lifetime)
+    let transport = m.transport ?? TsSpan { from: 0, len: 0 }
+    if transport.len != 4 || lifetime is .None {
+        ts_error(from, method, tx, 400, key, mut out)
+        return
+    }
+    if d[transport.from] != 17 {
+        ts_error(from, method, tx, 442, key, mut out)
+        return
+    }
+    if m.token {
+        let code: u16 = if m.even_port || m.family is .Some(_) { 400 } else { 508 }
+        ts_error(from, method, tx, code, key, mut out)
+        return
+    }
+    let is_v6 = false
+    if m.family is .Some(family) {
+        if family.len != 4 || (d[family.from] != 1 && !(d[family.from] == 2 && s.has_v6)) {
+            ts_error(from, method, tx, 440, key, mut out)
+            return
+        }
+        is_v6 = d[family.from] == 2
+    }
+    // We can't choose a port, so we have none with an even number to give.
+    if m.even_port {
+        ts_error(from, method, tx, 508, key, mut out)
+        return
+    }
+    // RFC 8656, sections 21.1.7 and 21.4: no loop through a tunnel or through one of our own relays.
+    if is_tunnel(from) || (from.via == .Udp && s.relays.contains(from)) {
+        ts_error(from, method, tx, 403, key, mut out)
+        return
+    }
+    if s.clients.len() >= s.max_allocations {
+        ts_error(from, method, tx, 508, key, mut out)
+        return
+    }
+    let user = s.user_of(username)
+    let count = s.users.get_cloned(user) ?? 0
+    if count >= s.max_per_user {
+        ts_error(from, method, tx, 486, key, mut out)
+        return
+    }
+    let i = s.free.pop() catch {
+        std.NotFound { .. } => {
+            s.slots.push(TsAllocation {
+                generation: 1, state: .Free, client: from, username: "", key, transaction: tx, relayed: from, until: 0,
+                permissions: [], channels: [],
+            })
+            s.slots.len() - 1
+        },
+    }
+    s.users.insert(move user, count + 1)
+    s.clients.insert(from, i)
+    s.slots[i].state = .Opening
+    s.slots[i].client = from
+    s.slots[i].username = username.clone()
+    s.slots[i].key = key
+    s.slots[i].transaction = tx
+    s.set_end(now, i, lifetime ?? TS_MIN_LIFETIME)
+    out.push(.Open { relay: s.relay_of(i), is_v6 })
+}
+
+priv fn push_lifetime(mut msg: std.bytes.Bytes, lifetime: u32) {
+    msg.push_u16_be(TURN_ATTR_LIFETIME)
+    msg.push_u16_be(4)
+    msg.push_u32_be(lifetime)
+}
+
+priv fn TurnServer.allocated(s: TurnServer, now: u64, i: u64, transaction: [u8; 12], mut out: Vec<TurnStep>) {
+    let client = s.slots[i].client
+    let msg = std.bytes.Bytes.new()
+    push_header(mut msg, TURN_TYPE_ALLOCATE_SUCCESS, transaction)
+    push_xor_address(mut msg, TURN_ATTR_XOR_RELAYED_ADDRESS, transaction, s.slots[i].relayed)
+    push_xor_address(mut msg, ATTR_XOR_MAPPED_ADDRESS, transaction, client)
+    push_lifetime(mut msg, ((s.slots[i].until.saturating_sub(now) + TS_SEC_NS - 1) / TS_SEC_NS).to_u32())
+    ts_send(client, move msg, .Some(s.slots[i].key), mut out)
+}
+
+/// RFC 8656, section 8.2.
+priv fn TurnServer.refresh(mut s: TurnServer, now: u64, i: u64, d: [u8], m: TsMessage, mut out: Vec<TurnStep>) {
+    let client = s.slots[i].client
+    let key = s.slots[i].key
+    if m.family is .Some(family) {
+        let ours: u8 = if s.slots[i].relayed.is_v6 { 2 } else { 1 }
+        if family.len != 4 || d[family.from] != ours {
+            ts_error(client, m.kind, m.transaction, 443, key, mut out)
+            return
+        }
+    }
+    let is_end = false
+    if m.lifetime is .Some(span) && span.len == 4 { is_end = std.bytes.load_u32_be(d, span.from) == 0 }
+    let asked = lifetime_of(d, m.lifetime)
+    let .Some(clamped) = asked else {
+        ts_error(client, m.kind, m.transaction, 400, key, mut out)
+        return
+    }
+    let lifetime: u32 = if is_end { 0 } else { clamped }
+    let msg = std.bytes.Bytes.new()
+    push_header(mut msg, TURN_TYPE_REFRESH_SUCCESS, m.transaction)
+    push_lifetime(mut msg, lifetime)
+    ts_send(client, move msg, .Some(key), mut out)
+    if is_end {
+        s.release(i, mut out)
+    } else {
+        s.set_end(now, i, lifetime)
+    }
+}
+
+/// Teredo and 6to4, which RFC 8656, section 21.4, forbids.
+priv fn is_tunnel(a: Addr) -> bool {
+    a.is_v6 && a.ip[0] == 0x20 && (a.ip[1] == 2 || (a.ip[1] == 1 && a.ip[2] == 0 && a.ip[3] == 0))
+}
+
+/// Whether the four bytes of an IPv4 address are of the public internet (IANA special-purpose address registry).
+priv fn is_public_v4(a: u8, b: u8, c: u8, d: u8) -> bool {
+    if a == 0 || a == 10 || a == 127 || a >= 224 { return false }
+    if a == 100 && b & 0xc0 == 64 { return false }
+    if a == 169 && b == 254 { return false }
+    if a == 172 && b & 0xf0 == 16 { return false }
+    if a == 192 && (b == 168 || (b == 0 && (c == 0 || c == 2)) || (b == 88 && c == 99)) { return false }
+    if a == 198 && (b & 0xfe == 18 || (b == 51 && c == 100)) { return false }
+    if a == 203 && b == 0 && c == 113 { return false }
+    // Azure's host, which answers its machines at a public address.
+    !(a == 168 && b == 63 && c == 129 && d == 16)
+}
+
+/// For IPv6 only global unicast (2000::/3) without the special blocks in it, and NAT64 to a public IPv4 address.
+priv fn is_public(a: Addr) -> bool {
+    let ip = a.ip
+    if !a.is_v6 { return is_public_v4(ip[0], ip[1], ip[2], ip[3]) }
+    if ip[0] == 0 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b {
+        for i in 4..12 { if ip[i] != 0 { return false } }
+        return is_public_v4(ip[12], ip[13], ip[14], ip[15])
+    }
+    if ip[0] & 0xe0 != 0x20 { return false }
+    if ip[0] == 0x20 && ip[1] == 1 && (ip[2] & 0xfe == 0 || (ip[2] == 0x0d && ip[3] == 0xb8)) { return false }
+    !(ip[0] == 0x20 && ip[1] == 2) && !(ip[0] == 0x3f && ip[1] == 0xff && ip[2] & 0xf0 == 0)
+}
+
+priv fn may_reach(s: TurnServer, peer: Addr) -> bool {
+    !is_tunnel(peer) && (s.peers == .All || is_public(peer))
+}
+
+priv fn TurnServer.has_permission(s: TurnServer, i: u64, now: u64, ip: [u8; 16]) -> bool {
+    for p in s.slots[i].permissions {
+        if p.ip == ip { return p.until > now }
+    }
+    false
+}
+
+priv fn TurnServer.permit(mut s: TurnServer, i: u64, now: u64, ip: [u8; 16]) {
+    let until = now.saturating_add(TS_PERMISSION_NS)
+    for p in mut s.slots[i].permissions {
+        if p.ip == ip {
+            p.until = until
+            return
+        }
+    }
+    s.slots[i].permissions.push(TsPermission { ip, until })
+}
+
+/// The 4xx that a peer address in a request earns, if any.
+priv fn TurnServer.peer_error(s: TurnServer, i: u64, peer: Addr) -> Option<u16> {
+    if peer.is_v6 != s.slots[i].relayed.is_v6 { return .Some(443) }
+    if !may_reach(s, peer) { return .Some(403) }
+    .None
+}
+
+/// Every XOR-PEER-ADDRESS of a request.
+priv fn peers_of(d: [u8], m: TsMessage) -> Option<Vec<Addr>> {
+    let out: Vec<Addr> = []
+    let at: u64 = 20
+    while at < m.end {
+        let len = std.bytes.load_u16_be(d, at + 2).to_u64()
+        if std.bytes.load_u16_be(d, at) == TURN_ATTR_XOR_PEER_ADDRESS {
+            let peer = turn_read_xor_addr(d, at + 4, len, m.transaction) ?? return .None
+            out.push(peer)
+        }
+        at += 4 + (len + 3) / 4 * 4
+    }
+    .Some(out)
+}
+
+/// RFC 8656, section 10.2. All the addresses get a permission, or none does. Their ports mean nothing.
+priv fn TurnServer.create_permission(mut s: TurnServer, now: u64, i: u64, d: [u8], m: TsMessage, mut out: Vec<TurnStep>) {
+    let client = s.slots[i].client
+    let key = s.slots[i].key
+    let peers = peers_of(d, m) ?? []
+    if peers.is_empty() {
+        ts_error(client, m.kind, m.transaction, 400, key, mut out)
+        return
+    }
+    for peer in peers {
+        let code = s.peer_error(i, peer)
+        if code is .Some(c) {
+            ts_error(client, m.kind, m.transaction, c, key, mut out)
+            return
+        }
+    }
+    s.slots[i].permissions.retain(|p| p.until > now)
+    let new: Vec<[u8; 16]> = []
+    for peer in peers {
+        if !s.has_permission(i, now, peer.ip) && !new.contains(peer.ip) { new.push(peer.ip) }
+    }
+    if s.slots[i].permissions.len() + new.len() > TS_MAX_PERMISSIONS {
+        ts_error(client, m.kind, m.transaction, 508, key, mut out)
+        return
+    }
+    for peer in peers { s.permit(i, now, peer.ip) }
+    let msg = std.bytes.Bytes.new()
+    push_header(mut msg, TURN_TYPE_PERMISSION_SUCCESS, m.transaction)
+    ts_send(client, move msg, .Some(key), mut out)
+}
+
+/// RFC 8656, section 12.2.
+priv fn TurnServer.channel_bind(mut s: TurnServer, now: u64, i: u64, d: [u8], m: TsMessage, mut out: Vec<TurnStep>) {
+    let client = s.slots[i].client
+    let key = s.slots[i].key
+    let number_at = m.channel ?? TsSpan { from: 0, len: 0 }
+    let peer_at = m.peer ?? TsSpan { from: 0, len: 0 }
+    let number: u16 = if number_at.len == 4 { std.bytes.load_u16_be(d, number_at.from) } else { 0 }
+    let read = turn_read_xor_addr(d, peer_at.from, peer_at.len, m.transaction)
+    let .Some(peer) = read else {
+        ts_error(client, m.kind, m.transaction, 400, key, mut out)
+        return
+    }
+    if number < 0x4000 || number > 0x4fff {
+        ts_error(client, m.kind, m.transaction, 400, key, mut out)
+        return
+    }
+    let error = s.peer_error(i, peer)
+    if error is .Some(code) {
+        ts_error(client, m.kind, m.transaction, code, key, mut out)
+        return
+    }
+    if peer.port == 0 {
+        ts_error(client, m.kind, m.transaction, 403, key, mut out)
+        return
+    }
+    s.slots[i].channels.retain(|c| c.until > now)
+    s.slots[i].permissions.retain(|p| p.until > now)
+    let found: Option<u64> = .None
+    for at in 0..s.slots[i].channels.len() {
+        let c = s.slots[i].channels[at]
+        let same_peer = c.peer == peer
+        if same_peer != (c.number == number) {
+            ts_error(client, m.kind, m.transaction, 400, key, mut out)
+            return
+        }
+        if same_peer { found = .Some(at) }
+    }
+    let is_full = (found is .None && s.slots[i].channels.len() >= TS_MAX_CHANNELS)
+        || (!s.has_permission(i, now, peer.ip) && s.slots[i].permissions.len() >= TS_MAX_PERMISSIONS)
+    if is_full {
+        ts_error(client, m.kind, m.transaction, 508, key, mut out)
+        return
+    }
+    let until = now.saturating_add(TS_CHANNEL_NS)
+    match found {
+        .Some(at) => s.slots[i].channels[at].until = until,
+        .None => s.slots[i].channels.push(TsChannel { number, peer, until }),
+    }
+    s.permit(i, now, peer.ip)
+    let msg = std.bytes.Bytes.new()
+    push_header(mut msg, TURN_TYPE_CHANNEL_SUCCESS, m.transaction)
+    ts_send(client, move msg, .Some(key), mut out)
+}

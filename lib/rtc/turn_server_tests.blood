@@ -1,0 +1,891 @@
+namespace rtc
+
+priv const TST_SEC: u64 = 1_000_000_000
+priv const TST_REALM: str = "example.org"
+priv const TST_UNIX: u64 = 1_700_000_000
+
+priv fn tst_addr(a: u8, b: u8, c: u8, d: u8, port: u16) -> Addr {
+    Addr { ip: [a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port }
+}
+
+priv fn tst_v6(head: [u8], last: u8, port: u16) -> Addr {
+    let ip: [u8; 16] = [0; 16]
+    for i in 0..head.len { ip[i] = head[i] }
+    ip[15] = last
+    Addr { is_v6: true, ip, port }
+}
+
+priv fn tst_client_addr(n: u8) -> Addr { tst_addr(93, 184, 0, n, 40000) }
+priv fn tst_peer_addr(n: u8) -> Addr { tst_addr(93, 184, 1, n, 5000) }
+priv fn tst_relay_addr(n: u64) -> Addr { tst_addr(93, 184, 2, 1, (50000 + n % 10000).to_u16()) }
+
+priv fn tst_accounts() -> TurnLogins {
+    .Accounts([
+        TurnLogin { username: "alice", password: "wonderland" },
+        TurnLogin { username: "bob", password: "builder" },
+    ])
+}
+
+priv fn tst_config() -> TurnServerConfig {
+    TurnServerConfig { realm: TST_REALM, logins: tst_accounts() }
+}
+
+priv fn tst_server(move config: TurnServerConfig) -> TurnServer {
+    TurnServer.new(move config, [9; 32], 0, TST_UNIX)
+}
+
+/// One side of a conversation with the server, with what it needs to sign.
+priv struct TstClient {
+    priv from: Addr,
+    priv username: str,
+    priv password: str,
+    priv nonce: str,
+    priv count: u8,
+}
+
+priv fn tst_client(n: u8, username: str, password: str) -> TstClient {
+    TstClient { from: tst_client_addr(n), username: username.clone(), password: password.clone(), nonce: "", count: 0 }
+}
+
+priv fn tst_alice(n: u8) -> TstClient { tst_client(n, "alice", "wonderland") }
+priv fn tst_bob(n: u8) -> TstClient { tst_client(n, "bob", "builder") }
+
+priv fn tst_attr(mut out: std.bytes.Bytes, kind: u16, value: [u8]) {
+    out.push_u16_be(kind)
+    out.push_u16_be(value.len.to_u16())
+    out.push_bytes(value)
+    for _ in value.len..(value.len + 3) / 4 * 4 { out.push_byte(0) }
+}
+
+priv fn tst_u32(value: u32) -> [u8; 4] {
+    let out: [u8; 4] = [0; 4]
+    std.bytes.store_u32_be_slice(mut out, 0, value)
+    out
+}
+
+priv fn tst_transport() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    tst_attr(mut out, TURN_ATTR_REQUESTED_TRANSPORT, [17, 0, 0, 0])
+    out
+}
+
+priv fn tst_tx(n: u8) -> [u8; 12] { [n, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] }
+
+priv fn tst_unsigned(kind: u16, tx: [u8; 12], attrs: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push_header(mut out, kind, tx)
+    out.push_bytes(attrs)
+    out.put_u16_be(2, attrs.len.to_u16())
+    out.into_vec()
+}
+
+priv fn tst_signed(c: TstClient, kind: u16, tx: [u8; 12], attrs: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push_header(mut out, kind, tx)
+    out.push_bytes(attrs)
+    tst_attr(mut out, ATTR_USERNAME, c.username)
+    tst_attr(mut out, ATTR_REALM, TST_REALM)
+    tst_attr(mut out, ATTR_NONCE, c.nonce)
+    write_integrity_and_fingerprint_key(mut out, 0, turn_key(c.username, TST_REALM, c.password))
+    out.into_vec()
+}
+
+priv fn tst_receive(mut s: TurnServer, now: u64, from: Addr, packet: [u8]) -> Vec<TurnStep> {
+    let out: Vec<TurnStep> = []
+    s.receive(now, from, packet, mut out)
+    out
+}
+
+priv fn tst_from_peer(mut s: TurnServer, now: u64, relay: u64, from: Addr, bytes: [u8]) -> Vec<TurnStep> {
+    let out: Vec<TurnStep> = []
+    s.from_peer(now, relay, from, bytes, mut out)
+    out
+}
+
+priv fn tst_tick(mut s: TurnServer, now: u64) -> Vec<TurnStep> {
+    let out: Vec<TurnStep> = []
+    s.tick(now, mut out)
+    out
+}
+
+/// The one answer among `steps`, or an empty message if there is none.
+priv fn tst_answer(steps: Vec<TurnStep>) -> SrvMsg {
+    for step in steps {
+        if step is .ToClient { bytes, .. } {
+            if srv_parse(bytes) is .Some(m) { return m }
+        }
+    }
+    SrvMsg {
+        msg_type: 0, tx: tst_tx(0), kinds: [], username: .None, realm: .None, nonce: .None, mi_at: .None, fp_at: .None,
+        peer: .None, data: .None, channel: .None, lifetime: .None, transport: .None, family: .None, error: .None,
+        mapped: .None, relayed: .None,
+    }
+}
+
+priv fn tst_code(steps: Vec<TurnStep>) -> u16 { tst_answer(steps).error ?? 0 }
+
+priv fn tst_opened_relay(steps: Vec<TurnStep>) -> u64 {
+    for step in steps { if step is .Open { relay, .. } { return relay } }
+    0
+}
+
+priv fn tst_nonce(mut s: TurnServer, now: u64, mut c: TstClient) {
+    let steps = tst_receive(mut s, now, c.from, tst_unsigned(TURN_TYPE_ALLOCATE_REQUEST, tst_tx(0), []))
+    c.nonce = tst_answer(steps).nonce ?? ""
+}
+
+/// A signed request with a transaction of its own.
+priv fn tst_ask(mut s: TurnServer, now: u64, mut c: TstClient, kind: u16, attrs: [u8]) -> Vec<TurnStep> {
+    c.count = c.count.wrapping_add(1)
+    let packet = tst_signed(c, kind, tst_tx(c.count), attrs)
+    tst_receive(mut s, now, c.from, packet)
+}
+
+/// Gets an allocation and returns its relay number.
+priv fn tst_allocate(mut s: TurnServer, now: u64, mut c: TstClient) -> u64 {
+    tst_nonce(mut s, now, mut c)
+    let steps = tst_ask(mut s, now, mut c, TURN_TYPE_ALLOCATE_REQUEST, tst_transport().into_vec())
+    let relay = tst_opened_relay(steps)
+    if relay == 0 { return 0 }
+    let out: Vec<TurnStep> = []
+    s.opened(now, relay, tst_relay_addr(relay), mut out)
+    relay
+}
+
+priv fn tst_peers(peers: [Addr], tx: u8) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for p in peers { push_xor_address(mut out, TURN_ATTR_XOR_PEER_ADDRESS, tst_tx(tx), p) }
+    out
+}
+
+priv fn tst_permit(mut s: TurnServer, now: u64, mut c: TstClient, peers: [Addr]) -> Vec<TurnStep> {
+    let attrs = tst_peers(peers, c.count.wrapping_add(1))
+    tst_ask(mut s, now, mut c, TURN_TYPE_PERMISSION_REQUEST, attrs.into_vec())
+}
+
+priv fn tst_bind(mut s: TurnServer, now: u64, mut c: TstClient, number: u16, peer: Addr) -> Vec<TurnStep> {
+    let attrs = std.bytes.Bytes.new()
+    tst_attr(mut attrs, TURN_ATTR_CHANNEL_NUMBER, [(number >> 8).to_u8(), number.to_u8(), 0, 0])
+    push_xor_address(mut attrs, TURN_ATTR_XOR_PEER_ADDRESS, tst_tx(c.count.wrapping_add(1)), peer)
+    tst_ask(mut s, now, mut c, TURN_TYPE_CHANNEL_REQUEST, attrs.into_vec())
+}
+
+priv fn tst_indication(peer: Addr, data: [u8]) -> Vec<u8> {
+    let attrs = tst_peers([peer], 1)
+    tst_attr(mut attrs, TURN_ATTR_DATA, data)
+    tst_unsigned(TURN_TYPE_SEND_INDICATION, tst_tx(1), attrs.view_of())
+}
+
+priv fn tst_channel_data(number: u16, data: [u8]) -> Vec<u8> { channel_data_of(number, data, false) }
+
+priv fn tst_goes_to(steps: Vec<TurnStep>, peer: Addr, data: [u8]) -> bool {
+    steps.len() == 1 && match steps[0] {
+        .ToPeer { to, bytes, .. } => to == peer && std.bytes.eq(bytes, data),
+        _ => false,
+    }
+}
+
+priv fn tst_has_close(steps: Vec<TurnStep>, relay: u64) -> bool {
+    steps.any(|step| step == .Close { relay })
+}
+
+test "the RFC 5769 section 2.4 request is read and its long-term login checks" {
+    let request = tnt_hex("000100602112a44278ad3433c6ad72c029da412e00060012e3839ee38388e383aae38383e382afe382b900000015001c662f2f3439396b39353464364f4c33346f4c394653547679363473410014000b6578616d706c652e6f72670000080014f67024656dd64a3e02b8e0712e85c9a28ca89666")
+    let user: str = "\u{30de}\u{30c8}\u{30ea}\u{30c3}\u{30af}\u{30b9}"
+    let s = tst_server(TurnServerConfig { realm: TST_REALM, logins: .Accounts([TurnLogin { username: user.clone(), password: "TheMatrIX" }]) })
+    let read = ts_read(request)
+    let .Some(m) = read else {
+        assert false
+        return
+    }
+    let name = m.username ?? TsSpan { from: 0, len: 0 }
+    assert std.bytes.eq(request.view_of()[name.from..name.from + name.len], user)
+    let key = key_of(s, user) ?? [0; 16]
+    assert verify_integrity_key(request, m.integrity_at ?? 0, key)
+    assert !m.has_unknown
+}
+
+test "a Binding request is answered without a login, with nothing but the address" {
+    let s = tst_server(tst_config())
+    let steps = tst_receive(mut s, 0, tst_client_addr(1), tst_unsigned(0x0001, tst_tx(3), []))
+    let m = tst_answer(steps)
+    assert m.msg_type == 0x0101 && m.mapped == .Some(tst_client_addr(1))
+    assert m.kinds == [ATTR_XOR_MAPPED_ADDRESS]
+}
+
+test "without a login the answer is small and says where to log in" {
+    let s = tst_server(tst_config())
+    let request = tst_unsigned(TURN_TYPE_ALLOCATE_REQUEST, tst_tx(1), tst_transport().view_of())
+    let steps = tst_receive(mut s, 0, tst_client_addr(1), request)
+    let m = tst_answer(steps)
+    assert m.msg_type == TURN_TYPE_ALLOCATE_ERROR && m.error == .Some(401u16) && m.realm == .Some(TST_REALM)
+    assert (m.nonce ?? "").len() == 24
+    assert m.kinds == [ATTR_ERROR_CODE, ATTR_REALM, ATTR_NONCE]
+    assert steps.any(|step| match step { .ToClient { bytes, .. } => bytes.len() <= 80, _ => false })
+}
+
+test "a wrong password and a name that does not exist get the same answer" {
+    let s = tst_server(tst_config())
+    let wrong = tst_client(1, "alice", "guess")
+    let nobody = tst_client(1, "carol", "guess")
+    tst_nonce(mut s, 0, mut wrong)
+    tst_nonce(mut s, 0, mut nobody)
+    let first = tst_ask(mut s, 0, mut wrong, TURN_TYPE_ALLOCATE_REQUEST, tst_transport().view_of())
+    let second = tst_ask(mut s, 0, mut nobody, TURN_TYPE_ALLOCATE_REQUEST, tst_transport().view_of())
+    assert tst_code(first) == 401
+    assert first == second
+}
+
+test "a login that lacks its name, realm or nonce is a bad request" {
+    let s = tst_server(tst_config())
+    let attrs = tst_transport()
+    tst_attr(mut attrs, ATTR_MESSAGE_INTEGRITY, [0; 20])
+    let steps = tst_receive(mut s, 0, tst_client_addr(1), tst_unsigned(TURN_TYPE_ALLOCATE_REQUEST, tst_tx(1), attrs.view_of()))
+    assert tst_code(steps) == 400
+}
+
+test "a nonce is good for an hour and for one address" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let _ = tst_allocate(mut s, 0, mut c)
+    let in_time = tst_ask(mut s, 599 * TST_SEC, mut c, TURN_TYPE_REFRESH_REQUEST, tst_u32_attr(3600))
+    assert tst_answer(in_time).msg_type == TURN_TYPE_REFRESH_SUCCESS
+    let late = tst_ask(mut s, 3600 * TST_SEC, mut c, TURN_TYPE_REFRESH_REQUEST, [])
+    let m = tst_answer(late)
+    assert m.error == .Some(438u16) && (m.nonce ?? "") != c.nonce && m.mi_at is .Some(_)
+    c.nonce = m.nonce ?? ""
+    assert tst_answer(tst_ask(mut s, 3600 * TST_SEC, mut c, TURN_TYPE_REFRESH_REQUEST, [])).msg_type == TURN_TYPE_REFRESH_SUCCESS
+    let other = tst_alice(2)
+    other.nonce = c.nonce.clone()
+    assert tst_code(tst_ask(mut s, 3600 * TST_SEC, mut other, TURN_TYPE_ALLOCATE_REQUEST, tst_transport().view_of())) == 438
+}
+
+priv fn tst_u32_attr(value: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    tst_attr(mut out, TURN_ATTR_LIFETIME, tst_u32(value))
+    out.into_vec()
+}
+
+test "an Allocate that is sent again gets the same success, and is ignored while the socket opens" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    tst_nonce(mut s, 0, mut c)
+    let request = tst_signed(c, TURN_TYPE_ALLOCATE_REQUEST, tst_tx(5), tst_transport().view_of())
+    let first = tst_receive(mut s, 0, c.from, request)
+    let relay = tst_opened_relay(first)
+    assert relay != 0
+    assert tst_receive(mut s, 0, c.from, request).is_empty()
+    let success: Vec<TurnStep> = []
+    s.opened(0, relay, tst_relay_addr(1), mut success)
+    let m = tst_answer(success)
+    assert m.msg_type == TURN_TYPE_ALLOCATE_SUCCESS && m.relayed == .Some(tst_relay_addr(1))
+    assert m.mapped == .Some(c.from) && m.lifetime == .Some(600u32) && m.mi_at is .Some(_)
+    assert tst_receive(mut s, 0, c.from, request) == success
+    // Another Allocate on the same address is not the same one.
+    assert tst_code(tst_ask(mut s, 0, mut c, TURN_TYPE_ALLOCATE_REQUEST, tst_transport().view_of())) == 437
+}
+
+test "an Allocate asks for UDP, and for nothing that we cannot give" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    tst_nonce(mut s, 0, mut c)
+    let code = tst_allocate_code(mut s, mut c, [])
+    assert code == 400
+    let tcp = std.bytes.Bytes.new()
+    tst_attr(mut tcp, TURN_ATTR_REQUESTED_TRANSPORT, [6, 0, 0, 0])
+    assert tst_allocate_code(mut s, mut c, tcp.view_of()) == 442
+    assert tst_allocate_code(mut s, mut c, tst_extra(TURN_ATTR_REQUESTED_ADDRESS_FAMILY, [2, 0, 0, 0])) == 440
+    assert tst_allocate_code(mut s, mut c, tst_extra(TURN_ATTR_REQUESTED_ADDRESS_FAMILY, [3, 0, 0, 0])) == 440
+    assert tst_allocate_code(mut s, mut c, tst_extra(TS_ATTR_EVEN_PORT, [0x80])) == 508
+    assert tst_allocate_code(mut s, mut c, tst_extra(TS_ATTR_RESERVATION_TOKEN, [1; 8])) == 508
+    let both = tst_transport()
+    tst_attr(mut both, TS_ATTR_EVEN_PORT, [0x80])
+    tst_attr(mut both, TS_ATTR_RESERVATION_TOKEN, [1; 8])
+    assert tst_allocate_code(mut s, mut c, both.view_of()) == 400
+    // ADDITIONAL-ADDRESS-FAMILY is optional to understand.
+    let steps = tst_ask(mut s, 0, mut c, TURN_TYPE_ALLOCATE_REQUEST, tst_extra(0x8000, [2, 0, 0, 0]))
+    assert tst_opened_relay(steps) != 0
+}
+
+priv fn tst_extra(kind: u16, value: [u8]) -> Vec<u8> {
+    let out = tst_transport()
+    tst_attr(mut out, kind, value)
+    out.into_vec()
+}
+
+priv fn tst_allocate_code(mut s: TurnServer, mut c: TstClient, attrs: [u8]) -> u16 {
+    tst_code(tst_ask(mut s, 0, mut c, TURN_TYPE_ALLOCATE_REQUEST, attrs))
+}
+
+test "an IPv6 relay is lent only by a server that has IPv6" {
+    let s = tst_server(TurnServerConfig { realm: TST_REALM, logins: tst_accounts(), has_v6: true })
+    let c = tst_alice(1)
+    tst_nonce(mut s, 0, mut c)
+    let steps = tst_ask(mut s, 0, mut c, TURN_TYPE_ALLOCATE_REQUEST, tst_extra(TURN_ATTR_REQUESTED_ADDRESS_FAMILY, [2, 0, 0, 0]))
+    assert steps.any(|step| match step { .Open { is_v6, .. } => is_v6, _ => false })
+}
+
+test "an attribute we must understand and don't is named in a 420" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    tst_nonce(mut s, 0, mut c)
+    let attrs = tst_extra(0x001a, [])
+    let steps = tst_ask(mut s, 0, mut c, TURN_TYPE_ALLOCATE_REQUEST, attrs)
+    assert tst_code(steps) == 420 && tst_listed(steps) == [0x001a]
+    let binding = tst_receive(mut s, 0, c.from, tst_unsigned(0x0001, tst_tx(1), attrs))
+    assert tst_code(binding) == 420
+    let _ = tst_allocate(mut s, 0, mut c)
+    let _ = tst_permit(mut s, 0, mut c, [tst_peer_addr(1)])
+    let send = tst_peers([tst_peer_addr(1)], 1)
+    tst_attr(mut send, TURN_ATTR_DATA, "hello")
+    tst_attr(mut send, 0x001a, [])
+    assert tst_receive(mut s, 0, c.from, tst_unsigned(TURN_TYPE_SEND_INDICATION, tst_tx(1), send.view_of())).is_empty()
+}
+
+priv fn tst_listed(steps: Vec<TurnStep>) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for step in steps {
+        if step is .ToClient { bytes, .. } {
+            let at: u64 = 20
+            while at + 4 <= bytes.len() {
+                let len = std.bytes.load_u16_be(bytes, at + 2).to_u64()
+                if std.bytes.load_u16_be(bytes, at) == ATTR_UNKNOWN_ATTRIBUTES {
+                    for i in 0..len / 2 { out.push(std.bytes.load_u16_be(bytes, at + 4 + i * 2)) }
+                }
+                at += 4 + (len + 3) / 4 * 4
+            }
+        }
+    }
+    out
+}
+
+test "only an allocation can be refreshed, and only by the one who made it" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    tst_nonce(mut s, 0, mut c)
+    for kind in [TURN_TYPE_REFRESH_REQUEST, TURN_TYPE_PERMISSION_REQUEST, TURN_TYPE_CHANNEL_REQUEST] {
+        assert tst_code(tst_ask(mut s, 0, mut c, kind, [])) == 437
+    }
+    let relay = tst_allocate(mut s, 0, mut c)
+    let thief = tst_bob(1)
+    thief.nonce = c.nonce.clone()
+    for kind in [TURN_TYPE_REFRESH_REQUEST, TURN_TYPE_PERMISSION_REQUEST, TURN_TYPE_CHANNEL_REQUEST] {
+        assert tst_code(tst_ask(mut s, 0, mut thief, kind, tst_u32_attr(0))) == 441
+    }
+    assert tst_from_peer(mut s, 0, relay, tst_peer_addr(1), "x").is_empty()
+    assert tst_answer(tst_ask(mut s, 0, mut c, TURN_TYPE_REFRESH_REQUEST, [])).msg_type == TURN_TYPE_REFRESH_SUCCESS
+}
+
+test "one client can neither see nor use the allocation of another" {
+    let s = tst_server(tst_config())
+    let (a, b) = (tst_alice(1), tst_alice(2))
+    let relay_a = tst_allocate(mut s, 0, mut a)
+    let _ = tst_bind(mut s, 0, mut a, 0x4000, tst_peer_addr(1))
+    // Without an allocation of its own, and then with one.
+    tst_nonce(mut s, 0, mut b)
+    assert tst_code(tst_ask(mut s, 0, mut b, TURN_TYPE_REFRESH_REQUEST, tst_u32_attr(0))) == 437
+    assert tst_receive(mut s, 0, b.from, tst_channel_data(0x4000, "hi")).is_empty()
+    assert tst_receive(mut s, 0, b.from, tst_indication(tst_peer_addr(1), "hi")).is_empty()
+    let relay_b = tst_allocate(mut s, 0, mut b)
+    assert relay_b != relay_a
+    assert tst_receive(mut s, 0, b.from, tst_channel_data(0x4000, "hi")).is_empty()
+    assert tst_from_peer(mut s, 0, relay_b, tst_peer_addr(1), "hi").is_empty()
+    let _ = tst_ask(mut s, 0, mut b, TURN_TYPE_REFRESH_REQUEST, tst_u32_attr(0))
+    assert tst_goes_to(tst_receive(mut s, 0, a.from, tst_channel_data(0x4000, "hi")), tst_peer_addr(1), "hi")
+}
+
+test "a client is its address and its transport" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let _ = tst_allocate(mut s, 0, mut c)
+    let _ = tst_bind(mut s, 0, mut c, 0x4000, tst_peer_addr(1))
+    let tcp = Addr { via: .Tcp, ip: c.from.ip, port: c.from.port }
+    assert tst_receive(mut s, 0, tcp, tst_channel_data(0x4000, "hi")).is_empty()
+}
+
+test "a relay that could not be opened is answered with 508 and forgotten" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    tst_nonce(mut s, 0, mut c)
+    let relay = tst_opened_relay(tst_ask(mut s, 0, mut c, TURN_TYPE_ALLOCATE_REQUEST, tst_transport().view_of()))
+    let out: Vec<TurnStep> = []
+    s.refused(0, relay, mut out)
+    assert tst_code(out) == 508 && out.len() == 1
+    assert s.deadline() == .None
+    assert tst_allocate(mut s, 0, mut c) != 0
+}
+
+test "a late word about a relay that is gone changes nothing" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    tst_nonce(mut s, 0, mut c)
+    let old = tst_opened_relay(tst_ask(mut s, 0, mut c, TURN_TYPE_ALLOCATE_REQUEST, tst_transport().view_of()))
+    let out: Vec<TurnStep> = []
+    s.gone(c.from, mut out)
+    assert out == [TurnStep.Close { relay: old }]
+    let new = tst_opened_relay(tst_ask(mut s, 0, mut c, TURN_TYPE_ALLOCATE_REQUEST, tst_transport().view_of()))
+    assert new != old && new != 0
+    out.clear()
+    s.opened(0, old, tst_relay_addr(1), mut out)
+    s.refused(0, old, mut out)
+    assert out.is_empty()
+    s.opened(0, new, tst_relay_addr(2), mut out)
+    assert tst_answer(out).msg_type == TURN_TYPE_ALLOCATE_SUCCESS
+    let _ = tst_permit(mut s, 0, mut c, [tst_peer_addr(1)])
+    assert tst_from_peer(mut s, 0, old, tst_peer_addr(1), "x").is_empty()
+    assert tst_from_peer(mut s, 0, new, tst_peer_addr(1), "x").len() == 1
+    assert tst_from_peer(mut s, 0, u64.MAX, tst_peer_addr(1), "x").is_empty()
+}
+
+test "an allocation ends when its lifetime is over, and tick is asked to close it" {
+    let s = tst_server(tst_config())
+    assert s.deadline() == .None
+    let c = tst_alice(1)
+    let relay = tst_allocate(mut s, 0, mut c)
+    let _ = tst_bind(mut s, 0, mut c, 0x4000, tst_peer_addr(1))
+    assert s.deadline() == .Some(600 * TST_SEC)
+    assert tst_tick(mut s, 600 * TST_SEC - 1).is_empty()
+    assert tst_goes_to(tst_receive(mut s, 600 * TST_SEC - 1, c.from, tst_channel_data(0x4000, "a")), tst_peer_addr(1), "a")
+    assert tst_receive(mut s, 600 * TST_SEC, c.from, tst_channel_data(0x4000, "a")).is_empty()
+    assert tst_from_peer(mut s, 600 * TST_SEC, relay, tst_peer_addr(1), "a").is_empty()
+    assert tst_tick(mut s, 600 * TST_SEC) == [TurnStep.Close { relay }]
+    assert s.deadline() == .None
+}
+
+test "a lifetime is between ten minutes and an hour" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let relay = tst_allocate(mut s, 0, mut c)
+    for (asked, given) in [(1u32, 600u32), (900, 900), (100_000, 3600)] {
+        let steps = tst_ask(mut s, 0, mut c, TURN_TYPE_REFRESH_REQUEST, tst_u32_attr(asked))
+        assert tst_answer(steps).lifetime == .Some(given)
+    }
+    assert tst_tick(mut s, 3599 * TST_SEC).is_empty()
+    assert tst_tick(mut s, 3600 * TST_SEC) == [TurnStep.Close { relay }]
+}
+
+test "a Refresh with lifetime 0 ends the allocation at once" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let relay = tst_allocate(mut s, 0, mut c)
+    let steps = tst_ask(mut s, 0, mut c, TURN_TYPE_REFRESH_REQUEST, tst_u32_attr(0))
+    assert tst_answer(steps).lifetime == .Some(0u32) && tst_has_close(steps, relay)
+    assert tst_code(tst_ask(mut s, 0, mut c, TURN_TYPE_REFRESH_REQUEST, [])) == 437
+}
+
+test "a request that comes after the end finds no allocation and closes its socket" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let relay = tst_allocate(mut s, 0, mut c)
+    let steps = tst_ask(mut s, 601 * TST_SEC, mut c, TURN_TYPE_REFRESH_REQUEST, [])
+    assert tst_code(steps) == 437 && tst_has_close(steps, relay)
+}
+
+test "a permission lets a peer's address in with any port, for five minutes" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let relay = tst_allocate(mut s, 0, mut c)
+    let peer = tst_peer_addr(1)
+    let elsewhere = tst_addr(93, 184, 1, 1, 6000)
+    assert tst_from_peer(mut s, 0, relay, peer, "early").is_empty()
+    assert tst_receive(mut s, 0, c.from, tst_indication(peer, "early")).is_empty()
+    let steps = tst_permit(mut s, 0, mut c, [peer, tst_peer_addr(2)])
+    assert tst_answer(steps).msg_type == TURN_TYPE_PERMISSION_SUCCESS
+    let data = tst_answer(tst_from_peer(mut s, 1, relay, elsewhere, "hi"))
+    assert data.msg_type == TURN_TYPE_DATA_INDICATION && data.peer == .Some(elsewhere) && data.data == .Some(b"hi")
+    assert tst_goes_to(tst_receive(mut s, 1, c.from, tst_indication(elsewhere, "yo")), elsewhere, "yo")
+    assert tst_from_peer(mut s, 1, relay, tst_peer_addr(2), "hi").len() == 1
+    assert tst_from_peer(mut s, 1, relay, tst_peer_addr(3), "hi").is_empty()
+    assert tst_from_peer(mut s, 300 * TST_SEC - 1, relay, peer, "hi").len() == 1
+    assert tst_from_peer(mut s, 300 * TST_SEC, relay, peer, "hi").is_empty()
+    assert tst_receive(mut s, 300 * TST_SEC, c.from, tst_indication(peer, "yo")).is_empty()
+}
+
+test "data goes both ways on a channel for ten minutes" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let relay = tst_allocate(mut s, 0, mut c)
+    let peer = tst_peer_addr(1)
+    assert tst_answer(tst_bind(mut s, 0, mut c, 0x4abc, peer)).msg_type == TURN_TYPE_CHANNEL_SUCCESS
+    assert tst_goes_to(tst_receive(mut s, 0, c.from, tst_channel_data(0x4abc, "up")), peer, "up")
+    assert tst_from_peer(mut s, 0, relay, peer, "down") == [TurnStep.ToClient { to: c.from, bytes: tst_channel_data(0x4abc, "down") }]
+    // Another port of the same address has no channel.
+    assert tst_answer(tst_from_peer(mut s, 0, relay, tst_addr(93, 184, 1, 1, 9), "d")).msg_type == TURN_TYPE_DATA_INDICATION
+    // The channel outlives the permission that came with it.
+    let _ = tst_ask(mut s, 0, mut c, TURN_TYPE_REFRESH_REQUEST, tst_u32_attr(3600))
+    assert tst_from_peer(mut s, 400 * TST_SEC, relay, peer, "down").is_empty()
+    assert tst_goes_to(tst_receive(mut s, 600 * TST_SEC - 1, c.from, tst_channel_data(0x4abc, "up")), peer, "up")
+    assert tst_receive(mut s, 600 * TST_SEC, c.from, tst_channel_data(0x4abc, "up")).is_empty()
+    let _ = tst_permit(mut s, 600 * TST_SEC, mut c, [peer])
+    assert tst_answer(tst_from_peer(mut s, 600 * TST_SEC, relay, peer, "down")).msg_type == TURN_TYPE_DATA_INDICATION
+}
+
+test "a channel number stays with its peer, and a peer with its number" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let _ = tst_allocate(mut s, 0, mut c)
+    let (one, two) = (tst_peer_addr(1), tst_peer_addr(2))
+    let _ = tst_bind(mut s, 0, mut c, 0x4000, one)
+    assert tst_code(tst_bind(mut s, 1, mut c, 0x4000, two)) == 400
+    assert tst_code(tst_bind(mut s, 1, mut c, 0x4001, one)) == 400
+    assert tst_answer(tst_bind(mut s, 500 * TST_SEC, mut c, 0x4000, one)).msg_type == TURN_TYPE_CHANNEL_SUCCESS
+    let _ = tst_ask(mut s, 500 * TST_SEC, mut c, TURN_TYPE_REFRESH_REQUEST, tst_u32_attr(3600))
+    // Bound again, it lasts from then, and after its end both are free.
+    assert tst_goes_to(tst_receive(mut s, 700 * TST_SEC, c.from, tst_channel_data(0x4000, "x")), one, "x")
+    assert tst_answer(tst_bind(mut s, 1100 * TST_SEC, mut c, 0x4000, two)).msg_type == TURN_TYPE_CHANNEL_SUCCESS
+    assert tst_goes_to(tst_receive(mut s, 1100 * TST_SEC, c.from, tst_channel_data(0x4000, "x")), two, "x")
+}
+
+test "a ChannelBind needs a number from 0x4000 to 0x4FFF and a peer" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let _ = tst_allocate(mut s, 0, mut c)
+    assert tst_code(tst_bind(mut s, 0, mut c, 0x3fff, tst_peer_addr(1))) == 400
+    assert tst_code(tst_bind(mut s, 0, mut c, 0x5000, tst_peer_addr(1))) == 400
+    assert tst_code(tst_ask(mut s, 0, mut c, TURN_TYPE_CHANNEL_REQUEST, [])) == 400
+    assert tst_code(tst_ask(mut s, 0, mut c, TURN_TYPE_PERMISSION_REQUEST, [])) == 400
+}
+
+test "a peer of the other address family is a 443" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let _ = tst_allocate(mut s, 0, mut c)
+    let v6 = tst_v6([0x26, 0x06], 1, 5000)
+    assert tst_code(tst_permit(mut s, 0, mut c, [v6])) == 443
+    assert tst_code(tst_bind(mut s, 0, mut c, 0x4000, v6)) == 443
+    assert tst_code(tst_ask(mut s, 0, mut c, TURN_TYPE_REFRESH_REQUEST, tst_family(2))) == 443
+    assert tst_answer(tst_ask(mut s, 0, mut c, TURN_TYPE_REFRESH_REQUEST, tst_family(1))).msg_type == TURN_TYPE_REFRESH_SUCCESS
+}
+
+priv fn tst_family(family: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    tst_attr(mut out, TURN_ATTR_REQUESTED_ADDRESS_FAMILY, [family, 0, 0, 0])
+    out.into_vec()
+}
+
+test "one forbidden address refuses a whole CreatePermission" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let relay = tst_allocate(mut s, 0, mut c)
+    assert tst_code(tst_permit(mut s, 0, mut c, [tst_peer_addr(1), tst_addr(10, 0, 0, 1, 80)])) == 403
+    assert tst_from_peer(mut s, 0, relay, tst_peer_addr(1), "x").is_empty()
+}
+
+test "a public server reaches no address behind our firewall" {
+    let s = tst_server(tst_config())
+    let refused = [
+        tst_addr(0, 0, 0, 0, 1), tst_addr(127, 0, 0, 1, 1), tst_addr(10, 1, 2, 3, 1), tst_addr(172, 16, 0, 1, 1),
+        tst_addr(172, 31, 255, 255, 1), tst_addr(192, 168, 1, 1, 1), tst_addr(100, 64, 0, 1, 1), tst_addr(100, 100, 100, 200, 1),
+        tst_addr(169, 254, 169, 254, 1), tst_addr(168, 63, 129, 16, 1), tst_addr(224, 0, 0, 1, 1), tst_addr(255, 255, 255, 255, 1),
+        tst_addr(192, 0, 0, 8, 1), tst_addr(192, 0, 2, 1, 1), tst_addr(198, 51, 100, 1, 1), tst_addr(203, 0, 113, 1, 1),
+        tst_addr(198, 18, 0, 1, 1), tst_addr(192, 88, 99, 1, 1),
+        tst_v6([], 0, 1), tst_v6([], 1, 1), tst_v6([0xfe, 0x80], 1, 1), tst_v6([0xfd, 0], 1, 1), tst_v6([0xfc, 0], 1, 1),
+        tst_v6([0xff, 0x02], 1, 1), tst_v6([0x20, 0x01, 0x0d, 0xb8], 1, 1), tst_v6([0x3f, 0xff, 0], 1, 1),
+        tst_v6([0x20, 0x01, 0, 0], 1, 1), tst_v6([0x20, 0x02, 93, 184], 1, 1),
+        tst_v6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0], 1, 1),
+        tst_v6([0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 169, 254, 169], 254, 1),
+        tst_v6([0, 0x64, 0xff, 0x9b, 0, 1], 1, 1),
+    ]
+    for peer in refused {
+        assert !may_reach(s, peer)
+    }
+    let allowed = [
+        tst_addr(8, 8, 8, 8, 1), tst_addr(93, 184, 216, 34, 1), tst_addr(172, 32, 0, 1, 1), tst_addr(100, 128, 0, 1, 1),
+        tst_addr(192, 0, 3, 1, 1), tst_addr(223, 255, 255, 255, 1), tst_v6([0x26, 0x06, 0x47], 1, 1),
+        tst_v6([0x20, 0x01, 0x48, 0x60], 1, 1), tst_v6([0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 8], 8, 1),
+    ]
+    for peer in allowed {
+        assert may_reach(s, peer)
+    }
+}
+
+test "a server for every peer still refuses tunnels, and a channel to port 0" {
+    let s = tst_server(TurnServerConfig { realm: TST_REALM, logins: tst_accounts(), peers: .All })
+    assert may_reach(s, tst_addr(127, 0, 0, 1, 1))
+    assert !may_reach(s, tst_v6([0x20, 0x02], 1, 1))
+    assert !may_reach(s, tst_v6([0x20, 0x01, 0, 0], 1, 1))
+    let c = tst_alice(1)
+    let _ = tst_allocate(mut s, 0, mut c)
+    assert tst_code(tst_bind(mut s, 0, mut c, 0x4000, tst_addr(127, 0, 0, 1, 0))) == 403
+    // The port of a CreatePermission means nothing (RFC 8656, section 10.2), but nothing is sent to port 0.
+    assert tst_answer(tst_permit(mut s, 0, mut c, [tst_addr(127, 0, 0, 1, 0)])).msg_type == TURN_TYPE_PERMISSION_SUCCESS
+    assert tst_receive(mut s, 0, c.from, tst_indication(tst_addr(127, 0, 0, 1, 0), "x")).is_empty()
+}
+
+test "a relay of ours and a tunnel address get no allocation" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let relay = tst_allocate(mut s, 0, mut c)
+    let looped = tst_alice(2)
+    looped.from = tst_relay_addr(relay)
+    tst_nonce(mut s, 0, mut looped)
+    assert tst_allocate_code(mut s, mut looped, tst_transport().view_of()) == 403
+    let tunnel = tst_alice(3)
+    tunnel.from = tst_v6([0x20, 0x02, 93, 184], 1, 40000)
+    tst_nonce(mut s, 0, mut tunnel)
+    assert tst_allocate_code(mut s, mut tunnel, tst_transport().view_of()) == 403
+    let _ = tst_ask(mut s, 0, mut c, TURN_TYPE_REFRESH_REQUEST, tst_u32_attr(0))
+    assert tst_allocate(mut s, 0, mut looped) != 0
+}
+
+test "a user has a limit of allocations, and the server one of its own" {
+    let s = tst_server(TurnServerConfig { realm: TST_REALM, logins: tst_accounts(), max_allocations: 3, max_per_user: 2 })
+    let (a, b, c) = (tst_alice(1), tst_alice(2), tst_alice(3))
+    assert tst_allocate(mut s, 0, mut a) != 0 && tst_allocate(mut s, 0, mut b) != 0
+    tst_nonce(mut s, 0, mut c)
+    assert tst_allocate_code(mut s, mut c, tst_transport().view_of()) == 486
+    let (d, e) = (tst_bob(4), tst_bob(5))
+    assert tst_allocate(mut s, 0, mut d) != 0
+    tst_nonce(mut s, 0, mut e)
+    assert tst_allocate_code(mut s, mut e, tst_transport().view_of()) == 508
+    let _ = tst_ask(mut s, 0, mut a, TURN_TYPE_REFRESH_REQUEST, tst_u32_attr(0))
+    assert tst_allocate(mut s, 0, mut c) != 0
+}
+
+test "an allocation has at most 256 permissions and 256 channels" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let _ = tst_allocate(mut s, 0, mut c)
+    let many: Vec<Addr> = []
+    for i in 0..256u64 { many.push(tst_addr(93, 185, (i / 200).to_u8(), (i % 200).to_u8(), 5000)) }
+    assert tst_answer(tst_permit(mut s, 0, mut c, many)).msg_type == TURN_TYPE_PERMISSION_SUCCESS
+    assert tst_code(tst_permit(mut s, 0, mut c, [tst_peer_addr(1)])) == 508
+    assert tst_code(tst_bind(mut s, 0, mut c, 0x4000, tst_peer_addr(1))) == 508
+    assert tst_answer(tst_permit(mut s, 0, mut c, [many[7]])).msg_type == TURN_TYPE_PERMISSION_SUCCESS
+    for i in 0..256u64 {
+        let _ = tst_bind(mut s, 0, mut c, (0x4000 + i).to_u16(), many[i])
+    }
+    assert tst_code(tst_bind(mut s, 0, mut c, 0x4200, tst_addr(93, 185, 0, 0, 6000))) == 508
+    // What has run out makes room.
+    let _ = tst_ask(mut s, 0, mut c, TURN_TYPE_REFRESH_REQUEST, tst_u32_attr(3600))
+    assert tst_answer(tst_permit(mut s, 301 * TST_SEC, mut c, [tst_peer_addr(1)])).msg_type == TURN_TYPE_PERMISSION_SUCCESS
+    assert tst_answer(tst_bind(mut s, 601 * TST_SEC, mut c, 0x4200, tst_peer_addr(1))).msg_type == TURN_TYPE_CHANNEL_SUCCESS
+}
+
+test "a request longer than any we need is dropped" {
+    let s = tst_server(tst_config())
+    let attrs = std.bytes.Bytes.new()
+    tst_attr(mut attrs, 0x8022, Vec.filled<u8>(9000, 0))
+    assert tst_receive(mut s, 0, tst_client_addr(1), tst_unsigned(0x0001, tst_tx(1), attrs.view_of())).is_empty()
+}
+
+test "what is neither STUN nor ChannelData of a client is dropped without a word" {
+    let s = tst_server(tst_config())
+    let from = tst_client_addr(1)
+    assert tst_receive(mut s, 0, from, "GET / HTTP/1.1\r\nHost: example.org\r\n\r\n").is_empty()
+    assert tst_receive(mut s, 0, from, tst_channel_data(0x4000, "hi")).is_empty()
+    assert tst_receive(mut s, 0, from, tst_indication(tst_peer_addr(1), "hi")).is_empty()
+    // A Binding indication, a success response and a method we don't have.
+    for kind in [0x0011u16, 0x0101, 0x000a] {
+        assert tst_receive(mut s, 0, from, tst_unsigned(kind, tst_tx(1), [])).is_empty()
+    }
+    let damaged = std.bytes.Bytes.new()
+    push_header(mut damaged, 0x0001, tst_tx(1))
+    write_fingerprint(mut damaged, 0)
+    let packet = damaged.into_vec()
+    assert !tst_receive(mut s, 0, from, packet).is_empty()
+    packet[27] = packet[27] ^ 1
+    assert tst_receive(mut s, 0, from, packet).is_empty()
+}
+
+test "a ChannelData message is as long as it says, and may be followed by padding" {
+    let s = tst_server(tst_config())
+    let c = tst_alice(1)
+    let _ = tst_allocate(mut s, 0, mut c)
+    let peer = tst_peer_addr(1)
+    let _ = tst_bind(mut s, 0, mut c, 0x4000, peer)
+    assert tst_goes_to(tst_receive(mut s, 0, c.from, [0x40, 0, 0, 1, 7, 0, 0, 0]), peer, [7])
+    assert tst_goes_to(tst_receive(mut s, 0, c.from, [0x40, 0, 0, 0]), peer, [])
+    assert tst_receive(mut s, 0, c.from, [0x40, 0, 0, 5, 7, 0, 0, 0]).is_empty()
+    assert tst_receive(mut s, 0, c.from, [0x40, 0, 0]).is_empty()
+}
+
+test "with a shared secret a name carries its own end, which counts when the allocation is made" {
+    let secret = b"north"
+    let s = tst_server(TurnServerConfig { realm: TST_REALM, logins: .Shared { secret: secret.to_vec() }, max_per_user: 1 })
+    let name: str = "${TST_UNIX + 100}:alice"
+    let password = std.enc.base64_str(std.crypto.hmac_sha1(secret, name), .Standard)
+    let c = tst_client(1, name, password)
+    assert tst_allocate(mut s, 0, mut c) != 0
+    // The same person under a later name.
+    let later: str = "${TST_UNIX + 500}:alice"
+    let again = tst_client(2, later, std.enc.base64_str(std.crypto.hmac_sha1(secret, later), .Standard))
+    tst_nonce(mut s, 0, mut again)
+    assert tst_allocate_code(mut s, mut again, tst_transport().view_of()) == 486
+    // The end has passed: the call goes on, a new one does not start.
+    assert tst_answer(tst_ask(mut s, 200 * TST_SEC, mut c, TURN_TYPE_REFRESH_REQUEST, [])).msg_type == TURN_TYPE_REFRESH_SUCCESS
+    let late = tst_client(3, name, password)
+    tst_nonce(mut s, 200 * TST_SEC, mut late)
+    assert tst_code(tst_ask(mut s, 200 * TST_SEC, mut late, TURN_TYPE_ALLOCATE_REQUEST, tst_transport().view_of())) == 401
+    for wrong in ["alice", "soon:alice", ":alice", "99999999999999999999:alice"] {
+        let w = tst_client(4, wrong, std.enc.base64_str(std.crypto.hmac_sha1(secret, wrong), .Standard))
+        tst_nonce(mut s, 0, mut w)
+        assert tst_code(tst_ask(mut s, 0, mut w, TURN_TYPE_ALLOCATE_REQUEST, tst_transport().view_of())) == 401
+    }
+}
+
+/// Our own client and the server, with a peer behind the relay.
+priv struct TstCall {
+    priv client: Turn,
+    priv server: TurnServer,
+    priv from: Addr,
+    priv peer: Addr,
+    priv now: u64,
+    priv relay: u64,
+    priv relayed: Addr,
+    priv stream: bool,
+    priv to_peer: Vec<Vec<u8>>,
+    priv from_peer: Vec<Vec<u8>>,
+    priv indications_up: u64,
+    priv channel_up: u64,
+    priv closed: u64,
+}
+
+priv fn TstCall.new(stream: bool, is_v6: bool) -> TstCall {
+    let login = TurnLogin { username: "alice", password: "wonderland" }
+    let ip: [u8; 16] = if is_v6 { tst_v6([0x26, 0x06], 1, 0).ip } else { tst_client_addr(1).ip }
+    TstCall {
+        client: Turn.new(login, stream, if is_v6 { .V6 } else { .V4 }, [7; 32], 0),
+        server: tst_server(TurnServerConfig { realm: TST_REALM, logins: tst_accounts(), has_v6: true }),
+        from: Addr { via: if stream { .Tcp } else { .Udp }, is_v6, ip, port: 40000 },
+        peer: if is_v6 { tst_v6([0x26, 0x07], 2, 5000) } else { tst_peer_addr(1) },
+        now: 0, relay: 0,
+        relayed: if is_v6 { tst_v6([0x26, 0x08], 3, 50000) } else { tst_relay_addr(1) },
+        stream, to_peer: [], from_peer: [], indications_up: 0, channel_up: 0, closed: 0,
+    }
+}
+
+/// Does what the server says, and what the client answers to it, until both are quiet.
+priv fn TstCall.run(mut n: TstCall, mut packets: Vec<Vec<u8>>, mut steps: Vec<TurnStep>) {
+    let guard: u64 = 0
+    while (!packets.is_empty() || !steps.is_empty()) && guard < 1000 {
+        guard += 1
+        if packets.try_remove(0) is .Some(packet) {
+            if packet[0] >= 0x40 { n.channel_up += 1 }
+            if packet[0] == 0 && packet[1] == 0x16 { n.indications_up += 1 }
+            n.server.receive(n.now, n.from, packet, mut steps)
+        }
+        let .Some(step) = steps.try_remove(0) else { continue }
+        match step {
+            .ToClient { to, bytes } => {
+                if to != n.from { continue }
+                let event = n.client.receive(n.now, bytes, mut packets)
+                if event is .Data { bytes, .. } { n.from_peer.push(bytes.clone()) }
+            },
+            .ToPeer { to, bytes, .. } => if to == n.peer { n.to_peer.push(bytes.clone()) },
+            .Open { relay, .. } => {
+                n.relay = relay
+                n.server.opened(n.now, relay, n.relayed, mut steps)
+            },
+            .Close { .. } => n.closed += 1,
+        }
+    }
+}
+
+priv fn TstCall.send(mut n: TstCall, data: [u8]) {
+    let out: Vec<Vec<u8>> = []
+    n.client.send(n.now, n.peer, data, mut out)
+    n.run(mut out, mut [])
+}
+
+priv fn TstCall.hear(mut n: TstCall, from: Addr, data: [u8]) {
+    let steps: Vec<TurnStep> = []
+    n.server.from_peer(n.now, n.relay, from, data, mut steps)
+    n.run(mut [], mut steps)
+}
+
+priv fn TstCall.advance(mut n: TstCall, end: u64) {
+    let guard: u64 = 0
+    while n.now < end && guard < 100_000 {
+        guard += 1
+        let due = std.num.min<u64>(n.client.deadline() ?? end, n.server.deadline() ?? end)
+        n.now = std.num.max<u64>(n.now, std.num.min<u64>(due, end))
+        let out: Vec<Vec<u8>> = []
+        n.client.tick(n.now, mut out)
+        let steps: Vec<TurnStep> = []
+        n.server.tick(n.now, mut steps)
+        n.run(mut out, mut steps)
+    }
+}
+
+test "our own client is served over UDP and TCP, with IPv4 and IPv6, for hours" {
+    for (stream, is_v6) in [(false, false), (true, false), (false, true), (true, true)] {
+        let n = TstCall.new(stream, is_v6)
+        n.advance(1)
+        assert n.client.relayed() == .Some(n.relayed)
+        assert n.client.mapped() == .Some(Addr { is_v6: n.from.is_v6, ip: n.from.ip, port: n.from.port })
+        n.send("first")
+        n.send("second")
+        assert n.to_peer == [b"first".to_vec(), b"second".to_vec()]
+        assert n.indications_up == 1 && n.channel_up == 1
+        n.hear(n.peer, "back")
+        n.hear(Addr { is_v6: n.peer.is_v6, ip: n.peer.ip, port: 1 }, "from elsewhere")
+        assert n.from_peer == [b"back".to_vec(), b"from elsewhere".to_vec()]
+        for minute in 1..181u64 {
+            n.advance(minute * 60 * TST_SEC)
+            n.send("still here")
+            n.hear(n.peer, "so am I")
+        }
+        assert n.to_peer.len() == 182 && n.from_peer.len() == 182 && n.closed == 0
+        // The client goes quiet and the server lets go.
+        let steps: Vec<TurnStep> = []
+        n.server.tick(n.now + 3600 * TST_SEC, mut steps)
+        assert steps == [TurnStep.Close { relay: n.relay }]
+    }
+}
+
+test "a TCP client gets padded ChannelData, and is forgotten with its connection" {
+    let n = TstCall.new(true, false)
+    n.advance(1)
+    n.send("a")
+    n.send("b")
+    let steps = tst_from_peer(mut n.server, n.now, n.relay, n.peer, "abcde")
+    assert steps.len() == 1 && match steps[0] { .ToClient { bytes, .. } => bytes.len() == 12, _ => false }
+    let out: Vec<TurnStep> = []
+    n.server.gone(n.from, mut out)
+    assert out == [TurnStep.Close { relay: n.relay }] && n.server.deadline() == .None
+}
+
+test "random and damaged packets never trap and never open a relay" {
+    verify.property(name: "turn_server_damaged", seed: 0x5e2f_0b17u64, trials: 300u64, shrink_replays: 80u64) { mut t =>
+        let s = tst_server(tst_config())
+        let c = tst_alice(1)
+        if t.pick(2) == 0 {
+            let _ = tst_allocate(mut s, 0, mut c)
+            let _ = tst_bind(mut s, 0, mut c, 0x4000, tst_peer_addr(1))
+        }
+        let other = tst_alice(2)
+        tst_nonce(mut s, 0, mut other)
+        let mode = t.pick(4)
+        let good = match mode {
+            0 => tst_unfingerprinted(tst_signed(other, TURN_TYPE_ALLOCATE_REQUEST, tst_tx(8), tst_transport().view_of())),
+            1 => tst_indication(tst_peer_addr(1), "payload"),
+            2 => tst_channel_data(0x4000, "payload"),
+            _ => tst_unfingerprinted(tst_signed(c, TURN_TYPE_CHANNEL_REQUEST, tst_tx(9), tst_peers([tst_peer_addr(1)], 9).view_of())),
+        }
+        let packet = match t.pick(3) {
+            0 => t.bytes(1 + t.pick(160)),
+            1 => {
+                let cut = 1 + t.pick(good.len() - 1)
+                good.slice(0, cut)
+            },
+            _ => {
+                let i = t.pick(good.len())
+                let bit = t.pick(8)
+                good[i] = good[i] ^ (1u64 << bit).to_u8()
+                good
+            },
+        }
+        let from = if t.pick(2) == 0 { c.from } else { other.from }
+        tst_opened_relay(tst_receive(mut s, 0, from, packet)) == 0
+            && tst_opened_relay(tst_receive(mut s, 0, from, t.bytes(4 + t.pick(64)))) == 0
+    }
+}
+
+/// Without FINGERPRINT, one damaged bit of which would leave a good request.
+priv fn tst_unfingerprinted(packet: Vec<u8>) -> Vec<u8> {
+    let out = packet.slice(0, packet.len() - 8)
+    let len = out.len()
+    std.bytes.store_u16_be_slice(mut out.items.slice_mut(0, len), 2, (len - 20).to_u16())
+    out
+}
