@@ -1511,3 +1511,9 @@ test "bound comes before the first datagram of its socket" {
         assert app.second_bound
     }
 }
+
+test "a crowded loop pauses after a quiet turn, but not past its deadline or when much has come" {
+    assert pause_left(CROWD, 1, 0, .None) == CROWD_PAUSE_NS && pause_left(CROWD, 1, 400_000, .None) == CROWD_PAUSE_NS - 400_000
+    assert pause_left(CROWD, 1, 100_000, .Some(7)) == 7 && pause_left(CROWD, 1, CROWD_PAUSE_NS, .None) == 0
+    assert pause_left(CROWD - 1, 1, 0, .None) == 0 && pause_left(CROWD, BUSY + 1, 0, .None) == 0
+}

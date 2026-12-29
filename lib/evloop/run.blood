@@ -10,6 +10,12 @@ priv const READ_PER_TURN: u64 = 65_536
 priv const READ_AT_ONCE: u64 = 16_384
 /// How many datagrams one socket may hand over in a turn.
 priv const DATAGRAMS_PER_TURN: u64 = 64
+/// Windows looks at every socket in each wait, which costs about 0.4 microseconds of CPU for each. So a loop with
+/// this many sockets waits only so often, and handles together what has come meanwhile.
+priv const CROWD: u64 = 32
+priv const CROWD_PAUSE_NS: u64 = 500_000
+/// After a turn with more datagrams there is no pause, because the next ones could overflow a socket.
+priv const BUSY: u64 = 16
 /// The longest datagram that arrives. Most networks carry none over 1500 bytes.
 priv const MAX_DATAGRAM: u64 = 2_048
 priv const CLOSE_TIMEOUT_NS: u64 = 5_000_000_000
@@ -106,6 +112,9 @@ pub linear struct Loop {
     priv udp_port: Option<u16>,
     priv now: u64,
     priv turn: u64,
+    /// When the last wait ended, and how many datagrams it brought.
+    priv waited_at: u64,
+    priv datagrams: u64,
     /// How many slots are not free.
     priv open: u64,
     priv close_check: Option<u64>,
@@ -169,6 +178,8 @@ requires config.listen.len() <= MAX_LISTENERS
         udp_port,
         now: 0,
         turn: 0,
+        waited_at: 0,
+        datagrams: 0,
         open: 0,
         close_check: .None,
         rest_until: .None,
@@ -231,8 +242,14 @@ pub fn Loop.turn<A: App>(mut l: Loop, mut app: A) -> bool needs { std.sys.Net, s
     l.turn += 1
     let timeout = next_timeout(l, app.deadline())
     if timeout is .None && !any_watched(l) { return false }
+    if std.os.target() is .Windows && !l.events.is_empty() {
+        let left = pause_left(l.open, l.datagrams, std.sys.Clock.now().saturating_sub(l.waited_at), timeout)
+        if left > 0 { std.sys.Clock.sleep(std.time.Duration { ns: left.to_i64() }) }
+    }
     let _ = std.sys.Poll.wait(mut l.poller, mut l.events, timeout)?
+    l.datagrams = 0
     refresh_now(mut l)
+    l.waited_at = l.now
     l.io.now = l.now
     let count = l.events.len()
     for i in 0..count {
@@ -253,6 +270,12 @@ pub fn Loop.turn<A: App>(mut l: Loop, mut app: A) -> bool needs { std.sys.Net, s
         settle(mut l, mut app)
     }
     !l.stopped
+}
+
+/// How much longer a loop with `open` sockets pauses, `since` its last wait brought something.
+priv fn pause_left(open: u64, datagrams: u64, since: u64, timeout: Option<u64>) -> u64 {
+    if open < CROWD || datagrams > BUSY { return 0 }
+    std.num.min<u64>(CROWD_PAUSE_NS.saturating_sub(since), timeout ?? u64.MAX)
 }
 
 priv fn open_listener(addr: std.sys.SocketAddr) -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
@@ -899,6 +922,7 @@ priv fn handle_udp<A: App>(mut l: Loop, mut app: A, socket: u64, share: u64) nee
         };
         match got {
             .Ok(info) => {
+                l.datagrams += 1
                 refresh_now(mut l)
                 l.io.now = l.now
                 app.datagram(socket, info.addr, l.dgram.view_of(), mut l.io)
