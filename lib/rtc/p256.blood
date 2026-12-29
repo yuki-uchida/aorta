@@ -2,7 +2,8 @@
 ///
 /// NIST P-256 (FIPS 186-5) key derivation, ECDSA-SHA256 with RFC 6979 deterministic nonces,
 /// strict DER signatures, and strict verification. Operations on the private key and the nonce
-/// avoid secret-dependent branches and table indices.
+/// avoid secret-dependent branches and table indices. Verification, which has no secrets, is in
+/// `p256_verify.blood` and does not.
 namespace rtc
 
 priv const P256_P0: u64 = 0xFFFFFFFFFFFFFFFFu64

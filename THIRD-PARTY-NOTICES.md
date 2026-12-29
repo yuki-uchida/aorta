@@ -87,12 +87,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## P-256 points: `p256_point_add` and `p256_point_double` in `lib/rtc/p256.blood`
+## P-256 points: the complete addition and doubling in `lib/rtc/p256.blood`
 
 The formulas are from Renes, Costello and Batina, "Complete addition formulas for prime order elliptic
 curves" ([IACR 2015/1060](https://eprint.iacr.org/2015/1060)). The steps and their names are those of
 `primeorder/src/point_arithmetic.rs` in
-[RustCrypto](https://github.com/RustCrypto/elliptic-curves), here under its MIT licence.
+[RustCrypto](https://github.com/RustCrypto/elliptic-curves), here under its MIT licence. They are in
+`p256_point_add`, `p256_point_add_affine`, `p256_point_add_tail` and `p256_point_double`.
 
 ```
 Copyright (c) 2020-2023 RustCrypto Developers
