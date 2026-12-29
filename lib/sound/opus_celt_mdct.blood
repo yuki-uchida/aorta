@@ -11,7 +11,7 @@ priv struct CeltTables {
     /// Real and imaginary parts of the FFT's roots of unity.
     twiddles: Vec<f32>,
     /// The read orders of the FFT sizes.
-    bitrev: Vec<u64>,
+    bitrev: Vec<u16>,
 }
 
 /// The longest FFT.
@@ -35,14 +35,14 @@ priv const CELT_FFT_BASES: [u64; 6] = [420, 180, 60, 0, 900, 1060]
 priv const CELT_FFT_STAGES: [u64; 6] = [5, 4, 4, 3, 4, 2]
 
 /// Fills the factor-reversed read order of one FFT size, as `compute_bitrev_table`.
-priv fn celt_fft_bitrev_fill(mut out: [u64], start: u64, fstride: u64,
+priv fn celt_fft_bitrev_fill(mut out: [u16], start: u64, fstride: u64,
         factors: [u64], factor_at: u64, f_out: u64) {
     let p = factors[factor_at]
     let m = factors[factor_at + 1]
     let f = start
     if m == 1 {
         for j in 0..p {
-            out[f] = f_out + j
+            out[f] = (f_out + j).to_u16()
             f += fstride
         }
     } else {
@@ -80,7 +80,7 @@ priv fn celt_tables() -> CeltTables {
         twiddles.push(std.f64.cos(phase).to_f32())
         twiddles.push(std.f64.sin(phase).to_f32())
     }
-    let bitrev: Vec<u64> = Vec.filled<u64>(1080, 0)
+    let bitrev: Vec<u16> = Vec.filled<u16>(1080, 0)
     for size in 0..6u64 {
         celt_fft_bitrev_fill(mut bitrev, CELT_FFT_BASES[size], 1, CELT_FFT_FACTORS[size], 0, 0)
     }
@@ -302,7 +302,7 @@ priv fn celt_ifft_join1(re: [f32], im: [f32], tw: [f32], mut out_re: [f32], mut 
 /// Where the inverse FFT with `CELT_FFT_SIZES[size]` points wants input `4 * k`. The next three follow it.
 @inline(always)
 priv fn celt_ifft_place(tables: CeltTables, size: u64, k: u64) -> u64 {
-    4 * tables.bitrev[CELT_FFT_BASES[size] + 4 * k]
+    4 * tables.bitrev[CELT_FFT_BASES[size] + 4 * k].to_u64()
 }
 
 /// The inverse complex FFT with `CELT_FFT_SIZES[size]` points. Every size starts with a factor of 4: the four
@@ -347,53 +347,70 @@ priv fn celt_every(x: [f32], at: u64, step: u64) -> simd<f32, 4> {
     std.simd.f32x4.from_array([x[at], x[at + step], x[at + 2 * step], x[at + 3 * step]])
 }
 
+/// The first, third, fifth and seventh of eight neighbours and the four others.
+@inline(always)
+priv fn celt_evens_odds(x: [f32], at: u64) -> (simd<f32, 4>, simd<f32, 4>) {
+    let a = std.simd.f32x8.to_array(std.simd.f32x8.load_slice(x, at))
+    (std.simd.f32x4.from_array([a[0], a[2], a[4], a[6]]), std.simd.f32x4.from_array([a[1], a[3], a[5], a[7]]))
+}
+
+/// What the inverse MDCT writes to on its way. The eight short blocks of a frame share one, as clearing it
+/// takes longer than the transform of a short block.
+priv struct CeltMdctWork {
+    priv re: [f32; 480] = [0.0; 480],
+    priv im: [f32; 480] = [0.0; 480],
+    priv out_re: [f32; 480] = [0.0; 480],
+    priv out_im: [f32; 480] = [0.0; 480],
+    priv y: [f32; 960] = [0.0; 960],
+}
+
 /// The inverse MDCT of the bins that lie `stride` apart in `freq` (RFC 6716, section 4.3.7). `out` is longer
 /// than their number by the overlap. Its start holds the end of the block before, and the windowed start of
 /// this one is added to it.
-priv fn celt_mdct_backward(tables: CeltTables, freq: [f32], mut out: [f32], shift: u64, stride: u64) {
+priv fn celt_mdct_backward(tables: CeltTables, mut w: CeltMdctWork, freq: [f32], mut out: [f32], shift: u64,
+        stride: u64) {
     let n4 = CELT_FFT_POINTS >> shift
     let n2 = 2 * n4
     let cosines = 2 * (CELT_MDCT_N / 2 - n2)
-    let re: [f32; 480] = [0.0; 480]
-    let im: [f32; 480] = [0.0; 480]
     for k in 0..n4 / 4 {
         let i = 4 * k
         let cos = std.simd.f32x4.load_slice(tables.turns, cosines + i)
         let sin = std.simd.f32x4.load_slice(tables.turns, cosines + n4 + i)
-        let front = celt_every(freq, 2 * stride * i, 2 * stride)
-        let back = celt_reverse(celt_every(freq, stride * (n2 - 7 - 2 * i), 2 * stride))
+        let (front, back) = if stride == 1 {
+            (celt_evens_odds(freq, 2 * i).0, celt_evens_odds(freq, n2 - 8 - 2 * i).1)
+        } else {
+            (celt_every(freq, 2 * stride * i, 2 * stride), celt_every(freq, stride * (n2 - 7 - 2 * i), 2 * stride))
+        }
+        let back = celt_reverse(back)
         let at = celt_ifft_place(tables, shift, k)
-        std.simd.f32x4.store_slice(front * sin - back * cos, mut re, at)
-        std.simd.f32x4.store_slice(std.simd.f32x4.neg(back * sin + front * cos), mut im, at)
+        std.simd.f32x4.store_slice(front * sin - back * cos, mut w.re, at)
+        std.simd.f32x4.store_slice(std.simd.f32x4.neg(back * sin + front * cos), mut w.im, at)
     }
-    let out_re: [f32; 480] = [0.0; 480]
-    let out_im: [f32; 480] = [0.0; 480]
-    celt_ifft(tables, mut re, mut im, mut out_re, mut out_im, shift)
+    celt_ifft(tables, mut w.re, mut w.im, mut w.out_re, mut w.out_im, shift)
     // Each rotated point gives a real part from the front and an imaginary part from the back.
-    let y: [f32; 960] = [0.0; 960]
     for k in 0..n4 / 4 {
         let i = 4 * k
         let j = n4 - 4 - i
-        let even = std.simd.f32x4.load_slice(out_im, i) * std.simd.f32x4.load_slice(tables.turns, cosines + n4 + i) -
-            std.simd.f32x4.load_slice(out_re, i) * std.simd.f32x4.load_slice(tables.turns, cosines + i)
+        let even = std.simd.f32x4.load_slice(w.out_im, i) * std.simd.f32x4.load_slice(tables.turns, cosines + n4 + i) -
+            std.simd.f32x4.load_slice(w.out_re, i) * std.simd.f32x4.load_slice(tables.turns, cosines + i)
         let odd = celt_reverse(
-            std.simd.f32x4.load_slice(out_im, j) * std.simd.f32x4.load_slice(tables.turns, cosines + j) +
-            std.simd.f32x4.load_slice(out_re, j) * std.simd.f32x4.load_slice(tables.turns, cosines + n4 + j))
+            std.simd.f32x4.load_slice(w.out_im, j) * std.simd.f32x4.load_slice(tables.turns, cosines + j) +
+            std.simd.f32x4.load_slice(w.out_re, j) * std.simd.f32x4.load_slice(tables.turns, cosines + n4 + j))
         let (a, b) = (std.simd.f32x4.to_array(even), std.simd.f32x4.to_array(odd))
         std.simd.f32x8.store_slice(
-            std.simd.f32x8.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3]]), mut y, 2 * i)
+            std.simd.f32x8.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3]]), mut w.y, 2 * i)
     }
     let half = CELT_OVERLAP / 2
     let last = CELT_OVERLAP - 1
     for k in 0..half {
-        let start = y[half - 1 - k]
+        let start = w.y[half - 1 - k]
         out[k] -= tables.window[k] * start
         out[last - k] += tables.window[last - k] * start
-        let end = y[n2 - half + k]
+        let end = w.y[n2 - half + k]
         out[n2 + k] = tables.window[last - k] * end
         out[n2 + last - k] = tables.window[k] * end
     }
-    let _ = std.slice.copy_from(mut out[CELT_OVERLAP..n2], y[half..n2 - half])
+    let _ = std.slice.copy_from(mut out[CELT_OVERLAP..n2], w.y[half..n2 - half])
 }
 
 /// Scales the normalized band shapes by their amplitudes into frequency bins, in place, and leaves the bands
@@ -422,6 +439,7 @@ priv fn celt_synthesise(mut c: CeltDecoder, mut f: CeltFrame) {
     let channels = c.channels
     let short_blocks = f.short_blocks
     let lm = f.lm
+    let work = CeltMdctWork {}
     celt_denormalise(mut f, channels, celt_heard_bands(c, f.end))
     for ch in 0..channels {
         let ch_mem = ch * CELT_CHANNEL_MEM
@@ -431,11 +449,11 @@ priv fn celt_synthesise(mut c: CeltDecoder, mut f: CeltFrame) {
         if short_blocks > 0 {
             for b in 0..short_blocks {
                 let at = start + b * CELT_SHORT_MDCT
-                celt_mdct_backward(c.tables, f.x_buf[bins + b..bins + frame_size],
+                celt_mdct_backward(c.tables, mut work, f.x_buf[bins + b..bins + frame_size],
                     mut c.decode_mem[at..at + CELT_SHORT_MDCT + CELT_OVERLAP], 3, short_blocks)
             }
         } else {
-            celt_mdct_backward(c.tables, f.x_buf[bins..bins + frame_size],
+            celt_mdct_backward(c.tables, mut work, f.x_buf[bins..bins + frame_size],
                 mut c.decode_mem[start..start + frame_size + CELT_OVERLAP], 3 - lm, 1)
         }
     }

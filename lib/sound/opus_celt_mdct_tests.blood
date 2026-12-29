@@ -47,7 +47,7 @@ test "inverse MDCT matches a direct evaluation" {
         bins[i] = v
     }
     let out: [f32; 1080] = [0.0; 1080]
-    celt_mdct_backward(c.tables, bins, mut out, 0, 1)
+    celt_mdct_backward(c.tables, mut CeltMdctWork {}, bins, mut out, 0, 1)
     let expect: [f32; 10] = [0.0000388, -0.0012731, 0.0009606, -0.0061466, 0.0030492,
         -0.0132104, 0.0061480, -0.0207477, 0.0099668, -0.0267020]
     for i in 0..10 { assert std.f32.abs(out[i] - expect[i]) < 0.0001 }
