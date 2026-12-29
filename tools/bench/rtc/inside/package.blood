@@ -1,0 +1,8 @@
+/// What a call costs inside `rtc` alone, without a socket.
+Package {
+    name: "rtc_inside"
+    version: "0.1.0"
+    entry: "rtc_inside.main"
+    caps: [.Clock, .Stdio]
+    deps: [Dep { name: "rtc" }]
+}

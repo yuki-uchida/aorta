@@ -1,0 +1,176 @@
+/// Two calls in one program, a client and an echo, that hand each other their datagrams. It times the echo only, so
+/// it can tell changes of `rtc` apart that drown in the cost of the network and of a busy computer.
+namespace rtc_inside
+
+priv const FRAME: u64 = 20_000_000
+priv const ROUNDS: u64 = 400
+/// Packets or messages in one round.
+priv const BATCH: u64 = 50
+priv const LARGE: u64 = 16_384
+
+priv struct Pair {
+    client: rtc.Peer,
+    client_identity: rtc.Identity,
+    echo: rtc.Peer,
+    echo_identity: rtc.Identity,
+    now: u64,
+    track: Option<u64>,
+    channel: Option<u16>,
+    /// What the client has got back.
+    back: u64,
+    /// What the echo has taken, in nanoseconds.
+    spent: u64,
+}
+
+priv fn at_port(port: u16) -> rtc.Addr { rtc.Addr { ip: [127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port } }
+
+priv fn entropy(number: u64) -> [u8; 64] {
+    let out = [0u8; 64]
+    let rng = std.rand.seeded(number)
+    for i in 0..64 { out[i] = rng.next().to_u8() }
+    out
+}
+
+/// A call that is up, with a track or a data channel.
+priv fn connected(number: u64, with_audio: bool) -> Pair needs { std.sys.Clock } fails { rtc.TooMany, rtc.BadSdp } {
+    let client = rtc.Peer.new(rtc.Identity.new([1; 32], 1_700_000_000), rtc.Reach { udp: at_port(1) }, entropy(2 * number))
+    let track: Option<u64> = if with_audio { .Some(client.add_audio(.SendRecv)?) } else { .None }
+    if !with_audio { client.open_channel("echo")? }
+    let offer = client.offer()
+    let echo_identity = rtc.Identity.new([2; 32], 1_700_000_000)
+    let made = std.sys.Clock.now()
+    let echo = rtc.Peer.new(echo_identity, rtc.Reach { udp: at_port(2) }, entropy(2 * number + 1))
+    let answer = echo.answer(0, offer)?
+    let spent = std.sys.Clock.now() - made
+    client.accept(0, answer)?
+    let p = Pair {
+        client, client_identity: rtc.Identity.new([1; 32], 1_700_000_000), echo, echo_identity, now: 0, track, channel: .None, back: 0, spent,
+    }
+    while !p.is_up() {
+        p.now += 1_000_000
+        p.tick()
+    }
+    p
+}
+
+priv fn Pair.is_up(p: Pair) -> bool {
+    p.channel is .Some(_) || (p.track is .Some(track) && p.client.sending(track) is .Some(_) && p.echo.sending(0) is .Some(_))
+}
+
+/// Gives the echo what the client sends, the client what the echo answers, and so on until nothing is left.
+priv fn Pair.exchange(mut p: Pair, move sent: Vec<rtc.Transmit>) needs { std.sys.Clock } {
+    let to_echo = sent
+    while !to_echo.is_empty() {
+        let answers: Vec<rtc.Transmit> = []
+        let began = std.sys.Clock.now()
+        for t in to_echo { p.echo_receives(t.bytes, mut answers) }
+        if p.echo.deadline() is .Some(due) && due <= p.now { p.echo_ticks(mut answers) }
+        p.spent += std.sys.Clock.now() - began
+        to_echo = []
+        let events: Vec<rtc.PeerEvent> = []
+        for t in answers { p.client.receive(p.now, p.client_identity, at_port(2), t.bytes, mut to_echo, mut events) }
+        if p.client.deadline() is .Some(due) && due <= p.now { p.client.tick(p.now, mut to_echo, mut events) }
+        for event in events {
+            match event {
+                .Audio { .. } | .Message { .. } => p.back += 1,
+                .ChannelOpen { channel, .. } => p.channel = .Some(channel),
+                _ => {},
+            }
+        }
+    }
+}
+
+priv fn Pair.echo_receives(mut p: Pair, bytes: [u8], mut out: Vec<rtc.Transmit>) {
+    let events: Vec<rtc.PeerEvent> = []
+    p.echo.receive(p.now, p.echo_identity, at_port(1), bytes, mut out, mut events)
+    p.echo_follows(events, mut out)
+}
+
+priv fn Pair.echo_ticks(mut p: Pair, mut out: Vec<rtc.Transmit>) {
+    let events: Vec<rtc.PeerEvent> = []
+    p.echo.tick(p.now, mut out, mut events)
+    p.echo_follows(events, mut out)
+}
+
+priv fn Pair.echo_follows(mut p: Pair, move events: Vec<rtc.PeerEvent>, mut out: Vec<rtc.Transmit>) {
+    for event in move events {
+        match move event {
+            .Audio { track, payload, .. } => p.echo.send(p.now, track, payload, mut out),
+            .Message { channel, message } => p.echo.send_message(p.now, channel, message, mut out) ?? (),
+            _ => {},
+        }
+    }
+}
+
+/// Lets both sides do what is due.
+priv fn Pair.tick(mut p: Pair) needs { std.sys.Clock } {
+    let answers: Vec<rtc.Transmit> = []
+    let began = std.sys.Clock.now()
+    if p.echo.deadline() is .Some(due) && due <= p.now { p.echo_ticks(mut answers) }
+    p.spent += std.sys.Clock.now() - began
+    let out: Vec<rtc.Transmit> = []
+    let events: Vec<rtc.PeerEvent> = []
+    for t in answers { p.client.receive(p.now, p.client_identity, at_port(2), t.bytes, mut out, mut events) }
+    if p.client.deadline() is .Some(due) && due <= p.now { p.client.tick(p.now, mut out, mut events) }
+    for event in events { if event is .ChannelOpen { channel, .. } { p.channel = .Some(channel) } }
+    p.exchange(move out)
+}
+
+/// Sends one packet of audio or one message of `size` bytes, and returns whether it went out.
+priv fn Pair.send(mut p: Pair, size: u64, mut out: Vec<rtc.Transmit>) -> bool {
+    let bytes: Vec<u8> = Vec.filled(size, 7u8)
+    if p.track is .Some(track) { p.client.send(p.now, track, bytes, mut out); return true }
+    let .Some(channel) = p.channel else { return false }
+    (try p.client.send_message(p.now, channel, .Binary(bytes), mut out)) is .Ok(_)
+}
+
+/// The quickest and the middle round, in nanoseconds for each of `count`.
+priv fn say(name: str, count: u64, mut rounds: Vec<u64>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    rounds.sort()
+    let (best, middle) = (rounds[0] / count, rounds[rounds.len() / 2] / count)
+    std.sys.Stdio.write_out("{\"work\":\"${name}\",\"best_ns\":${best},\"median_ns\":${middle}}\n")?
+}
+
+priv fn small(name: str, with_audio: bool) needs { std.sys.Clock, std.sys.Stdio } fails { rtc.TooMany, rtc.BadSdp, std.sys.IoError } {
+    let p = connected(1, with_audio)?
+    let rounds: Vec<u64> = []
+    for _ in 0..ROUNDS {
+        p.spent = 0
+        for _ in 0..BATCH {
+            p.now += FRAME
+            let out: Vec<rtc.Transmit> = []
+            p.send(80, mut out)
+            p.exchange(move out)
+            p.tick()
+        }
+        rounds.push(p.spent)
+    }
+    assert p.back + 1 >= ROUNDS * BATCH
+    say(name, BATCH, mut rounds)?
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio } fails { rtc.TooMany, rtc.BadSdp, std.sys.IoError } {
+    small("audio", true)?
+    small("data", false)?
+    let p = connected(1, false)?
+    let rounds: Vec<u64> = []
+    let sent: u64 = 0
+    for _ in 0..ROUNDS / 4 {
+        p.spent = 0
+        let goal = p.back + 64
+        while p.back < goal {
+            p.now += 100_000
+            let out: Vec<rtc.Transmit> = []
+            while sent < p.back + 16 && p.send(LARGE, mut out) { sent += 1 }
+            p.exchange(move out)
+            p.tick()
+        }
+        rounds.push(p.spent)
+    }
+    // For each MiB.
+    say("bulk", 1, mut rounds)?
+    let calls: Vec<u64> = []
+    for number in 0..ROUNDS / 4 { calls.push(connected(number, true)?.spent) }
+    say("connect", 1, mut calls)?
+    0
+}
