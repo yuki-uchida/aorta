@@ -80,10 +80,8 @@ pub fn Io.connect(mut io: Io, addr: std.sys.SocketAddr) -> u64 {
 }
 
 /// Queues `bytes` as one datagram to `addr`.
-pub fn Io.send_to(mut io: Io, addr: std.sys.SocketAddr, bytes: [u8]) {
-    let owned: Vec<u8> = Vec.with_capacity<u8>(bytes.len())
-    owned.push_bytes(bytes)
-    io.requests.push(.SendTo { addr, bytes: move owned })
+pub fn Io.send_to(mut io: Io, addr: std.sys.SocketAddr, move bytes: Vec<u8>) {
+    io.requests.push(.SendTo { addr, bytes: move bytes })
 }
 
 /// Asks the loop to end.

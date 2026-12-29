@@ -33,7 +33,7 @@ test "requests stay in the order the app made them" {
     io.close(2)
     io.abort(3)
     let conn = io.connect(std.sys.SocketAddr.localhost(9))
-    io.send_to(std.sys.SocketAddr.localhost(10), b"x")
+    io.send_to(std.sys.SocketAddr.localhost(10), [120])
     io.stop()
     assert conn == (1u64 << 32)
     assert io.take_requests() == [

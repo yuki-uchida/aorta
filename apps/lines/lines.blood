@@ -110,8 +110,8 @@ pub fn Lines.released(mut l: Lines, call: u64) {
 
 /// Sends what the calls want to send, each datagram the way its address says. An address over TCP that
 /// has no connection yet gets one.
-pub fn Lines.send(mut l: Lines, out: [rtc.Transmit], mut io: evloop.Io) {
-    for item in out {
+pub fn Lines.send(mut l: Lines, move out: Vec<rtc.Transmit>, mut io: evloop.Io) {
+    for item in move out {
         match item.to.via {
             .Udp => io.send_to(socket_address(item.to), item.bytes),
             .Tcp => l.send_stream(item.to, item.bytes, mut io),

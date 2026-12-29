@@ -101,7 +101,7 @@ impl App for UdpEcho {
         assert from == a.expect_from
         assert bytes.eq(b"hello")
         a.done = true
-        io.send_to(from, bytes)
+        io.send_to(from, std.slice.to_vec(bytes))
         io.stop()
     }
 }

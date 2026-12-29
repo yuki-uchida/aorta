@@ -119,8 +119,8 @@ pub fn Relay.stream(mut r: Relay, bytes: [u8], mut io: evloop.Io, mut arrived: V
 }
 
 /// Sends `packets` to the server and keeps `link` unless the server has ended it.
-priv fn Relay.settle(mut r: Relay, move link: Link, packets: [Vec<u8>], mut io: evloop.Io) {
-    for packet in packets {
+priv fn Relay.settle(mut r: Relay, move link: Link, move packets: Vec<Vec<u8>>, mut io: evloop.Io) {
+    for packet in move packets {
         match link.way {
             .Datagrams { to } => io.send_to(to, packet),
             .Stream { conn } => io.send(conn, packet),
