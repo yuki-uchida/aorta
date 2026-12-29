@@ -206,9 +206,9 @@ pub fn Inbox.start_over(mut i: Inbox, streams: Vec<u16>) {
 
 pub fn Inbox.deadline(i: Inbox) -> Option<u64> { i.sack_at }
 
-/// The SACK that is due at `now`.
-pub fn Inbox.sack(mut i: Inbox, now: u64) -> Option<Chunk> {
-    if now < (i.sack_at ?? return .None) { return .None }
+/// The SACK for what has arrived since the last one.
+pub fn Inbox.sack(mut i: Inbox) -> Option<Chunk> {
+    if i.sack_at is .None { return .None }
     i.sack_at = .None
     i.owed = false
     let have = i.have

@@ -108,8 +108,11 @@ pub fn Sctp.was_reset(mut s: Sctp, stream: u16) {
     if !request.streams.is_empty() { s.request = .Some(request) }
 }
 
-/// Sends what is due at `now` and what there is room for.
-pub fn Sctp.transmit(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) {
+/// Sends what is due at `now` and what there is room for, except a SACK without data. That waits for `tick`,
+/// because the answer to what has just arrived can take it along.
+pub fn Sctp.transmit(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) { s.send_due(now, s.outbox.is_ready(), mut out) }
+
+priv fn Sctp.send_due(mut s: Sctp, now: u64, with_sack: bool, mut out: Vec<Vec<u8>>) {
     match s.state {
         .Greeting(retry) => if now >= retry.at {
             s.state = .Greeting(retry.next(now))
@@ -119,14 +122,14 @@ pub fn Sctp.transmit(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) {
             send_chunk(s.peer_port, s.their_tag(), .CookieEcho(cookie.clone()), mut out)
             s.state = .Returning { cookie: cookie.clone(), retry: retry.next(now) }
         },
-        .Open => s.transmit_open(now, mut out),
+        .Open => s.send_open(now, with_sack, mut out),
         .Ended => {},
     }
 }
 
-priv fn Sctp.transmit_open(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) {
+priv fn Sctp.send_open(mut s: Sctp, now: u64, with_sack: bool, mut out: Vec<Vec<u8>>) {
     let packer = Packer.new(s.peer_port, s.their_tag())
-    if s.inbox.sack(now) is .Some(sack) { packer.add(sack) }
+    if with_sack && s.inbox.sack() is .Some(sack) { packer.add(sack) }
     s.ask_for_resets(now, mut packer)
     s.outbox.transmit(now, mut packer)
     Packer.finish(move packer, mut out)
@@ -273,8 +276,12 @@ priv fn Sctp.hear_reset_answer(mut s: Sctp, now: u64, number: u32, result: u32, 
     }
 }
 
-/// Runs the timers. `transmit` has to follow.
-pub fn Sctp.tick(mut s: Sctp, now: u64) { s.outbox.tick(now) }
+/// Runs the timers that are due, and sends as `transmit` does.
+pub fn Sctp.tick(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) {
+    s.outbox.tick(now)
+    let is_due = s.inbox.deadline() is .Some(at) && now >= at
+    s.send_due(now, is_due || s.outbox.is_ready(), mut out)
+}
 
 pub fn Sctp.deadline(s: Sctp) -> Option<u64> {
     match s.state {

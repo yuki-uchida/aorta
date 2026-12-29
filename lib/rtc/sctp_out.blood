@@ -147,22 +147,32 @@ priv fn Outbox.touched(o: Outbox) -> u64 {
     o.chunks.find_index(|c| c.fate == .Waiting) ?? o.chunks.len()
 }
 
-/// Packs what may go out now. One chunk may always be on its way, which also finds out when a receiver without
-/// room has some again (RFC 9260, section 6.1).
+/// Whether `transmit` has data to send.
+pub fn Outbox.is_ready(o: Outbox) -> bool {
+    let i = o.chunks.find_index(|c| c.fate == .Waiting || c.fate == .Lost) ?? return false
+    o.fits(i, o.flying())
+}
+
+/// Whether the chunk at `i` may go out beside `flying` bytes. One chunk may always be on its way, which also
+/// finds out when a receiver without room has some again (RFC 9260, section 6.1).
+priv fn Outbox.fits(o: Outbox, i: u64, flying: u64) -> bool {
+    let rushes = o.congestion.rush && o.chunks[i].fate == .Lost
+    flying == 0 || rushes || (flying < o.congestion.window && flying + o.chunks[i].data.bytes.len() <= o.room)
+}
+
+/// Packs what may go out now.
 pub fn Outbox.transmit(mut o: Outbox, now: u64, mut packer: Packer) {
     let flying = o.flying()
     for i in 0..o.chunks.len() {
         if o.chunks[i].fate != .Waiting && o.chunks[i].fate != .Lost { continue }
         if o.gives_up && o.chunks[i].is_over(now) { o.give_up(i); continue }
-        let size = o.chunks[i].data.bytes.len()
-        let fits = flying < o.congestion.window && flying + size <= o.room
-        if flying > 0 && !fits && !(o.congestion.rush && o.chunks[i].fate == .Lost) { break }
+        if !o.fits(i, flying) { break }
         o.congestion.rush = false
         o.chunks[i].fate = .Flying
         o.chunks[i].sent_at = now
         o.chunks[i].sends += 1
         o.chunks[i].missed = 0
-        flying += size
+        flying += o.chunks[i].data.bytes.len()
         packer.add(.Data(o.chunks[i].data.clone()))
     }
     if o.forward { o.tell_given_up(mut packer) }

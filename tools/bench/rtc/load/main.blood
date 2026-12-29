@@ -232,7 +232,6 @@ priv fn Load.receive(mut l: Load, i: u64) needs { std.sys.Net, std.sys.Clock } {
         let events: Vec<rtc.PeerEvent> = []
         l.calls[i].peer.receive(now, l.identity, lines.rtc_address(info.addr, .Udp), l.inbox.view_of(), mut out, mut events)
         l.follow(i, now, out, events)
-        if l.work == .Bulk { l.tick(i, now) }
     }
 }
 

@@ -8,8 +8,8 @@ priv const SCTP_PORT: u16 = 5000
 priv const MAX_MESSAGE: u64 = 262_144
 priv const SCTP_HEADER: u64 = 12
 /// The largest packet we send. With DTLS, UDP and TURN around it, it still fits everywhere.
-priv const SCTP_PACKET: u64 = 1200
-/// The bytes of a message that fit into one packet beside the headers of a DATA chunk.
+priv const SCTP_PACKET: u64 = 1216
+/// The bytes of a message that fit into one packet beside the headers of a DATA chunk and a SACK.
 priv const FRAGMENT: u64 = 1172
 /// How many separate gaps a SACK tells of.
 priv const MAX_GAPS: u64 = 256

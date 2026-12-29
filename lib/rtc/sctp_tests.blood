@@ -44,8 +44,9 @@ test "every chunk reads back as it was written, and packets are filled but not o
     let large = Vec.from_fn(10, |i| Chunk.Data(data_of(i.to_u32(), 0, 0, "be", Vec.filled(500, 1u8))))
     let several = packets_of(77, large)
     assert several.map(|p| p.len()) == [1044, 1044, 1044, 1044, 1044]
-    let full = packets_of(77, [.Data(data_of(1, 0, 0, "be", Vec.filled(FRAGMENT, 1u8))), .CookieAck])
-    assert full.map(|p| p.len()) == [SCTP_PACKET, 16]
+    let full = Chunk.Data(data_of(1, 0, 0, "be", Vec.filled(FRAGMENT, 1u8)))
+    let sack = Chunk.Sack { cumulative: 9, window: 0, gaps: [] }
+    assert packets_of(77, [sack, full.clone(), full]).map(|p| p.len()) == [SCTP_PACKET, SCTP_PACKET - 16]
 }
 
 test "a packet that is damaged, cut off or for another port is dropped" {
@@ -84,12 +85,14 @@ priv fn sctp_pair() -> (Sctp, Sctp) {
     (a, b)
 }
 
+/// Hands `chunks` to `s` and runs what is due after that. Returns what it answers and what it tells.
 priv fn tell_sctp(mut s: Sctp, now: u64, chunks: [Chunk]) -> (Vec<Chunk>, Vec<SctpEvent>) {
     let events: Vec<SctpEvent> = []
     let answers: Vec<Chunk> = []
     for packet in packets_of(s.us.tag, chunks) {
         let out: Vec<Vec<u8>> = []
         s.receive(now, packet, mut out, mut events)
+        if s.deadline() is .Some(at) && at <= now { s.tick(now, mut out) }
         for answer in out { if read_sctp(answer, SCTP_PORT) is .Some((_, read)) { answers.append_move(read) } }
     }
     (answers, events)
@@ -106,8 +109,7 @@ test "the handshake gets over any packet that is lost, and numbers wrap around" 
             let now = step * 100 * SCTP_MS
             for from in 0..2 {
                 let out: Vec<Vec<u8>> = []
-                ends[from].tick(now)
-                ends[from].transmit(now, mut out)
+                ends[from].tick(now, mut out)
                 while !out.is_empty() {
                     let packet = out.try_remove(0) ?? []
                     sent += 1
@@ -178,7 +180,7 @@ test "a SACK waits for a second packet, but not when something is missing or com
     // Two chunks in one packet are one packet.
     assert tell_sctp(mut b, 10, [small(first, 2), small(first, 3)]).0.is_empty()
     let out: Vec<Vec<u8>> = []
-    b.transmit(10 + SACK_DELAY_NS, mut out)
+    b.tick(10 + SACK_DELAY_NS, mut out)
     assert out.len() == 1 && b.deadline() is .None
     let have = first.wrapping_add(3)
     // Each waiting message counts one byte and 64 more.
@@ -188,6 +190,20 @@ test "a SACK waits for a second packet, but not when something is missing or com
     }
     let (answers, events) = tell_sctp(mut b, 20, [small(first, 4)])
     assert answers == [.Sack { cumulative: first.wrapping_add(6), window: empty, gaps: [] }] && events.len() == 3
+}
+
+test "data takes the SACK along, and packets that come together share one" {
+    let (a, b) = sctp_pair()
+    let first = b.inbox.have().wrapping_add(1)
+    let out: Vec<Vec<u8>> = []
+    for i in 0..5u32 { for packet in packets_of(b.us.tag, [small(first, i)]) { b.receive(5, packet, mut out, mut []) } }
+    assert out.is_empty() && b.deadline() == .Some(5)
+    assert b.push(5, 1, KIND_TEXT, true, .None, b"answer")
+    b.transmit(5, mut out)
+    assert out.len() == 1 && b.inbox.deadline() is .None
+    let .Some((_, chunks)) = read_sctp(out[0], SCTP_PORT) else { assert false; return }
+    assert chunks.len() == 2 && chunks[1] is .Data(_)
+    assert chunks[0] == .Sack { cumulative: first.wrapping_add(4), window: MAX_INBOX.to_u32(), gaps: [] }
 }
 
 priv fn inbox_of() -> Inbox { Inbox.new(1) }
@@ -377,7 +393,7 @@ test "a chunk that three later SACKs miss goes out again at once and halves the 
     assert sent_at(mut o, 0).len() == 18
     for last in 3u16..5 { o.acknowledge(0, 1, 1_000_000, [Gap { first: 2, last: last - 1 }]); assert sent_at(mut o, 0).len() <= 3 }
     o.acknowledge(0, 1, 1_000_000, [Gap { first: 2, last: 4 }])
-    assert o.congestion.window == 10_600 && sent_at(mut o, 0) == [2]
+    assert o.congestion.window == (20_000 + SCTP_PACKET) / 2 && sent_at(mut o, 0) == [2]
     // If it gets lost again, only the timer helps.
     for last in 5u16..8 { o.acknowledge(0, 1, 1_000_000, [Gap { first: 2, last }]) }
     assert o.chunks[0].fate == .Flying
@@ -385,7 +401,7 @@ test "a chunk that three later SACKs miss goes out again at once and halves the 
     for last in 10u16..12 { o.acknowledge(0, 1, 1_000_000, [Gap { first: 2, last: 7 }, Gap { first: 9, last }]) }
     assert o.chunks[7].missed == 2
     o.acknowledge(0, 8, 1_000_000, [Gap { first: 2, last: 4 }])
-    assert o.chunks[0].fate == .Lost && o.congestion.window == 10_600
+    assert o.chunks[0].fate == .Lost && o.congestion.window == (20_000 + SCTP_PACKET) / 2
     o.acknowledge(0, o.congestion.recovery ?? 0, 1_000_000, [])
     assert o.congestion.recovery is .None
 }

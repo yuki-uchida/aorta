@@ -329,7 +329,7 @@ priv fn talk_to(mut end: Channels, mut other: Sctp) -> Vec<ChannelEvent> {
     for i in 0..20 {
         let now = 100 * i * WIRE_MS
         let back: Vec<Vec<u8>> = []
-        other.transmit(now, mut there)
+        other.tick(now, mut there)
         for packet in there { end.receive(now, packet, mut back, mut told) }
         end.tick(now, mut back)
         there.clear()

@@ -157,8 +157,7 @@ pub fn Channels.deadline(c: Channels) -> Option<u64> { c.sctp.deadline() }
 
 /// Runs the timers that are due.
 pub fn Channels.tick(mut c: Channels, now: u64, mut out: Vec<Vec<u8>>) {
-    c.sctp.tick(now)
-    c.sctp.transmit(now, mut out)
+    c.sctp.tick(now, mut out)
 }
 
 priv fn Channels.hear(mut c: Channels, now: u64, move message: SctpMessage, mut events: Vec<ChannelEvent>) {
