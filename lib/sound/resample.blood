@@ -65,8 +65,12 @@ pub fn Resampler.new(from_hz: u64, to_hz: u64) -> Resampler requires from_hz >= 
 /// Resamples `samples` and appends the output to `out`. The result is the same however the input is
 /// split across calls.
 pub fn Resampler.push(mut r: Resampler, samples: [f32], mut out: Vec<f32>) {
-    r.history.reserve(samples.len())
+    r.history.reserve(samples.len() + LANES)
     for sample in samples { r.history.push(sample) }
+    if r.downsample == 1 {
+        push_multiple(mut r, mut out)
+        return
+    }
     let whole = r.downsample / r.upsample
     let rest = r.downsample % r.upsample
     let start: u64 = 0
@@ -81,6 +85,46 @@ pub fn Resampler.push(mut r: Resampler, samples: [f32], mut out: Vec<f32>) {
         }
     }
     r.history.drop_front(start)
+}
+
+/// `Resampler.push` for a rate that goes up by a whole factor: every input sample starts one output of
+/// each phase, so a lane holds the output for one of `LANES` neighbouring inputs.
+priv fn push_multiple(mut r: Resampler, mut out: Vec<f32>) {
+    let inputs = r.history.len() + 1 - r.taps
+    // Room for the last vector to read past the input. What it makes of the zeros is not used.
+    for _ in 1..LANES { r.history.push(0.0) }
+    out.reserve(inputs * r.upsample)
+    let at: u64 = 0
+    while at < inputs {
+        let made: [[f32; 8]; 6] = [[0.0; 8]; 6]
+        for p in 0..r.upsample {
+            made[p] = filter_neighbours(r.history[at..at + r.taps + LANES - 1], r.phases[p * r.taps..(p + 1) * r.taps])
+        }
+        for i in 0..std.num.min<u64>(LANES, inputs - at) {
+            for p in 0..r.upsample { out.push(made[p][i]) }
+        }
+        at += LANES
+    }
+    r.history.truncate(inputs + r.taps - 1)
+    r.history.drop_front(inputs)
+}
+
+/// `filter` applied at each of the first `LANES` places of `x`, with four sums so that one addition
+/// doesn't wait for the one before.
+priv fn filter_neighbours(x: [f32], filter: [f32]) -> [f32; 8] {
+    let a = std.simd.f32x8.splat(0.0)
+    let b = std.simd.f32x8.splat(0.0)
+    let c = std.simd.f32x8.splat(0.0)
+    let d = std.simd.f32x8.splat(0.0)
+    let k: u64 = 0
+    while k + 4 <= filter.len() {
+        a = std.simd.f32x8.fma(std.simd.f32x8.splat(filter[k]), std.simd.f32x8.load_slice(x, k), a)
+        b = std.simd.f32x8.fma(std.simd.f32x8.splat(filter[k + 1]), std.simd.f32x8.load_slice(x, k + 1), b)
+        c = std.simd.f32x8.fma(std.simd.f32x8.splat(filter[k + 2]), std.simd.f32x8.load_slice(x, k + 2), c)
+        d = std.simd.f32x8.fma(std.simd.f32x8.splat(filter[k + 3]), std.simd.f32x8.load_slice(x, k + 3), d)
+        k += 4
+    }
+    std.simd.f32x8.to_array((a + b) + (c + d))
 }
 
 /// The sum of the products of two slices of one length, a multiple of `LANES`.

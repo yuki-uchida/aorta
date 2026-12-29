@@ -141,3 +141,25 @@ test "cutting resampler input anywhere gives identical output" {
         assert pieces[i] == whole[i]
     }
 }
+
+test "a rate that goes up by a whole factor gives the same output however the input is cut" {
+    let input = tone_samples(16000, 1000.0, 500)
+    let whole: Vec<f32> = []
+    let whole_resampler = Resampler.new(16000, 48000)
+    whole_resampler.push(input, mut whole)
+    assert whole.len() == 1500
+
+    let piece_resampler = Resampler.new(16000, 48000)
+    let pieces: Vec<f32> = []
+    let sizes: [u64; 5] = [1, 0, 9, 8, 31]
+    let at: u64 = 0
+    let k: u64 = 0
+    while at < input.len() {
+        let take = std.num.min(sizes[k % 5], input.len() - at)
+        piece_resampler.push(input[at..at + take], mut pieces)
+        at += take
+        k += 1
+    }
+    assert pieces.len() == whole.len()
+    for i in 0..whole.len() { assert pieces[i] == whole[i] }
+}
