@@ -94,6 +94,7 @@ priv struct Reply {
     realm: str,
     nonce: str,
     relayed: u16,
+    lifetime: Option<u32>,
     peer: u16,
     data: (u64, u64),
     integrity_at: u64,
@@ -113,7 +114,7 @@ priv fn read_message(d: [u8]) -> Option<Reply> {
     let transaction = [0u8; 12]
     for i in 0..12 { transaction[i] = d[8 + i] }
     let reply = Reply {
-        kind: std.bytes.load_u16_be(d, 0), transaction, error: 0, realm: "", nonce: "", relayed: 0, peer: 0,
+        kind: std.bytes.load_u16_be(d, 0), transaction, error: 0, realm: "", nonce: "", relayed: 0, lifetime: .None, peer: 0,
         data: (0, 0), integrity_at: 0,
     }
     let at: u64 = 20
@@ -131,6 +132,8 @@ priv fn read_message(d: [u8]) -> Option<Reply> {
             if kind == REALM { reply.realm = text } else { reply.nonce = text }
         } else if kind == RELAYED {
             reply.relayed = loopback_port(value)
+        } else if kind == LIFETIME && len == 4 {
+            reply.lifetime = .Some(std.bytes.load_u32_be(value, 0))
         } else if kind == PEER {
             reply.peer = loopback_port(value)
         } else if kind == DATA {

@@ -17,9 +17,16 @@ export function commandOf(server, port) {
   return { run: run.map(fill), env: Object.fromEntries(Object.entries(env).map(([name, value]) => [name, fill(value)])) };
 }
 
-/** The first digits of the hash of the files that are started, so that a table never mixes two builds. */
-export function buildOf(run) {
-  const hash = createHash('sha256');
-  for (const part of run) if (fs.statSync(part, { throwIfNoEntry: false })?.isFile()) hash.update(fs.readFileSync(part));
+/**
+ * The first digits of a hash of how a server is started: its arguments, its environment and the files they name,
+ * alone or as `--option=FILE`. So a table never mixes two builds or two ways of starting one.
+ */
+export function buildOf(server, port) {
+  const { run, env } = commandOf(server, port);
+  const hash = createHash('sha256').update(JSON.stringify([run.slice(1), env]));
+  for (const part of run) {
+    const file = part.slice(part.startsWith('-') ? part.indexOf('=') + 1 : 0);
+    if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) hash.update(fs.readFileSync(file));
+  }
   return hash.digest('hex').slice(0, 12);
 }

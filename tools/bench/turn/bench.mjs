@@ -36,9 +36,11 @@ const answers = () => new Promise((resolve) => {
   socket.send(Buffer.concat([Buffer.from('000300082112a442', 'hex'), randomBytes(12), Buffer.from('0019000411000000', 'hex')]), PORT, '127.0.0.1');
 });
 
-/** What the measured time cost, for each kind of work. */
-function costOf(work, allocations, time, spent, began, ended, before, after) {
-  const back = ended.back - began.back;
+/** The meter is read a moment after the load program says so. More than this part of the time apart spoils a trial. */
+const MOST_SKEW = 0.05;
+
+/** What the measured time cost, for each kind of work. `back` is what came back in it. */
+function costOf(work, allocations, time, spent, back, before, after) {
   const percent = (spent / time) * 100;
   if (work === 'channel' || work === 'indication') return { us_per_packet: (spent / back) * 1e6, cpu_percent: percent };
   if (work === 'bulk') {
@@ -50,16 +52,17 @@ function costOf(work, allocations, time, spent, began, ended, before, after) {
   return { kb_per_allocation: ((after.private_ws_mb - before.idle_mb) * 1024) / allocations, cpu_percent: percent };
 }
 
-/** Why a trial doesn't count, if it doesn't. */
-function faultOf(work, allocations, over, troubles) {
+/** Why a trial doesn't count, if it doesn't. `skew` is by which part of `seconds` the measured time was longer or shorter. */
+function faultOf(work, allocations, back, skew, over, troubles) {
   const lost = over.sent - over.back;
   if (troubles.length) return `${troubles.length} times: ${troubles[0]}`;
   if (over.wrong || over.twice) return `${over.wrong} wrong and ${over.twice} doubled packets`;
   if (over.failed) return `${over.failed} allocations failed`;
-  if (work !== 'allocate' && over.up < allocations) return `${over.up} of ${allocations} allocations were up`;
+  if (work !== 'allocate' && over.proven < allocations) return `${over.proven} of ${allocations} allocations carried packets both ways`;
   // Loss is part of the result, unless most of the work was not done. What `bulk` loses is replaced.
   if (work !== 'bulk' && lost > over.sent / 2) return `${lost} of ${over.sent} never came back`;
-  if (!over.back) return 'nothing came back';
+  if (work !== 'idle' && !back) return 'nothing came back in the measured time';
+  if (Math.abs(skew) > MOST_SKEW) return `the meter was read for ${(skew * 100).toFixed(0)} % more time than the work took`;
   return undefined;
 }
 
@@ -75,14 +78,14 @@ async function measure(look, idle_mb, work, allocations, seconds) {
     const after = await look();
     const others = busySeconds() - busy - (after.cpu_s - before.cpu_s);
     const over = await wait(load, 'over', troubles);
-    const [time, spent] = [after.at - before.at, after.cycles_s - before.cycles_s];
+    const [time, spent, back] = [after.at - before.at, after.cycles_s - before.cycles_s, ended.back - began.back];
     const row = {
-      ...costOf(work, allocations, time, spent, began, ended, { idle_mb }, after),
-      busy_mb: after.private_ws_mb, median_us: ended.median_us, p99_us: ended.p99_us, max_us: ended.max_us,
-      sent: over.sent, back: over.back, lost: over.sent - over.back, lost_up: over.lost_up, lost_down: over.lost_down, wrong: over.wrong, twice: over.twice, unsent: over.unsent,
-      load_lag_p99_us: ended.lag_p99_us, load_busy_percent: ended.busy_percent, other_cores: others / time,
+      ...costOf(work, allocations, time, spent, back, { idle_mb }, after),
+      cpu_percent_by_windows: ((after.cpu_s - before.cpu_s) / time) * 100, measured_s: time, measured_back: back, busy_mb: after.private_ws_mb, median_us: ended.median_us, p99_us: ended.p99_us, max_us: ended.max_us,
+      sent: over.sent, back: over.back, lost: over.sent - over.back, lost_up: over.lost_up, lost_down: over.lost_down, wrong: over.wrong, twice: over.twice, late: over.late, unsent: over.unsent,
+      load_lag_p99_us: ended.lag_p99_us, load_handling_percent: ended.handling_percent, other_cores: others / time,
     };
-    const failed = faultOf(work, allocations, over, troubles);
+    const failed = faultOf(work, allocations, back, time / seconds - 1, over, troubles);
     if (failed) row.failed = failed;
     return row;
   } finally {
@@ -95,7 +98,7 @@ async function measure(look, idle_mb, work, allocations, seconds) {
 export async function trial(server, work, allocations, seconds) {
   if (!(await isFree())) throw new Error(`port ${PORT} is taken`);
   const { run, env } = commandOf(server, PORT);
-  const row = { server, build: buildOf(run), work, allocations, seconds };
+  const row = { server, build: buildOf(server, PORT), work, allocations, seconds };
   return metered(row, {
     run, env: { ...env, METER_PRIORITY_CLASS: String(PRIORITY_CLASS) }, log: inWork('logs', `turn_${path.basename(server)}.log`), ready: answers,
     measure: (look) => measure(look, row.idle_mb, work, allocations, seconds),

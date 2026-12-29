@@ -3,7 +3,7 @@
 /// `channel` sends a packet of 120 bytes each way 50 times a second on every allocation, `indication` does the same
 /// with Send and Data indications, `bulk` keeps 16 packets of 1200 bytes on their way through every channel and back,
 /// `allocate` makes allocations, sends one packet through and back and gives them up again, and `idle` only holds
-/// them. A line of JSON says when the measured time begins and ends, and another one two seconds later.
+/// them. A line of JSON says when the measured time begins and ends, and another one what had arrived a little later.
 namespace turn_load
 
 priv const USER_NAME: str = "user"
@@ -13,6 +13,8 @@ priv const SECOND: u64 = 1_000_000_000
 priv const FRAME: u64 = 20 * MS
 priv const WARMUP: u64 = SECOND
 priv const AFTERWARDS: u64 = 2 * SECOND
+/// How often `idle` asks an allocation at the end whether it is still there.
+priv const PROBES: u64 = 3
 /// A request is sent this many times, the wait doubling from the first, before it has failed.
 priv const TRIES: u64 = 5
 priv const FIRST_WAIT: u64 = 300 * MS
@@ -56,26 +58,30 @@ priv struct Pending {
     due: u64,
 }
 
-/// Which numbers of one direction have arrived, so that a packet that comes twice is not counted twice.
+@derive(Copy, Eq, Show)
+pub enum Arrival { New, Again, Late }
+
+/// Which of the last 64 numbers of one direction have arrived, so that a packet that comes twice is not counted twice.
 @derive(Copy)
 pub struct Window {
     top: u64,
     mask: u64,
 }
 
-pub fn Window.accept(mut w: Window, number: u64) -> bool {
+/// `Late` is a number so old that nobody knows any more whether it has come before.
+pub fn Window.accept(mut w: Window, number: u64) -> Arrival {
     if number > w.top {
         let shift = number - w.top
         w.mask = if shift >= 64 { 0 } else { w.mask << shift }
         w.mask |= 1
         w.top = number
-        return true
+        return .New
     }
     let age = w.top - number
-    if age >= 64 { return true }
-    if (w.mask >> age) & 1 == 1 { return false }
+    if age >= 64 { return .Late }
+    if (w.mask >> age) & 1 == 1 { return .Again }
     w.mask |= 1 << age
-    true
+    .New
 }
 
 priv struct Alloc {
@@ -146,13 +152,15 @@ priv struct Load {
     failed: u64,
     wrong: u64,
     twice: u64,
+    /// Packets that came after they were given up.
+    late: u64,
     unsent: u64,
     sent: u64,
     back: u64,
     times: Times,
     /// How long after its moment a packet of `channel` or `indication` left.
     lag: Times,
-    busy_ns: u64,
+    handling_ns: u64,
     since_report: u64,
     notes: u64,
     sending: bool,
@@ -369,6 +377,11 @@ priv fn Load.answer(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.Net,
     }
     l.allocs[i].pending = .None
     l.allocs[i].retries = 0
+    let lifetime = reply.lifetime ?? if request == .Release { 1 } else { 0 }
+    if (request == .Allocate && lifetime == 0) || (request == .Release && lifetime != 0) {
+        l.fail_alloc(i, "${request} answered with a wrong LIFETIME, or none")
+        return
+    }
     if request == .Allocate {
         if reply.relayed == 0 {
             l.fail_alloc(i, "no relayed address on this computer")
@@ -475,6 +488,16 @@ priv fn Load.fill(mut l: Load, i: u64, now: u64) needs { std.sys.Net } {
     }
 }
 
+/// Counts a packet that arrived at the client or the peer. False if it is not a new one.
+priv fn Load.is_new(mut l: Load, arrival: Arrival) -> bool {
+    match arrival {
+        .New => {},
+        .Again => l.twice += 1,
+        .Late => l.late += 1,
+    }
+    arrival == .New
+}
+
 /// The peer's datagram: what the client sent, without the TURN around it.
 priv fn Load.at_peer(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.Net } {
     let .Some((number, at)) = read_payload(d, i, 0, l.size) else {
@@ -482,20 +505,22 @@ priv fn Load.at_peer(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.Net
         return
     }
     if number > l.allocs[i].up_number || at > now { l.garbled(i, "the peer got a packet that was not sent"); return }
-    if !l.allocs[i].up.accept(number) { l.twice += 1; return }
+    if !l.is_new(l.allocs[i].up.accept(number)) { return }
     l.allocs[i].up_seen += 1
     if l.work == .Channel || l.work == .Indication {
         l.back += 1
         l.times.add((now - at) / 1000)
     } else {
         // `bulk` and `allocate` send it back as it is.
-        let _ = l.put(i, 1, d)
+        if l.put(i, 1, d) { l.allocs[i].down_number += 1 }
     }
 }
 
-/// Where the payload of a datagram from the server is, and `.None` if it is not one of this channel or peer.
+/// Where the payload of a datagram from the server is. `.None` if it is not one of this peer, or not in the form
+/// that the work is about: a server has to use a channel once it is bound (RFC 8656, section 12.7).
 priv fn Load.payload_in(l: Load, i: u64, d: [u8]) -> Option<(u64, u64)> {
-    if d.len >= 4 && d[0] >= 0x40 && d[0] <= 0x7f {
+    if l.work != .Indication {
+        if d.len < 4 { return .None }
         if std.bytes.load_u16_be(d, 0) != channel_of(i) { return .None }
         let len = std.bytes.load_u16_be(d, 2).to_u64()
         // A server may pad it to a multiple of four.
@@ -524,7 +549,7 @@ priv fn Load.at_client(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.N
             return
         }
         if number > l.allocs[i].down_number || at > now { l.garbled(i, "the client got a packet that was not sent"); return }
-        if !l.allocs[i].down.accept(number) { l.twice += 1; return }
+        if !l.is_new(l.allocs[i].down.accept(number)) { return }
         l.allocs[i].down_seen += 1
         l.back += 1
         l.times.add((now - at) / 1000)
@@ -535,8 +560,9 @@ priv fn Load.at_client(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.N
         return
     }
     if number > l.allocs[i].up_number || at > now { l.garbled(i, "the client got back a packet that was not sent"); return }
-    if !l.allocs[i].down.accept(number) { l.twice += 1; return }
-    l.land(i, number)
+    if !l.is_new(l.allocs[i].down.accept(number)) { return }
+    l.allocs[i].down_seen += 1
+    if !l.land(i, number) { l.late += 1; return }
     if l.work == .Bulk {
         l.back += 1
         l.times.add((now - at) / 1000)
@@ -547,13 +573,15 @@ priv fn Load.at_client(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.N
     }
 }
 
-priv fn Load.land(mut l: Load, i: u64, number: u64) {
+/// Takes packet `number` off those on their way. False if it was given up before.
+priv fn Load.land(mut l: Load, i: u64, number: u64) -> bool {
     for k in 0..l.allocs[i].flying.len() {
         if l.allocs[i].flying[k].0 == number {
             let _ = l.allocs[i].flying.try_remove(k)
-            return
+            return true
         }
     }
+    false
 }
 
 /// Takes what has arrived at one socket.
@@ -656,7 +684,7 @@ priv fn Load.turn(mut l: Load, until: u64) needs { std.sys.Net, std.sys.Poll, st
     let now = std.sys.Clock.now()
     if paced { l.pace(now) }
     l.timers(now)?
-    if worked { l.busy_ns += std.sys.Clock.now() - woke }
+    if worked { l.handling_ns += std.sys.Clock.now() - woke }
     print_all(mut l.said)
 }
 
@@ -666,6 +694,9 @@ priv fn Load.go_on(mut l: Load, until: u64) needs { std.sys.Net, std.sys.Poll, s
 
 priv fn Load.up_count(l: Load) -> u64 { l.allocs.count(|a| a.phase == .Up) }
 
+/// How many allocations have carried a packet each way.
+priv fn Load.proven(l: Load) -> u64 { l.allocs.count(|a| a.up_seen > 0 && a.down_seen > 0) }
+
 /// Says `event` with the counts since the start and the times since the last report.
 priv fn Load.report(mut l: Load, event: str, now: u64) {
     let json = std.json.Writer.new()
@@ -673,9 +704,11 @@ priv fn Load.report(mut l: Load, event: str, now: u64) {
     json.field_str("event", event)
     json.field_u64("allocations", l.allocs.len())
     json.field_u64("up", l.up_count())
+    json.field_u64("proven", l.proven())
     json.field_u64("failed", l.failed)
     json.field_u64("wrong", l.wrong)
     json.field_u64("twice", l.twice)
+    json.field_u64("late", l.late)
     json.field_u64("unsent", l.unsent)
     json.field_u64("sent", l.sent)
     json.field_u64("back", l.back)
@@ -691,12 +724,12 @@ priv fn Load.report(mut l: Load, event: str, now: u64) {
     json.field_u64("p99_us", l.times.percentile(99))
     json.field_u64("max_us", l.times.max)
     json.field_u64("lag_p99_us", l.lag.percentile(99))
-    json.field_u64("busy_percent", l.busy_ns * 100 / std.num.max<u64>(now - l.since_report, 1))
+    json.field_u64("handling_percent", l.handling_ns * 100 / std.num.max<u64>(now - l.since_report, 1))
     json.end_object()
     l.said.push(json.finish())
     l.times.clear()
     l.lag.clear()
-    l.busy_ns = 0
+    l.handling_ns = 0
     l.since_report = now
 }
 
@@ -733,6 +766,24 @@ priv fn Load.release(mut l: Load) needs { std.sys.Net, std.sys.Poll, std.sys.Clo
     while std.sys.Clock.now() < until && l.allocs.any(|a| a.phase == .Releasing && a.pending is .Some(_)) { l.turn(until)? }
 }
 
+/// Sends a packet each way through every allocation of `idle`, to show that it is still there.
+priv fn Load.probe(mut l: Load) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    // What the server has used is read before.
+    l.go_on(std.sys.Clock.now() + SECOND)?
+    l.work = .Channel
+    for _ in 0..PROBES {
+        let now = std.sys.Clock.now()
+        for i in 0..l.allocs.len() {
+            if l.allocs[i].phase != .Up { continue }
+            if l.allocs[i].up_seen == 0 && l.send_up(i, now) { l.sent += 1 }
+            if l.allocs[i].down_seen == 0 && l.send_down(i, now) { l.sent += 1 }
+            if i % 32 == 31 { l.turn(std.sys.Clock.now())? }
+        }
+        l.go_on(std.sys.Clock.now() + SECOND)?
+        if l.proven() == l.allocs.len() { return }
+    }
+}
+
 /// Does the work with `count` allocations for `time` and says how it went. `.False` if no allocation worked.
 priv fn Load.run(mut l: Load, count: u64, time: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio }
     fails { std.sys.IoError } {
@@ -755,18 +806,7 @@ priv fn Load.run(mut l: Load, count: u64, time: u64) -> bool needs { std.sys.Net
     l.print("end")
     l.sending = false
     l.cycling = false
-    if l.work == .Idle {
-        // One packet each way shows that the allocations are still there.
-        l.work = .Channel
-        let now = std.sys.Clock.now()
-        for i in 0..l.allocs.len() {
-            if l.allocs[i].phase != .Up { continue }
-            if l.send_up(i, now) { l.sent += 1 }
-            if l.send_down(i, now) { l.sent += 1 }
-            if i % 32 == 31 { l.turn(std.sys.Clock.now())? }
-        }
-    }
-    l.go_on(std.sys.Clock.now() + AFTERWARDS)?
+    if l.work == .Idle { l.probe()? } else { l.go_on(std.sys.Clock.now() + AFTERWARDS)? }
     l.print("over")
     if l.work != .Allocate { l.release()? }
     print_all(mut l.said)
@@ -799,8 +839,8 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
     let random = std.sys.Random.bytes(4)?
     let l = Load {
         port, work, size: if work == .Bulk { LARGE } else { SMALL }, poller: std.sys.Poll.open()?, allocs: [],
-        salt: std.bytes.load_u32_be(random.view_of(), 0), transactions: 0, failed: 0, wrong: 0, twice: 0, unsent: 0, sent: 0, back: 0,
-        times: Times.new(), lag: Times.new(), busy_ns: 0, since_report: std.sys.Clock.now(), notes: 0, sending: false, cycling: false,
+        salt: std.bytes.load_u32_be(random.view_of(), 0), transactions: 0, failed: 0, wrong: 0, twice: 0, late: 0, unsent: 0, sent: 0, back: 0,
+        times: Times.new(), lag: Times.new(), handling_ns: 0, since_report: std.sys.Clock.now(), notes: 0, sending: false, cycling: false,
         started: 0, slot: 0, out: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), ready: [], said: [],
     }
     let outcome = try l.run(count, time)

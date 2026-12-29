@@ -33,8 +33,9 @@ test "a message cut at any point or damaged in any byte is refused or read witho
     }
 }
 
-test "a window takes each number once" {
+test "a window takes each number once, and none that is too old to tell" {
     let w = Window { top: 0, mask: 0 }
-    assert(w.accept(2) && w.accept(1) && !w.accept(2) && !w.accept(1))
-    assert(w.accept(100) && !w.accept(100) && w.accept(99))
+    assert(w.accept(2) == .New && w.accept(1) == .New && w.accept(2) == .Again && w.accept(1) == .Again)
+    assert(w.accept(100) == .New && w.accept(100) == .Again && w.accept(99) == .New)
+    assert(w.accept(37) == .New && w.accept(36) == .Late && w.accept(1) == .Late)
 }
