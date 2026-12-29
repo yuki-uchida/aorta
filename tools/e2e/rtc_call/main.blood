@@ -395,7 +395,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
     for i in 0..32 { key[i] = random[i]; seed[i] = random[96 + i] }
     for i in 0..64 { entropy[i] = random[32 + i] }
     let identity = rtc.Identity.new(key, (std.time.wall_ns() / 1_000_000_000).to_u64())
-    let (opened, in_and_out) = plan.ways.open(call.reachable_address(std.sys.Net.local_addrs()?), [], seed)?
+    let (opened, in_and_out) = plan.ways.open([], seed)?
     defer evloop.Loop.close(move opened)
     let peer = rtc.Peer.new(identity, in_and_out.reach(), entropy)
     let voices: Vec<Voice> = []

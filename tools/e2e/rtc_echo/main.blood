@@ -190,8 +190,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
     let seed = [0u8; 32]
     let call_seed = [0u8; 32]
     for i in 0..32 { key[i] = random[i]; seed[i] = random[32 + i]; call_seed[i] = random[64 + i] }
-    let reachable = call.reachable_address(std.sys.Net.local_addrs()?)
-    let (opened, in_and_out) = in_use.open(reachable, [std.sys.SocketAddr.localhost(0)], seed)?
+    let (opened, in_and_out) = in_use.open([std.sys.SocketAddr.localhost(0)], seed)?
     let echo = Echo {
         identity: rtc.Identity.new(key, (std.time.wall_ns() / 1_000_000_000).to_u64()), ways: in_use, lines: in_and_out,
         seed: call_seed, next_id: 1, requests: [], calls: [], said: ["http://127.0.0.1:${opened.ports()[0]}/"],

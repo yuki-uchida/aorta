@@ -1,18 +1,20 @@
 /// The ways in and out of a call tool. `tcp` also takes TCP connections, `turn=IP:PORT,NAME,PASSWORD` and
-/// `turn-tcp=…` use a TURN server, and `only=udp`, `only=tcp` and `only=relay` stand for a network that lets
-/// nothing else through.
+/// `turn-tcp=…` use a TURN server, `here` keeps to 127.0.0.1, and `only=udp`, `only=tcp` and `only=relay` stand
+/// for a network that lets nothing else through.
 namespace ways
 
 pub struct Ways {
     pub tcp: bool = false,
     pub turn: Option<lines.RelayServer> = .None,
     pub only: Option<rtc.Via> = .None,
+    pub here: bool = false,
 }
 
 /// Reads one word of the command line. Returns false if it is none of ours.
 pub fn Ways.take(mut w: Ways, word: str) -> bool {
     match word {
         "tcp" => w.tcp = true,
+        "here" => w.here = true,
         "only=udp" => w.only = .Some(.Udp),
         "only=tcp" => w.only = .Some(.Tcp),
         "only=relay" => w.only = .Some(.Relay),
@@ -32,9 +34,11 @@ pub fn Ways.take(mut w: Ways, word: str) -> bool {
 /// Whether the network lets a datagram to or from `at` through.
 pub fn Ways.lets(w: Ways, at: rtc.Addr) -> bool { w.only is .None || w.only == .Some(at.via) }
 
-/// Opens a loop at `ip` with one HTTP listener for every one in `listen`, and the lines that go with it.
-pub fn Ways.open(w: Ways, ip: std.sys.Ipv4Addr, listen: [std.sys.SocketAddr], seed: [u8; 32]) -> (evloop.Loop, lines.Lines)
+/// Opens a loop at the address that others in our network can reach, with one HTTP listener for every one in
+/// `listen`, and the lines that go with it.
+pub fn Ways.open(w: Ways, listen: [std.sys.SocketAddr], seed: [u8; 32]) -> (evloop.Loop, lines.Lines)
     needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let ip = if w.here { std.sys.Ipv4Addr.LOCALHOST } else { call.reachable_address(std.sys.Net.local_addrs()?) }
     let all = std.slice.to_vec(listen)
     if w.tcp { all.push(std.sys.SocketAddr.v4(ip, 0)) }
     let opened = evloop.Loop.open(evloop.Config { listen: all, udp: .Some(std.sys.SocketAddr.v4(ip, 0)) })?

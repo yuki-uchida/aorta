@@ -21,6 +21,7 @@ const APP_SPECS = {
   studio: { entry: 'studio_app.main', exe: 'studio.exe', env: 'STUDIO_EXE' },
   rtc_echo: { entry: 'rtc_echo.main', exe: 'rtc_echo.exe', env: 'RTC_ECHO_EXE' },
   rtc_call: { entry: 'rtc_call.main', exe: 'rtc_call.exe', env: 'RTC_CALL_EXE' },
+  turn: { entry: 'turn.main', exe: 'turn.exe', env: 'TURN_EXE' },
   opus_decode: { entry: 'opus_decode.main', exe: 'opus_decode.exe', env: 'OPUS_DECODE_EXE' },
 };
 const built = new Map();

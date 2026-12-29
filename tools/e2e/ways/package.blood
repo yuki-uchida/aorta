@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "evloop", caps: [.Clock, .Net] }
         Dep { name: "rtc" }
+        Dep { name: "call" }
         Dep { name: "lines", caps: [.Clock, .Net] }
     ]
 }
