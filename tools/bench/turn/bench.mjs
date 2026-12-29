@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import dgram from 'node:dgram';
 import os from 'node:os';
 import path from 'node:path';
-import { metered, otherCores, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
+import { measuredBy, metered, otherCores, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
 import { contestantsOf } from '../rivals.mjs';
 import { inWork } from '../work.mjs';
 
@@ -97,12 +97,12 @@ async function measure(look, idle_mb, work, allocations, seconds) {
   }
 }
 
-export async function trial(server, work, allocations, seconds) {
+async function trial(row) {
+  const { server, work, allocations, seconds } = row;
   await untilFree(PORT, isFree);
   const { run, env } = commandOf(server, PORT);
-  const row = { server, build: buildOf(server, PORT), size_bytes: bytesOf(server), work, allocations, seconds };
   return metered(row, {
-    run, env: { ...env, METER_PRIORITY_CLASS: String(PRIORITY_CLASS) }, log: inWork('logs', `turn_${path.basename(server)}.log`), load: LOAD, ready: answers,
+    run, env: { ...env, METER_PRIORITY_CLASS: String(PRIORITY_CLASS) }, log: inWork('logs', `turn_${path.basename(server)}.log`), ready: answers,
     measure: (look) => measure(look, row.idle_mb, work, allocations, seconds),
   });
 }
@@ -112,7 +112,10 @@ const [file, work, ...rest] = process.argv.slice(2);
 const [allocations, seconds, rounds] = rest.map(Number);
 const servers = rest.slice(3);
 if (!KEYS[work] || !servers.length) throw new Error('node bench.mjs FILE channel|indication|bulk|allocate|idle ALLOCATIONS SECONDS ROUNDS SERVER...');
-await runRounds(file, rounds, servers, work, (server) => trial(server, work, allocations, seconds), (row) => [
+const begun = servers.map((server) => ({
+  server, build: buildOf(server, PORT), size_bytes: bytesOf(server), work, allocations, seconds, measured_by: measuredBy(LOAD),
+}));
+await runRounds(file, rounds, begun, trial, (row) => [
   path.basename(row.server), row.failed ?? `${row[KEYS[work]].toFixed(3)} ${KEYS[work]}, ${row.busy_mb.toFixed(2)} MB, p99 ${row.p99_us} us, lost ${row.lost}, others ${row.other_cores.toFixed(1)}`,
 ]);
 process.exit(0);

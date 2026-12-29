@@ -3,7 +3,7 @@
 // `rounds` in ../metered.mjs says how they take turns. A trial that went wrong is written down as `failed`.
 import net from 'node:net';
 import path from 'node:path';
-import { metered, otherCores, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
+import { measuredBy, metered, otherCores, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
 import { contestantsOf } from '../rivals.mjs';
 import { inWork } from '../work.mjs';
 
@@ -68,11 +68,12 @@ async function measure(look, work, calls, seconds) {
   }
 }
 
-export async function trial(echo, work, calls, seconds) {
+async function trial(row) {
+  const { echo, work, calls, seconds } = row;
   await untilFree(PORT, async () => !(await accepts()));
   const { run, env } = commandOf(echo, PORT);
-  return metered({ echo, build: buildOf(echo, PORT), size_bytes: bytesOf(echo), work, calls, seconds }, {
-    run, env, log: inWork('logs', `rtc_${path.basename(echo)}.log`), load: LOAD, ready: accepts,
+  return metered(row, {
+    run, env, log: inWork('logs', `rtc_${path.basename(echo)}.log`), ready: accepts,
     measure: (look) => measure(look, work, calls, seconds),
   });
 }
@@ -80,7 +81,8 @@ export async function trial(echo, work, calls, seconds) {
 const [file, work, ...rest] = process.argv.slice(2);
 const [calls, seconds, rounds] = rest.map(Number);
 const KEYS = { audio: 'us_per_packet', data: 'us_per_packet', bulk: 'ms_per_mb', connect: 'ms_per_connection' };
-await runRounds(file, rounds, rest.slice(3), work, (echo) => trial(echo, work, calls, seconds), (row) => [
+const begun = rest.slice(3).map((echo) => ({ echo, build: buildOf(echo, PORT), size_bytes: bytesOf(echo), work, calls, seconds, measured_by: measuredBy(LOAD) }));
+await runRounds(file, rounds, begun, trial, (row) => [
   path.basename(row.echo), row.failed ?? `${row[KEYS[work]].toFixed(3)} ${KEYS[work]}, ${row.busy_mb.toFixed(2)} MB, others ${row.other_cores.toFixed(1)}`,
 ]);
 process.exit(0);

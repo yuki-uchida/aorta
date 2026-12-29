@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { rounds as runRounds, untilFree } from '../metered.mjs';
+import { measuredBy, rounds as runRounds, untilFree } from '../metered.mjs';
 import { contestantsOf } from '../rivals.mjs';
 import { accepts, QUESTIONS_PER_CALL, trial } from '../trial.mjs';
 import { HERE, inWork } from '../work.mjs';
@@ -111,8 +111,8 @@ function failure(row, calls) {
   return undefined;
 }
 
-async function one(label, work, calls) {
-  const row = { server: label, build: buildOf(label, 0), size_bytes: bytesOf(label), work, calls };
+async function one(row) {
+  const { server: label, work, calls } = row;
   try {
     const how = contestant(label, work);
     for (const port of [AI_PORT, how.port ?? 17880]) await untilFree(port, async () => !(await accepts(port)));
@@ -133,7 +133,14 @@ if (!(calls >= 1 && calls <= MOST_CALLS)) throw new Error(`CALLS is 1 to ${MOST_
 fs.mkdirSync(inWork('agent/logs'), { recursive: true });
 fs.mkdirSync(inWork('agent/flows'), { recursive: true });
 record();
-await runRounds(file, rounds, names.filter((name) => waysOf(name)[work]), work, (label) => one(label, work, calls), (row) => [
+const filesIn = (folder) => fs.readdirSync(folder).sort().map((name) => path.join(folder, name));
+const measured_by = measuredBy(
+  path.join(HERE, 'trial.mjs'), ...filesIn(path.join(HERE, 'callers')), ...filesIn(inWork('agent/sound')),
+  ...(work === 'webrtc' ? [inWork('agent/bin/load.exe')] : []),
+);
+const begun = names.filter((name) => waysOf(name)[work])
+  .map((label) => ({ server: label, build: buildOf(label, 0), size_bytes: bytesOf(label), work, calls, measured_by }));
+await runRounds(file, rounds, begun, one, (row) => [
   row.server, row.failed ?? `${row.cpu_per_call.toFixed(3)} % per call, ${row.busy_mb.toFixed(1)} MB, ${Math.round(row.startup_ms)} ms start, ${row.answered}/${row.asked}`,
 ]);
 process.exit(0);

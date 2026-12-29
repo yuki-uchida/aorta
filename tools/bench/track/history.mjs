@@ -36,7 +36,7 @@ function valuesOf(library, contestant, rows) {
       continue;
     }
     const first = [work].flat().find((one) => good.some((row) => row.work === one));
-    const found = counted(good.filter((row) => row.work === first)).map((row) => row[of]);
+    const found = counted(good.filter((row) => row.work === first)).map((row) => row[of]).filter(Number.isFinite);
     if (found.length >= LEAST_TRIALS) values[key] = [round(Math.min(...found)), round(median(found)), round(Math.max(...found)), found.length];
   }
   return values;

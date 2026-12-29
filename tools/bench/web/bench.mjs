@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
-import { metered, otherCores, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
+import { measuredBy, metered, otherCores, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
 import { contestantsOf } from '../rivals.mjs';
 import { inWork } from '../work.mjs';
 
@@ -101,13 +101,13 @@ function commandFor(server, port) {
 
 const rowOf = (server, work, connections, seconds) => ({ server, build: buildOf(server, PORT), size_bytes: bytesOf(server), work, calls: connections, seconds });
 
-async function trial(server, work, connections, seconds) {
-  const row = rowOf(server, work, connections, seconds);
+async function trial(row) {
+  const { server, work, calls: connections, seconds } = row;
   await untilFree(PORT, async () => !(await answers(200)));
   const { run, env } = commandFor(server, PORT);
   return metered(row, {
     run, env: { ...env, METER_PRIORITY_CLASS: String(PRIORITY_CLASS) }, log: inWork('logs', `web_${server}.log`),
-    load: LOAD, ready: () => answers(PROBE_MS), measure: (look) => measure(look, row.idle_mb, work, connections, seconds),
+    ready: () => answers(PROBE_MS), measure: (look) => measure(look, row.idle_mb, work, connections, seconds),
   });
 }
 
@@ -129,7 +129,8 @@ if (work === 'inside') {
   for (let round = 0; round < Number(count); round++) for (const server of servers) timeInside(file, server, round);
   process.exit(0);
 }
-await runRounds(file, Number(count), servers, work, (server) => trial(server, work, Number(connections), Number(seconds)), (row) => [
+const begun = servers.map((server) => ({ ...rowOf(server, work, Number(connections), Number(seconds)), measured_by: measuredBy(LOAD) }));
+await runRounds(file, Number(count), begun, trial, (row) => [
   work, row.server,
   row.failed ?? `${row[KEYS[work]].toFixed(2)} ${KEYS[work]}, ${row.busy_mb.toFixed(2)} MB${row.p99_us ? `, p99 ${row.p99_us} us` : ''}, others ${row.other_cores.toFixed(1)}`,
 ]);

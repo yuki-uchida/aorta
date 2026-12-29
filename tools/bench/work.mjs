@@ -9,10 +9,11 @@ export const inWork = (...parts) => path.join(WORK, ...parts);
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Of the trials of one contestant with one kind of work, those that count: the five that did their work and that other
- * programs disturbed least. So nobody looks slow for having had its turn at a bad time.
+ * Of the trials of one contestant with one kind of work, those that count: as many as were `wanted`, usually five, that
+ * did their work and that other programs disturbed least. So nobody looks slow for having had its turn at a bad time.
  */
-export const counted = (trials) => trials.filter((row) => !row.failed).sort((a, b) => a.other_cores - b.other_cores).slice(0, 5);
+export const counted = (trials) => trials.filter((row) => !row.failed).sort((a, b) => a.other_cores - b.other_cores)
+  .slice(0, Math.max(...trials.map((row) => row.wanted ?? 5)));
 
 export function readRows(file) {
   if (!fs.existsSync(file)) return [];
@@ -22,12 +23,11 @@ export const nameOf = (row) => row.echo ?? row.server;
 
 /** Refuses trials that can't be one session: a program that changed on the way, or work that wasn't the same for all. */
 export function checkSession(rows) {
-  const good = rows.filter((row) => !row.failed);
-  for (const [name, own] of Map.groupBy(good, nameOf)) {
+  for (const [name, own] of Map.groupBy(rows, nameOf)) {
     if (new Set(own.map((row) => row.build)).size > 1) throw new Error(`the trials of ${name} are from more than one build`);
   }
-  for (const [work, all] of Map.groupBy(good, (row) => row.work)) {
-    const settings = new Set(all.map((row) => `${row.calls ?? row.allocations} at a time for ${row.seconds} s, given and measured by ${row.measured_by}`));
+  for (const [work, all] of Map.groupBy(rows, (row) => row.work)) {
+    const settings = new Set(all.map((row) => `${row.calls ?? row.allocations} at a time for ${row.seconds} s from ${row.loaders ?? 1}, given and measured by ${row.measured_by}`));
     if (settings.size > 1) throw new Error(`not all trials of ${work} had the same work: ${[...settings].join(', ')}`);
   }
 }

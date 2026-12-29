@@ -16,8 +16,8 @@ const IDLE_MS = 1500;
 const MOST_OTHERS = os.cpus().length / 4;
 /** A computer that is never quiet gets this many times the trials, and no more. */
 const PATIENCE = 3;
-/** One run of `rounds` waits this long in all for other programs to come to rest. */
-const MOST_WAITING_MS = 30 * 60_000;
+/** How much longer this process waits for other programs to come to rest. */
+let patience = 30 * 60_000;
 const GLANCE_MS = 250;
 /** Steps of this part of a circle never come close to an earlier one. */
 const GOLDEN = 0.618;
@@ -57,7 +57,9 @@ export function skewed(time, seconds, began) {
   return undefined;
 }
 
-const hashOf = (...files) => files.reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex').slice(0, 12);
+/** Tells apart what gives the work and measures it: the `files` of the load, and the meter. */
+export const measuredBy = (...files) => [...files, path.join(HERE, 'meter.py')]
+  .reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex').slice(0, 12);
 
 /** How many processors were busy between two looks with neither the contestant nor what gave it work. */
 export const otherCores = (before, after) => {
@@ -67,11 +69,10 @@ export const otherCores = (before, after) => {
 
 /**
  * Runs `run` under `meter.py`, waits until `ready` says so, lets it rest, and adds to `row` what `measure(look)`
- * found, `startup_ms`, `idle_mb` and `peak_commit_mb`. A trial that went wrong gets `failed`. `load` is the file of the
- * program that gives the work, and `look` takes the talkers that run it.
+ * found, `startup_ms`, `idle_mb` and `peak_commit_mb`. A trial that went wrong gets `failed`. `look` takes the talkers
+ * that give the work.
  */
-export async function metered(row, { run, env, log, load, ready, measure }) {
-  row.measured_by = hashOf(load, path.join(HERE, 'meter.py'));
+export async function metered(row, { run, env, log, ready, measure }) {
   fs.mkdirSync(path.dirname(log), { recursive: true });
   const meter = talker(process.env.BENCH_PYTHON ?? 'python', ['-I', 'meter.py', HERE, ...run], { env: { ...env, METER_LOG: log } });
   const look = async (...loads) => {
@@ -115,26 +116,34 @@ async function forQuiet(limit) {
   }
 }
 
+/** Why the numbers of `row` can't be used, if they can't. */
+const gapIn = (row) => {
+  const gap = Object.keys({ other_cores: 0, ...row }).find((key) => (key === 'other_cores' || row[key] === null || typeof row[key] === 'number') && !Number.isFinite(row[key]));
+  return gap && `no number for ${gap}`;
+};
+
 /**
- * Gives each of `names` trials of `work`, in turn, until `file` has `count` from each that did their work while other
- * programs left it alone. Trials that are there already count, so a run that was stopped goes on where it was. The place
- * in the turn changes a lot from round to round, or the same few would meet every busy hour.
+ * Gives each contestant trials in turn, until `file` has `count` from each that did their work while other programs left
+ * it alone. `begun` are the rows that they begin with: who it is, which build, what work, and `measured_by`. `trial` adds
+ * the rest. Trials that are there already count, so a run that was stopped goes on where it was, but not with another
+ * program or other work. The place in the turn changes a lot from round to round, or the same few would meet every busy
+ * hour.
  */
-export async function rounds(file, count, names, work, trial, summary) {
-  const rows = readRows(file).filter((row) => row.work === work);
-  const of = (name) => rows.filter((row) => nameOf(row) === name);
-  let patience = MOST_WAITING_MS;
-  const quiet = (name) => of(name).filter((row) => !row.failed && !(row.other_cores > MOST_OTHERS));
+export async function rounds(file, count, begun, trial, summary) {
+  const rows = readRows(file);
+  checkSession([...rows, ...begun]);
+  const of = (one) => rows.filter((row) => row.work === one.work && nameOf(row) === nameOf(one));
+  const quiet = (one) => of(one).filter((row) => !row.failed && row.other_cores <= MOST_OTHERS);
   for (;;) {
-    const wanting = names.filter((name) => quiet(name).length < count && of(name).length < count * PATIENCE);
+    const wanting = begun.filter((one) => quiet(one).length < count && of(one).length < count * PATIENCE);
     if (!wanting.length) return;
-    const turn = Math.min(...wanting.map((name) => of(name).length));
+    const turn = Math.min(...wanting.map((one) => of(one).length));
     const first = Math.floor(((turn * GOLDEN) % 1) * wanting.length);
     for (let i = 0; i < wanting.length; i++) {
-      const name = wanting[(first + i) % wanting.length];
+      const one = wanting[(first + i) % wanting.length];
       patience -= await forQuiet(patience);
-      const row = { round: of(name).length, ...await trial(name) };
-      checkSession([...rows, row]);
+      const row = await trial({ round: of(one).length, wanted: count, ...one });
+      row.failed ??= gapIn(row);
       rows.push(row);
       fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
       console.log(row.round, ...summary(row));

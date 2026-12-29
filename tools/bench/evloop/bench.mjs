@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { metered, otherCores, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
+import { measuredBy, metered, otherCores, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
 import { contestantsOf } from '../rivals.mjs';
 import { inWork } from '../work.mjs';
 
@@ -44,9 +44,8 @@ function faultOf(work, connections, seconds, time, back, began, over, troubles) 
   return skewed(time, seconds, began);
 }
 
-async function measure(look, idle_mb, work, connections, seconds) {
+async function measure(look, { idle_mb, work, calls: connections, seconds, loaders: count }) {
   const troubles = [];
-  const count = work === 'flood' ? FLOOD_LOADERS : 1;
   const loads = Array.from({ length: count }, (_, i) => {
     const share = Math.floor(connections / count) + (i < connections % count ? 1 : 0);
     return talker(LOAD, [String(PORT), work, String(share), String(seconds)]);
@@ -88,16 +87,13 @@ async function measure(look, idle_mb, work, connections, seconds) {
   }
 }
 
-const builds = new Map();
-
-async function trial(name, work, connections, seconds) {
+async function trial(row) {
+  const { server: name } = row;
   await untilFree(PORT, async () => !(await accepts()));
   const { run, env } = commandOf(name, PORT);
-  if (!builds.has(name)) builds.set(name, buildOf(name, PORT));
-  const row = { server: name, build: builds.get(name), size_bytes: bytesOf(name), work, calls: connections, seconds };
   return metered(row, {
-    run, env: { ...env, METER_PRIORITY_CLASS: String(PRIORITY_CLASS) }, log: inWork('logs', `evloop_${path.basename(name)}.log`), load: LOAD, ready: accepts,
-    measure: (look) => measure(look, row.idle_mb, work, connections, seconds),
+    run, env: { ...env, METER_PRIORITY_CLASS: String(PRIORITY_CLASS) }, log: inWork('logs', `evloop_${path.basename(name)}.log`), ready: accepts,
+    measure: (look) => measure(look, row),
   });
 }
 
@@ -106,7 +102,11 @@ const [file, work, ...rest] = process.argv.slice(2);
 const [connections, seconds, rounds] = rest.map(Number);
 const names = rest.slice(3);
 if (!KEYS[work] || !connections || !seconds || !rounds || !names.length) throw new Error('node bench.mjs FILE tcp|flood|udp|idle CONNECTIONS SECONDS ROUNDS NAME...');
-await runRounds(file, rounds, names, work, (name) => trial(name, work, connections, seconds), (row) => [
+const begun = names.map((name) => ({
+  server: name, build: buildOf(name, PORT), size_bytes: bytesOf(name), work, calls: connections, seconds,
+  loaders: work === 'flood' ? FLOOD_LOADERS : 1, measured_by: measuredBy(LOAD),
+}));
+await runRounds(file, rounds, begun, trial, (row) => [
   row.server,
   row.failed ?? `${row[KEYS[work]].toFixed(2)} ${KEYS[work]}, ${row.cpu_percent.toFixed(1)} % CPU, ${row.busy_mb.toFixed(2)} MB`
     + `${row.median_us === undefined ? '' : `, ${row.median_us}/${row.p99_us} us`}${row.msgs_per_s ? `, ${row.msgs_per_s.toFixed(0)} msg/s, load ${row.load_percent} %` : ''}`
