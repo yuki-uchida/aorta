@@ -4,4 +4,4 @@
   "releases": {
     "0.11.44": { "date": "2025-12-15" },
     "0.11.66": { "date": "2026-05-26" },
-    "0.11.77": { "date": "2026-11-24", "notes": "", "source": "https://github.com/TEN-framework/ten-framework/releases" } } }
+    "0.11.77": { "date": "2026-11-24", "notes": "Its release notes since 0.11.66 name no work on speed, memory or size, except one fix that also says optimize, without a number.", "source": "https://github.com/TEN-framework/ten-framework/releases" } } }

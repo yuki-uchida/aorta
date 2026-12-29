@@ -31,7 +31,7 @@ export const LIBRARIES = {
       { key: 'memory', title: 'Memory in 100 calls', unit: 'MB', work: 'audio', of: 'busy_mb' },
       size,
     ],
-    rivals: ['str0m', 'webrtc-rs', 'rustrtc', 'rtci', 'libpeer', 'libdatachannel', 'pion'],
+    rivals: ['str0m', 'webrtc-rs', 'rustrtc', 'rtci', 'libpeer', 'libdatachannel', 'pion', 'aiortc', 'werift'],
   },
   turn: {
     title: 'rtc: TURN server',
