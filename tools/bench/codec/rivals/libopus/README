@@ -1,0 +1,7 @@
+libopus 1.6.1, 1.5.2 and 1.4 (BSD-3-Clause), https://downloads.xiph.org/releases/opus/, SHA-256 in build.sh.
+Source unchanged. MSVC 14.44, CMake 3.31.6 Release (/O2) with link-time code generation and the static C
+runtime, float build. libopus@V.exe keeps CMake's defaults, with the SIMD code that it picks at run time.
+libopus_plain@V.exe has OPUS_DISABLE_INTRINSICS=ON: no intrinsics and no run-time detection.
+The machine learning parts of 1.5 and later (DRED, deep concealment) are off, which is their default.
+main.c is ours, the same for all versions: 16 kHz mono, constant bit rate; OPUS_APP, OPUS_COMPLEXITY and
+OPUS_BITRATE set the encoder.

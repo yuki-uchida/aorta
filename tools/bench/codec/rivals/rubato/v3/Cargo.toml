@@ -1,0 +1,20 @@
+[package]
+name = "rubato_bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rubato = "=3.0.0"
+
+[[bin]]
+name = "rubato_bench"
+path = "main.rs"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

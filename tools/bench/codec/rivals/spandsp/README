@@ -1,0 +1,4 @@
+spandsp 3.1.2 and 3.1.0 (LGPL-2.1), https://github.com/freeswitch/spandsp, the G.722 that FreeSWITCH uses.
+build.sh names the tags and what they point at. Only g722.c, vector_int.c and alloc.c are built, with spandsp's
+own MSVC config.h. Source unchanged and not in this repository. MSVC 14.44, /O2 with link-time code generation
+and the static C runtime. main.c is ours. Two versions only: the tags of this repository are all from 2026.

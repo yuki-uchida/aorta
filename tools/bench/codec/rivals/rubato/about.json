@@ -1,0 +1,6 @@
+{ "name": "rubato", "language": "Rust", "license": "MIT", "site": "https://github.com/HEnquist/rubato",
+  "newest": "crates:rubato",
+  "releases": {
+    "0.16.2": { "date": "2025-03-31", "notes": "", "source": "https://crates.io/crates/rubato/0.16.2" },
+    "3.0.0": { "date": "2026-05-20", "notes": "Better sinc and SIMD performance: smarter dot products, several accumulators, more inlining.", "source": "https://github.com/HEnquist/rubato#changelog" },
+    "5.2.0": { "date": "2026-12-28", "notes": "Faster asynchronous sinc resampling with cubic, quadratic and linear interpolation; 4.0 and 5.0, in between, changed the API and sped up polynomial interpolation.", "source": "https://github.com/HEnquist/rubato#changelog" } } }

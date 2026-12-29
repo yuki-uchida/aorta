@@ -1,0 +1,4 @@
+pion/opus 0.2.0 and 0.1.0 (MIT), https://github.com/pion/opus, each pinned by the go.mod and go.sum in its
+folder. Source unchanged. Pure Go, decoder. Go 1.27.5 for both, a release build (-trimpath, -s -w, no cgo)
+with Go's default garbage collector, one decoder writing 16 kHz mono f32. main.go is ours.
+Two versions only: it has no other releases. It needs nothing else installed.

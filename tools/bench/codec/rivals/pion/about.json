@@ -1,0 +1,5 @@
+{ "name": "pion", "language": "Go", "license": "MIT", "site": "https://github.com/pion/opus",
+  "newest": "go:github.com/pion/opus",
+  "releases": {
+    "0.1.0": { "date": "2026-06-08", "notes": "", "source": "https://github.com/pion/opus/releases/tag/v0.1.0" },
+    "0.2.0": { "date": "2026-12-14", "notes": "Speeds up CELT stereo synthesis, parses packet frames without allocating and looks up pulse counts for small bit budgets.", "source": "https://github.com/pion/opus/releases/tag/v0.2.0" } } }

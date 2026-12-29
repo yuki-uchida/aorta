@@ -1,0 +1,6 @@
+rubato 5.2.0, 3.0.0 and 0.16.2 (MIT) from crates.io, each pinned with its tree in Cargo.lock. Source unchanged.
+Rust 1.96, release with fat LTO, one codegen unit, panic=abort, the C runtime linked in; SIMD chosen at run time.
+Two settings: the FFT resampler, which is its choice for a fixed ratio, and RUBATO=sinc, its windowed sinc with
+the parameters that 5.2.0 takes by default, which is made for a ratio that changes.
+The glue is ours. v5 is for 5.2.0. v3: `Fft::new` also takes the number of sub chunks (we give what 5.2.0 picks),
+and the sinc parameters are written out. v0_16: other types (`FftFixedIn`, `SincFixedIn`) and slices per channel.

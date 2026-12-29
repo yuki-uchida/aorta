@@ -1,0 +1,5 @@
+speexdsp 1.2.1, 1.2.0 and 1.2rc3 (BSD-3-Clause), https://downloads.xiph.org/releases/speex/, SHA-256 in
+build.sh. Source unchanged. Only libspeexdsp/resample.c, built with its OUTSIDE_SPEEX switch: floating point,
+SSE and SSE2 (all x64 has). 1.2rc3 names those switches _USE_SSE and _USE_SSE2, so both spellings are set.
+MSVC 14.44, /O2 with link-time code generation and the static C runtime.
+Quality 4, its default, and SPEEX_QUALITY=10, its best. main.c is ours.
