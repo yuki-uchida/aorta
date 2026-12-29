@@ -1,0 +1,153 @@
+/// Joins the TURN server of `rtc` with the sockets of `evloop`.
+namespace turn
+
+/// Most TCP connections at once. They need no login, so they can't be left to grow with the relays.
+pub const MAX_STREAMS: u64 = 1024
+/// How long a TCP connection may stay open without an allocation, and how often we look.
+priv const PATIENCE_NS: u64 = 30_000_000_000
+priv const LOOK_NS: u64 = 10_000_000_000
+/// How many ports a relay tries before the client is told that there is none.
+priv const TRIES: u64 = 16
+
+/// A client's TCP connection.
+priv struct Stream {
+    frames: rtc.Deframer,
+    patience_ends: u64,
+}
+
+/// The socket of a relay. It has no port until it is bound.
+@derive(Copy)
+priv struct Socket {
+    relay: u64,
+    tries: u64,
+    is_bound: bool,
+}
+
+/// All clients and their relays.
+pub struct Server {
+    priv turn: rtc.TurnServer,
+    /// Where the relays are, and where others see them.
+    priv address: std.sys.Ipv4Addr,
+    priv public_address: std.sys.Ipv4Addr,
+    priv first_port: u16,
+    priv last_port: u16,
+    /// Picks ports that nobody can guess (RFC 8656, section 7.2).
+    priv chance: std.crypto.SipKey,
+    priv picked: u64,
+    priv streams: Map<u64, Stream>,
+    priv sockets: Map<u64, Socket>,
+    /// The socket of each relay.
+    priv relays: Map<u64, u64>,
+    priv look_at: u64,
+}
+
+/// A server for `settings`. `secret` and `chance` are random, and `unix_now` is the time of day at `now`.
+pub fn Server.new(settings: Settings, move logins: rtc.TurnLogins, secret: [u8; 32], chance: std.crypto.SipKey, now: u64, unix_now: u64) -> Server {
+    let config = rtc.TurnServerConfig {
+        realm: settings.realm.clone(), logins, peers: if settings.private_peers { .All } else { .Public },
+        max_allocations: settings.max_relays, max_per_user: settings.max_per_user,
+    }
+    Server {
+        turn: rtc.TurnServer.new(move config, secret, now, unix_now), address: settings.address,
+        public_address: settings.public_address ?? settings.address, first_port: settings.first_relay_port, last_port: settings.last_relay_port, chance, picked: 0,
+        streams: Map.new(), sockets: Map.new(), relays: Map.new(), look_at: now,
+    }
+}
+
+impl evloop.App for Server {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: evloop.Io) {
+        if a.streams.len() >= MAX_STREAMS { io.abort(conn); return }
+        if a.streams.len() == 0 { a.look_at = io.now.saturating_add(LOOK_NS) }
+        a.streams.insert(conn, Stream { frames: rtc.Deframer.new(.Turn), patience_ends: io.now.saturating_add(PATIENCE_NS) })
+    }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: evloop.Io) {
+        let .Some(stream) = a.streams.remove(conn) else { return }
+        let packets: Vec<Vec<u8>> = []
+        let is_broken = false
+        stream.frames.push(bytes, mut packets) catch { rtc.BadFraming { .. } => is_broken = true }
+        a.streams.insert(conn, stream)
+        let steps: Vec<rtc.TurnStep> = []
+        for packet in packets { a.turn.receive(io.now, lines.stand_in(conn), packet, mut steps) }
+        a.act(steps, mut io)
+        if is_broken { io.abort(conn) }
+    }
+    fn closed(mut a: Self, conn: u64, mut io: evloop.Io) {
+        let steps: Vec<rtc.TurnStep> = []
+        if a.streams.remove(conn) is .Some(_) {
+            a.turn.gone(lines.stand_in(conn), mut steps)
+        } else if a.sockets.remove(conn) is .Some(socket) {
+            let _ = a.relays.remove(socket.relay)
+            if !socket.is_bound && socket.tries < TRIES {
+                a.open(socket.relay, socket.tries, mut io)
+            } else {
+                a.turn.refused(io.now, socket.relay, mut steps)
+            }
+        }
+        a.act(steps, mut io)
+    }
+    fn bound(mut a: Self, socket: u64, port: u16, mut io: evloop.Io) {
+        let .Some(known) = a.sockets.lookup(socket) else { return }
+        a.sockets.insert(socket, Socket { relay: known.relay, tries: known.tries, is_bound: true })
+        let at = lines.rtc_address(std.sys.SocketAddr.v4(a.public_address, port), .Udp)
+        let steps: Vec<rtc.TurnStep> = []
+        a.turn.opened(io.now, known.relay, at, mut steps)
+        a.act(steps, mut io)
+    }
+    fn datagram(mut a: Self, socket: u64, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
+        let source = lines.rtc_address(from, .Udp)
+        let steps: Vec<rtc.TurnStep> = []
+        if socket == 0 {
+            a.turn.receive(io.now, source, bytes, mut steps)
+        } else if a.sockets.lookup(socket) is .Some(known) {
+            a.turn.from_peer(io.now, known.relay, source, bytes, mut steps)
+        }
+        a.act(steps, mut io)
+    }
+    fn deadline(a: Self) -> Option<u64> {
+        let turn = a.turn.deadline()
+        if a.streams.len() == 0 { return turn }
+        .Some(std.num.min<u64>(turn ?? a.look_at, a.look_at))
+    }
+    fn tick(mut a: Self, mut io: evloop.Io) {
+        let steps: Vec<rtc.TurnStep> = []
+        a.turn.tick(io.now, mut steps)
+        a.act(steps, mut io)
+        if io.now < a.look_at { return }
+        a.look_at = io.now.saturating_add(LOOK_NS)
+        for conn in a.streams.keys_view() {
+            let .Some(stream) = a.streams.get_view(conn) else { continue }
+            if io.now >= stream.patience_ends && !a.turn.holds(lines.stand_in(conn)) { io.close(conn) }
+        }
+    }
+}
+
+priv fn Server.act(mut s: Server, move steps: Vec<rtc.TurnStep>, mut io: evloop.Io) {
+    for step in move steps {
+        match move step {
+            .ToClient { to, bytes } => match lines.conn_of(to) {
+                .Some(conn) => io.send(conn, bytes),
+                .None => io.send_to(0, lines.socket_address(to), bytes),
+            },
+            .ToPeer { relay, to, bytes } => {
+                if s.relays.lookup(relay) is .Some(socket) { io.send_to(socket, lines.socket_address(to), bytes) }
+            },
+            .Open { relay, .. } => s.open(relay, 0, mut io),
+            .Close { relay } => {
+                if s.relays.remove(relay) is .Some(socket) {
+                    let _ = s.sockets.remove(socket)
+                    io.close(socket)
+                }
+            },
+        }
+    }
+}
+
+/// Asks for a socket at a port nobody can guess, after `tries` others that could not be had.
+priv fn Server.open(mut s: Server, relay: u64, tries: u64, mut io: evloop.Io) {
+    s.picked += 1
+    let count = (s.last_port - s.first_port).to_u64() + 1
+    let port = s.first_port.to_u64() + s.chance.hash13_le(s.picked, 8) % count
+    let socket = io.open_udp(std.sys.SocketAddr.v4(s.address, port.to_u16()))
+    s.sockets.insert(socket, Socket { relay, tries: tries + 1, is_bound: false })
+    s.relays.insert(relay, socket)
+}

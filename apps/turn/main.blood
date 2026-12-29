@@ -1,0 +1,50 @@
+namespace turn
+
+/// What one client over TCP may leave unread before we cut it off.
+priv const MAX_QUEUED: u64 = 262_144
+
+/// The logins for `settings`, with the password or the secret from the environment.
+priv fn logins_of(settings: Settings) -> Option<rtc.TurnLogins> needs { std.sys.Env } {
+    let name = if settings.user is .Some(_) { "TURN_PASSWORD" } else { "TURN_SECRET" }
+    let .Some(value) = std.sys.Env.var_non_empty(name) else { return .None }
+    match settings.user {
+        .Some(username) => .Some(.Accounts([rtc.TurnLogin { username: username.clone(), password: value }])),
+        .None => .Some(.Shared { secret: std.bytes.of_str(value) }),
+    }
+}
+
+priv fn serve(settings: Settings, move logins: rtc.TurnLogins) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno } {
+    let random = std.sys.Random.bytes(32)?
+    let secret = [0u8; 32]
+    for i in 0..32 { secret[i] = random[i] }
+    let chance = std.crypto.SipKey.random()?
+    let here = std.sys.SocketAddr.v4(settings.address, settings.port)
+    let opened = evloop.Loop.open(evloop.Config {
+        listen: [here], udp: .Some(here), max_conns: settings.max_relays + MAX_STREAMS, max_queued: MAX_QUEUED,
+    })?
+    let unix_now = (std.time.wall_ns() / 1_000_000_000).to_u64()
+    let server = Server.new(settings, move logins, secret, chance, std.sys.Clock.now(), unix_now)
+    std.sys.Stdio.write_out(std.bytes.of_str("TURN server at ${settings.address.text()}:${settings.port}, UDP and TCP\n")) ?? ()
+    evloop.Loop.run(move opened, mut server)?
+}
+
+/// Serves until it is stopped.
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Env, std.sys.Random } {
+    let parsed = Settings.parse(std.os.args()) catch {
+        BadSettings { message } => { std.sys.Stdio.eprintln("turn: $message"); return 2 },
+    }
+    let .Run(settings) = parsed else {
+        std.sys.Stdio.write_out(std.bytes.of_str(HELP)) ?? ()
+        return 0
+    }
+    let .Some(logins) = logins_of(settings) else {
+        std.sys.Stdio.eprintln("turn: put the password of --user in TURN_PASSWORD, or a shared secret in TURN_SECRET")
+        return 2
+    }
+    serve(settings, move logins) catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("turn: can't listen at this address and port"); return 1 },
+        std.os.Errno { .. } => { std.sys.Stdio.eprintln("turn: no random numbers from the system"); return 1 },
+    }
+    0
+}

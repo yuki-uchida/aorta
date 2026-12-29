@@ -158,7 +158,7 @@ priv fn Lines.send_stream(mut l: Lines, to: rtc.Addr, bytes: [u8], mut io: evloo
         io.send(l.streams[i].conn, framed)
         return
     }
-    if is_stand_in(to) || !l.has_room(mut io) { return }
+    if conn_of(to) is .Some(_) || !l.has_room(mut io) { return }
     let conn = io.connect(socket_address(to))
     l.open(conn, to, io.now)
     io.send(conn, framed)

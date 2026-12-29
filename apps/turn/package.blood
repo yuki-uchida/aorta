@@ -1,0 +1,12 @@
+/// `turn`: a TURN server for calls that can't reach each other directly.
+Package {
+    name: "turn"
+    version: "0.1.0"
+    entry: "turn.main"
+    caps: [.Clock, .Net, .Stdio, .Env, .Random]
+    deps: [
+        Dep { name: "evloop", caps: [.Clock, .Net] }
+        Dep { name: "rtc" }
+        Dep { name: "lines", caps: [.Clock, .Net] }
+    ]
+}

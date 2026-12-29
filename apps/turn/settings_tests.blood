@@ -1,0 +1,43 @@
+namespace turn
+
+priv fn settings_from(args: [str]) -> Settings fails { BadSettings } {
+    match Settings.parse(args)? { .Run(s) => s, .Help => fail BadSettings { message: "help" } }
+}
+
+priv fn complaint(args: [str]) -> str {
+    try { let _ = settings_from(args)?; "" } catch { BadSettings { message } => message }
+}
+
+test "only the address has to be given" {
+    let s = settings_from(["--address", "192.0.2.7"])?
+    assert s == Settings { address: std.sys.Ipv4Addr.from_octets([192, 0, 2, 7]) }
+    assert !s.private_peers && s.port == 3478 && s.first_relay_port == 49_152 && s.last_relay_port == 65_535
+    assert complaint([]).contains("--address")
+    assert Settings.parse(["--help"])? == .Help
+}
+
+test "every option is read" {
+    let s = settings_from([
+        "--address", "10.0.0.5", "--port", "80", "--public-address", "192.0.2.7", "--relay-ports", "5000-5000", "--realm", "example.org",
+        "--user", "me", "--private-peers", "--max-relays", "9", "--max-per-user", "2",
+    ])?
+    assert s == Settings {
+        address: std.sys.Ipv4Addr.from_octets([10, 0, 0, 5]), port: 80, public_address: .Some(std.sys.Ipv4Addr.from_octets([192, 0, 2, 7])),
+        first_relay_port: 5000, last_relay_port: 5000, realm: "example.org", user: .Some("me"), private_peers: true, max_relays: 9, max_per_user: 2,
+    }
+}
+
+test "a wrong option is named" {
+    let good = ["--address", "192.0.2.7"]
+    for (option, value) in [
+        ("--port", "65536"), ("--port", "x"), ("--relay-ports", "5000"), ("--relay-ports", "6000-5000"), ("--relay-ports", "0-9"),
+        ("--public-address", "example.org"), ("--address", "0.0.0.0"), ("--address", "::1"), ("--realm", ""), ("--realm", "a b"),
+        ("--user", "a:b"), ("--max-relays", "-1"), ("--colour", "red"),
+    ] {
+        let args = good.to_vec()
+        args.push(option.clone())
+        args.push(value.clone())
+        assert complaint(args).contains(option)
+    }
+    assert complaint(["--address", "192.0.2.7", "--port"]).contains("--port")
+}

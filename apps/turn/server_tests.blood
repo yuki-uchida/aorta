@@ -1,0 +1,160 @@
+namespace turn
+
+priv const SECOND: u64 = 1_000_000_000
+
+priv fn at(last: u8, port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([127, 0, 0, last]), port) }
+
+priv fn settings_of() -> Settings {
+    Settings { realm: "test", private_peers: true, public_address: .Some(std.sys.Ipv4Addr.from_octets([192, 0, 2, 1])), first_relay_port: 50_000, last_relay_port: 50_099 }
+}
+
+/// A server, one client of it, and all that the loop would do between them.
+priv struct World {
+    server: Server,
+    io: evloop.Io,
+    client: rtc.Turn,
+    /// The client's TCP connection. Without one it uses UDP.
+    conn: Option<u64>,
+    frames: rtc.Deframer,
+    /// The sockets that are open, with their ports.
+    sockets: Vec<(u64, u16)>,
+    /// How many of the next ports are taken.
+    taken: u64,
+    asked: Vec<u16>,
+    /// What came out of a relay, and to whom.
+    out: Vec<(std.sys.SocketAddr, Vec<u8>)>,
+    /// What the client got from a peer.
+    got: Vec<Vec<u8>>,
+    ended: Vec<u64>,
+}
+
+priv fn world(conn: Option<u64>) -> World {
+    let login = rtc.TurnLogin { username: "user", password: "pass" }
+    let server = Server.new(settings_of(), .Accounts([login.clone()]), [7; 32], std.crypto.SipKey.from_bytes([3; 16]), 0, 1_800_000_000)
+    let w = World {
+        server, io: evloop.Io.for_test(0), client: rtc.Turn.new(login, conn is .Some(_), .V4, [5; 32], 0), conn, frames: rtc.Deframer.new(.Turn),
+        sockets: [], taken: 0, asked: [], out: [], got: [], ended: [],
+    }
+    if conn is .Some(c) { w.server.accepted(c, 0, mut w.io) }
+    w
+}
+
+/// The client says `packets`, and everything that follows from it happens.
+priv fn World.say(mut w: World, move packets: Vec<Vec<u8>>) {
+    let waiting = packets
+    loop {
+        for packet in std.mem.replace<Vec<Vec<u8>>>(mut waiting, []) {
+            if w.conn is .Some(conn) { w.server.received(conn, packet, mut w.io) } else { w.server.datagram(0, at(1, 4000), packet, mut w.io) }
+        }
+        w.follow(mut waiting)
+        if waiting.is_empty() { return }
+    }
+}
+
+/// Does what the server asked for, and adds what the client answers to `answers`.
+priv fn World.follow(mut w: World, mut answers: Vec<Vec<u8>>) {
+    let heard: Vec<Vec<u8>> = []
+    loop {
+        let requests = w.io.take_requests()
+        if requests.is_empty() { break }
+        for request in move requests {
+            match move request {
+                .OpenUdp { socket, addr } => {
+                    w.asked.push(addr.port())
+                    if w.taken > 0 { w.taken -= 1; w.server.closed(socket, mut w.io); continue }
+                    w.sockets.push((socket, addr.port()))
+                    w.server.bound(socket, addr.port(), mut w.io)
+                },
+                .SendTo { socket, addr, bytes } => if socket == 0 { heard.push(bytes) } else { w.out.push((addr, bytes)) },
+                .Send { bytes, .. } => w.frames.push(bytes, mut heard) ?? (),
+                .Close { conn } | .Abort { conn } => {
+                    w.ended.push(conn)
+                    w.sockets.retain(|s| s.0 != conn)
+                    w.server.closed(conn, mut w.io)
+                },
+                .Connect { .. } | .Stop => {},
+            }
+        }
+    }
+    for packet in heard { if w.client.receive(w.io.now, packet, mut answers) is .Data { bytes, .. } { w.got.push(bytes) } }
+}
+
+/// The client does what is due at `now`, and the server too.
+priv fn World.pass(mut w: World, now: u64) {
+    w.io.now = now
+    let packets: Vec<Vec<u8>> = []
+    w.client.tick(now, mut packets)
+    w.say(packets)
+    if w.server.deadline() is .Some(due) && due <= now { w.server.tick(mut w.io) }
+    w.say([])
+}
+
+priv fn World.send(mut w: World, to: std.sys.SocketAddr, bytes: [u8]) {
+    let packets: Vec<Vec<u8>> = []
+    w.client.send(w.io.now, lines.rtc_address(to, .Udp), bytes, mut packets)
+    w.say(packets)
+}
+
+test "a client gets a relay and talks to a peer through it, over UDP and over TCP" {
+    for conn in [Option.None<u64>, .Some(77)] {
+        let w = world(conn)
+        w.pass(0)
+        let (socket, port) = w.sockets[0]
+        assert port >= 50_000 && port <= 50_099
+        // The client is told the public address, with the port that the socket has.
+        assert w.client.relayed().map { move a => lines.socket_address(a).text() } == .Some("192.0.2.1:$port")
+        let peer = at(9, 6000)
+        w.send(peer, b"to the peer")
+        w.send(peer, b"odd")
+        assert w.out == [(peer, b"to the peer".to_vec()), (peer, b"odd".to_vec())]
+        w.server.datagram(socket, peer, b"back", mut w.io)
+        // Somebody the client has not allowed.
+        w.server.datagram(socket, at(8, 6000), b"stranger", mut w.io)
+        w.say([])
+        assert w.got == [b"back".to_vec()]
+    }
+}
+
+test "a relay tries other ports when one is taken, and gives up after some" {
+    let w = world(.None)
+    w.taken = 3
+    w.pass(0)
+    assert w.asked.len() == 4 && w.sockets.len() == 1 && w.client.relayed() is .Some(_)
+    let none = world(.None)
+    none.taken = u64.MAX
+    none.pass(0)
+    assert none.asked.len() == TRIES && none.server.sockets.len() == 0 && none.server.relays.len() == 0
+    assert none.client.relayed() is .None && !none.server.turn.holds(lines.rtc_address(at(1, 4000), .Udp))
+}
+
+test "a TCP client that leaves takes its relay with it" {
+    let w = world(.Some(77))
+    w.pass(0)
+    let (socket, _) = w.sockets[0]
+    w.server.closed(77, mut w.io)
+    w.say([])
+    assert w.ended == [socket] && w.server.sockets.len() == 0 && w.server.relays.len() == 0 && w.server.streams.len() == 0
+    // What still comes for it is dropped.
+    w.server.datagram(socket, at(9, 6000), b"late", mut w.io)
+    w.server.received(77, b"late", mut w.io)
+    assert w.io.take_requests().is_empty()
+}
+
+test "a TCP connection has to get a relay within half a minute" {
+    let w = world(.Some(77))
+    w.pass(0)
+    w.server.accepted(78, 0, mut w.io)
+    for now in 1..=41 { w.pass(now * SECOND) }
+    assert w.ended == [78] && w.server.streams.len() == 1
+}
+
+test "a TCP connection that brings something else, or is one too many, ends" {
+    let w = world(.Some(77))
+    // The beginning of TLS, which we don't speak.
+    w.server.received(77, [0x16, 3, 1, 2, 0, 1, 0, 1], mut w.io)
+    w.say([])
+    assert w.ended == [77]
+    for conn in 1..=MAX_STREAMS + 1 { w.server.accepted(conn, 0, mut w.io) }
+    w.say([])
+    assert w.ended == [77, MAX_STREAMS + 1]
+}

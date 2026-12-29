@@ -1,0 +1,102 @@
+/// The command line of the TURN server. Passwords come from the environment, where other users can't see them.
+namespace turn
+
+/// Every option, with its default.
+@derive(Eq, Show)
+pub struct Settings {
+    /// Where clients find the server, over UDP and TCP, and where its relays are.
+    pub address: std.sys.Ipv4Addr = std.sys.Ipv4Addr.LOCALHOST,
+    pub port: u16 = 3478,
+    /// The address that others see when the server stands behind a NAT that maps each port to the same one.
+    pub public_address: Option<std.sys.Ipv4Addr> = .None,
+    pub first_relay_port: u16 = 49_152,
+    pub last_relay_port: u16 = 65_535,
+    pub realm: str = "aorta",
+    /// Its password is in `TURN_PASSWORD`.
+    pub user: Option<str> = .None,
+    /// Clients may reach peers in private networks and on this computer.
+    pub private_peers: bool = false,
+    pub max_relays: u64 = 1024,
+    pub max_per_user: u64 = 32,
+}
+
+/// One clear line for the person who typed the command line.
+@derive(Eq, Show)
+pub struct BadSettings { pub message: str }
+
+@derive(Eq, Show)
+pub enum Parsed { Run(Settings), Help }
+
+pub const HELP: str = "Usage: turn --address IP [options]
+
+  --address IP          address to listen on and to relay from (needed)
+  --port PORT           port for UDP and TCP (default: 3478)
+  --public-address IP   address that others see, if the server is behind a NAT that keeps the ports
+  --relay-ports A-B     ports to relay from (default: 49152-65535)
+  --realm NAME          realm of the logins (default: aorta)
+  --user NAME           the one user; the password is in the environment variable TURN_PASSWORD
+  --private-peers       let clients reach private addresses and this computer too
+  --max-relays N        relays at a time (default: 1024)
+  --max-per-user N      relays at a time for one user (default: 32)
+  -h, --help            show this help
+
+Without --user, put a secret in TURN_SECRET. A client's name is then TIME:NAME, with the time its login
+ends in seconds since 1970, and its password the Base64 of HMAC-SHA1(secret, name).
+"
+
+/// Reads the command line.
+pub fn Settings.parse(args: [str]) -> Parsed fails { BadSettings } {
+    let s = Settings {}
+    let has_address = false
+    let i: u64 = 0
+    while i < args.len() {
+        let name = args[i].clone()
+        i += 1
+        if name == "-h" || name == "--help" { return .Help }
+        if name == "--private-peers" { s.private_peers = true; continue }
+        if i == args.len() { fail BadSettings { message: "$name is unknown or needs a value" } }
+        let value = args[i].clone()
+        i += 1
+        match name {
+            "--address" => { s.address = read_ip(name, value)?; has_address = true },
+            "--public-address" => s.public_address = .Some(read_ip(name, value)?),
+            "--port" => s.port = read_number(name, value, 65_535)?.to_u16(),
+            "--relay-ports" => {
+                let dash = value.find("-") ?? fail BadSettings { message: "$name must look like 49152-65535: $value" }
+                let first = read_number(name, value[0..dash], 65_535)?
+                let last = read_number(name, value[dash + 1..value.len()], 65_535)?
+                if first == 0 || first > last { fail BadSettings { message: "$name must look like 49152-65535: $value" } }
+                s.first_relay_port = first.to_u16()
+                s.last_relay_port = last.to_u16()
+            },
+            "--realm" => s.realm = read_name(name, value)?,
+            "--user" => s.user = .Some(read_name(name, value)?),
+            "--max-relays" => s.max_relays = read_number(name, value, 65_535)?,
+            "--max-per-user" => s.max_per_user = read_number(name, value, 65_535)?,
+            _ => fail BadSettings { message: "Unknown option: $name" },
+        }
+    }
+    if !has_address { fail BadSettings { message: "--address is needed: the IP address of this computer that clients can reach" } }
+    .Run(s)
+}
+
+priv fn read_ip(name: str, value: str) -> std.sys.Ipv4Addr fails { BadSettings } {
+    let bad = BadSettings { message: "$name must be the IPv4 address of one network card, or the public one: $value" }
+    let ip = std.sys.Ipv4Addr.parse(value) catch { std.Malformed { .. } => fail bad }
+    if ip.bits() == 0 { fail bad }
+    ip
+}
+
+priv fn read_number(name: str, value: str, most: u64) -> u64 fails { BadSettings } {
+    let number = std.num.parse_u64(value) catch { _ => fail BadSettings { message: "$name needs a number: $value" } }
+    if number > most { fail BadSettings { message: "$name must be $most at most: $value" } }
+    number
+}
+
+/// The characters that need no care in a STUN message.
+priv fn read_name(name: str, value: str) -> str fails { BadSettings } {
+    let bytes: [u8] = value
+    let fits = bytes.len > 0 && bytes.len <= 128 && bytes.all(|c| c > 0x20 && c < 0x7f && c != ':' && c != '"')
+    if !fits { fail BadSettings { message: "$name must have 1 to 128 letters, without spaces, colons and quotes" } }
+    value.clone()
+}
