@@ -297,11 +297,12 @@ test "a request made by hand answers like one that was read" {
     assert req.body == std.bytes.of_str("x")
 }
 
-test "the fast search for the end of a value stops at exactly the control characters" {
+test "the fast searches know the same control characters and token characters as the rules" {
     for b in 0..256 {
         let byte = b.to_u8()
         let one: [u8; 1] = [byte]
         let stops = std.bytes.find_stop_nibble(one, 0, 1, CONTROL_LOW, CONTROL_HIGH) == 0
         assert stops == is_control(byte)
+        assert (std.bytes.find_stop_nibble_not(one, 0, 1, TOKEN_LOW, TOKEN_HIGH) == 1) == is_token_byte(byte)
     }
 }

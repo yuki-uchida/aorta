@@ -316,12 +316,16 @@ priv fn is_http_version(version: [u8]) -> bool {
 priv const CONTROL_LOW: [u8; 16] = [3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3, 3, 7]
 priv const CONTROL_HIGH: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0]
 
+/// `is_token_byte` for a search of many bytes at once, in the same way.
+priv const TOKEN_LOW: [u8; 16] = [58, 63, 62, 63, 63, 63, 63, 63, 62, 62, 61, 21, 52, 21, 61, 28]
+priv const TOKEN_HIGH: [u8; 16] = [0, 0, 1, 2, 4, 8, 16, 32, 0, 0, 0, 0, 0, 0, 0, 0]
+
 /// Reads the field line that starts at `from` in lines that each end in CRLF. A folded line starts
 /// with a space, which is no token, and a bare CR or LF is a control character before the end.
 priv fn scan_field(lines: [u8], from: u64) -> Field fails { BadRequest } {
     let n = lines.len()
     let at = from
-    while at < n && is_token_byte(lines[at]) { at += 1 }
+    at = std.bytes.find_stop_nibble_not(lines, from, n, TOKEN_LOW, TOKEN_HIGH)
     if at == from || at == n || lines[at] != ':' { fail BadRequest { status: 400 } }
     let name_to = at
     at += 1
