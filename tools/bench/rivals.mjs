@@ -3,6 +3,8 @@
 // `FOLDER/NAME/command.json` says how: `{"run": [PROGRAM, ARG...], "env": {}}`, with these filled in: `{port}`, `{here}` (the
 // folder of that file), `{version}`, `{bin}`, `{program}` (NAME@VERSION.exe in it) and `{files}` (the folder NAME@VERSION in it).
 // `FOLDER/NAME/about.json` tells what the rival is and which versions of it are measured, from old to new.
+// A name with one more ending than its program, such as soxr_hq for soxr, is that program with other settings. The
+// benchmark itself knows them.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,11 +16,18 @@ export function contestantsOf(folder, bin) {
   const home = (name) => path.join(HERE, folder, name);
   const programs = inWork(bin);
 
+  function programOf(contestant) {
+    const [name, version] = contestant.split('@');
+    const parts = name.split('_');
+    const files = parts.map((_, i) => path.join(programs, `${parts.slice(0, parts.length - i).join('_')}@${version}.exe`));
+    return files.find((file) => fs.existsSync(file)) ?? files[0];
+  }
+
   function commandOf(contestant, port) {
     if (contestant.endsWith('.exe')) return { run: [path.resolve(contestant), String(port)], env: {} };
     const [name, version] = contestant.split('@');
     const here = home(name);
-    const program = path.join(programs, `${contestant}.exe`);
+    const program = programOf(contestant);
     if (!fs.existsSync(path.join(here, 'command.json'))) return { run: [program, String(port)], env: {} };
     const places = { port: String(port), here, version, bin: programs, program, files: path.join(programs, contestant) };
     const fill = (text) => text.replace(/\{(port|here|version|bin|program|files)\}/g, (_, place) => places[place]);
@@ -28,6 +37,7 @@ export function contestantsOf(folder, bin) {
 
   return {
     commandOf,
+    programOf,
     /**
      * The first digits of a hash of how a contestant is started: its arguments, its environment, and what is in the
      * files that the arguments name, alone or as `--option=FILE`. So a table never mixes two builds or two ways of

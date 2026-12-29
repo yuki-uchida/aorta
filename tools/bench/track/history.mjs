@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { contestantsOf } from '../rivals.mjs';
-import { inWork, median } from '../work.mjs';
+import { median } from '../work.mjs';
 import { git, ROOT } from './build.mjs';
 import { LIBRARIES } from './libraries.mjs';
 
@@ -30,11 +30,11 @@ export function aboutOf(library, rival) {
 
 /** The numbers of a contestant in the raw `rows` of a session. */
 function valuesOf(library, contestant, rows) {
-  const { metrics, bin } = LIBRARIES[library];
+  const { metrics, home, bin } = LIBRARIES[library];
   const values = {};
   for (const { key, work, of } of metrics) {
     if (!work) {
-      const program = inWork(bin, `${contestant}.exe`);
+      const program = contestantsOf(home, bin).programOf(contestant);
       if (fs.existsSync(program)) { const mb = round(fs.statSync(program).size / 1e6); values[key] = [mb, mb, mb, 1]; }
       continue;
     }

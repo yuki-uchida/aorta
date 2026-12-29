@@ -1,9 +1,10 @@
-// node data.mjs : from the recordings of `speak.ps1` makes what the contestants read, in BENCH_WORK/codec/data.
+// node data.mjs OURS : from the recordings of `speak.ps1` makes what the contestants read, in BENCH_WORK/codec/data. OURS is
+// the build of ours that writes the CELT packets.
 // The speech gets a noise of one step of 16 bits: Windows leaves exact zeroes between sentences, which our
 // encoder, unlike a microphone, never meets, and writes as 3 bytes.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { OURS, contestantOf, inCodec, newestRival, pathOf } from './contestants.mjs';
+import { contestantOf, inCodec, newestRival, pathOf } from './contestants.mjs';
 
 const SECONDS = 30;
 
@@ -30,13 +31,13 @@ for (const [name, rate] of [['speech16', 16000], ['speech48', 48000]]) {
 }
 
 /** One pass of a contestant from one file to another. */
-export function once(name, does, input, output, env = {}) {
+function once(name, does, input, output, env = {}) {
   execFileSync(pathOf(name), [does, input, output], { env: { ...process.env, ...contestantOf(name).env, ...env } });
 }
 
 const data = (file) => inCodec('data', file);
 // Celt at 32 kbit/s from our encoder, silk or hybrid at 24 kbit/s from libopus, and G.722.
-once(OURS, 'opus_encode', data('speech16.f32'), data('celt32.opk'));
+once(process.argv[2], 'opus_encode', data('speech16.f32'), data('celt32.opk'));
 once(newestRival('libopus_voip_c10'), 'opus_encode', data('speech16.f32'), data('silk24.opk'), { OPUS_BITRATE: '24000' });
 once(OURS, 'g722_encode', data('speech16.f32'), data('speech.g722'));
 

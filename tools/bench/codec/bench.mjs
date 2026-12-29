@@ -1,14 +1,14 @@
 // node bench.mjs FILE WORK ROUNDS [NAME...] : adds a line of JSON to FILE for each trial of the codec benchmark.
 // WORK is a name in `contestants.mjs` or `all`; without NAMEs all contestants of a work take part, in turns, the
 // order moving on by one each round. A trial is one process. It times its own rounds of 20 ms pieces; `memory`
-// holds 200 encoder and decoder pairs and looks at the memory from outside. `quality.jsonl` next to FILE, if it
-// is there, fails the trials of a contestant whose output is wrong. BENCH_PYTHON is the Python of `meter.py`.
+// holds 200 encoder and decoder pairs and looks at the memory from outside. The file of `prepare.mjs` with the
+// quality, if it is there, fails the trials of a contestant whose output is wrong. BENCH_PYTHON is the Python of `meter.py`.
 import fs from 'node:fs';
 import path from 'node:path';
 import { rounds as runRounds, talker } from '../metered.mjs';
 import { busySeconds } from '../trial.mjs';
 import { HERE, sleep } from '../work.mjs';
-import { CONTESTANTS, WORKS, buildOf, contestantOf, inCodec, inputOf, pathOf } from './contestants.mjs';
+import { CONTESTANTS, WORKS, buildOf, contestantOf, inCodec, inputOf, pathOf, qualityOf } from './contestants.mjs';
 
 const LIMIT_MS = 120_000;
 const HELD = 200;
@@ -86,7 +86,7 @@ async function trial(name, work, wrong) {
 
 const [file, chosen, count, ...names] = process.argv.slice(2);
 if (!Number(count)) throw new Error('node bench.mjs FILE WORK ROUNDS [NAME...]');
-const quality = path.join(path.dirname(path.resolve(file)), 'quality.jsonl');
+const quality = qualityOf(file);
 const wrong = new Map((fs.existsSync(quality) ? fs.readFileSync(quality, 'utf8').trim().split('\n').map(JSON.parse) : [])
   .filter((row) => row.wrong).map((row) => [`${row.server} ${row.work}`, row.wrong]));
 const works = chosen === 'all' ? Object.keys(WORKS) : [chosen];

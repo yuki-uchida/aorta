@@ -3,10 +3,11 @@
 //   newest one. Of each rival it takes the version measured last and those that were never measured. It does nothing if
 //   there is nothing new. A computer that has never measured the library takes all commits of its history and all versions.
 // node track.mjs add LIBRARY FILE COMMIT... : the same with the trials in FILE, which is what `run` leaves in the work folder.
+// node track.mjs build LIBRARY [RIVAL...] : builds all versions of the rivals that aren't there yet, one after the other.
 // node track.mjs draw : only draws again.
 // node track.mjs newest : tells which rivals have a release that we haven't measured. It asks their registries.
 // LIBRARY is a name in track/libraries.mjs. BENCH_ROUNDS is the number of trials of each contestant, 5 if it isn't set.
-// A rival takes part if it has been built, see docs/benchmark/tracking.md.
+// A rival takes part if it has been built.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,7 +20,7 @@ import { writePages } from './track/page.mjs';
 import { HERE, inWork } from './work.mjs';
 
 const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 5);
-const USAGE = `node track.mjs run|add ${Object.keys(LIBRARIES).join('|')} ..., or node track.mjs draw|newest`;
+const USAGE = `node track.mjs run|add|build ${Object.keys(LIBRARIES).join('|')} ..., or node track.mjs draw|newest`;
 /** The last commit up to `commit` that changed something of the library. */
 const lastChange = (commit, library) => git('log', '-1', '--format=%h', '--abbrev=7', commit, '--', ...LIBRARIES[library].paths);
 
@@ -51,14 +52,30 @@ function rivalsFor(library, history) {
   return { names, isNew };
 }
 
+/** Runs the `build.sh` of each rival for each version of which a build is missing. */
+function buildRivals(library, chosen) {
+  const { home, bin, rivals } = LIBRARIES[library];
+  const { isBuilt } = contestantsOf(home, bin);
+  for (const rival of chosen.length ? chosen : rivals) {
+    const { builds, releases } = aboutOf(library, rival);
+    for (const version of Object.keys(releases)) {
+      if (builds.some((build) => isBuilt(`${build}@${version}`))) continue;
+      console.log(`building ${rival}@${version}`);
+      execFileSync('sh', [`${home}/${rival}/build.sh`, inWork(path.posix.dirname(bin), 'work', rival), version], { cwd: HERE, stdio: 'inherit' });
+    }
+  }
+}
+
 function measure(library, commits, others) {
-  const { own, load, bench, bin, runs } = LIBRARIES[library];
+  const { own, load, bench, bin, runs, prepare } = LIBRARIES[library];
   for (const commit of commits) buildAt(commit, own, bin);
   if (load) execFileSync('blood', ['build', load, '--release', '-o', inWork(bin, 'load.exe')], { cwd: ROOT, stdio: 'ignore' });
   const file = inWork('results', `${library}_${new Date().toISOString().replace(/[:.]/g, '-')}.jsonl`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  const names = [...commits.map((commit) => `aorta@${commit}`), ...others];
+  if (prepare) execFileSync('node', [prepare, file, ...names], { cwd: HERE, stdio: 'inherit' });
   for (const run of runs) {
-    execFileSync('node', [bench, file, ...run.map(String), String(ROUNDS), ...commits.map((commit) => `aorta@${commit}`), ...others], { cwd: HERE, stdio: 'inherit' });
+    execFileSync('node', [bench, file, ...run.map(String), String(ROUNDS), ...names], { cwd: HERE, stdio: 'inherit' });
   }
   return file;
 }
@@ -66,6 +83,8 @@ function measure(library, commits, others) {
 const [command, library, ...rest] = process.argv.slice(2);
 if (command === 'newest') {
   await reportNewest();
+} else if (command === 'build' && LIBRARIES[library]) {
+  buildRivals(library, rest);
 } else if (command === 'draw') {
   writePages();
 } else if (command === 'add' && LIBRARIES[library]) {

@@ -1,13 +1,13 @@
-// node report.mjs TRIALS QUALITY : the codec benchmark as Markdown tables, one for each work, with the median of
-// the trials' fastest rounds (and the lowest and highest), and one by version. Failed trials are counted and left out.
+// node report.mjs TRIALS : the codec benchmark as Markdown tables, one for each work, with the median of the trials'
+// fastest rounds (and the lowest and highest) next to the quality. Failed trials are counted and left out.
 import fs from 'node:fs';
 import { median } from '../work.mjs';
-import { CONTESTANTS, RIVALS, WORKS, contestantOf } from './contestants.mjs';
+import { WORKS, qualityOf } from './contestants.mjs';
 
-const [trialsFile, qualityFile] = process.argv.slice(2);
+const [trialsFile] = process.argv.slice(2);
 const linesOf = (file) => fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
 const trials = linesOf(trialsFile);
-const quality = new Map(linesOf(qualityFile).map((row) => [`${row.server} ${row.work}`, row]));
+const quality = new Map(linesOf(qualityOf(trialsFile)).map((row) => [`${row.server} ${row.work}`, row]));
 
 const text = (x) => (x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2));
 const spread = (values) => (values.length ? `${text(median(values))} (${text(Math.min(...values))} to ${text(Math.max(...values))})` : '');
@@ -45,21 +45,4 @@ for (const work of Object.keys(WORKS)) {
     return [name, spread(good.map(valueOf)), spread(good.map((row) => row.median_frame_us)), ...columns.map(([, key]) => measured[key] ?? ''), count];
   });
   console.log(`\n### ${work}\n\n${table(head, rows)}`);
-}
-
-console.log('\n### By version\n\nµs of CPU per 20 ms (memory: KB per codec), the median of the trials; oldest version first, ours by commit.\n');
-const byFamily = Map.groupBy(trials, (row) => (contestantOf(row.server).family.startsWith('libopus') ? 'libopus'
-  : contestantOf(row.server).family.split('_')[0]));
-for (const [rival, all] of byFamily) {
-  const versions = rival === 'aorta'
-    ? Object.values(CONTESTANTS).filter((one) => one.family === 'aorta').map((one) => one.version)
-    : Object.keys(RIVALS[rival].releases);
-  const titles = versions.map((v) => (RIVALS[rival] ? `${v} (${RIVALS[rival].releases[v].date})` : v));
-  // The order of the trials moves round, so the commits are put back in the order of the list of contestants.
-  const lines = [...Map.groupBy(all, (row) => `${row.work}, ${contestantOf(row.server).family}`).entries()].sort().map(([title, rows]) => {
-    const { work } = rows[0];
-    const { family } = contestantOf(rows[0].server);
-    return [title, ...versions.map((v) => { const cost = costOf(work, `${family}@${v}`); return cost === Infinity ? '' : text(cost); })];
-  });
-  console.log(`\n**${rival}**\n\n${table(['', ...titles], lines)}`);
 }

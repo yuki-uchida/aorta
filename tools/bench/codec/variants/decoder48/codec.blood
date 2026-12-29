@@ -1,15 +1,21 @@
-/// `codec.blood` for 61da215 and d76fddf, where the Opus decoder already wrote 16 kHz but the encoder still took
-/// 48 kHz: what a call did then, with `sound.Resampler` in front of it.
+/// `codec.blood` for libraries whose Opus decoded and encoded 48 kHz only: what a call did then, with
+/// `sound.Resampler` between it and 16 kHz.
 namespace codec_own
 
 struct Decoder {
     priv opus: sound.OpusDecoder,
+    priv resampler: sound.Resampler,
+    priv wide: Vec<f32>,
 }
 
-fn Decoder.new() -> Decoder { Decoder { opus: sound.OpusDecoder.new(1, 16000) } }
+fn Decoder.new() -> Decoder {
+    Decoder { opus: sound.OpusDecoder.new(1), resampler: sound.Resampler.new(48000, 16000), wide: [] }
+}
 
 fn Decoder.decode(mut d: Decoder, packet: [u8], mut out: Vec<f32>) fails { sound.BadOpus } {
-    d.opus.decode(packet, mut out)?
+    d.wide.clear()
+    d.opus.decode(packet, mut d.wide)?
+    d.resampler.push(d.wide, mut out)
 }
 
 struct Encoder {

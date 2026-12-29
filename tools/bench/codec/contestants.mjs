@@ -1,5 +1,5 @@
 // Who takes part in which work of the codec benchmark, and how each one is run. The versions of a rival are the
-// `releases` of its about.json; the builds of ours are whatever `past.sh` put into the bin folder.
+// `releases` of its about.json; the builds of ours are those in the bin folder.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,8 +7,8 @@ import { HERE, inWork } from '../work.mjs';
 
 export const inCodec = (...parts) => inWork('codec', ...parts);
 
-/** Our earlier commits, oldest first. ca52579 is the parent of f675411. */
-export const PAST = ['ca52579', 'f675411', '61da215', 'd76fddf', '10e4c8f', 'ebddd3a', '33cca6d', 'd189660'];
+/** The file with the quality of the contestants whose trials are in `file`. */
+export const qualityOf = (file) => file.replace(/\.jsonl$/, '_quality.jsonl');
 
 /** Each work: the program's name for it and the file that it reads. */
 export const WORKS = {
@@ -32,12 +32,10 @@ function add(name, version, program, works, env = {}, inputs = {}) {
   contestants[full] = { name: full, family: name, version, exe: `${program}@${version}.exe`, works, env, inputs };
 }
 
-const built = fs.existsSync(inCodec('bin'))
-  ? fs.readdirSync(inCodec('bin')).map((file) => /^aorta@(.+)\.exe$/.exec(file)?.[1]).filter(Boolean) : [];
-const newer = built.filter((commit) => !PAST.includes(commit));
-for (const commit of [...PAST, ...newer]) add('aorta', commit, 'aorta', Object.keys(WORKS));
-/** The build of ours that writes the packets which all decode. */
-export const OURS = `aorta@${newer.at(-1) ?? PAST.at(-1)}`;
+for (const file of fs.existsSync(inCodec('bin')) ? fs.readdirSync(inCodec('bin')) : []) {
+  const commit = /^aorta@(.+)\.exe$/.exec(file)?.[1];
+  if (commit) add('aorta', commit, 'aorta', Object.keys(WORKS));
+}
 
 const newestOf = (rival) => Object.keys(RIVALS[rival].releases).at(-1);
 const OPUS = ['opus_decode_celt', 'opus_decode_silk', 'opus_encode'];

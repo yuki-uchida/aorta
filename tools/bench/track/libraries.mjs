@@ -5,11 +5,13 @@
 // `server`, the numbers, and `failed` if the trial doesn't count. `rivals` are names of folders in `home`, see rivals.mjs.
 // `attempts` is the list of what was tried, with what was dropped and why.
 // `paths` is what the contestant is made of: a commit that touches none of it changes no number.
-// `runs` are the arguments of `bench` between FILE and the contestants, without the number of rounds.
+// `runs` are the arguments of `bench` between FILE and the contestants, without the number of rounds. `prepare` is a
+// script that runs once before them, with FILE and the contestants.
 // A metric takes the field `of` from the trials of `work`. Without `work` it is the size of the program.
 // A rival may have several `builds` in its about.json, such as one for speed and one for size. Each metric takes the
 // better one.
 
+const PER_20_MS = 'µs of CPU per 20 ms';
 const size = { key: 'size', title: 'Size of the program', unit: 'MB' };
 
 export const LIBRARIES = {
@@ -46,5 +48,23 @@ export const LIBRARIES = {
       size,
     ],
     rivals: ['coturn', 'violet', 'webrtc-rs', 'pion', 'node-turn'],
+  },
+  sound: {
+    title: 'sound: codecs and sample rates',
+    about: 'Every program does the same work on the same speech, 20 ms at a time. Opus is encoded at 32 kbit/s from 16 kHz. libopus takes part with its cheapest setting, which writes what ours does. Its voice mode sounds better and costs several times as much, see [the quality](benchmark/sound.md).',
+    own: 'tools/bench/codec/own', paths: ['lib/sound'],
+    prepare: 'codec/prepare.mjs', bench: 'codec/bench.mjs', home: 'codec/rivals', bin: 'codec/bin',
+    runs: [['all']],
+    metrics: [
+      { key: 'encode', title: 'Encode Opus', unit: PER_20_MS, work: 'opus_encode', of: 'us_per_frame' },
+      { key: 'celt', title: 'Decode Opus, CELT', unit: PER_20_MS, work: 'opus_decode_celt', of: 'us_per_frame' },
+      { key: 'silk', title: 'Decode Opus, SILK', unit: PER_20_MS, work: 'opus_decode_silk', of: 'us_per_frame' },
+      { key: 'g722_encode', title: 'Encode G.722', unit: PER_20_MS, work: 'g722_encode', of: 'us_per_frame' },
+      { key: 'g722_decode', title: 'Decode G.722', unit: PER_20_MS, work: 'g722_decode', of: 'us_per_frame' },
+      { key: 'down', title: '48 kHz to 16 kHz', unit: PER_20_MS, work: 'resample_down', of: 'us_per_frame' },
+      { key: 'up', title: '16 kHz to 48 kHz', unit: PER_20_MS, work: 'resample_up', of: 'us_per_frame' },
+      { key: 'memory', title: 'Memory for Opus both ways', unit: 'KB', work: 'memory', of: 'kb_per_codec' },
+    ],
+    rivals: ['libopus', 'pion', 'soxr', 'speexdsp', 'rubato', 'spandsp'],
   },
 };

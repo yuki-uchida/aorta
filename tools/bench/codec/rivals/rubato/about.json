@@ -1,4 +1,5 @@
 { "name": "rubato", "language": "Rust", "license": "MIT", "site": "https://github.com/HEnquist/rubato",
+  "builds": ["rubato_fft", "rubato_sinc"],
   "newest": "crates:rubato",
   "releases": {
     "0.16.2": { "date": "2025-03-31", "notes": "", "source": "https://crates.io/crates/rubato/0.16.2" },
