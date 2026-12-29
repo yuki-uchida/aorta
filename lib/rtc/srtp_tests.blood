@@ -91,15 +91,6 @@ priv fn srtp_refuses_fresh(master: SrtpMaster, packet: [u8]) -> bool {
     srtp_refuses(mut receiver, packet)
 }
 
-priv fn srtp_unprotect_no_trap(packet: [u8]) -> bool {
-    let (master_key, master_salt) = srtp_keys()
-    let receiver = srtp_sha1(master_key, master_salt)
-    let _ = receiver.unprotect(packet) catch {
-        BadPacket {} => return true,
-    }
-    true
-}
-
 test "SRTP key derivation matches RFC 3711 Appendix B.3" {
     let (master_key, master_salt) = srtp_keys()
     let cipher_key: [u8; 16] = [0; 16]
@@ -332,25 +323,13 @@ test "random damage and truncation of an SRTP packet never trap and are refused"
         let wire: Vec<u8> = []
         sender.protect(plain.view_of(), mut wire)?
         verify.property(seed: 23, trials: 160) { mut t =>
-            let damaged = wire.clone()
-            let mode = t.pick(3)
-            if mode == 0 {
-                let cut = t.uint_span(0, damaged.len() - 1)
-                let truncated: Vec<u8> = []
-                truncated.push_bytes(damaged[0..cut])
-                srtp_refuses_fresh(master, truncated.view_of())
-            } else if mode == 1 {
-                let pos = t.pick(damaged.len())
-                let bit = t.pick(8)
-                let mask: u8 = 1 << bit.to_u8()
-                damaged[pos] = damaged[pos] ^ mask
-                srtp_refuses_fresh(master, damaged.view_of())
-            } else {
-                let n = t.uint_span(0, 80)
-                let junk: Vec<u8> = []
-                for _ in 0..n { junk.push(std.Draw.draw<u8>(mut t)) }
-                srtp_unprotect_no_trap(junk.view_of())
+            let bytes = wire.clone()
+            match t.pick(3) {
+                0 => bytes.truncate(t.uint_span(0, wire.len() - 1)),
+                1 => bytes[t.pick(wire.len())] ^= 1u8 << t.pick(8).to_u8(),
+                _ => bytes = Vec.from_fn(t.uint_span(0, 80), |_| std.Draw.draw<u8>(mut t)),
             }
+            srtp_refuses_fresh(master, bytes)
         }
     }
 }
@@ -401,15 +380,35 @@ test "SRTP unprotect refuses a rollover underflow when ROC is 0" {
     assert srtp_accepts(mut receiver, w1.view_of())
 }
 
-test "SRTCP protect and unprotect refuse packets larger than a UDP datagram" {
-    let (master_key, master_salt) = srtp_keys()
-    let sender = srtp_sha1(master_key, master_salt)
-    let receiver = srtp_sha1(master_key, master_salt)
-    let big: Vec<u8> = Vec.filled(MAX_SRTP_PACKET + 1, 0u8)
-    big[0] = 0x80u8
-    let out: Vec<u8> = []
-    assert srtp_protect_rtcp_refuses(mut sender, big.view_of(), mut out)
-    assert srtp_refuses_rtcp(mut receiver, big.view_of())
+test "the largest packet that is protected is still one that the other side takes" {
+    for master in srtp_masters() {
+        let sender = Srtp.new(master)
+        let receiver = Srtp.new(master)
+        let big: Vec<u8> = Vec.filled(MAX_PLAIN, 0u8)
+        big[0] = 0x80u8
+        let (rtp, rtcp): (Vec<u8>, Vec<u8>) = ([], [])
+        sender.protect(big, mut rtp)?
+        sender.protect_rtcp(big, mut rtcp)?
+        assert rtp.len() <= MAX_SRTP_PACKET && rtcp.len() <= MAX_SRTP_PACKET
+        assert receiver.unprotect(rtp)? == big && receiver.unprotect_rtcp(rtcp)? == big
+        big.push(0)
+        assert srtp_protect_refuses(mut sender, big, mut rtp) && srtp_protect_rtcp_refuses(mut sender, big, mut rtcp)
+        let long: Vec<u8> = Vec.filled(MAX_SRTP_PACKET + 1, 0u8)
+        long[0] = 0x80u8
+        assert srtp_refuses(mut receiver, long) && srtp_refuses_rtcp(mut receiver, long)
+    }
+}
+
+test "AEAD_AES_128_GCM derives its keys from the master key as OpenSSL's ciphers say" {
+    // Made with the AES-CTR and AES-GCM of OpenSSL 3, from the labels of RFC 3711 and the padded salt of RFC 7714.
+    let gcm = srtp_masters()[1]
+    let sender = Srtp.new(gcm)
+    let rtp: Vec<u8> = []
+    sender.protect(srtp_rtp_bytes(0x12345678, 1, 2, b"hello"), mut rtp)?
+    assert srtp_hex_eq(rtp, "806f0001000000021234567823e1dc2ea33d3c14c1f4de0deca9f92bda006f696c")
+    let rtcp: Vec<u8> = []
+    sender.protect_rtcp(srtp_hex("80c900011234567881ca000212345678010161000000"), mut rtcp)?
+    assert srtp_hex_eq(rtcp, "80c9000112345678dcdc676e7133d77f5b19672215c3f4f13e92f25ebb3fe91b4fce46db751280000000")
 }
 
 test "Srtp.protect must refuse to reuse the same sequence number and keystream" {

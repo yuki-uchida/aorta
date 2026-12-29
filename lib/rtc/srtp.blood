@@ -12,6 +12,8 @@ priv const MAX_SOURCES: u64 = 1024
 priv const REPLAY_WINDOW: u64 = 128
 priv const RTCP_INDEX_MASK: u32 = 0x7fffffff
 priv const MAX_SRTP_PACKET: u64 = 65_535
+/// What we protect gets up to 20 bytes longer.
+priv const MAX_PLAIN: u64 = MAX_SRTP_PACKET - 20
 priv const MAX_ROC: u64 = 0xffff_ffff
 
 /// The last packet index sent on one RTP source.
@@ -265,7 +267,7 @@ priv fn gcm_open(k: GcmKeys, iv: [u8; 12], aad: [u8], clear: [u8], sealed: [u8])
 /// `out`. Fails without changing anything when the RTP header is malformed, the sequence number is
 /// not ahead of the one before it, or the 48-bit packet index would wrap.
 pub fn Srtp.protect(mut s: Srtp, packet: [u8], mut out: Vec<u8>) fails { BadPacket } {
-    if packet.len() > MAX_SRTP_PACKET { fail BadPacket {} }
+    if packet.len() > MAX_PLAIN { fail BadPacket {} }
     let header_len = rtp_header_len(packet)?
     let seq = std.bytes.load_u16_be(packet, 2)
     let ssrc = std.bytes.load_u32_be(packet, 8)
@@ -350,7 +352,7 @@ pub fn Srtp.unprotect(mut s: Srtp, packet: [u8]) -> Vec<u8> fails { BadPacket } 
 /// in clear, the rest encrypted, and the tag with the E flag and 31-bit index, in the order of the
 /// profile. Fails when the packet header is not RTCP or the index would wrap.
 pub fn Srtp.protect_rtcp(mut s: Srtp, packet: [u8], mut out: Vec<u8>) fails { BadPacket } {
-    if packet.len() < 8 || packet.len() > MAX_SRTP_PACKET || (packet[0] >> 6) != 2 { fail BadPacket {} }
+    if packet.len() < 8 || packet.len() > MAX_PLAIN || (packet[0] >> 6) != 2 { fail BadPacket {} }
     if s.rtcp_send_index > RTCP_INDEX_MASK { fail BadPacket {} }
     let index = s.rtcp_send_index
     let word = 0x80000000 | index
