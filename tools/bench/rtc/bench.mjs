@@ -61,7 +61,7 @@ async function measure(look, work, calls, seconds) {
       audio: { cpu_per_call: (spent / time / calls) * 100, us_per_packet: (spent / back) * 1e6 },
       data: { cpu_per_call: (spent / time / calls) * 100, us_per_packet: (spent / back) * 1e6 },
       bulk: { ms_per_mb: (spent / (back * LARGE)) * 1e9, mb_per_s: (back * LARGE) / 1e6 / time },
-      connect: { ms_per_connection: (spent / (ended.calls - ended.failed)) * 1e3, connections: ended.calls - ended.failed },
+      connect: { ms_per_connection: (spent / ended.connected) * 1e3, connections: ended.connected },
     }[work];
     const row = {
       ...cost, busy_mb: after.private_ws_mb, median_us: ended.median_us, p99_us: ended.p99_us,
@@ -71,7 +71,7 @@ async function measure(look, work, calls, seconds) {
     if (troubles.length) row.failed = `${troubles.length} times: ${troubles[0]}`;
     else if (over.wrong) row.failed = `${over.wrong} wrong messages`;
     else if (lost > over.sent / 1000) row.failed = `${lost} of ${over.sent} never came back`;
-    else if (work !== 'connect' && !back) row.failed = 'nothing came back';
+    else if (work === 'connect' ? !ended.connected : !back) row.failed = 'nothing came back';
     return row;
   } finally {
     clearTimeout(limit);

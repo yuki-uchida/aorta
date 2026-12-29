@@ -53,6 +53,8 @@ priv struct Load {
     calls: Vec<Call>,
     made: u64,
     failed: u64,
+    /// Calls of `connect` whose audio came back.
+    connected: u64,
     wrong: u64,
     /// Round trips in microseconds.
     times: Vec<u64>,
@@ -292,6 +294,7 @@ priv fn Load.report(mut l: Load, event: str) {
     json.field_str("event", event)
     json.field_u64("calls", l.made)
     json.field_u64("failed", l.failed)
+    json.field_u64("connected", l.connected)
     json.field_u64("wrong", l.wrong)
     json.field_u64("sent", sent)
     json.field_u64("back", back)
@@ -328,6 +331,7 @@ priv fn Load.connect(mut l: Load, count: u64, until: u64) needs { std.sys.Net, s
         for i in 0..l.calls.len() {
             if l.calls[i].stage != .Up || l.calls[i].back == 0 { continue }
             l.times.push((now - l.calls[i].since) / 1000)
+            l.connected += 1
             let out: Vec<rtc.Transmit> = []
             l.calls[i].peer.close(now, mut out)
             l.follow(i, now, out, [])
@@ -408,7 +412,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
     for i in 0..32 { key[i] = random[i]; seed[i] = random[32 + i] }
     let identity = rtc.Identity.new(key, (std.time.wall_ns() / 1_000_000_000).to_u64())
     let l = Load {
-        port, work, seed, identity, poller: std.sys.Poll.open()?, calls: [], made: 0, failed: 0, wrong: 0, times: [],
+        port, work, seed, identity, poller: std.sys.Poll.open()?, calls: [], made: 0, failed: 0, connected: 0, wrong: 0, times: [],
         sending: false, inbox: std.bytes.Bytes.new(), said: [],
     }
     let outcome = try l.run(count, time)
