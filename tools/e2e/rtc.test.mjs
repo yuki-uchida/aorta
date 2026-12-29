@@ -84,7 +84,13 @@ async function answerInPage(sdp, setup) {
       transceiver.direction = 'sendrecv';
       transceiver.sender.replaceTrack(back.stream.getTracks()[0]);
     };
-    pc.ondatachannel = ({ channel }) => { channel.onmessage = ({ data }) => channel.send(data); };
+    pc.ondatachannel = ({ channel }) => {
+      channel.onmessage = async ({ data }) => {
+        channel.send(data);
+        // Asked for while the call is up: the browser forgets it when the call ends.
+        window.srtp = [...(await pc.getStats()).values()].find((s) => s.type === 'transport').srtpCipher;
+      };
+    };
   }
   await pc.setRemoteDescription({ type: 'offer', sdp });
   const answer = await pc.createAnswer();
@@ -162,7 +168,8 @@ async function callFromPage(url, onlyTcp) {
   await until('three tones', hears(440, 660, 880));
   channel.send('after');
   await until('two messages', () => messages.length === 2);
-  return { messages, protocol: (await candidatesInUse())[1].protocol };
+  const { srtpCipher } = [...(await pc.getStats()).values()].find((s) => s.type === 'transport');
+  return { messages, protocol: (await candidatesInUse())[1].protocol, srtpCipher };
 }
 
 test('our caller and our echo keep every tone and message while the call grows and ICE starts again', async () => {
@@ -202,6 +209,8 @@ test('Chrome answers our offers as DTLS client and as DTLS server while the call
         assertHeardTones(result, 3, 100);
         assert.equal(result.restarts, 1);
         assertEveryMessage(result, 100);
+        // As DTLS server Chrome takes its own favourite of the profiles that we offer, which need not be GCM.
+        if (setup === 'active') assert.equal(await page.evaluate('window.srtp'), 'SRTP_AEAD_AES_128_GCM');
       } finally {
         server.close();
       }
@@ -224,7 +233,7 @@ test('Chrome calls our echo over UDP and over TCP, adds a track and starts ICE a
     await Promise.all(['udp', 'tcp'].map(async (protocol) => {
       const page = await browser.open(site.url);
       const result = await page.evaluate(`(${callFromPage})('${site.url}', ${protocol === 'tcp'})`, { timeoutMs: 40_000 });
-      assert.deepEqual(result, { messages: ['before', 'after'], protocol });
+      assert.deepEqual(result, { messages: ['before', 'after'], protocol, srtpCipher: 'SRTP_AEAD_AES_128_GCM' });
     }));
   } finally {
     await browser.close();

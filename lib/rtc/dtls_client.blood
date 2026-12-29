@@ -8,6 +8,7 @@ pub struct DtlsClient {
     priv started_at: u64,
     priv alive: bool,
     priv state: ClientState,
+    priv srtp: SrtpProfile,
     priv reassembler: Reassembler,
     priv transcript: Transcript,
     priv client_random: [u8; 32],
@@ -61,7 +62,7 @@ pub fn DtlsClient.new(peer_fingerprint: [u8; 32], entropy: [u8; 32], now: u64) -
         private: ecdhe_key_generate(.X25519, [0u8; 32]), peer_public: [0u8; 65],
         server_key: .X25519 { bytes: [0u8; 32] }, master: [0u8; 48],
         client_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]),
-        server_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]), inbox: [],
+        server_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]), inbox: [], srtp: .AeadAes128Gcm,
     }
 }
 
@@ -234,9 +235,11 @@ priv fn dtls_client_step_hello(
     // RFC 9325, section 3.5 asks this even of a client that never renegotiates.
     if !sh.renegotiation_info { fail Alert { code: ALERT_HANDSHAKE_FAILURE } }
     if !sh.use_srtp { fail Alert { code: ALERT_HANDSHAKE_FAILURE } }
-    if sh.srtp_profiles.len() != 1u64 || sh.srtp_profiles[0] != SRTP_AES128_CM_HMAC_SHA1_80
-        || sh.srtp_mki.len() != 0u64 {
-        fail Alert { code: ALERT_ILLEGAL_PARAMETER }
+    if sh.srtp_profiles.len() != 1u64 || sh.srtp_mki.len() != 0u64 { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    c.srtp = match sh.srtp_profiles[0] {
+        SRTP_AEAD_AES_128_GCM => .AeadAes128Gcm,
+        SRTP_AES128_CM_HMAC_SHA1_80 => .Aes128CmHmacSha1_80,
+        _ => fail Alert { code: ALERT_ILLEGAL_PARAMETER },
     }
     if sh.ec_point_formats.len() > 0u64 && !sh.ec_point_formats.contains(0u8) {
         fail Alert { code: ALERT_ILLEGAL_PARAMETER }
@@ -366,7 +369,7 @@ priv fn dtls_client_step_finished(
     finished_verify_data(c.master, true, c.transcript.hash(), mut expected)
     if !std.crypto.ct_eq(expected, fin.verify_data) { fail Alert { code: ALERT_DECRYPT_ERROR } }
     c.transcript.add(message)
-    let srtp = export_srtp_keys(c.master, c.client_random, c.server_random)
+    let srtp = export_srtp_keys(c.master, c.client_random, c.server_random, c.srtp)
     std.mem.volatile_zero(mut c.master)
     c.state = .Connected { srtp }
     c.resend = .None

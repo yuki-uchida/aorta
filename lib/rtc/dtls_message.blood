@@ -46,6 +46,8 @@ pub const CURVE_P256: u16 = 0x0017
 pub const SIGNATURE_ECDSA_SECP256R1_SHA256: u16 = 0x0403
 /// SRTP_AES128_CM_HMAC_SHA1_80 protection profile (RFC 5764).
 pub const SRTP_AES128_CM_HMAC_SHA1_80: u16 = 0x0001
+/// SRTP_AEAD_AES_128_GCM protection profile (RFC 7714, section 14.2).
+pub const SRTP_AEAD_AES_128_GCM: u16 = 0x0007
 /// ECDSA client certificate type value (RFC 5246, section 7.4.4).
 pub const CERT_TYPE_ECDSA_SIGN: u8 = 64
 
@@ -746,8 +748,9 @@ pub fn client_hello(random: [u8; 32], cookie: [u8], groups: [u16]) -> Vec<u8>
     exts.push_u16_be(EXT_EXTENDED_MASTER_SECRET)
     exts.push_u16_be(0u16)
     exts.push_u16_be(EXT_USE_SRTP)
-    exts.push_u16_be(5u16)
-    exts.push_u16_be(2u16)
+    exts.push_u16_be(7u16)
+    exts.push_u16_be(4u16)
+    exts.push_u16_be(SRTP_AEAD_AES_128_GCM)
     exts.push_u16_be(SRTP_AES128_CM_HMAC_SHA1_80)
     exts.push_byte(0u8)
     exts.push_u16_be(EXT_RENEGOTIATION_INFO)
@@ -771,7 +774,7 @@ pub fn hello_verify_request(cookie: [u8]) -> Vec<u8> requires cookie.len() <= 25
 @derive(Copy, Eq, Show)
 pub struct ServerHelloExtensions {
     pub extended_master_secret: bool = false,
-    pub use_srtp: bool = false,
+    pub srtp: Option<SrtpProfile> = .None,
     pub renegotiation_info: bool = false,
     pub ec_point_formats: bool = false,
 }
@@ -794,11 +797,14 @@ pub fn server_hello(random: [u8; 32], session_id: [u8], ext: ServerHelloExtensio
         exts.push_byte(1u8)
         exts.push_byte(0u8)
     }
-    if ext.use_srtp {
+    if ext.srtp is .Some(profile) {
         exts.push_u16_be(EXT_USE_SRTP)
         exts.push_u16_be(5u16)
         exts.push_u16_be(2u16)
-        exts.push_u16_be(SRTP_AES128_CM_HMAC_SHA1_80)
+        exts.push_u16_be(match profile {
+            .AeadAes128Gcm => SRTP_AEAD_AES_128_GCM,
+            .Aes128CmHmacSha1_80 => SRTP_AES128_CM_HMAC_SHA1_80,
+        })
         exts.push_byte(0u8)
     }
     if ext.extended_master_secret {

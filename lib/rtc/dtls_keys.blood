@@ -110,16 +110,23 @@ pub fn KeyBlock.wipe(mut k: KeyBlock) {
     std.mem.volatile_zero(mut k.ivs)
 }
 
+/// An SRTP protection profile of `use_srtp` (RFC 5764, section 4.1.2; RFC 7714, section 14.2).
+@derive(Copy, Eq, Show)
+pub enum SrtpProfile {
+    AeadAes128Gcm,
+    Aes128CmHmacSha1_80,
+}
+
 /// The SRTP master keys and salts for both directions of a connection (RFC 5764, section 4.2).
 @derive(Copy)
 pub struct SrtpKeys {
-    priv keys: [u8; 32],
-    priv salts: [u8; 32],
+    priv profile: SrtpProfile,
+    priv raw: [u8; 60],
 }
 
-/// Exports the 60 bytes of `EXTRACTOR-dtls_srtp` and splits them into client key, server key,
-/// client salt and server salt (RFC 5764, section 4.2).
-pub fn export_srtp_keys(master: [u8], client_random: [u8; 32], server_random: [u8; 32]) -> SrtpKeys {
+/// Exports `EXTRACTOR-dtls_srtp`: client key, server key, client salt, server salt. The GCM profile
+/// has salts of 12 bytes and uses the first 56 bytes (RFC 7714, section 12).
+pub fn export_srtp_keys(master: [u8], client_random: [u8; 32], server_random: [u8; 32], profile: SrtpProfile) -> SrtpKeys {
     let seed: [u8; 64] = [0u8; 64]
     defer std.mem.volatile_zero(mut seed)
     let _ = std.slice.copy_bytes(mut seed[0..32], client_random)
@@ -127,51 +134,34 @@ pub fn export_srtp_keys(master: [u8], client_random: [u8; 32], server_random: [u
     let raw: [u8; 60] = [0u8; 60]
     defer std.mem.volatile_zero(mut raw)
     prf_sha256(master, "EXTRACTOR-dtls_srtp", seed, mut raw)
-    let keys: [u8; 32] = [0u8; 32]
-    defer std.mem.volatile_zero(mut keys)
-    for i in 0..32 { keys[i] = raw[i] }
-    let salts: [u8; 32] = [0u8; 32]
-    defer std.mem.volatile_zero(mut salts)
-    for i in 0..14 {
-        salts[i] = raw[32 + i]
-        salts[14 + i] = raw[46 + i]
+    SrtpKeys { profile, raw }
+}
+
+/// The master key and salt of the direction that the client sends.
+pub fn SrtpKeys.client(k: SrtpKeys) -> SrtpMaster { srtp_master(k, 0) }
+
+/// The master key and salt of the direction that the server sends.
+pub fn SrtpKeys.server(k: SrtpKeys) -> SrtpMaster { srtp_master(k, 1) }
+
+priv fn srtp_master(k: SrtpKeys, side: u64) -> SrtpMaster requires side <= 1 {
+    let key: [u8; 16] = [0u8; 16]
+    let _ = std.slice.copy_bytes(mut key, k.raw[16 * side..16 * side + 16])
+    match k.profile {
+        .AeadAes128Gcm => {
+            let salt: [u8; 12] = [0u8; 12]
+            let _ = std.slice.copy_bytes(mut salt, k.raw[32 + 12 * side..44 + 12 * side])
+            .Gcm { key, salt }
+        },
+        .Aes128CmHmacSha1_80 => {
+            let salt: [u8; 14] = [0u8; 14]
+            let _ = std.slice.copy_bytes(mut salt, k.raw[32 + 14 * side..46 + 14 * side])
+            .Sha1 { key, salt }
+        },
     }
-    SrtpKeys { keys, salts }
-}
-
-/// Copies the client SRTP master key out of `k`.
-pub fn SrtpKeys.client_key(k: SrtpKeys) -> [u8; 16] {
-    let out: [u8; 16] = [0u8; 16]
-    let _ = std.slice.copy_bytes(mut out, k.keys[0..16])
-    out
-}
-
-/// Copies the server SRTP master key out of `k`.
-pub fn SrtpKeys.server_key(k: SrtpKeys) -> [u8; 16] {
-    let out: [u8; 16] = [0u8; 16]
-    let _ = std.slice.copy_bytes(mut out, k.keys[16..32])
-    out
-}
-
-/// Copies the client SRTP master salt out of `k`.
-pub fn SrtpKeys.client_salt(k: SrtpKeys) -> [u8; 14] {
-    let out: [u8; 14] = [0u8; 14]
-    let _ = std.slice.copy_bytes(mut out, k.salts[0..14])
-    out
-}
-
-/// Copies the server SRTP master salt out of `k`.
-pub fn SrtpKeys.server_salt(k: SrtpKeys) -> [u8; 14] {
-    let out: [u8; 14] = [0u8; 14]
-    let _ = std.slice.copy_bytes(mut out, k.salts[14..28])
-    out
 }
 
 /// Wipes `k`'s keys and salts.
-pub fn SrtpKeys.wipe(mut k: SrtpKeys) {
-    std.mem.volatile_zero(mut k.keys)
-    std.mem.volatile_zero(mut k.salts)
-}
+pub fn SrtpKeys.wipe(mut k: SrtpKeys) { std.mem.volatile_zero(mut k.raw) }
 
 /// Writes the 12-byte Finished `verify_data` for the side named by `from_server` over
 /// `transcript_hash` (RFC 5246, section 7.4.9).

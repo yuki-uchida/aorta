@@ -146,6 +146,9 @@ priv fn pt_browser_raw_rtcp(mut b: FakeBrowser, plain: [u8]) -> Vec<u8> fails { 
 test "a full call completes real DTLS and carries SRTP audio both ways" {
     let now = 10 * PT_SEC
     let (identity, p, b) = pt_open(2, 40000, now)?
+    // The browser of this test only knows the old profile.
+    let .Some(media) = p.associations[0].media else { assert false; return }
+    assert media.send.keys.view() is .Sha1 { .. }
 
     let out: Vec<Transmit> = []
     p.send(now + 20 * PT_MS, 0, b"greeting", mut out)

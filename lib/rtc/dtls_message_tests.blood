@@ -308,7 +308,7 @@ test "written server messages have the expected bytes" {
     let random: [u8; 32] = [7u8; 32]
     let ext = ServerHelloExtensions {
         extended_master_secret: true,
-        use_srtp: true,
+        srtp: .Some(.Aes128CmHmacSha1_80),
         renegotiation_info: true,
         ec_point_formats: true,
     }

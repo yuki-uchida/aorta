@@ -121,10 +121,7 @@ priv fn client_test_run(p256_only: bool, rule: DeliveryRule) -> HandshakeOutcome
                 .Some(ck) => {
                     match sk_opt {
                         .Some(sk) => {
-                            keys_equal = client_test_same(ck.client_key(), sk.client_key())
-                                && client_test_same(ck.server_key(), sk.server_key())
-                                && client_test_same(ck.client_salt(), sk.client_salt())
-                                && client_test_same(ck.server_salt(), sk.server_salt())
+                            keys_equal = client_test_same(ck.raw, sk.raw)
                         },
                         .None => {},
                     }
@@ -369,7 +366,7 @@ priv struct ScriptedResult {
 /// datagram. Its random and ServerHello extensions are chosen by the test.
 priv fn client_test_scripted_server(
     server_identity: Identity, client_identity: Identity,
-    server_random: [u8; 32], include_reneg: bool, group: EcdheGroup,
+    server_random: [u8; 32], include_reneg: bool, group: EcdheGroup, profile: SrtpProfile,
 ) -> ScriptedResult fails { Alert, SealError } {
     let server_fp = std.crypto.sha256(Identity.certificate(server_identity))
     let client_fp = std.crypto.sha256(Identity.certificate(client_identity))
@@ -389,6 +386,7 @@ priv fn client_test_scripted_server(
     assert ch_msgs.len() == 1 && ch_msgs[0].kind == CLIENT_HELLO && ch_msgs[0].message_seq == 0
     let ch0_body = ch_msgs[0].body
     let ch_info = read_client_hello(ch0_body.view_of())?
+    assert ch_info.srtp_profiles == [SRTP_AEAD_AES_128_GCM, SRTP_AES128_CM_HMAC_SHA1_80]
     let client_random = ch_info.random
     let seed: [u8; 32] = [0x44u8; 32]
     let server_private = ecdhe_key_generate(group, seed)
@@ -397,7 +395,7 @@ priv fn client_test_scripted_server(
     t.add(Message { message_seq: 0, kind: CLIENT_HELLO, body: ch0_body.clone() })
     let flight = Flight.new()
     let exts = ServerHelloExtensions {
-        extended_master_secret: true, use_srtp: true,
+        extended_master_secret: true, srtp: .Some(profile),
         renegotiation_info: include_reneg, ec_point_formats: true,
     }
     let sh_body = server_hello(server_random, b"", exts)
@@ -482,11 +480,8 @@ priv fn client_test_scripted_server(
     let ck_opt = client.srtp_keys()
     match ck_opt {
         .Some(ck) => {
-            let want = export_srtp_keys(master, client_random, server_random)
-            keys_equal = client_test_same(ck.client_key(), want.client_key())
-                && client_test_same(ck.server_key(), want.server_key())
-                && client_test_same(ck.client_salt(), want.client_salt())
-                && client_test_same(ck.server_salt(), want.server_salt())
+            let want = export_srtp_keys(master, client_random, server_random, profile)
+            keys_equal = ck.profile == profile && client_test_same(ck.raw, want.raw)
         },
         .None => {},
     }
@@ -728,7 +723,7 @@ test "a ServerHello without renegotiation_info fails with handshake_failure" {
     let msgs = client_test_copy_flight(st.server_flight.view_of())
     let sh = read_server_hello(msgs[0].body.view_of())?
     msgs[0].body = server_hello(sh.random, sh.session_id.view_of(), ServerHelloExtensions {
-        extended_master_secret: true, use_srtp: true, renegotiation_info: false, ec_point_formats: true,
+        extended_master_secret: true, srtp: .Some(.Aes128CmHmacSha1_80), renegotiation_info: false, ec_point_formats: true,
     })
     let dgs = client_test_write_flight(msgs)?
     let (progress, out) = client_test_feed(mut st.client, st.client_identity, dgs)
@@ -750,7 +745,7 @@ test "a ServerHello without extended_master_secret or use_srtp fails with handsh
     let msgs = client_test_copy_flight(st.server_flight.view_of())
     let sh = read_server_hello(msgs[0].body.view_of())?
     msgs[0].body = server_hello(sh.random, sh.session_id.view_of(), ServerHelloExtensions {
-        extended_master_secret: false, use_srtp: true, renegotiation_info: true,
+        extended_master_secret: false, srtp: .Some(.Aes128CmHmacSha1_80), renegotiation_info: true,
         ec_point_formats: true,
     })
     let dgs = client_test_write_flight(msgs)?
@@ -761,7 +756,7 @@ test "a ServerHello without extended_master_secret or use_srtp fails with handsh
     let msgs2 = client_test_copy_flight(st2.server_flight.view_of())
     let sh2 = read_server_hello(msgs2[0].body.view_of())?
     msgs2[0].body = server_hello(sh2.random, sh2.session_id.view_of(), ServerHelloExtensions {
-        extended_master_secret: true, use_srtp: false, renegotiation_info: true,
+        extended_master_secret: true, srtp: .None, renegotiation_info: true,
         ec_point_formats: true,
     })
     let dgs2 = client_test_write_flight(msgs2)?
@@ -814,7 +809,7 @@ test "a server that skips HelloVerifyRequest and sends its whole flight in one d
     let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
     let random: [u8; 32] = [0x55u8; 32]
     for group in [EcdheGroup.X25519, EcdheGroup.P256] {
-        let r = client_test_scripted_server(server_identity, client_identity, random, true, group)?
+        let r = client_test_scripted_server(server_identity, client_identity, random, true, group, .AeadAes128Gcm)?
         assert r.connected && r.keys_equal
         assert r.server_flight_datagrams == 1u64
         assert r.server_flight_seqs.len() == 5u64
@@ -828,7 +823,7 @@ test "a ServerHello random ending in the TLS 1.3 downgrade mark is accepted" {
     let random: [u8; 32] = [0x22u8; 32]
     let mark = b"DOWNGRD\x01"
     for i in 0..8u64 { random[24u64 + i] = mark[i] }
-    let r = client_test_scripted_server(server_identity, client_identity, random, true, EcdheGroup.X25519)?
+    let r = client_test_scripted_server(server_identity, client_identity, random, true, EcdheGroup.X25519, .AeadAes128Gcm)?
     assert r.connected && r.keys_equal
 }
 
@@ -837,7 +832,7 @@ test "a ServerHello whose renegotiation_info is not empty is refused" {
     let msgs = client_test_copy_flight(st.server_flight.view_of())
     let sh = read_server_hello(msgs[0].body.view_of())?
     let base = server_hello(sh.random, sh.session_id.view_of(), ServerHelloExtensions {
-        extended_master_secret: true, use_srtp: true, renegotiation_info: true,
+        extended_master_secret: true, srtp: .Some(.Aes128CmHmacSha1_80), renegotiation_info: true,
         ec_point_formats: true,
     })
     let old_ext = std.bytes.load_u16_be(base.view_of(), 38).to_u64()
@@ -989,4 +984,29 @@ test "a wrong server Finished fails with decrypt_error" {
     assert p1 == DtlsProgress.Nothing
     let p2 = st.client.receive(0, st.client_identity, wrong_wire.view_of(), mut out)
     client_test_expect_failure(p2, out, ALERT_DECRYPT_ERROR)
+}
+
+test "a server that only knows SRTP_AES128_CM_HMAC_SHA1_80 is used with it" {
+    let client_identity = Identity.new([1u8; 32], 1_700_000_000u64)
+    let server_identity = Identity.new([9u8; 32], 1_700_000_000u64)
+    let random: [u8; 32] = [0x55u8; 32]
+    let r = client_test_scripted_server(server_identity, client_identity, random, true, EcdheGroup.X25519,
+        .Aes128CmHmacSha1_80)?
+    assert r.connected && r.keys_equal
+}
+
+test "a ServerHello picking an SRTP profile we did not offer fails with illegal_parameter" {
+    let st = client_test_stage(false, false)
+    let msgs = client_test_copy_flight(st.server_flight.view_of())
+    let body = msgs[0].body.clone()
+    let at: u64 = 38
+    while std.bytes.load_u16_be(body.view_of(), at) != EXT_USE_SRTP {
+        at += 1
+    }
+    // Type, length and list length come before the profile.
+    body[at + 7] = 2
+    msgs[0].body = body
+    let dgs = client_test_write_flight(msgs)?
+    let (progress, out) = client_test_feed(mut st.client, st.client_identity, dgs)
+    client_test_expect_failure(progress, out, ALERT_ILLEGAL_PARAMETER)
 }

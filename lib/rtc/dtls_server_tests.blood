@@ -125,11 +125,41 @@ test "the server completes a DTLS 1.2 handshake with a client and both export th
     assert srv_verify_server_finished(client, final_msgs[0])
     let got_opt = server.srtp_keys()
     let .Some(got) = got_opt else { assert false; return }
-    let want = export_srtp_keys(client.master, client.random, client.server_random)
-    assert srv_same(got.client_key(), want.client_key())
-    assert srv_same(got.server_key(), want.server_key())
-    assert srv_same(got.client_salt(), want.client_salt())
-    assert srv_same(got.server_salt(), want.server_salt())
+    let want = export_srtp_keys(client.master, client.random, client.server_random, .Aes128CmHmacSha1_80)
+    assert got.profile == want.profile && srv_same(got.raw, want.raw)
+}
+
+/// The profile that the server picks for a ClientHello that offers `offered`.
+priv fn srv_picks(offered: [u16; 2]) -> Option<u16> fails { Alert } {
+    let identity = Identity.new([1u8; 32], 1_700_000_000u64)
+    let client = srv_client_new([1u8; 32], [3u8; 32])
+    let server = DtlsServer.new(srv_client_fingerprint(client), [2u8; 32], 0)
+    let opts = ClientOptions { srtp: offered }
+    let out: Vec<Vec<u8>> = []
+    let first = srv_flight_datagrams(CLIENT_HELLO, 0, srv_hello_body(client, [], opts).view_of(), 0, 0)
+    for dg in first.0 { let _ = server.receive(0, identity, srv_addr(), dg.view_of(), mut out) }
+    let messages: Vec<Message> = []
+    srv_client_feed_server(mut client, out, mut messages)
+    let hvr = messages[0].body
+    let cookie = std.slice.to_vec(hvr[3..3 + hvr[2].to_u64()])
+    let again: Vec<Vec<u8>> = []
+    let second = srv_flight_datagrams(CLIENT_HELLO, 1, srv_hello_body(client, cookie.view_of(), opts).view_of(), 0, first.1)
+    for dg in second.0 { let _ = server.receive(0, identity, srv_addr(), dg.view_of(), mut again) }
+    let flight: Vec<Message> = []
+    srv_client_feed_server(mut client, again, mut flight)
+    if flight.is_empty() || flight[0].kind != SERVER_HELLO { return .None }
+    let sh = read_server_hello(flight[0].body.view_of())?
+    .Some(sh.srtp_profiles[0])
+}
+
+test "the server takes AEAD_AES_128_GCM whenever the client offers it, else SRTP_AES128_CM_HMAC_SHA1_80" {
+    let gcm = SRTP_AEAD_AES_128_GCM
+    let sha1 = SRTP_AES128_CM_HMAC_SHA1_80
+    assert srv_picks([gcm, sha1])? == .Some(gcm)
+    assert srv_picks([sha1, gcm])? == .Some(gcm)
+    assert srv_picks([gcm, 0])? == .Some(gcm)
+    assert srv_picks([sha1, 0])? == .Some(sha1)
+    assert srv_picks([2, 0])? == .None
 }
 
 priv fn srv_alert_scan(datagrams: Vec<Vec<u8>>) -> Option<u8> {
@@ -254,8 +284,8 @@ priv fn srv_run_case(opts: ClientOptions, fp_wrong: bool, mutation: u8) -> CaseR
             let .Some(got) = got_opt else {
                 return CaseResult { connected: true, progress: final_progress, alert_code: 0, alert_count: 0, quiet_after: true, final_ok, srtp_ok: false }
             }
-            let want = export_srtp_keys(client.master, client.random, client.server_random)
-            let srtp_ok = srv_same(got.client_key(), want.client_key()) && srv_same(got.server_key(), want.server_key()) && srv_same(got.client_salt(), want.client_salt()) && srv_same(got.server_salt(), want.server_salt())
+            let want = export_srtp_keys(client.master, client.random, client.server_random, .Aes128CmHmacSha1_80)
+            let srtp_ok = srv_same(got.raw, want.raw)
             CaseResult { connected: true, progress: final_progress, alert_code: 0, alert_count: 0, quiet_after: true, final_ok, srtp_ok }
         },
         .Closed { failed } => {

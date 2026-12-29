@@ -51,12 +51,27 @@ test "SRTP keys match OpenSSL 3.1 and split into keys and salts" {
     let master = dtls_hex_vec("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f")?
     let client_random = hex32("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")?
     let server_random = hex32("202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")?
-    let keys = export_srtp_keys(master.view_of(), client_random, server_random)
-    assert same_bytes(keys.client_key(), dtls_hex_vec("8e013c52671eacea39eaee207db790a5")?.view_of())
-    assert same_bytes(keys.server_key(), dtls_hex_vec("6373aff2f0ac19779577bf709f3b3326")?.view_of())
-    assert same_bytes(keys.client_salt(), dtls_hex_vec("66e8401f9ec1843016a2d6a869f5")?.view_of())
-    assert same_bytes(keys.server_salt(), dtls_hex_vec("734a9e09d87736de2d152a026b9a")?.view_of())
+    let keys = export_srtp_keys(master.view_of(), client_random, server_random, .Aes128CmHmacSha1_80)
+    let client_key = "8e013c52671eacea39eaee207db790a5"
+    let server_key = "6373aff2f0ac19779577bf709f3b3326"
+    assert dtls_is_sha1(keys.client(), client_key, "66e8401f9ec1843016a2d6a869f5")?
+    assert dtls_is_sha1(keys.server(), server_key, "734a9e09d87736de2d152a026b9a")?
+    // The same bytes, cut into salts of 12 (RFC 7714, section 12).
+    let gcm = export_srtp_keys(master.view_of(), client_random, server_random, .AeadAes128Gcm)
+    assert dtls_is_gcm(gcm.client(), client_key, "66e8401f9ec1843016a2d6a8")?
+    assert dtls_is_gcm(gcm.server(), server_key, "69f5734a9e09d87736de2d15")?
     SrtpKeys.wipe(mut keys)
+    assert dtls_is_sha1(keys.client(), "00000000000000000000000000000000", "0000000000000000000000000000")?
+}
+
+priv fn dtls_is_sha1(m: SrtpMaster, want_key: str, want_salt: str) -> bool fails { std.Malformed } {
+    let .Sha1 { key, salt } = m else { return false }
+    same_bytes(key, dtls_hex_vec(want_key)?.view_of()) && same_bytes(salt, dtls_hex_vec(want_salt)?.view_of())
+}
+
+priv fn dtls_is_gcm(m: SrtpMaster, want_key: str, want_salt: str) -> bool fails { std.Malformed } {
+    let .Gcm { key, salt } = m else { return false }
+    same_bytes(key, dtls_hex_vec(want_key)?.view_of()) && same_bytes(salt, dtls_hex_vec(want_salt)?.view_of())
 }
 
 test "Finished verify data for both sides matches OpenSSL 3.1" {

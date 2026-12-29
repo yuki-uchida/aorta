@@ -21,6 +21,20 @@ priv fn srtp_hex_eq(bytes: [u8], hex: str) -> bool {
     true
 }
 
+priv fn srtp_sha1(key: [u8; 16], salt: [u8; 14]) -> Srtp { Srtp.new(.Sha1 { key, salt }) }
+
+/// The keys that sign RTP and RTCP.
+priv fn srtp_auth_keys(s: Srtp) -> ([u8; 20], [u8; 20]) {
+    match s.keys.view() { .Sha1 { rtp, rtcp } => (rtp.auth, rtcp.auth), .Gcm { .. } => ([0; 20], [0; 20]) }
+}
+
+priv fn srtp_masters() -> [SrtpMaster; 2] {
+    let (key, salt) = srtp_keys()
+    let gcm_salt: [u8; 12] = [0; 12]
+    for i in 0..12 { gcm_salt[i] = salt[i] }
+    [.Sha1 { key, salt }, .Gcm { key, salt: gcm_salt }]
+}
+
 priv fn srtp_keys() -> ([u8; 16], [u8; 14]) {
     (srtp_hex16("E1F97A0D3E018BE0D64FA32C06DE4139"), srtp_hex14("0EC675AD498AFEEBB6960B3AABE6"))
 }
@@ -69,15 +83,14 @@ priv fn srtp_protect_rtcp_refuses(mut s: Srtp, packet: [u8], mut out: Vec<u8>) -
     false
 }
 
-priv fn srtp_refuses_fresh(packet: [u8]) -> bool {
-    let (master_key, master_salt) = srtp_keys()
-    let receiver = Srtp.new(master_key, master_salt)
+priv fn srtp_refuses_fresh(master: SrtpMaster, packet: [u8]) -> bool {
+    let receiver = Srtp.new(master)
     srtp_refuses(mut receiver, packet)
 }
 
 priv fn srtp_unprotect_no_trap(packet: [u8]) -> bool {
     let (master_key, master_salt) = srtp_keys()
-    let receiver = Srtp.new(master_key, master_salt)
+    let receiver = srtp_sha1(master_key, master_salt)
     let _ = receiver.unprotect(packet) catch {
         BadPacket {} => return true,
     }
@@ -100,89 +113,92 @@ test "SRTP key derivation matches RFC 3711 Appendix B.3" {
 
 test "a protected SRTP packet matches the RFC 3711 B.3 keys used independently" {
     let (master_key, master_salt) = srtp_keys()
-    let sender = Srtp.new(master_key, master_salt)
+    let sender = srtp_sha1(master_key, master_salt)
     let plain = srtp_rtp_bytes(0x12345678, 1, 2, b"hello")
     assert srtp_hex_eq(plain, "806f0001000000021234567868656c6c6f")
     let wire: Vec<u8> = []
     sender.protect(plain.view_of(), mut wire)?
     assert srtp_hex_eq(wire, "806f0001000000021234567844b26fda10a8992d6760863185e8b6")
-    let receiver = Srtp.new(master_key, master_salt)
+    let receiver = srtp_sha1(master_key, master_salt)
     assert receiver.unprotect(wire.view_of())? == plain
 }
 
 test "SRTP round trip carries the rollover counter across sequence wrap" {
-    let (master_key, master_salt) = srtp_keys()
-    let sender = Srtp.new(master_key, master_salt)
-    let receiver = Srtp.new(master_key, master_salt)
-    let seqs = [65534u16, 65535, 0, 1, 2]
-    for i in 0..seqs.len() {
-        let payload: Vec<u8> = []
-        payload.push_bytes(b"twenty ms audio")
-        payload.push(i.to_u8())
-        let plain = srtp_rtp_bytes(0x0a0b0c0d, seqs[i], 100 + i.to_u32(), payload.view_of())
-        let wire: Vec<u8> = []
-        sender.protect(plain.view_of(), mut wire)?
-        assert receiver.unprotect(wire.view_of())? == plain
+    for master in srtp_masters() {
+        let sender = Srtp.new(master)
+        let receiver = Srtp.new(master)
+        let seqs = [65534u16, 65535, 0, 1, 2]
+        for i in 0..seqs.len() {
+            let payload: Vec<u8> = []
+            payload.push_bytes(b"twenty ms audio")
+            payload.push(i.to_u8())
+            let plain = srtp_rtp_bytes(0x0a0b0c0d, seqs[i], 100 + i.to_u32(), payload.view_of())
+            let wire: Vec<u8> = []
+            sender.protect(plain.view_of(), mut wire)?
+            assert receiver.unprotect(wire.view_of())? == plain
+        }
+        assert receiver.received[0].max >> 16 == 1
     }
-    assert receiver.received[0].max >> 16 == 1
 }
 
 test "SRTP accepts reordered old packets in the window and refuses duplicates and very old ones" {
-    let (master_key, master_salt) = srtp_keys()
-    let sender = Srtp.new(master_key, master_salt)
-    let receiver = Srtp.new(master_key, master_salt)
-    let wires: Vec<Vec<u8>> = []
-    for i in 0..131 {
-        let plain = srtp_rtp_bytes(0x11223344, (100 + i).to_u16(), i.to_u32() * 160, b"audio")
-        let wire: Vec<u8> = []
-        sender.protect(plain.view_of(), mut wire)?
-        wires.push(wire)
+    for master in srtp_masters() {
+        let sender = Srtp.new(master)
+        let receiver = Srtp.new(master)
+        let wires: Vec<Vec<u8>> = []
+        for i in 0..131 {
+            let plain = srtp_rtp_bytes(0x11223344, (100 + i).to_u16(), i.to_u32() * 160, b"audio")
+            let wire: Vec<u8> = []
+            sender.protect(plain.view_of(), mut wire)?
+            wires.push(wire)
+        }
+        assert srtp_accepts(mut receiver, wires[0].view_of())
+        assert srtp_accepts(mut receiver, wires[5].view_of())
+        let after_105 = receiver.received[0]
+        assert !srtp_accepts(mut receiver, wires[5].view_of())
+        assert receiver.received[0] == after_105
+        assert srtp_accepts(mut receiver, wires[1].view_of())
+        let after_101 = receiver.received[0]
+        assert !srtp_accepts(mut receiver, wires[0].view_of())
+        assert receiver.received[0] == after_101
+        assert srtp_accepts(mut receiver, wires[130].view_of())
+        let after_230 = receiver.received[0]
+        assert !srtp_accepts(mut receiver, wires[2].view_of())
+        assert receiver.received[0] == after_230
+        assert srtp_accepts(mut receiver, wires[129].view_of())
+        assert srtp_accepts(mut receiver, wires[128].view_of())
     }
-    assert srtp_accepts(mut receiver, wires[0].view_of())
-    assert srtp_accepts(mut receiver, wires[5].view_of())
-    let after_105 = receiver.received[0]
-    assert !srtp_accepts(mut receiver, wires[5].view_of())
-    assert receiver.received[0] == after_105
-    assert srtp_accepts(mut receiver, wires[1].view_of())
-    let after_101 = receiver.received[0]
-    assert !srtp_accepts(mut receiver, wires[0].view_of())
-    assert receiver.received[0] == after_101
-    assert srtp_accepts(mut receiver, wires[130].view_of())
-    let after_230 = receiver.received[0]
-    assert !srtp_accepts(mut receiver, wires[2].view_of())
-    assert receiver.received[0] == after_230
-    assert srtp_accepts(mut receiver, wires[129].view_of())
-    assert srtp_accepts(mut receiver, wires[128].view_of())
 }
 
 test "one flipped bit anywhere in an SRTP packet is refused and leaves state unchanged" {
-    let (master_key, master_salt) = srtp_keys()
-    let sender = Srtp.new(master_key, master_salt)
-    let receiver = Srtp.new(master_key, master_salt)
-    let first = srtp_rtp_bytes(0x55667788, 500, 1000, b"first packet")
-    let first_wire: Vec<u8> = []
-    sender.protect(first.view_of(), mut first_wire)?
-    assert srtp_accepts(mut receiver, first_wire.view_of())
-    let plain = srtp_rtp_bytes(0x55667788, 501, 1320, b"second packet")
-    let wire: Vec<u8> = []
-    sender.protect(plain.view_of(), mut wire)?
-    let before = receiver.received[0]
-    for byte in 0..wire.len() {
-        for bit in 0..8 {
-            let damaged = wire.clone()
-            let mask: u8 = 1 << bit.to_u8()
-            damaged[byte] = damaged[byte] ^ mask
-            assert srtp_refuses(mut receiver, damaged.view_of())
-            assert receiver.received[0] == before
+    for master in srtp_masters() {
+        let sender = Srtp.new(master)
+        let receiver = Srtp.new(master)
+        let first = srtp_rtp_bytes(0x55667788, 500, 1000, b"first packet")
+        let first_wire: Vec<u8> = []
+        sender.protect(first.view_of(), mut first_wire)?
+        assert srtp_accepts(mut receiver, first_wire.view_of())
+        let plain = srtp_rtp_bytes(0x55667788, 501, 1320, b"second packet")
+        let wire: Vec<u8> = []
+        sender.protect(plain.view_of(), mut wire)?
+        let before = receiver.received[0]
+        for byte in 0..wire.len() {
+            for bit in 0..8 {
+                let damaged = wire.clone()
+                let mask: u8 = 1 << bit.to_u8()
+                damaged[byte] = damaged[byte] ^ mask
+                assert srtp_refuses(mut receiver, damaged.view_of())
+                assert receiver.received[0] == before
+            }
         }
+        assert srtp_accepts(mut receiver, wire.view_of())
     }
-    assert srtp_accepts(mut receiver, wire.view_of())
 }
 
 test "a new SRTP source is refused when the table is full, and none is forgotten for it" {
     let (master_key, master_salt) = srtp_keys()
-    let receiver = Srtp.new(master_key, master_salt)
-    let sender = Srtp.new(master_key, master_salt)
+    let receiver = srtp_sha1(master_key, master_salt)
+    let sender = srtp_sha1(master_key, master_salt)
     let wires: Vec<Vec<u8>> = []
     for ssrc in [1u32, 2] {
         let wire: Vec<u8> = []
@@ -197,7 +213,7 @@ test "a new SRTP source is refused when the table is full, and none is forgotten
 
 test "SRTP protect refuses wrapping the 48-bit index and malformed RTP" {
     let (master_key, master_salt) = srtp_keys()
-    let sender = Srtp.new(master_key, master_salt)
+    let sender = srtp_sha1(master_key, master_salt)
     let plain = srtp_rtp_bytes(0x01020304, 0, 0, b"x")
     let out: Vec<u8> = []
     sender.protect(plain.view_of(), mut out)?
@@ -214,8 +230,8 @@ test "SRTP protect refuses wrapping the 48-bit index and malformed RTP" {
 
 test "SRTCP protect and unprotect round trip and keep a replay window" {
     let (master_key, master_salt) = srtp_keys()
-    let sender = Srtp.new(master_key, master_salt)
-    let receiver = Srtp.new(master_key, master_salt)
+    let sender = srtp_sha1(master_key, master_salt)
+    let receiver = srtp_sha1(master_key, master_salt)
     let plain = std.enc.hex_decode_vec("81c8000111223344000000010000000200000003") ?? []
     let wire0: Vec<u8> = []
     sender.protect_rtcp(plain.view_of(), mut wire0)?
@@ -255,39 +271,40 @@ priv fn srtp_accepts_rtcp(mut s: Srtp, packet: [u8]) -> bool {
 }
 
 test "SRTCP accepts old indices in its window and refuses indices older than 128" {
-    let (master_key, master_salt) = srtp_keys()
-    let sender = Srtp.new(master_key, master_salt)
-    let receiver = Srtp.new(master_key, master_salt)
-    let plain = std.enc.hex_decode_vec("81c8000111223344000000010000000200000003") ?? []
-    let wires: Vec<Vec<u8>> = []
-    for _ in 0..130 {
-        let wire: Vec<u8> = []
-        sender.protect_rtcp(plain.view_of(), mut wire)?
-        wires.push(wire)
+    for master in srtp_masters() {
+        let sender = Srtp.new(master)
+        let receiver = Srtp.new(master)
+        let plain = std.enc.hex_decode_vec("81c8000111223344000000010000000200000003") ?? []
+        let wires: Vec<Vec<u8>> = []
+        for _ in 0..130 {
+            let wire: Vec<u8> = []
+            sender.protect_rtcp(plain.view_of(), mut wire)?
+            wires.push(wire)
+        }
+        assert srtp_accepts_rtcp(mut receiver, wires[0].view_of())
+        assert srtp_accepts_rtcp(mut receiver, wires[5].view_of())
+        let before_dup = receiver.received_rtcp[0]
+        assert !srtp_accepts_rtcp(mut receiver, wires[5].view_of())
+        assert receiver.received_rtcp[0] == before_dup
+        assert srtp_accepts_rtcp(mut receiver, wires[3].view_of())
+        for i in 1..130 {
+            if i == 3 || i == 5 { continue }
+            assert srtp_accepts_rtcp(mut receiver, wires[i].view_of())
+        }
+        let after_all = receiver.received_rtcp[0]
+        assert !srtp_accepts_rtcp(mut receiver, wires[0].view_of())
+        assert receiver.received_rtcp[0] == after_all
     }
-    assert srtp_accepts_rtcp(mut receiver, wires[0].view_of())
-    assert srtp_accepts_rtcp(mut receiver, wires[5].view_of())
-    let before_dup = receiver.received_rtcp[0]
-    assert !srtp_accepts_rtcp(mut receiver, wires[5].view_of())
-    assert receiver.received_rtcp[0] == before_dup
-    assert srtp_accepts_rtcp(mut receiver, wires[3].view_of())
-    for i in 1..130 {
-        if i == 3 || i == 5 { continue }
-        assert srtp_accepts_rtcp(mut receiver, wires[i].view_of())
-    }
-    let after_all = receiver.received_rtcp[0]
-    assert !srtp_accepts_rtcp(mut receiver, wires[0].view_of())
-    assert receiver.received_rtcp[0] == after_all
 }
 
 test "SRTCP unprotects an unencrypted packet with E=0" {
     let (master_key, master_salt) = srtp_keys()
-    let receiver = Srtp.new(master_key, master_salt)
+    let receiver = srtp_sha1(master_key, master_salt)
     let plain = std.enc.hex_decode_vec("81c800011122334400000001") ?? []
     let packet: Vec<u8> = []
     packet.push_bytes(plain.view_of())
     packet.push_bytes(b"\x00\x00\x00\x07")
-    let tag = hmac_tag(receiver.rtcp_auth, packet.view_of())
+    let tag = hmac_tag(srtp_auth_keys(receiver).1, packet.view_of())
     packet.push_bytes(tag)
     assert receiver.unprotect_rtcp(packet.view_of())? == plain
     assert receiver.received_rtcp[0].max == 7
@@ -295,7 +312,7 @@ test "SRTCP unprotects an unencrypted packet with E=0" {
 
 test "SRTCP protect refuses wrapping the 31-bit index" {
     let (master_key, master_salt) = srtp_keys()
-    let sender = Srtp.new(master_key, master_salt)
+    let sender = srtp_sha1(master_key, master_salt)
     let plain = std.enc.hex_decode_vec("81c800011122334400000001") ?? []
     sender.rtcp_send_index = 0x7fffffff
     let out: Vec<u8> = []
@@ -306,37 +323,38 @@ test "SRTCP protect refuses wrapping the 31-bit index" {
 }
 
 test "random damage and truncation of an SRTP packet never trap and are refused" {
-    let (master_key, master_salt) = srtp_keys()
-    let sender = Srtp.new(master_key, master_salt)
-    let plain = srtp_rtp_bytes(0x01020304, 7, 320, b"0123456789abcdef")
-    let wire: Vec<u8> = []
-    sender.protect(plain.view_of(), mut wire)?
-    verify.property(seed: 23, trials: 160) { mut t =>
-        let damaged = wire.clone()
-        let mode = t.pick(3)
-        if mode == 0 {
-            let cut = t.uint_span(0, damaged.len() - 1)
-            let truncated: Vec<u8> = []
-            truncated.push_bytes(damaged[0..cut])
-            srtp_refuses_fresh(truncated.view_of())
-        } else if mode == 1 {
-            let pos = t.pick(damaged.len())
-            let bit = t.pick(8)
-            let mask: u8 = 1 << bit.to_u8()
-            damaged[pos] = damaged[pos] ^ mask
-            srtp_refuses_fresh(damaged.view_of())
-        } else {
-            let n = t.uint_span(0, 80)
-            let junk: Vec<u8> = []
-            for _ in 0..n { junk.push(std.Draw.draw<u8>(mut t)) }
-            srtp_unprotect_no_trap(junk.view_of())
+    for master in srtp_masters() {
+        let sender = Srtp.new(master)
+        let plain = srtp_rtp_bytes(0x01020304, 7, 320, b"0123456789abcdef")
+        let wire: Vec<u8> = []
+        sender.protect(plain.view_of(), mut wire)?
+        verify.property(seed: 23, trials: 160) { mut t =>
+            let damaged = wire.clone()
+            let mode = t.pick(3)
+            if mode == 0 {
+                let cut = t.uint_span(0, damaged.len() - 1)
+                let truncated: Vec<u8> = []
+                truncated.push_bytes(damaged[0..cut])
+                srtp_refuses_fresh(master, truncated.view_of())
+            } else if mode == 1 {
+                let pos = t.pick(damaged.len())
+                let bit = t.pick(8)
+                let mask: u8 = 1 << bit.to_u8()
+                damaged[pos] = damaged[pos] ^ mask
+                srtp_refuses_fresh(master, damaged.view_of())
+            } else {
+                let n = t.uint_span(0, 80)
+                let junk: Vec<u8> = []
+                for _ in 0..n { junk.push(std.Draw.draw<u8>(mut t)) }
+                srtp_unprotect_no_trap(junk.view_of())
+            }
         }
     }
 }
 
 test "SRTP protect refuses payloads over 1 MiB without trapping" {
     let (master_key, master_salt) = srtp_keys()
-    let sender = Srtp.new(master_key, master_salt)
+    let sender = srtp_sha1(master_key, master_salt)
     let big: Vec<u8> = Vec.filled(12 + 1_048_577, 0u8)
     big[0] = 0x80u8
     let out: Vec<u8> = []
@@ -345,26 +363,26 @@ test "SRTP protect refuses payloads over 1 MiB without trapping" {
 
 test "SRTP unprotect refuses authenticated payloads over 1 MiB without trapping" {
     let (master_key, master_salt) = srtp_keys()
-    let receiver = Srtp.new(master_key, master_salt)
+    let receiver = srtp_sha1(master_key, master_salt)
     let packet: Vec<u8> = Vec.filled(12 + 1_048_577, 0u8)
     packet[0] = 0x80u8
     let auth = packet.clone()
     auth.push_bytes(b"\x00\x00\x00\x00")
-    let tag = hmac_tag(receiver.rtp_auth, auth.view_of())
+    let tag = hmac_tag(srtp_auth_keys(receiver).0, auth.view_of())
     packet.push_bytes(tag)
     assert srtp_refuses(mut receiver, packet.view_of())
 }
 
 test "SRTP unprotect refuses a rollover underflow when ROC is 0" {
     let (master_key, master_salt) = srtp_keys()
-    let receiver = Srtp.new(master_key, master_salt)
-    let sender = Srtp.new(master_key, master_salt)
+    let receiver = srtp_sha1(master_key, master_salt)
+    let sender = srtp_sha1(master_key, master_salt)
     let p0 = srtp_rtp_bytes(0x12345678, 0, 0, b"a")
     let w0: Vec<u8> = []
     sender.protect(p0.view_of(), mut w0)?
     assert srtp_accepts(mut receiver, w0.view_of())
 
-    let rogue_sender = Srtp.new(master_key, master_salt)
+    let rogue_sender = srtp_sha1(master_key, master_salt)
     let dummy = srtp_rtp_bytes(0x12345678, 0, 0, b"x")
     let dw: Vec<u8> = []
     rogue_sender.protect(dummy.view_of(), mut dw)?
@@ -382,8 +400,8 @@ test "SRTP unprotect refuses a rollover underflow when ROC is 0" {
 
 test "SRTCP protect and unprotect refuse packets larger than a UDP datagram" {
     let (master_key, master_salt) = srtp_keys()
-    let sender = Srtp.new(master_key, master_salt)
-    let receiver = Srtp.new(master_key, master_salt)
+    let sender = srtp_sha1(master_key, master_salt)
+    let receiver = srtp_sha1(master_key, master_salt)
     let big: Vec<u8> = Vec.filled(MAX_SRTP_PACKET + 1, 0u8)
     big[0] = 0x80u8
     let out: Vec<u8> = []
@@ -394,7 +412,7 @@ test "SRTCP protect and unprotect refuse packets larger than a UDP datagram" {
 test "Srtp.protect must refuse to reuse the same sequence number and keystream" {
     let key: [u8; 16] = [1u8; 16]
     let salt: [u8; 14] = [2u8; 14]
-    let s = Srtp.new(key, salt)
+    let s = srtp_sha1(key, salt)
     let pkt1: Vec<u8> = []
     write_rtp(RtpPacket { payload_type: 9, marker: false, sequence: 100, timestamp: 160, ssrc: 0x1234, payload: [1, 2, 3, 4] }, [], mut pkt1)
     let pkt2: Vec<u8> = []
@@ -410,12 +428,8 @@ test "Srtp.protect must refuse to reuse the same sequence number and keystream" 
 }
 
 test "four SRTCP packets with different SSRCs must not lock out the real audio RTP stream" {
-    let keys = SrtpKeys {
-        keys: [3u8; 32],
-        salts: [4u8; 32],
-    }
-    let sender = Srtp.new(keys.client_key(), keys.client_salt())
-    let receiver = Srtp.new(keys.client_key(), keys.client_salt())
+    let sender = srtp_sha1([3u8; 16], [4u8; 14])
+    let receiver = srtp_sha1([3u8; 16], [4u8; 14])
     // Four valid SRTCP RR packets with SSRCs 1, 2, 3, 4.
     for i in 1..5u32 {
         let rr: Vec<u8> = []
@@ -437,15 +451,103 @@ test "four SRTCP packets with different SSRCs must not lock out the real audio R
 }
 
 test "SRTP protect refuses a sequence number behind the last one and goes on with the next" {
-    let (key, salt) = srtp_keys()
-    let sender = Srtp.new(key, salt)
-    let receiver = Srtp.new(key, salt)
+    for master in srtp_masters() {
+        let sender = Srtp.new(master)
+        let receiver = Srtp.new(master)
+        let wire: Vec<u8> = []
+        sender.protect(srtp_rtp_bytes(7, 100, 160, b"one").view_of(), mut wire)?
+        assert srtp_accepts(mut receiver, wire.view_of())
+        let refused: Vec<u8> = []
+        assert srtp_protect_refuses(mut sender, srtp_rtp_bytes(7, 99, 0, b"old").view_of(), mut refused)
+        let next: Vec<u8> = []
+        sender.protect(srtp_rtp_bytes(7, 101, 320, b"two").view_of(), mut next)?
+        assert srtp_accepts(mut receiver, next.view_of())
+    }
+}
+
+/// The session key and salt that the RFC 7714 vectors (sections 16 and 17) start from, without the
+/// key derivation, which they leave out.
+priv fn srtp_rfc7714() -> Srtp {
+    let key = srtp_hex16("000102030405060708090a0b0c0d0e0f")
+    let salt: [u8; 12] = [0x51, 0x75, 0x69, 0x64, 0x20, 0x70, 0x72, 0x6f, 0x20, 0x71, 0x75, 0x6f]
+    let s = srtp_sha1(key, [0; 14])
+    s.keys = Box.new(.Gcm {
+        rtp: GcmKeys { cipher: std.crypto.AesGcmKey.new(key) ?? std.crypto.Wipe.wipe_blank(), salt },
+        rtcp: GcmKeys { cipher: std.crypto.AesGcmKey.new(key) ?? std.crypto.Wipe.wipe_blank(), salt },
+    })
+    s
+}
+
+priv fn srtp_hex(s: str) -> Vec<u8> { std.enc.hex_decode_vec(s) ?? [] }
+
+test "AEAD_AES_128_GCM protects and opens the RTP packet of RFC 7714, section 16.1" {
+    let plain = srtp_hex("8040f17b8041f8d35501a0b247616c6c696120657374206f6d6e69732064697669736120696e207061727465732074726573")
+    let want = "8040f17b8041f8d35501a0b2f24de3a3fb34de6cacba861c9d7e4bcabe633bd50d294e6f42a5f47a51c7d19b36de3adf8833899d7f27beb16a9152cf765ee4390cce"
     let wire: Vec<u8> = []
-    sender.protect(srtp_rtp_bytes(7, 100, 160, b"one").view_of(), mut wire)?
-    assert srtp_accepts(mut receiver, wire.view_of())
-    let refused: Vec<u8> = []
-    assert srtp_protect_refuses(mut sender, srtp_rtp_bytes(7, 99, 0, b"old").view_of(), mut refused)
-    let next: Vec<u8> = []
-    sender.protect(srtp_rtp_bytes(7, 101, 320, b"two").view_of(), mut next)?
-    assert srtp_accepts(mut receiver, next.view_of())
+    let sender = srtp_rfc7714()
+    sender.protect(plain.view_of(), mut wire)?
+    assert srtp_hex_eq(wire, want)
+    let receiver = srtp_rfc7714()
+    assert receiver.unprotect(wire.view_of())? == plain
+}
+
+test "AEAD_AES_128_GCM protects and opens the RTCP packet of RFC 7714, section 17.1" {
+    let plain = srtp_hex("81c8000d4d6172734e5450314e545032525450200000042a0000e9304c756e61deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
+    let want = "81c8000d4d61727363e94885dcdab67ca727d7662f6b7e997ff5c0f76c06f32dc676a5f1730d6fda4ce09b4686303ded0bb9275bc84aa45896cf4d2fc5abf87245d9eade800005d4"
+    let sender = srtp_rfc7714()
+    sender.rtcp_send_index = 0x5d4
+    let wire: Vec<u8> = []
+    sender.protect_rtcp(plain.view_of(), mut wire)?
+    assert srtp_hex_eq(wire, want)
+    let receiver = srtp_rfc7714()
+    assert receiver.unprotect_rtcp(wire.view_of())? == plain
+}
+
+test "AEAD_AES_128_GCM checks the tagged but unencrypted RTCP packet of RFC 7714, section 17.3" {
+    let plain = "81c8000d4d6172734e5450314e545032525450200000042a0000e9304c756e61deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+    let wire = srtp_hex("${plain}841dd9683dd78ec92ae58790125f62b3000005d4")
+    let receiver = srtp_rfc7714()
+    assert srtp_hex_eq(receiver.unprotect_rtcp(wire.view_of())?, plain)
+    for at in [0u64, 20, wire.len() - 5, wire.len() - 1] {
+        let damaged = wire.clone()
+        damaged[at] ^= 1
+        let receiver = srtp_rfc7714()
+        assert srtp_refuses_rtcp(mut receiver, damaged.view_of())
+    }
+}
+
+test "SRTCP under AEAD_AES_128_GCM keeps a replay window and refuses every flipped bit and cut" {
+    let master = srtp_masters()[1]
+    let sender = Srtp.new(master)
+    let receiver = Srtp.new(master)
+    let plain = srtp_hex("81c8000111223344000000010000000200000003")
+    let wire0: Vec<u8> = []
+    sender.protect_rtcp(plain.view_of(), mut wire0)?
+    assert wire0.len() == plain.len() + 20
+    assert wire0[0..8] == plain[0..8]
+    assert (wire0[wire0.len() - 4] & 0x80) != 0
+    let wire1: Vec<u8> = []
+    sender.protect_rtcp(plain.view_of(), mut wire1)?
+    assert receiver.unprotect_rtcp(wire0.view_of())? == plain
+    let accepted = receiver.received_rtcp[0]
+    assert !srtp_accepts_rtcp(mut receiver, wire0.view_of())
+    for byte in 0..wire1.len() {
+        for bit in 0..8 {
+            let damaged = wire1.clone()
+            damaged[byte] ^= 1u8 << bit.to_u8()
+            assert srtp_refuses_rtcp(mut receiver, damaged.view_of())
+        }
+    }
+    for cut in 0..wire1.len() { assert srtp_refuses_rtcp(mut receiver, wire1[0..cut]) }
+    assert receiver.received_rtcp[0] == accepted
+    assert receiver.unprotect_rtcp(wire1.view_of())? == plain
+}
+
+test "an SRTP packet cut anywhere is refused under both profiles" {
+    for master in srtp_masters() {
+        let wire: Vec<u8> = []
+        let sender = Srtp.new(master)
+        sender.protect(srtp_rtp_bytes(9, 1, 0, b"some audio").view_of(), mut wire)?
+        for cut in 0..wire.len() { assert srtp_refuses_fresh(master, wire[0..cut]) }
+    }
 }

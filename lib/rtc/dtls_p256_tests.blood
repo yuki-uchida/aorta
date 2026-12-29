@@ -172,9 +172,6 @@ test "the server completes a P-256 ECDHE handshake and exports the same SRTP key
     assert p256_same(fin.verify_data, expected_vd)
     let got_opt = server.srtp_keys()
     let .Some(got) = got_opt else { assert false; return }
-    let want = export_srtp_keys(master, cr, sh.random)
-    assert p256_same(got.client_key(), want.client_key())
-    assert p256_same(got.server_key(), want.server_key())
-    assert p256_same(got.client_salt(), want.client_salt())
-    assert p256_same(got.server_salt(), want.server_salt())
+    let want = export_srtp_keys(master, cr, sh.random, .AeadAes128Gcm)
+    assert got.profile == want.profile && p256_same(got.raw, want.raw)
 }

@@ -18,6 +18,8 @@ priv fn srv_same(a: [u8], b: [u8]) -> bool {
 priv struct ClientOptions {
     ems: bool = true,
     use_srtp: bool = true,
+    /// The SRTP profiles offered, in this order. A zero is left out.
+    srtp: [u16; 2] = [SRTP_AES128_CM_HMAC_SHA1_80, 0],
     scsv: bool = false,
     tls13: bool = false,
     padding: u64 = 0,
@@ -104,10 +106,11 @@ priv fn srv_hello_body(c: TestClient, cookie: [u8], opts: ClientOptions) -> Vec<
         exts.push_u16_be(0u16)
     }
     if opts.use_srtp {
+        let count: u16 = if opts.srtp[1] == 0 { 1 } else { 2 }
         exts.push_u16_be(EXT_USE_SRTP)
-        exts.push_u16_be(5u16)
-        exts.push_u16_be(2u16)
-        exts.push_u16_be(SRTP_AES128_CM_HMAC_SHA1_80)
+        exts.push_u16_be(3 + 2 * count)
+        exts.push_u16_be(2 * count)
+        for i in 0..count.to_u64() { exts.push_u16_be(opts.srtp[i]) }
         exts.push_byte(0u8)
     }
     if opts.scsv {
@@ -605,11 +608,11 @@ priv fn FakeBrowser.handle_dtls(mut b: FakeBrowser, datagram: [u8], mut out: Vec
                     b.state = .Failed
                     return
                 }
-                let keys = export_srtp_keys(b.client.master, b.client.random, b.client.server_random)
+                let keys = export_srtp_keys(b.client.master, b.client.random, b.client.server_random, .Aes128CmHmacSha1_80)
                 std.mem.volatile_zero(mut b.client.master)
                 b.media = .Some(BrowserMedia {
-                    tx: Srtp.new(keys.client_key(), keys.client_salt()),
-                    rx: Srtp.new(keys.server_key(), keys.server_salt()),
+                    tx: Srtp.new(keys.client()),
+                    rx: Srtp.new(keys.server()),
                 })
                 b.state = .Connected
             }

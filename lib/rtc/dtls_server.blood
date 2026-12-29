@@ -13,6 +13,7 @@ pub struct DtlsServer {
     priv record_seq: u64,
     priv resend: Option<Resend>,
     priv state: State,
+    priv srtp: SrtpProfile,
     priv transcript: Transcript,
     priv client_random: [u8; 32],
     priv server_random: [u8; 32],
@@ -58,7 +59,7 @@ pub fn DtlsServer.new(peer_fingerprint: [u8; 32], entropy: [u8; 32], now: u64) -
         early: dtls_early_new(), group: .X25519,
         private: ecdhe_key_generate(.X25519, [0u8; 32]), peer_public: [0u8; 65],
         master: [0u8; 48], client_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]),
-        server_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]), inbox: [],
+        server_keys: RecordKeys.new(0, [0u8; 16], [0u8; 4]), inbox: [], srtp: .AeadAes128Gcm,
     }
 }
 
@@ -143,12 +144,18 @@ priv fn dtls_choose_group(ch: ClientHello) -> Option<EcdheGroup> {
     .None
 }
 
+/// GCM whenever the client offers it, because it costs less.
+priv fn dtls_choose_srtp(ch: ClientHello) -> Option<SrtpProfile> {
+    if ch.srtp_profiles.contains(SRTP_AEAD_AES_128_GCM) { return .Some(.AeadAes128Gcm) }
+    if ch.srtp_profiles.contains(SRTP_AES128_CM_HMAC_SHA1_80) { return .Some(.Aes128CmHmacSha1_80) }
+    .None
+}
+
 priv fn dtls_accepts(ch: ClientHello) -> bool {
     ch.cipher_suites.contains(CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256)
         && (dtls_choose_group(ch) is .Some(_))
         && ch.signature_algorithms.contains(SIGNATURE_ECDSA_SECP256R1_SHA256)
-        && ch.extended_master_secret && ch.use_srtp
-        && ch.srtp_profiles.contains(SRTP_AES128_CM_HMAC_SHA1_80)
+        && ch.extended_master_secret && ch.use_srtp && (dtls_choose_srtp(ch) is .Some(_))
         && ch.compression_methods.contains(0u8)
 }
 
@@ -193,6 +200,7 @@ priv fn dtls_build_flight(
     }
     s.private = ecdhe_key_generate(group, seed)
     s.group = group
+    s.srtp = dtls_choose_srtp(ch) ?? return false
     let public = ecdhe_key_public(s.private)
     s.transcript = Transcript.new()
     s.transcript.add(message)
@@ -200,7 +208,7 @@ priv fn dtls_build_flight(
     s.reassembler = Reassembler.starting_at(message.message_seq.wrapping_add(1))
     let flight = Flight.starting_at(1)
     let exts = ServerHelloExtensions {
-        extended_master_secret: true, use_srtp: true,
+        extended_master_secret: true, srtp: .Some(s.srtp),
         renegotiation_info: ch.renegotiation_info || ch.cipher_suites.contains(0x00ffu16),
         ec_point_formats: ch.ec_point_formats.len() > 0,
     }
@@ -323,7 +331,7 @@ priv fn dtls_step_finished(
     let server_vd: [u8; 12] = [0u8; 12]
     finished_verify_data(s.master, true, after, mut server_vd)
     let server_finished = encode_handshake(FINISHED, s.next_seq, finished(server_vd).view_of())
-    let srtp = export_srtp_keys(s.master, s.client_random, s.server_random)
+    let srtp = export_srtp_keys(s.master, s.client_random, s.server_random, s.srtp)
     std.mem.volatile_zero(mut s.master)
     s.record_seq = dtls_seal_finished(mut s.server_keys, s.record_seq, server_finished.view_of(), mut out) ?? s.record_seq
     s.state = .Connected { server_finished, srtp }

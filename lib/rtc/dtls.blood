@@ -75,15 +75,11 @@ pub fn Dtls.srtp(d: Dtls) -> Option<(Srtp, Srtp)> {
         .Waiting => .None,
         .Server(s) => {
             let keys = s.srtp_keys() ?? return .None
-            .Some((server_srtp(keys), client_srtp(keys)))
+            .Some((Srtp.new(keys.server()), Srtp.new(keys.client())))
         },
         .Client(c) => {
             let keys = c.srtp_keys() ?? return .None
-            .Some((client_srtp(keys), server_srtp(keys)))
+            .Some((Srtp.new(keys.client()), Srtp.new(keys.server())))
         },
     }
 }
-
-priv fn client_srtp(keys: SrtpKeys) -> Srtp { Srtp.new(keys.client_key(), keys.client_salt()) }
-
-priv fn server_srtp(keys: SrtpKeys) -> Srtp { Srtp.new(keys.server_key(), keys.server_salt()) }

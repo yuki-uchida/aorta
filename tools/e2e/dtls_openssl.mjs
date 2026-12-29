@@ -1,5 +1,6 @@
 // Runs the DTLS 1.2 server against OpenSSL s_client and the DTLS 1.2 client against OpenSSL
-// s_server, with and without a HelloVerifyRequest cookie exchange, and compares exported SRTP keys.
+// s_server, with and without a HelloVerifyRequest cookie exchange, with both SRTP profiles, and compares
+// the exported SRTP keys.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -89,10 +90,15 @@ function tls12Prf(master, label, seed, len) {
   return Buffer.concat(parts).subarray(0, len);
 }
 
-function srtpFromMaster(masterHex, clientRandomHex, serverRandomHex) {
+const SHA1 = 'SRTP_AES128_CM_SHA1_80';
+const GCM = 'SRTP_AEAD_AES_128_GCM';
+/** Two keys of 16 bytes and two salts of 14, which GCM has 12 of (RFC 7714, section 12). */
+const exportedBytes = (profile) => (profile === GCM ? 56 : 60);
+
+function srtpFromMaster(masterHex, clientRandomHex, serverRandomHex, length) {
   const master = Buffer.from(masterHex, 'hex');
   const seed = Buffer.concat([Buffer.from(clientRandomHex, 'hex'), Buffer.from(serverRandomHex, 'hex')]);
-  return tls12Prf(master, 'EXTRACTOR-dtls_srtp', seed, 60).toString('hex');
+  return tls12Prf(master, 'EXTRACTOR-dtls_srtp', seed, length).toString('hex');
 }
 
 let server = null;
@@ -113,7 +119,9 @@ try {
   fs.writeFileSync(clientPem, pemFromHex(clientCertHex));
 
   let port = 44339;
-  for (const [label, extra] of [['normal', []], ['mtu-300', ['-mtu', '300']], ['p-256', ['-groups', 'P-256']]]) {
+  for (const [label, extra, profile] of [
+    ['normal', [], SHA1], ['gcm', [], GCM], ['mtu-300', ['-mtu', '300'], GCM], ['p-256', ['-groups', 'P-256'], SHA1],
+  ]) {
     const started = Date.now();
     const portText = String(port++);
     server = spawn(exe, [fingerprint, portText], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -124,9 +132,9 @@ try {
     await sleep(350);
     client = spawn(openssl, [
       's_client', '-dtls1_2', '-connect', `127.0.0.1:${portText}`,
-      '-use_srtp', 'SRTP_AES128_CM_SHA1_80',
+      '-use_srtp', profile,
       '-cert', path.join(tmp, 'c.pem'), '-key', path.join(tmp, 'k.pem'),
-      '-keymatexport', 'EXTRACTOR-dtls_srtp', '-keymatexportlen', '60',
+      '-keymatexport', 'EXTRACTOR-dtls_srtp', '-keymatexportlen', String(exportedBytes(profile)),
       ...extra,
     ], { cwd: tmp, stdio: ['pipe', 'pipe', 'pipe'] });
     let clientOut = '';
@@ -144,7 +152,7 @@ try {
     if (serverErr) process.stdout.write(serverErr);
     console.log(clientOut.trim());
     if (clientErr) console.log(clientErr.trim());
-    if (mine.length !== 120 || theirs !== mine) {
+    if (mine.length !== 2 * exportedBytes(profile) || theirs !== mine) {
       console.log(`MISMATCH: ours=${mine} openssl=${theirs}`);
       failed = true;
     } else {
@@ -152,17 +160,19 @@ try {
     }
   }
 
-  for (const [label, extra] of [['client-no-cookie', []], ['client-cookie', ['-listen']]]) {
+  for (const [label, extra, profile] of [
+    ['client-no-cookie', [], SHA1], ['client-cookie', ['-listen'], SHA1], ['client-gcm', [], GCM],
+  ]) {
     const started = Date.now();
     const portText = String(port++);
     const keylogPath = path.join(tmp, `keylog-${portText}.txt`);
     const msgPath = path.join(tmp, `msg-${portText}.txt`);
     server = spawn(openssl, [
       's_server', '-quiet', '-dtls1_2', '-accept', `127.0.0.1:${portText}`,
-      '-use_srtp', 'SRTP_AES128_CM_SHA1_80',
+      '-use_srtp', profile,
       '-Verify', '1', '-CAfile', clientPem,
       '-cert', path.join(tmp, 'c.pem'), '-key', path.join(tmp, 'k.pem'),
-      '-keymatexport', 'EXTRACTOR-dtls_srtp', '-keymatexportlen', '60',
+      '-keymatexport', 'EXTRACTOR-dtls_srtp', '-keymatexportlen', String(exportedBytes(profile)),
       '-keylogfile', keylogPath, '-msg', '-msgfile', msgPath,
       '-naccept', '1', '-ign_eof',
       ...extra,
@@ -185,7 +195,7 @@ try {
     try {
       const kl = parseKeylog(fs.readFileSync(keylogPath, 'utf8'));
       const serverRandom = parseServerRandom(fs.readFileSync(msgPath, 'utf8'));
-      if (serverRandom) theirs = srtpFromMaster(kl.master, kl.clientRandom, serverRandom);
+      if (serverRandom) theirs = srtpFromMaster(kl.master, kl.clientRandom, serverRandom, exportedBytes(profile));
     } catch (e) {
       console.log(`could not read OpenSSL exported keys: ${e}`);
     }
@@ -194,7 +204,7 @@ try {
     if (clientErr) process.stdout.write(clientErr);
     if (serverOut) console.log(serverOut.trim());
     if (serverErr) console.log(serverErr.trim());
-    if (mine.length !== 120 || theirs !== mine) {
+    if (mine.length !== 2 * exportedBytes(profile) || theirs !== mine) {
       console.log(`MISMATCH: ours=${mine} openssl=${theirs}`);
       failed = true;
     } else {
