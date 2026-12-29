@@ -341,7 +341,7 @@ priv fn TurnServer.channel_data(mut s: TurnServer, now: u64, from: Addr, packet:
     if packet.len < 4 + len { return }
     for c in s.slots[i].channels {
         if c.number == number && c.until > now {
-            if s.is_ours_alone(c.peer) { return }
+            if is_ours_alone(s, c.peer) { return }
             out.push(.ToPeer { relay: s.relay_of(i), to: c.peer, bytes: std.slice.to_vec(packet[4..4 + len]) })
             return
         }
@@ -474,7 +474,7 @@ priv fn TurnServer.send_indication(mut s: TurnServer, now: u64, from: Addr, d: [
     let .Some(data) = m.data else { return }
     let to = turn_read_xor_addr(d, peer.from, peer.len, m.transaction) ?? return
     if to.is_v6 != s.slots[i].relayed.is_v6 || to.port == 0 || !s.has_permission(i, now, to.ip) { return }
-    if s.is_ours_alone(to) { return }
+    if is_ours_alone(s, to) { return }
     out.push(.ToPeer { relay: s.relay_of(i), to, bytes: std.slice.to_vec(d[data.from..data.from + data.len]) })
 }
 
@@ -691,13 +691,12 @@ priv fn TurnServer.set_end(mut s: TurnServer, now: u64, i: u64, lifetime: u32) {
     s.next_end = std.num.min<u64>(s.next_end, s.slots[i].until)
 }
 
-/// Whether this client is one of the relays we have lent.
+/// Whether this client is one of the relays we have lent. Behind a NAT their packets to us come from our own address
+/// instead of the public one.
 priv fn TurnServer.is_relay(s: TurnServer, a: Addr) -> bool {
     if a.via != .Udp { return false }
-    for slot in s.slots {
-        if slot.state == .Open && slot.relayed == a { return true }
-    }
-    false
+    let is_own = is_own(s, a)
+    s.slots.any(|slot| slot.state == .Open && (slot.relayed == a || (is_own && slot.relayed.port == a.port)))
 }
 
 /// The checks of RFC 8656, section 7.2, in its order.
@@ -832,14 +831,14 @@ priv fn is_public_v4(a: u8, b: u8, c: u8, d: u8) -> bool {
     !(a == 168 && b == 63 && c == 129 && d == 16)
 }
 
+/// Whether a gateway turns this into the IPv4 address at its end (RFC 6052, section 2.1).
+priv fn is_nat64(a: Addr) -> bool { a.is_v6 && a.ip[0..12] == [0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0] }
+
 /// For IPv6 only global unicast (2000::/3) without the special blocks in it, and NAT64 to a public IPv4 address.
 priv fn is_public(a: Addr) -> bool {
     let ip = a.ip
     if !a.is_v6 { return is_public_v4(ip[0], ip[1], ip[2], ip[3]) }
-    if ip[0] == 0 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b {
-        for i in 4..12 { if ip[i] != 0 { return false } }
-        return is_public_v4(ip[12], ip[13], ip[14], ip[15])
-    }
+    if is_nat64(a) { return is_public_v4(ip[12], ip[13], ip[14], ip[15]) }
     if ip[0] & 0xe0 != 0x20 { return false }
     if ip[0] == 0x20 && ip[1] == 1 && (ip[2] & 0xfe == 0 || (ip[2] == 0x0d && ip[3] == 0xb8)) { return false }
     !(ip[0] == 0x20 && ip[1] == 2) && !(ip[0] == 0x3f && ip[1] == 0xff && ip[2] & 0xf0 == 0)
@@ -849,9 +848,14 @@ priv fn may_reach(s: TurnServer, peer: Addr) -> bool {
     !is_tunnel(peer) && (s.peers == .All || is_public(peer))
 }
 
+/// Whether this is an address of ours, also one behind NAT64.
+priv fn is_own(s: TurnServer, a: Addr) -> bool {
+    s.own.any(|o| (o.is_v6 == a.is_v6 && o.ip == a.ip) || (!o.is_v6 && is_nat64(a) && o.ip[0..4] == a.ip[12..16]))
+}
+
 /// Whether `peer` is at an address of ours, but no relay that we have lent.
-priv fn TurnServer.is_ours_alone(s: TurnServer, peer: Addr) -> bool {
-    if s.peers == .All || !s.own.any(|a| a.ip == peer.ip && a.is_v6 == peer.is_v6) { return false }
+priv fn is_ours_alone(s: TurnServer, peer: Addr) -> bool {
+    if s.peers == .All || !is_own(s, peer) { return false }
     !s.slots.any(|slot| slot.state == .Open && slot.relayed.port == peer.port)
 }
 
@@ -953,7 +957,7 @@ priv fn TurnServer.channel_bind(mut s: TurnServer, now: u64, i: u64, d: [u8], m:
         ts_error(client, m.kind, m.transaction, code, key, mut out)
         return
     }
-    if peer.port == 0 || s.is_ours_alone(peer) {
+    if peer.port == 0 || is_ours_alone(s, peer) {
         ts_error(client, m.kind, m.transaction, 403, key, mut out)
         return
     }

@@ -621,6 +621,14 @@ test "at an address of ours a client reaches the relays of others and nothing el
     assert tst_receive(mut s, 0, c.from, tst_channel_data(0x4001, "x")).is_empty()
 }
 
+test "an address of ours is guarded behind NAT64 too" {
+    let config = tst_config()
+    config.own = [tst_addr(93, 184, 2, 1, 0)]
+    let s = tst_server(move config)
+    let prefix = [0u8, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 93, 184, 2]
+    assert is_ours_alone(s, tst_v6(prefix, 1, 22)) && !is_ours_alone(s, tst_v6(prefix, 2, 22))
+}
+
 test "a server for every peer still refuses tunnels, and a channel to port 0" {
     let s = tst_server(TurnServerConfig { realm: TST_REALM, logins: tst_accounts(), peers: .All })
     assert may_reach(s, tst_addr(127, 0, 0, 1, 1))
@@ -648,6 +656,22 @@ test "a relay of ours and a tunnel address get no allocation" {
     assert tst_allocate_code(mut s, mut tunnel, tst_transport().view_of()) == 403
     let _ = tst_ask(mut s, 0, mut c, TURN_TYPE_REFRESH_REQUEST, tst_u32_attr(0))
     assert tst_allocate(mut s, 0, mut looped) != 0
+}
+
+test "a relay of ours gets no allocation when its packets come from our address behind a NAT" {
+    let config = tst_config()
+    config.own = [tst_addr(10, 0, 0, 5, 0), tst_relay_addr(0)]
+    config.peers = .All
+    let s = tst_server(move config)
+    let c = tst_alice(1)
+    let relay = tst_allocate(mut s, 0, mut c)
+    let port = tst_relay_addr(relay).port
+    for (from, code) in [(tst_addr(10, 0, 0, 5, port), 403u16), (tst_addr(10, 0, 0, 6, port), 0)] {
+        let other = tst_alice(2)
+        other.from = from
+        tst_nonce(mut s, 0, mut other)
+        assert tst_allocate_code(mut s, mut other, tst_transport().view_of()) == code
+    }
 }
 
 test "a user has a limit of allocations, and the server one of its own" {
