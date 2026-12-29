@@ -1,6 +1,14 @@
 # aorta
 
-The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/blood): a runtime, HTTP and WebSocket, WebRTC, audio processing, a conversation engine and a visual builder. None of them uses an outside library. Each one works on its own and knows nothing of the others.
+The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/blood): a runtime, HTTP and WebSocket, WebRTC, audio processing, a conversation engine and a visual builder.
+
+- **Pure Blood.** No C code and no FFI. Only the pages that run in a browser are HTML, CSS and JavaScript, and they use no outside library either.
+- **No dependencies.** The libraries need nothing but Blood's standard library, which also has the building blocks of the cryptography, such as AES, SHA-256 and X25519. There is nothing else to download, to review or to keep up to date.
+- **Sans-I/O.** Five of the six libraries never touch the network, the clock, the files or a source of randomness. Their packages have no right to, and no function asks its caller for it. You pass in the bytes that arrived and the time, and get back the bytes to send and what happened. So they fit any runtime, and their tests need no sockets and no waiting. `evloop` is the one that talks to the OS.
+- **Independent of each other.** No library knows another one. What crosses a border is a standard type such as `[u8]`, `[f32]` or `str`. Take one and leave the rest.
+- **Built for bytes from strangers.** Everything that a peer can fill has a limit, and bad input becomes an error value instead of stopping the program.
+
+`sh tools/check.sh` fails when a change breaks one of the first four.
 
 | Library | What it does |
 | --- | --- |
@@ -12,6 +20,13 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 | `lib/studio` | The format of a conversation flow, and its checks, runner and editor |
 
 [docs/design.md](docs/design.md) explains the ideas and the APIs, [docs/benchmark.md](docs/benchmark.md) measures its speed and memory against Pipecat, LiveKit Agents and TEN Framework, [docs/todo.md](docs/todo.md) lists what is left to improve, and [AGENTS.md](AGENTS.md) says how to work in this repository.
+
+## How fast it is
+
+[docs/performance.md](docs/performance.md) has the numbers behind these charts, and [docs/benchmark/tracking.md](docs/benchmark/tracking.md) says how they are measured and how to add to them.
+
+<!-- performance: written by tools/bench/track.mjs -->
+<!-- end of performance -->
 
 ## Run it
 
