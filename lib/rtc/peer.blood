@@ -410,7 +410,8 @@ pub fn Peer.send(mut p: Peer, now: u64, track: u64, payload: [u8], mut out: Vec<
     p.send_media(now, plain, mut out)
 }
 
-/// Sends a message on an open data channel. `Busy` means that too much is waiting to be sent.
+/// Sends a message on an open data channel. The end of a long one waits for `tick`, so that the next one can fill its
+/// packet. `Busy` means that too much is waiting to be sent.
 pub fn Peer.send_message(mut p: Peer, now: u64, channel: u16, message: ChannelMessage, mut out: Vec<Transmit>) fails { ChannelError } {
     let .Some(channels) = std.mem.replace<Option<Channels>>(mut p.channels, .None) else { fail .NotOpen }
     let packets: Vec<Vec<u8>> = []

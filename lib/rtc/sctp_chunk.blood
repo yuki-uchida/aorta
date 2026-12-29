@@ -10,7 +10,8 @@ priv const SCTP_HEADER: u64 = 12
 /// The largest packet we send. With DTLS (37 bytes), a TURN channel (4), UDP (8) and IPv6 (40) around it, it still
 /// fits the 1280 bytes that every IPv6 network carries.
 priv const SCTP_PACKET: u64 = 1188
-/// The bytes of a message that fit into one packet beside the header of a DATA chunk.
+priv const DATA_HEADER: u64 = 16
+/// The bytes of a message that fit into one packet beside the headers of the packet and of a DATA chunk.
 priv const FRAGMENT: u64 = 1160
 /// How many separate gaps a SACK tells of.
 priv const MAX_GAPS: u64 = 256

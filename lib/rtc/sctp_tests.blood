@@ -225,6 +225,26 @@ test "data takes the SACK along, and packets that come together share one" {
     assert chunks[0] == .Sack { cumulative: first.wrapping_add(4), window: MAX_INBOX.to_u32(), gaps: [] }
 }
 
+test "the short end of a long message waits for tick, and takes the next message and the SACK along" {
+    let (a, _) = sctp_pair()
+    let out: Vec<Vec<u8>> = []
+    for packet in packets_of(a.us.tag, [small(a.inbox.have().wrapping_add(1), 0)]) { a.receive(5, packet, mut out, mut []) }
+    assert a.push(5, 1, KIND_BINARY, true, .None, Vec.filled(FRAGMENT + 100, 1u8))
+    a.transmit(5, mut out)
+    assert out.map(|p| p.len()) == [SCTP_PACKET] && a.outbox.deadline() == .Some(5)
+    assert a.push(6, 1, KIND_BINARY, true, .None, Vec.filled(2 * FRAGMENT, 2u8))
+    a.transmit(6, mut out)
+    assert out.map(|p| p.len()) == [SCTP_PACKET; 3] && a.inbox.deadline() is .Some(_)
+    a.tick(6, mut out)
+    assert out.len() == 4 && a.inbox.deadline() is .None && a.outbox.deadline() == .Some(5 + RTO_FIRST_NS)
+    let pieces: Vec<u64> = []
+    for packet in out {
+        let .Some((_, chunks)) = read_sctp(packet, SCTP_PORT) else { assert false; return }
+        for chunk in chunks { pieces.push(if chunk is .Data(data) { data.bytes.len() } else { 0 }) }
+    }
+    assert pieces == [FRAGMENT, 100, FRAGMENT - DATA_HEADER - 100, FRAGMENT, 0, DATA_HEADER + 100]
+}
+
 priv fn inbox_of() -> Inbox { Inbox.new(1) }
 
 test "a message is whole only with all its pieces, and ordered ones wait for their turn" {
@@ -424,7 +444,7 @@ priv fn outbox_of(count: u64, room: u32) -> Outbox {
 
 priv fn chunks_at(mut o: Outbox, now: u64) -> Vec<Chunk> {
     let packer = Packer.new(SCTP_PORT, 1)
-    o.transmit(now, mut packer)
+    o.transmit(now, true, mut packer)
     let out: Vec<Vec<u8>> = []
     Packer.finish(move packer, mut out)
     let all: Vec<Chunk> = []
