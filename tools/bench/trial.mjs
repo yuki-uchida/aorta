@@ -100,6 +100,7 @@ export async function trial(contestant, calls, ai) {
     const row = { startup_ms: running.startupMs, ...(await idle(running)), ...(await talking(running, contestant, calls)) };
     const { peak_commit_mb } = await running.stop();
     running = null;
+    if (services.child.exitCode !== null) throw new Error('the AI services ended early');
     return { ...row, peak_commit_mb };
   } finally {
     await running?.stop();

@@ -36,8 +36,8 @@ const OFFER = {
 
 const bridge = http.createServer(async (req, res) => {
   const parts = [];
-  for await (const part of req) parts.push(part);
   try {
+    for await (const part of req) parts.push(part);
     res.setHeader('Content-Type', 'application/sdp');
     res.end(await OFFER[kind](Buffer.concat(parts).toString()));
   } catch (e) {

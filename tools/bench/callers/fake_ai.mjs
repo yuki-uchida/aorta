@@ -51,7 +51,11 @@ const ANSWERS = {
 
 http.createServer(async (req, res) => {
   const parts = [];
-  for await (const part of req) parts.push(part);
+  try {
+    for await (const part of req) parts.push(part);
+  } catch {
+    return; // The contestant dropped the request, as one does when the caller speaks again.
+  }
   const answer = ANSWERS[req.url.split('?')[0]];
   if (answer) answer(res, Buffer.concat(parts));
   else res.writeHead(404).end('{}');
