@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { contestantOf, inCodec, newestRival, pathOf } from './contestants.mjs';
 
+const OURS = process.argv[2];
 const SECONDS = 30;
 
 function samplesOf(file, rate) {
@@ -37,7 +38,7 @@ function once(name, does, input, output, env = {}) {
 
 const data = (file) => inCodec('data', file);
 // Celt at 32 kbit/s from our encoder, silk or hybrid at 24 kbit/s from libopus, and G.722.
-once(process.argv[2], 'opus_encode', data('speech16.f32'), data('celt32.opk'));
+once(OURS, 'opus_encode', data('speech16.f32'), data('celt32.opk'));
 once(newestRival('libopus_voip_c10'), 'opus_encode', data('speech16.f32'), data('silk24.opk'), { OPUS_BITRATE: '24000' });
 once(OURS, 'g722_encode', data('speech16.f32'), data('speech.g722'));
 

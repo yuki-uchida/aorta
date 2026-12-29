@@ -1,4 +1,15 @@
-# The records behind the benchmark
+# The records behind the benchmarks
+
+| Folder or file | What it belongs to |
+| --- | --- |
+| This page | [benchmark.md](../benchmark.md): voice agents next to Pipecat, LiveKit Agents and TEN Framework |
+| [webrtc/](webrtc/README.md) | [benchmark-webrtc.md](../benchmark-webrtc.md): `lib/rtc` next to other WebRTC libraries |
+| [turn/](turn/README.md) | [benchmark-turn.md](../benchmark-turn.md): `apps/turn` next to other TURN servers |
+| `history/` and `charts/` | [performance.md](../performance.md): every library after each change, and the others version by version. [tracking.md](tracking.md) says how to add to them |
+| [sound.md](sound.md) | How the codecs are compared, and how good they sound |
+| `attempts-rtc.tsv`, `-turn`, `-web`, `-sound` | What was tried to make each library cheaper, with the numbers before and after, and what was dropped |
+
+## The voice agents
 
 What [benchmark.md](../benchmark.md) says comes from these files. Everything ran on 29 December 2026 on one Windows computer.
 
@@ -14,7 +25,7 @@ What [benchmark.md](../benchmark.md) says comes from these files. Everything ran
 
 `node tools/bench/summary.mjs docs/benchmark/calls.jsonl` prints the medians and the ranges again, and the same for `start.jsonl`.
 
-## Before and after
+### Before and after
 
 Our own program in the same trials. The median of five, or of ten for the start.
 
@@ -27,7 +38,7 @@ Our own program in the same trials. The median of five, or of ten for the start.
 | Memory before the first call, MB | 0.67 | 0.60 | -10 % |
 | Start, ms | 25 | 27 | none beyond the noise |
 
-## How it was checked
+### How it was checked
 
 - **The work was done.** A trial counts the questions, the answers and the time that speech was heard. All contestants answered all 75 questions. A trial in which a call fails is counted and left out of the medians. None failed.
 - **The reason for a number was found before it was believed.** LiveKit once used very little processor time. It had answered no question: its agent reported the load of the whole computer, so its server gave it no calls.
@@ -37,7 +48,7 @@ Our own program in the same trials. The median of five, or of ten for the start.
 - **Nothing broke.** `checks/check.txt` has the independence rules, the type check, the lint and the 968 Blood tests. `checks/e2e_1.txt` to `e2e_3.txt` are three runs of the 57 end-to-end tests, most of them in a real Chrome, while other programs used 4 to 15 processors.
 - **Two reviewers who had not written the code** read it. One of them, a model from another company, calculated every number in the tables again from the raw files. Nothing that had to be fixed was left.
 
-## What stayed open
+### What stayed open
 
 - Once, in a run at full load, every attempt to save a flow failed from one moment on. It didn't happen again in 40 more runs, and the cause isn't known. See [todo.md](../todo.md).
 - One test with Chrome over TCP failed once in a run that took three times as long as usual. It didn't happen again either.

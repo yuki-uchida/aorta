@@ -30,15 +30,14 @@ export function aboutOf(library, rival) {
 
 /** The numbers of a contestant in the raw `rows` of a session. */
 function valuesOf(library, contestant, rows) {
-  const { metrics, home, bin } = LIBRARIES[library];
+  const good = rows.filter((row) => nameOf(row) === contestant && !row.failed);
   const values = {};
-  for (const { key, work, of } of metrics) {
+  for (const { key, work, of } of LIBRARIES[library].metrics) {
     if (!work) {
-      const program = contestantsOf(home, bin).programOf(contestant);
-      if (fs.existsSync(program)) { const mb = round(fs.statSync(program).size / 1e6); values[key] = [mb, mb, mb, 1]; }
+      const bytes = good.find((row) => row.size_bytes)?.size_bytes;
+      if (bytes) { const mb = round(bytes / 1e6); values[key] = [mb, mb, mb, 1]; }
       continue;
     }
-    const good = rows.filter((row) => nameOf(row) === contestant && !row.failed);
     const first = [work].flat().find((one) => good.some((row) => row.work === one));
     const found = good.filter((row) => row.work === first).map((row) => row[of]);
     if (found.length) values[key] = [round(Math.min(...found)), round(median(found)), round(Math.max(...found)), found.length];
@@ -53,8 +52,27 @@ function bestOf(builds) {
   return best;
 }
 
-/** Turns the raw rows of a run into a session at the end of the history. */
+/** Refuses trials that can't be one session: a program that changed on the way, or work that wasn't the same for all. */
+function checkSession(rows) {
+  const good = rows.filter((row) => !row.failed);
+  for (const [name, own] of Map.groupBy(good, nameOf)) {
+    if (new Set(own.map((row) => row.build)).size > 1) throw new Error(`the trials of ${name} are from more than one build`);
+  }
+  for (const [work, all] of Map.groupBy(good, (row) => row.work)) {
+    const settings = new Set(all.map((row) => `${row.calls ?? row.allocations} at a time for ${row.seconds} s`));
+    if (settings.size > 1) throw new Error(`not all trials of ${work} had the same work: ${[...settings].join(', ')}`);
+  }
+}
+
+/**
+ * Turns the raw rows of a run into a session at the end of the history. The newest commit has to have a number for
+ * everything, or the next run would take it for measured.
+ */
 export function addSession(library, rows, commits) {
+  checkSession(rows);
+  const newest = valuesOf(library, `aorta@${commits.at(-1)}`, rows);
+  const missing = LIBRARIES[library].metrics.filter(({ key }) => !newest[key]).map(({ title }) => title);
+  if (missing.length) throw new Error(`no good trial of ${commits.at(-1)} for: ${missing.join(', ')}`);
   const session = Math.max(0, ...readHistory(library).map((row) => row.session)) + 1;
   const measured = new Set(rows.map(nameOf));
   const ours = commits.map((commit) => ({

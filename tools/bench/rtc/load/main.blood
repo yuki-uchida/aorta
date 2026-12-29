@@ -42,6 +42,8 @@ priv struct Call {
     next: u64,
     sent: u64,
     back: u64,
+    /// Whether each message that was sent has come back.
+    seen: Vec<bool>,
 }
 
 priv struct Load {
@@ -80,9 +82,10 @@ priv fn write_message(call: u64, number: u64, at: u64, size: u64) -> Vec<u8> {
 priv fn Load.check(mut l: Load, i: u64, now: u64, payload: [u8], size: u64) {
     let genuine = payload.len == size && {
         let (call, number, at) = (std.bytes.load_u64_be(payload, 0), std.bytes.load_u64_be(payload, 8), std.bytes.load_u64_be(payload, 16))
-        call == l.calls[i].number && number < l.calls[i].sent && at <= now && write_message(call, number, at, size).view_of() == payload
+        call == l.calls[i].number && number < l.calls[i].sent && !l.calls[i].seen[number] && at <= now && write_message(call, number, at, size).view_of() == payload
     }
     if !genuine { l.wrong += 1; return }
+    l.calls[i].seen[std.bytes.load_u64_be(payload, 8)] = true
     l.calls[i].back += 1
     if l.work != .Connect && l.times.len() < MAX_TIMES { l.times.push((now - std.bytes.load_u64_be(payload, 16)) / 1000) }
 }
@@ -154,7 +157,7 @@ priv fn Load.call(mut l: Load) needs { std.sys.Net, std.sys.Poll, std.sys.Clock 
     match move made {
         .Some((peer, track)) => {
             let since = std.sys.Clock.now()
-            l.calls.push(Call { number: l.made, socket, peer, track, channel: .None, stage: .Waiting, since, next: 0, sent: 0, back: 0 })
+            l.calls.push(Call { number: l.made, socket, peer, track, channel: .None, stage: .Waiting, since, next: 0, sent: 0, back: 0, seen: [] })
         },
         .None => {
             std.sys.Net.close_quiet(move socket)
@@ -193,10 +196,10 @@ priv fn Load.send(mut l: Load, i: u64, now: u64, mut out: Vec<rtc.Transmit>) {
         let before = out.len()
         l.calls[i].peer.send(now, track, message, mut out)
         // Nothing goes out before ICE has chosen a path.
-        if out.len() > before { l.calls[i].sent += 1 }
+        if out.len() > before { l.calls[i].sent += 1; l.calls[i].seen.push(false) }
     } else if l.calls[i].channel is .Some(channel) {
         let sent = try l.calls[i].peer.send_message(now, channel, .Binary(message), mut out)
-        if sent is .Ok(_) { l.calls[i].sent += 1 }
+        if sent is .Ok(_) { l.calls[i].sent += 1; l.calls[i].seen.push(false) }
     }
 }
 
@@ -285,7 +288,7 @@ priv fn percentile(sorted: [u64], percent: u64) -> u64 {
 }
 
 /// Says `event` and what has happened since the last time it was asked.
-priv fn Load.report(mut l: Load, event: str) {
+priv fn Load.report(mut l: Load, event: str) needs { std.sys.Stdio } {
     let (sent, back) = (0u64, 0u64)
     for call in l.calls { sent += call.sent; back += call.back }
     l.times.sort()
@@ -302,6 +305,8 @@ priv fn Load.report(mut l: Load, event: str) {
     json.field_u64("p99_us", percentile(l.times, 99))
     json.end_object()
     l.said.push(json.finish())
+    // The next turn may wait long for the other side, and the meter reads when it sees this line.
+    print_all(mut l.said)
     l.times.clear()
 }
 
@@ -364,10 +369,8 @@ priv fn Load.go_on(mut l: Load, until: u64) needs { std.sys.Net, std.sys.Poll, s
 priv fn Load.run(mut l: Load, count: u64, time: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     if l.work == .Connect {
         l.report("begin")
-        print_all(mut l.said)
         l.connect(count, std.sys.Clock.now() + time)?
         l.report("end")
-        print_all(mut l.said)
         return
     }
     l.gather(count)?
@@ -379,7 +382,6 @@ priv fn Load.run(mut l: Load, count: u64, time: u64) needs { std.sys.Net, std.sy
     l.sending = false
     l.go_on(std.sys.Clock.now() + SECOND / 2)?
     l.report("over")
-    print_all(mut l.said)
     let now = std.sys.Clock.now()
     for i in 0..l.calls.len() {
         let out: Vec<rtc.Transmit> = []

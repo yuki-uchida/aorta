@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { metered, rounds as runRounds, talker, untilFree, wait } from '../metered.mjs';
+import { metered, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
 import { contestantsOf } from '../rivals.mjs';
 import { busySeconds } from '../trial.mjs';
 import { inWork } from '../work.mjs';
@@ -18,11 +18,9 @@ const FLOOD_LOADERS = Number(process.env.BENCH_LOADERS ?? 2);
 const LIMIT_MS = 120_000;
 const PRIORITY = os.constants.priority.PRIORITY_ABOVE_NORMAL;
 const PRIORITY_CLASS = 0x8000;
-/** The meter is read a moment after the load program says so. More than this part of the time apart spoils a trial. */
-const MOST_SKEW = 0.05;
 const RATE = 50;
 
-const { commandOf, buildOf } = contestantsOf('evloop/rivals', 'evloop/bin');
+const { bytesOf, commandOf, buildOf } = contestantsOf('evloop/rivals', 'evloop/bin');
 
 const accepts = () => new Promise((resolve) => {
   const socket = net.connect(PORT, '127.0.0.1');
@@ -34,7 +32,7 @@ const sum = (lines, key) => lines.reduce((total, line) => total + line[key], 0);
 const most = (lines, key) => Math.max(...lines.map((line) => line[key]));
 
 /** Why a trial doesn't count, if it doesn't. */
-function faultOf(work, connections, seconds, time, back, over, troubles) {
+function faultOf(work, connections, seconds, time, back, began, over, troubles) {
   if (troubles.length) return `${troubles.length} times: ${troubles[0]}`;
   if (sum(over, 'wrong')) return `${sum(over, 'wrong')} wrong messages`;
   if (sum(over, 'lost_peers')) return `${sum(over, 'lost_peers')} connections ended`;
@@ -43,8 +41,7 @@ function faultOf(work, connections, seconds, time, back, over, troubles) {
   if (work === 'idle') return sum(over, 'back') === connections ? undefined : `${sum(over, 'back')} of ${connections} answered`;
   if (!back) return 'nothing came back in the measured time';
   if (work !== 'flood' && back < 0.97 * connections * RATE * seconds) return `only ${back} messages in the measured time: the load was too slow`;
-  if (Math.abs(time / seconds - 1) > MOST_SKEW) return `the meter was read for ${((time / seconds - 1) * 100).toFixed(0)} % more time than the work took`;
-  return undefined;
+  return skewed(time, seconds, began);
 }
 
 async function measure(look, idle_mb, work, connections, seconds) {
@@ -82,7 +79,7 @@ async function measure(look, idle_mb, work, connections, seconds) {
     }
     if (work === 'tcp' || work === 'udp') row.load_lag_p99_us = most(ended, 'lag_p99_us');
     row.other_cores = others / time;
-    const failed = faultOf(work, connections, seconds, time, back, over, troubles);
+    const failed = faultOf(work, connections, seconds, time, back, began, over, troubles);
     if (failed) row.failed = failed;
     return row;
   } finally {
@@ -98,7 +95,7 @@ async function trial(name, work, connections, seconds) {
   await untilFree(PORT, async () => !(await accepts()));
   const { run, env } = commandOf(name, PORT);
   if (!builds.has(name)) builds.set(name, buildOf(name, PORT));
-  const row = { server: name, build: builds.get(name), work, calls: connections, seconds };
+  const row = { server: name, build: builds.get(name), size_bytes: bytesOf(name), work, calls: connections, seconds };
   return metered(row, {
     run, env: { ...env, METER_PRIORITY_CLASS: String(PRIORITY_CLASS) }, log: inWork('logs', `evloop_${path.basename(name)}.log`), ready: accepts,
     measure: (look) => measure(look, row.idle_mb, work, connections, seconds),

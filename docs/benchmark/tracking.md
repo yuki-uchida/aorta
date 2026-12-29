@@ -24,6 +24,7 @@ It builds our contestant from the commit that was measured last and from the new
 
 - **A session** is one run in which all contestants took turns, so that all met the same noise. Only numbers of one session can be compared exactly. That is why the line in a chart is broken between sessions, and why each session measures the last commit once more.
 - **Each number** is the median of the trials that did all their work. The history has the lowest and the highest too. An effect of a change is only named if the trials before and after it don't overlap.
+- **A trial that didn't do its work doesn't count.** The load programs check every byte and every number of a message. A trial fails if something comes back wrong or twice, if more gets lost than the benchmark allows (nothing on a TCP connection or a data channel), if less work was done than planned, or if the meter looked at another time than the work took. Trials with different settings or builds can't become one session.
 - **Ours is always one program**, built with `--opt s --lto full`. If a rival has a build for speed and one for size, each number is from the better one.
 - **An old library may need an old contestant.** `variants` next to ours has the few lines that were different for an earlier API, and in `before` the commit that ended it. Trying which source builds isn't enough: an Opus encoder that wants 48 kHz has the same types as one that wants 16. The studio is tracked itself, so each commit runs its own.
 - **Two computers never share a chart.** The charts show the one that measured last. A computer that has never measured a library measures all commits of its history first.
@@ -37,7 +38,7 @@ Each one has a folder next to the benchmark, such as `tools/bench/rtc/echoes/str
 - `about.json` with its language, license and site, the versions that we measure from old to new, their dates, and what the changelog says about speed, memory and size, with a link. `newest` in it says where to look for later ones,
 - `command.json` if it isn't started as `NAME@VERSION.exe PORT`.
 
-For a new release, add it to `about.json`, call `build` and then `run`. It measures the new version and the one before in the same session, so that the difference counts. A version that hasn't been built is left out, and `run` says so. To add a rival, write such a folder and name it in `tools/bench/track/libraries.mjs`. A rival that is measured with several settings lists them as `builds`, such as `soxr_hq` for the program `soxr`.
+For a new release, add it to `about.json`, call `build` and then `run`. It measures the new version and the one before in the same session, so that the difference counts. A version that hasn't been built is left out, and `run` says so. To add a rival, write such a folder and name it in `tools/bench/track/libraries.mjs`. A rival with several programs, such as one for speed and one for size, lists them as `builds`. A build that is another one with other settings also stands in `settings` with the name of its program, such as `soxr_hq` with `soxr`.
 
 ## The voice agent
 

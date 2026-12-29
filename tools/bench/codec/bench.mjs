@@ -47,7 +47,7 @@ const jsonIn = (text) => {
 };
 
 async function timing(one, work, log) {
-  const done = await metered(one, [WORKS[work].does, inputOf(one.name, work)], log,
+  const done = await metered(one, [WORKS[work].does, inputOf(work)], log,
     (printed, seen) => (seen.processes ? null : jsonIn(printed)));
   const [most, slack = 0] = MADE[work];
   const row = { us_per_frame: done.min_us, median_frame_us: done.median_us, rounds: done.rounds, cpu_s: done.cpu_s };
@@ -56,7 +56,7 @@ async function timing(one, work, log) {
 }
 
 async function memory(one, log) {
-  const held = async (count) => metered(one, ['hold', String(count), inputOf(one.name, 'memory')], log,
+  const held = async (count) => metered(one, ['hold', String(count), inputOf('memory')], log,
     (printed) => jsonIn(printed));
   const none = await held(0);
   const all = await held(HELD);
@@ -78,7 +78,7 @@ async function trial(name, work, wrong) {
     const seconds = (Date.now() - began) / 1000;
     const { cpu_s, ...rest } = row;
     if (wrong.has(`${name} ${work}`)) rest.failed ??= wrong.get(`${name} ${work}`);
-    return { ...base, seconds, other_cores: (busySeconds() - busy - cpu_s) / seconds, ...rest };
+    return { ...base, took_s: seconds, other_cores: (busySeconds() - busy - cpu_s) / seconds, ...rest };
   } catch (error) {
     return { ...base, failed: error.message };
   }

@@ -32,6 +32,10 @@ for f, res, args in [
     f.restype, f.argtypes = res, args
 
 
+# What `OpenProcess` says about a process that has ended since it was listed.
+ENDED = 87
+
+
 class Accounting(C.Structure):
     _fields_ = [("user", C.c_int64), ("kernel", C.c_int64), ("pu", C.c_int64), ("pk", C.c_int64),
                 ("faults", W.DWORD), ("total", W.DWORD), ("active", W.DWORD), ("ended", W.DWORD)]
@@ -79,13 +83,14 @@ def snapshot(job, hz):
     cycles = private_ws = 0
     for pid in pids.pid[:pids.listed]:
         h = k32.OpenProcess(0x1000 | 0x0010, False, pid)
-        if not h:
+        if not h and C.get_last_error() == ENDED:
             continue
         c, m = C.c_uint64(), Memory()
         m.cb = C.sizeof(m)
-        k32.QueryProcessCycleTime(h, C.byref(c))
-        if psapi.GetProcessMemoryInfo(h, C.byref(m), C.sizeof(m)):
-            private_ws += m.private_ws
+        # A number that is missing would look like a program that needs nothing.
+        if not (h and k32.QueryProcessCycleTime(h, C.byref(c)) and psapi.GetProcessMemoryInfo(h, C.byref(m), C.sizeof(m))):
+            raise C.WinError(C.get_last_error())
+        private_ws += m.private_ws
         cycles += c.value
         k32.CloseHandle(h)
     return {"at": time.time(), "cpu_s": (acc.user + acc.kernel) / 1e7, "cycles_s": cycles / hz, "processes": acc.active,

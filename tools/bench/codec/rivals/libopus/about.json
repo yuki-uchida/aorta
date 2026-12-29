@@ -1,5 +1,6 @@
 { "name": "libopus", "language": "C", "license": "BSD-3-Clause", "site": "https://opus-codec.org",
   "builds": ["libopus", "libopus_celt_c0", "libopus_voip_c10"],
+  "settings": { "libopus_celt_c0": "libopus", "libopus_voip_c10": "libopus" },
   "newest": "tags:xiph/opus",
   "releases": {
     "1.4": { "date": "2023-04-19", "notes": "", "source": "https://github.com/xiph/opus/releases/tag/v1.4" },

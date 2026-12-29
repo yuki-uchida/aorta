@@ -16,10 +16,12 @@ import { accepts, QUESTIONS_PER_CALL, trial } from '../trial.mjs';
 import { HERE, inWork } from '../work.mjs';
 import { properties } from './ten/graphs.mjs';
 
-const { buildOf, commandOf, aboutOf } = contestantsOf('agents', 'agent/bin');
+const { buildOf, bytesOf, commandOf, aboutOf } = contestantsOf('agents', 'agent/bin');
 const AI_PORT = 18000;
 /** With more, the last call would begin too late for its questions. */
 const MOST_CALLS = 16;
+/** An answer is about two seconds of speech, and the end of the last ones may be cut off. */
+const LEAST_HEARD_MS = 1500;
 
 /** LiveKit's server wants an address of a real network card, even when both ends are on this computer. */
 function serverConfig(key, secret) {
@@ -99,17 +101,18 @@ function record() {
   run('uv', 'run', '--quiet', '--no-project', '--python', '3.12', '--with', 'av==19.1.0', '--with', 'numpy', 'python', '-I', 'sound/packets.py', sound);
 }
 
-/** What went wrong: a trial that didn't answer every question didn't do its work. */
+/** What went wrong: a trial that didn't answer every question, or not in full, didn't do its work. */
 function failure(row, calls) {
   if (row.errors.length) return row.errors.join('; ');
   const wanted = calls * QUESTIONS_PER_CALL;
   if (row.asked < wanted) return `the calls began too late for ${wanted - row.asked} of ${wanted} questions`;
   if (row.answered < row.asked) return `${row.asked - row.answered} of ${row.asked} questions got no answer`;
+  if (row.heard_ms < row.answered * LEAST_HEARD_MS) return `only ${row.heard_ms} ms of speech in ${row.answered} answers`;
   return undefined;
 }
 
 async function one(label, work, calls) {
-  const row = { server: label, build: buildOf(label, 0), work, calls };
+  const row = { server: label, build: buildOf(label, 0), size_bytes: bytesOf(label), work, calls };
   try {
     const how = contestant(label, work);
     for (const port of [AI_PORT, how.port ?? 17880]) await untilFree(port, async () => !(await accepts(port)));

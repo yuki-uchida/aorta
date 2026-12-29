@@ -22,13 +22,27 @@ export function talker(program, args, { cwd = HERE, env } = {}) {
   return { child, next, ended: once(child, 'exit') };
 }
 
-/** The first line about `event`. What went wrong before it goes to `troubles`. */
+/** The first line about `event`, with `came`, when that was. What went wrong before it goes to `troubles`. */
 export async function wait(load, event, troubles) {
   for (;;) {
     const line = await load.next();
-    if (line.event === event) return line;
+    if (line.event === event) return { ...line, came: Date.now() };
     troubles.push(`${line.event}${line.why ? `: ${line.why}` : ''}`);
   }
+}
+
+/** The meter is read a moment after the load programs say so. More than this part of the time apart spoils a trial. */
+const MOST_SKEW = 0.05;
+
+/**
+ * Why the meter didn't look at the same time as the load programs worked, if it didn't: it took `time` seconds for
+ * `seconds` of work, or the programs whose first lines are `began` didn't begin together.
+ */
+export function skewed(time, seconds, began) {
+  const apart = (Math.max(...began.map((line) => line.came)) - Math.min(...began.map((line) => line.came))) / 1000;
+  if (apart > MOST_SKEW * seconds) return `the load programs began ${apart.toFixed(2)} s apart`;
+  if (Math.abs(time / seconds - 1) > MOST_SKEW) return `the meter was read for ${((time / seconds - 1) * 100).toFixed(0)} % more time than the work took`;
+  return undefined;
 }
 
 /**

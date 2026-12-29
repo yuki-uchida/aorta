@@ -8,7 +8,7 @@
 // `runs` are the arguments of `bench` between FILE and the contestants, without the number of rounds. `prepare` is a
 // script that runs once before them, with FILE and the contestants.
 // A metric takes the field `of` from the trials of `work`. Where `work` is a list, a contestant gets it from the first of
-// them that it did. Without `work` it is the size of the program.
+// them that it did. Without `work` it is the size of the program. With `chart: false` it is only in the table.
 // A rival may have several `builds` in its about.json, such as one for speed and one for size. Each metric takes the
 // better one.
 
@@ -44,6 +44,7 @@ export const LIBRARIES = {
       { key: 'channel', title: 'Audio over channels, 100 clients', unit: 'µs of CPU per packet', work: 'channel', of: 'us_per_packet' },
       { key: 'indication', title: 'Audio in indications, 100 clients', unit: 'µs of CPU per packet', work: 'indication', of: 'us_per_packet' },
       { key: 'bulk', title: 'As much as goes through', unit: 'ms of CPU per MB', work: 'bulk', of: 'ms_per_mb' },
+      { key: 'lost', title: 'Lost in that', unit: '% of the packets', work: 'bulk', of: 'lost_percent', chart: false },
       { key: 'allocate', title: 'A new relay', unit: 'ms of CPU', work: 'allocate', of: 'ms_per_allocation' },
       { key: 'memory', title: 'Memory for one of 1000 relays', unit: 'KB', work: 'idle', of: 'kb_per_allocation' },
       size,
@@ -108,7 +109,7 @@ export const LIBRARIES = {
   agent: {
     title: 'voice and studio: a whole voice agent',
     about: 'Every program takes the same calls and answers each question through the same speech recognition, language model and speech synthesis.',
-    own: 'apps/studio', paths: ['lib', 'apps/studio'],
+    own: 'apps/studio', paths: ['lib', 'apps/studio', 'apps/call', 'apps/lines'],
     load: 'tools/bench/caller', bench: 'agents/bench.mjs', home: 'agents', bin: 'agent/bin',
     runs: [['websocket', 5], ['webrtc', 5]],
     metrics: [

@@ -42,9 +42,9 @@ function rivalsFor(library, history) {
     const { builds, releases } = aboutOf(library, rival);
     const measured = Object.keys(releases).filter((version) => history.some((row) => row.rival === rival && row.version === version && row.machine === MACHINE));
     return Object.keys(releases).filter((version) => !measured.includes(version) || version === measured.at(-1)).flatMap((version) => {
-      const built = builds.map((build) => `${build}@${version}`).filter(isBuilt);
-      if (!built.length) missing.push(`${rival}@${version}`);
-      else if (!measured.includes(version)) isNew = true;
+      const [built, others] = [true, false].map((is) => builds.map((build) => `${build}@${version}`).filter((one) => isBuilt(one) === is));
+      missing.push(...others);
+      if (built.length && !measured.includes(version)) isNew = true;
       return built;
     });
   });
@@ -59,7 +59,7 @@ function buildRivals(library, chosen) {
   for (const rival of chosen.length ? chosen : rivals) {
     const { builds, releases } = aboutOf(library, rival);
     for (const version of Object.keys(releases)) {
-      if (builds.some((build) => isBuilt(`${build}@${version}`))) continue;
+      if (builds.every((build) => isBuilt(`${build}@${version}`))) continue;
       console.log(`building ${rival}@${version}`);
       execFileSync('sh', [`${home}/${rival}/build.sh`, inWork(path.posix.dirname(bin), 'work', rival), version], { cwd: HERE, stdio: 'inherit' });
     }

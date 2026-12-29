@@ -6,12 +6,12 @@ import { randomBytes } from 'node:crypto';
 import dgram from 'node:dgram';
 import os from 'node:os';
 import path from 'node:path';
-import { metered, rounds as runRounds, talker, untilFree, wait } from '../metered.mjs';
+import { metered, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
 import { busySeconds } from '../trial.mjs';
 import { contestantsOf } from '../rivals.mjs';
 import { inWork } from '../work.mjs';
 
-const { buildOf, commandOf } = contestantsOf('turn/servers', 'turn/bin');
+const { buildOf, bytesOf, commandOf } = contestantsOf('turn/servers', 'turn/bin');
 const PORT = Number(process.env.BENCH_PORT ?? 45950);
 /** Longer than any honest run. A load program that is still there then waits for something that never comes. */
 const LIMIT_MS = 120_000;
@@ -37,8 +37,8 @@ const answers = () => new Promise((resolve) => {
   socket.send(Buffer.concat([Buffer.from('000300082112a442', 'hex'), randomBytes(12), Buffer.from('0019000411000000', 'hex')]), PORT, '127.0.0.1');
 });
 
-/** The meter is read a moment after the load program says so. More than this part of the time apart spoils a trial. */
-const MOST_SKEW = 0.05;
+/** The part of the packets of a call that a trial may lose. */
+const MOST_LOSS = 0.01;
 
 /** What the measured time cost, for each kind of work. `back` is what came back in it. */
 function costOf(work, allocations, time, spent, back, before, after) {
@@ -53,17 +53,16 @@ function costOf(work, allocations, time, spent, back, before, after) {
   return { kb_per_allocation: ((after.private_ws_mb - before.idle_mb) * 1024) / allocations, cpu_percent: percent };
 }
 
-/** Why a trial doesn't count, if it doesn't. `skew` is by which part of `seconds` the measured time was longer or shorter. */
-function faultOf(work, allocations, back, skew, over, troubles) {
+/** Why a trial doesn't count, if it doesn't. */
+function faultOf(work, allocations, back, over, troubles) {
   const lost = over.sent - over.back;
   if (troubles.length) return `${troubles.length} times: ${troubles[0]}`;
   if (over.wrong || over.twice) return `${over.wrong} wrong and ${over.twice} doubled packets`;
   if (over.failed) return `${over.failed} allocations failed`;
   if (work !== 'allocate' && over.proven < allocations) return `${over.proven} of ${allocations} allocations carried packets both ways`;
-  // Loss is part of the result, unless most of the work was not done. What `bulk` loses is replaced.
-  if (work !== 'bulk' && lost > over.sent / 2) return `${lost} of ${over.sent} never came back`;
+  // What `bulk` loses is replaced, and how much that was is part of the result.
+  if (work !== 'bulk' && lost > over.sent * MOST_LOSS) return `${lost} of ${over.sent} never came back`;
   if (work !== 'idle' && !back) return 'nothing came back in the measured time';
-  if (Math.abs(skew) > MOST_SKEW) return `the meter was read for ${(skew * 100).toFixed(0)} % more time than the work took`;
   return undefined;
 }
 
@@ -83,10 +82,10 @@ async function measure(look, idle_mb, work, allocations, seconds) {
     const row = {
       ...costOf(work, allocations, time, spent, back, { idle_mb }, after),
       cpu_percent_by_windows: ((after.cpu_s - before.cpu_s) / time) * 100, measured_s: time, measured_back: back, busy_mb: after.private_ws_mb, median_us: ended.median_us, p99_us: ended.p99_us, max_us: ended.max_us,
-      sent: over.sent, back: over.back, lost: over.sent - over.back, lost_up: over.lost_up, lost_down: over.lost_down, wrong: over.wrong, twice: over.twice, late: over.late, unsent: over.unsent,
+      sent: over.sent, back: over.back, lost: over.sent - over.back, lost_percent: over.sent ? (1 - over.back / over.sent) * 100 : 0, lost_up: over.lost_up, lost_down: over.lost_down, wrong: over.wrong, twice: over.twice, late: over.late, unsent: over.unsent,
       load_lag_p99_us: ended.lag_p99_us, load_handling_percent: ended.handling_percent, other_cores: others / time,
     };
-    const failed = faultOf(work, allocations, back, time / seconds - 1, over, troubles);
+    const failed = faultOf(work, allocations, back, over, troubles) ?? skewed(time, seconds, [began]);
     if (failed) row.failed = failed;
     return row;
   } finally {
@@ -99,7 +98,7 @@ async function measure(look, idle_mb, work, allocations, seconds) {
 export async function trial(server, work, allocations, seconds) {
   await untilFree(PORT, isFree);
   const { run, env } = commandOf(server, PORT);
-  const row = { server, build: buildOf(server, PORT), work, allocations, seconds };
+  const row = { server, build: buildOf(server, PORT), size_bytes: bytesOf(server), work, allocations, seconds };
   return metered(row, {
     run, env: { ...env, METER_PRIORITY_CLASS: String(PRIORITY_CLASS) }, log: inWork('logs', `turn_${path.basename(server)}.log`), ready: answers,
     measure: (look) => measure(look, row.idle_mb, work, allocations, seconds),

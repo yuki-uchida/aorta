@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
+import dgram from 'node:dgram';
 import { once } from 'node:events';
 import http from 'node:http';
 import net from 'node:net';
@@ -44,6 +45,18 @@ async function tcpDoor(port) {
   return { port: door.address().port, close: () => door.close() };
 }
 
+/** The same for UDP: a port that nothing listens at over TCP. */
+async function udpDoor(port) {
+  const door = dgram.createSocket('udp4').bind(0, '127.0.0.1');
+  await once(door, 'listening');
+  const inner = new Map();
+  door.on('message', (bytes, from) => {
+    if (!inner.has(from.port)) inner.set(from.port, dgram.createSocket('udp4').on('message', (back) => door.send(back, from.port, from.address)).bind(0, '127.0.0.1'));
+    inner.get(from.port).send(bytes, port, '127.0.0.1');
+  });
+  return { port: door.address().port, close: () => [door, ...inner.values()].forEach((socket) => socket.close()) };
+}
+
 /** Runs in the page: calls through the relay alone and returns what came back, and how it went. */
 async function callThroughRelay(url, iceServers) {
   const pc = new RTCPeerConnection({ iceServers, iceTransportPolicy: 'relay' });
@@ -70,9 +83,9 @@ async function callThroughRelay(url, iceServers) {
 
 test('our caller reaches our echo through the TURN server over UDP and over TCP', async () => {
   const turn = await startTurn();
-  const door = await tcpDoor(turn.port);
+  const [udp, tcp] = await Promise.all([udpDoor(turn.port), tcpDoor(turn.port)]);
   try {
-    await Promise.all([['turn', turn.port], ['turn-tcp', door.port]].map(async ([way, port]) => {
+    await Promise.all([['turn', udp.port], ['turn-tcp', tcp.port]].map(async ([way, port]) => {
       const relay = `${way}=127.0.0.1:${port},${turn.username},${turn.credential}`;
       const echo = await startEcho(relay, 'only=relay');
       try {
@@ -91,7 +104,8 @@ test('our caller reaches our echo through the TURN server over UDP and over TCP'
       }
     }));
   } finally {
-    door.close();
+    udp.close();
+    tcp.close();
     await turn.stop();
   }
 });

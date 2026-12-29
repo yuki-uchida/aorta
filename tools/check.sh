@@ -24,7 +24,7 @@ for dir in lib/*/; do
     fi
     if grep -qE 'ffi' "$manifest"; then complain "$manifest uses C code"; fi
     # `caps: []` stops a package from doing I/O by itself, but not a function that asks its caller for the right.
-    if [ "$name" != evloop ] && grep -nE '(^|[^A-Za-z0-9_])(needs|provide) *\{|std\.(os|perf)\.' "$dir"*.blood |
+    if [ "$name" != evloop ] && grep -nE '(^|[^A-Za-z0-9_])(needs|provide)[[:space:]]*(\{|$)|std\.(os|perf)\.' "$dir"*.blood |
         grep -vE '^[^:]*(_page\.blood:|_tests\.blood:|:[0-9]+: *//)' >&2; then
         complain "$name asks for I/O"
     fi

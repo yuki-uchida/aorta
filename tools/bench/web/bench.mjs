@@ -7,12 +7,12 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
-import { metered, rounds as runRounds, talker, untilFree, wait } from '../metered.mjs';
+import { metered, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
 import { contestantsOf } from '../rivals.mjs';
 import { busySeconds } from '../trial.mjs';
 import { inWork } from '../work.mjs';
 
-const { commandOf, buildOf } = contestantsOf('web/rivals', 'web/bin');
+const { bytesOf, commandOf, buildOf } = contestantsOf('web/rivals', 'web/bin');
 
 const PORT = Number(process.env.BENCH_PORT ?? 46150);
 /** Longer than any honest run. A load program that is still there then waits for something that never comes. */
@@ -47,14 +47,14 @@ function costOf(work, connections, spent, time, back, idle_mb, after) {
   return { kb_per_connection: ((after.private_ws_mb - idle_mb) * 1024) / connections, cpu_percent };
 }
 
-function faultOf(work, connections, time, back, over, troubles) {
+function faultOf(work, connections, seconds, time, back, began, over, troubles) {
   if (troubles.length) return `${troubles.length} times: ${troubles[0]}`;
   const wrong = sum(over, 'wrong') + sum(over, 'failed');
   if (wrong) return `${wrong} wrong answers or lost connections`;
   if (sum(over, 'back') !== sum(over, 'sent')) return `${sum(over, 'sent') - sum(over, 'back')} of ${sum(over, 'sent')} never came back`;
   if (work !== 'idle' && !back) return 'nothing came back in the measured time';
   if (work === 'ws' && back < 0.95 * connections * MESSAGES_PER_SECOND * time) return `only ${(back / time).toFixed(0)} messages a second came back`;
-  return undefined;
+  return work === 'idle' ? undefined : skewed(time, seconds, began);
 }
 
 async function measure(look, idle_mb, work, connections, seconds) {
@@ -84,7 +84,7 @@ async function measure(look, idle_mb, work, connections, seconds) {
       load_handling_percent: work === 'http_new' ? undefined : most(ended, 'handling_percent'),
       other_cores: others / time,
     };
-    const failed = faultOf(work, connections, time, back, over, troubles);
+    const failed = faultOf(work, connections, seconds, time, back, began, over, troubles);
     if (failed) row.failed = failed;
     return row;
   } finally {
@@ -102,7 +102,7 @@ function commandFor(server, port) {
 
 /** One trial of `server`, as a list of rows: `inside` gives a row for each thing it times. */
 async function trial(server, work, connections, seconds) {
-  const row = { server, build: buildOf(server, PORT), work, calls: connections };
+  const row = { server, build: buildOf(server, PORT), size_bytes: bytesOf(server), work, calls: connections, seconds };
   if (work === 'inside') {
     const [program, ...args] = commandFor(server, 'inside').run;
     const lines = execFileSync(program, args).toString().trim().split('\n');

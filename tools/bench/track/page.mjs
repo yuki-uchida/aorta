@@ -17,9 +17,9 @@ const table = (head, rows) => [`| ${head.join(' | ')} |`, `| ${head.map((_, i) =
 
 /** Our newest numbers in percent of the best rival's. */
 function compared({ metrics }, { points, rivals }) {
-  return metrics.flatMap(({ key, title, unit }) => {
+  return metrics.filter(({ chart }) => chart !== false).flatMap(({ key, title, unit }) => {
     const ours = points.findLast((point) => point.values[key])?.values[key][1];
-    const best = rivals.filter(({ values }) => values[key]).sort((a, b) => a.values[key][1] - b.values[key][1])[0];
+    const best = rivals.filter(({ values }) => values[key]?.[1] > 0).sort((a, b) => a.values[key][1] - b.values[key][1])[0];
     if (ours === undefined || !best) return [];
     const theirs = best.values[key][1];
     return [{ label: title, percent: (ours / theirs) * 100, rival: best.name, ours: figure(ours), theirs: `${figure(theirs)} ${unit.split(' ')[0]}` }];

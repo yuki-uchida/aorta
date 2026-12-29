@@ -30,6 +30,6 @@ Every contestant is a small program around one library. It works on the same 5 s
 
 ## What to keep in mind
 
-- **Pion's Opus only decodes**, so its memory is that of a decoder alone.
+- **Pion's Opus only decodes**, so it has no number for memory: the others hold an encoder too.
 - libopus was built as its CMake file does by default, with the SIMD code that it picks at run time, and without its neural networks, which are off by default.
 - soxr and speexdsp have had no release since 2018 and 2022.

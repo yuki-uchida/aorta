@@ -2,9 +2,9 @@
 // aorta@COMMIT, and its program is NAME@VERSION.exe in the `bin` folder of the benchmark. If it is started in another way,
 // `FOLDER/NAME/command.json` says how: `{"run": [PROGRAM, ARG...], "env": {}}`, with these filled in: `{port}`, `{here}` (the
 // folder of that file), `{version}`, `{bin}`, `{program}` (NAME@VERSION.exe in it) and `{files}` (the folder NAME@VERSION in it).
-// `FOLDER/NAME/about.json` tells what the rival is and which versions of it are measured, from old to new.
-// A name with one more ending than its program, such as soxr_hq for soxr, is that program with other settings. The
-// benchmark itself knows them.
+// `FOLDER/NAME/about.json` tells what the rival is and which versions of it are measured, from old to new. Its `settings`
+// are more contestants, such as {"soxr_hq": "soxr"}: a name, and the program that it is with other settings. The benchmark
+// itself knows those.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,12 +15,12 @@ const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 export function contestantsOf(folder, bin) {
   const home = (name) => path.join(HERE, folder, name);
   const programs = inWork(bin);
+  const abouts = fs.readdirSync(path.join(HERE, folder)).map((name) => path.join(home(name), 'about.json')).filter((file) => fs.existsSync(file)).map(readJson);
+  const settings = Object.assign({}, ...abouts.map((about) => about.settings));
 
   function programOf(contestant) {
     const [name, version] = contestant.split('@');
-    const parts = name.split('_');
-    const files = parts.map((_, i) => path.join(programs, `${parts.slice(0, parts.length - i).join('_')}@${version}.exe`));
-    return files.find((file) => fs.existsSync(file)) ?? files[0];
+    return path.join(programs, `${settings[name] ?? name}@${version}.exe`);
   }
 
   function commandOf(contestant, port) {
@@ -37,7 +37,8 @@ export function contestantsOf(folder, bin) {
 
   return {
     commandOf,
-    programOf,
+    /** The size of its program. `undefined` if it needs a runtime next to it. */
+    bytesOf: (contestant) => fs.statSync(contestant.endsWith('.exe') ? contestant : programOf(contestant), { throwIfNoEntry: false })?.size,
     /**
      * The first digits of a hash of how a contestant is started: its arguments, its environment, and what is in the
      * files that the arguments name, alone or as `--option=FILE`. So a table never mixes two builds or two ways of

@@ -9,6 +9,7 @@
     "hyper_small",
     "hyper_mt"
   ],
+  "settings": { "hyper_mt": "hyper" },
   "releases": {
     "1.5.0": {
       "date": "2024-10-15"

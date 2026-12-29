@@ -3,22 +3,38 @@
 // The order moves on by one each round. A trial that went wrong is written down as `failed` and not repeated.
 import net from 'node:net';
 import path from 'node:path';
-import { metered, rounds as runRounds, talker, untilFree, wait } from '../metered.mjs';
+import { metered, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
 import { busySeconds } from '../trial.mjs';
 import { contestantsOf } from '../rivals.mjs';
 import { inWork } from '../work.mjs';
 
-const { buildOf, commandOf } = contestantsOf('rtc/echoes', 'rtc/bin');
+const { buildOf, bytesOf, commandOf } = contestantsOf('rtc/echoes', 'rtc/bin');
 const PORT = Number(process.env.BENCH_PORT ?? 45900);
 /** Longer than any honest run. A client that is still there then waits for something that never comes. */
 const LIMIT_MS = 120_000;
 const LARGE = 16_384;
+/** Packets or messages of a call in `audio` and `data`. */
+const PER_SECOND = 50;
 
 const accepts = () => new Promise((resolve) => {
   const socket = net.connect(PORT, '127.0.0.1');
   socket.on('connect', () => { socket.destroy(); resolve(true); });
   socket.on('error', () => resolve(false));
 });
+
+/** Why a trial doesn't count, if it doesn't. `back` is what came back while the meter looked, `over` counts everything. */
+function faultOf(work, calls, seconds, time, back, began, ended, over, troubles) {
+  const lost = over.sent - over.back;
+  if (troubles.length) return `${troubles.length} times: ${troubles[0]}`;
+  if (over.wrong) return `${over.wrong} wrong or doubled messages`;
+  // `connect` ends each call as soon as audio comes back, so what it counts belongs to calls that are still being made.
+  if (work === 'connect') return ended.connected ? skewed(time, seconds, [began]) : 'no call was connected';
+  // Audio may get lost on its way. A data channel has to bring everything.
+  if (lost > (work === 'audio' ? over.sent / 1000 : 0)) return `${lost} of ${over.sent} never came back`;
+  if (!back) return 'nothing came back in the measured time';
+  if (work !== 'bulk' && back < 0.97 * calls * PER_SECOND * time) return `only ${(back / time).toFixed(0)} a second came back`;
+  return skewed(time, seconds, [began]);
+}
 
 async function measure(look, work, calls, seconds) {
   const troubles = [];
@@ -40,15 +56,11 @@ async function measure(look, work, calls, seconds) {
       connect: { ms_per_connection: (spent / ended.connected) * 1e3, connections: ended.connected },
     }[work];
     const row = {
-      ...cost, busy_mb: after.private_ws_mb, median_us: ended.median_us, p99_us: ended.p99_us,
+      ...cost, measured_s: time, busy_mb: after.private_ws_mb, median_us: ended.median_us, p99_us: ended.p99_us,
       sent: over.sent, back: over.back, wrong: over.wrong, other_cores: others / time,
     };
-    // `connect` ends each call as soon as audio comes back, so what it counts belongs to calls that are still being made.
-    const lost = work === 'bulk' || work === 'connect' ? 0 : over.sent - over.back;
-    if (troubles.length) row.failed = `${troubles.length} times: ${troubles[0]}`;
-    else if (over.wrong) row.failed = `${over.wrong} wrong messages`;
-    else if (lost > over.sent / 1000) row.failed = `${lost} of ${over.sent} never came back`;
-    else if (work === 'connect' ? !ended.connected : !back) row.failed = 'nothing came back';
+    const failed = faultOf(work, calls, seconds, time, back, began, ended, over, troubles);
+    if (failed) row.failed = failed;
     return row;
   } finally {
     clearTimeout(limit);
@@ -60,7 +72,7 @@ async function measure(look, work, calls, seconds) {
 export async function trial(echo, work, calls, seconds) {
   await untilFree(PORT, async () => !(await accepts()));
   const { run, env } = commandOf(echo, PORT);
-  return metered({ echo, build: buildOf(echo, PORT), work, calls, seconds }, {
+  return metered({ echo, build: buildOf(echo, PORT), size_bytes: bytesOf(echo), work, calls, seconds }, {
     run, env, log: inWork('logs', `rtc_${path.basename(echo)}.log`), ready: accepts,
     measure: (look) => measure(look, work, calls, seconds),
   });

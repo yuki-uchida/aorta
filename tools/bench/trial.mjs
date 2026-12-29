@@ -84,8 +84,8 @@ async function talking(running, contestant, calls) {
   await sleep(MEASURED_MS);
   const after = await running.look();
   const others = (busySeconds() - busyBefore - (after.cpu_s - before.cpu_s)) / ((Date.now() - began) / 1000);
-  const { asked, answered, late_ms, errors } = await callers.result();
-  return { cpu_per_call: cpuPercent(before, after) / calls, busy_mb: after.private_ws_mb, other_cores: others, asked, answered, late_ms, errors };
+  const { asked, answered, heard_ms, late_ms, errors } = await callers.result();
+  return { cpu_per_call: cpuPercent(before, after) / calls, busy_mb: after.private_ws_mb, other_cores: others, asked, answered, heard_ms, late_ms, errors };
 }
 
 /** `contestant` says how to start one and how to call it, and `ai` is the command of the AI services that it uses. */

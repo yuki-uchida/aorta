@@ -1,5 +1,6 @@
 { "name": "soxr", "language": "C", "license": "LGPL-2.1", "site": "https://sourceforge.net/projects/soxr/",
   "builds": ["soxr_hq"],
+  "settings": { "soxr_hq": "soxr" },
   "newest": "tags:chirlu/soxr",
   "releases": {
     "0.1.1": { "date": "2013-03-03", "notes": "", "source": "https://sourceforge.net/projects/soxr/files/" },

@@ -96,7 +96,7 @@ const page = (height, title, body, c) =>
 /** `story` is what `storyOf` of history.mjs gives. */
 export function drawLibrary({ title, metrics }, { points, rivals }, theme) {
   const c = THEMES[theme];
-  const shown = metrics.filter((metric) => points.some((point) => point.values[metric.key]));
+  const shown = metrics.filter(({ key, chart }) => chart !== false && points.some((point) => point.values[key]?.[2] > 0));
   const parts = [text(PAD, 32, title, c.ink, { size: 17, weight: 600 }), text(PAD, 52, 'Our line over the changes listed below. A thin upright line spans all trials. Dashed: the nearest of the others.', c.soft)];
   let y = 74;
   shown.forEach((metric, i) => parts.push(panel(PAD + (i % 2) * (PANEL.width + 24), y + Math.floor(i / 2) * (PANEL.height + 16), metric, points, rivals, c)));
@@ -130,11 +130,12 @@ function doublings(low, high, xOf) {
   return ticks;
 }
 
+/** The scale is logarithmic, so a number that isn't above zero has no place on it. */
 function versionsPanel(x, y, { key, title, unit }, points, rivals, c) {
-  const ours = points.findLast((point) => point.values[key]).values[key][1];
+  const ours = points.findLast((point) => point.values[key]?.[1] > 0).values[key][1];
   const rows = [
     { label: 'aorta', dots: [ours], fill: c.ours },
-    ...rivals.map(({ name, versions }) => versions.filter(({ values }) => values[key]).map(({ version, values }) => ({ name, version, value: values[key][1] })))
+    ...rivals.map(({ name, versions }) => versions.filter(({ values }) => values[key]?.[1] > 0).map(({ version, values }) => ({ name, version, value: values[key][1] })))
       .filter((versions) => versions.length)
       .map((versions) => ({ label: `${versions[0].name} ${versions.at(-1).version}`, dots: versions.map((one) => one.value), fill: c.soft }))
       .sort((a, b) => a.dots.at(-1) - b.dots.at(-1)),
@@ -160,7 +161,7 @@ function versionsPanel(x, y, { key, title, unit }, points, rivals, c) {
 /** Every rival with all its versions that were measured, for each metric. */
 export function drawVersions({ title, metrics }, { points, rivals }, theme) {
   const c = THEMES[theme];
-  const shown = metrics.filter(({ key }) => points.some((point) => point.values[key]) && rivals.some(({ values }) => values[key]));
+  const shown = metrics.filter(({ key, chart }) => chart !== false && points.some((point) => point.values[key]?.[1] > 0) && rivals.some(({ values }) => values[key]?.[1] > 0));
   const parts = [
     text(PAD, 32, `${title}, the others version by version`, c.ink, { size: 17, weight: 600 }),
     text(PAD, 52, 'A full dot is the newest version, a hollow one is an older one. Each doubling takes the same room.', c.soft),
@@ -181,7 +182,7 @@ export function drawOverview(groups, theme) {
   const xOf = (percent) => left + (Math.min(percent, most) / most) * (WIDTH - left - right);
   const parts = [
     text(PAD, 32, 'aorta next to the best of the others', c.ink, { size: 17, weight: 600 }),
-    text(PAD, 52, 'Each number in percent of the best other implementation of its row. Less is better.', c.soft),
+    text(PAD, 52, `Each number in percent of the best other implementation of its row. Less is better. A cut bar goes on past ${most} %.`, c.soft),
   ];
   [[c.ours, 'less than the best of the others'], [c.behind, 'more']].forEach(([fill, words], i) => {
     parts.push(`<rect x="${PAD + i * 210}" y="64" width="10" height="10" rx="2" fill="${fill}"/>`, text(PAD + 16 + i * 210, 73, words, c.soft));
@@ -201,6 +202,7 @@ export function drawOverview(groups, theme) {
         percent > most
           ? text(end - 8, y + 13, `${Math.round(percent)} %`, c.surface, { weight: 600, anchor: 'end' })
           : text(Math.max(end, percent > 60 && percent < 100 ? xOf(100) : 0) + 8, y + 13, `${Math.round(percent)} %`, c.ink, { weight: 600 }),
+        percent > most ? `<path d="M${end - 68} ${y + 18}l5 -18M${end - 63} ${y + 18}l5 -18" stroke="${c.surface}" stroke-width="2"/>` : '',
         text(WIDTH - PAD, y + 13, `${ours} against ${theirs}, ${rival}`, c.soft, { size: 11, anchor: 'end' }),
       );
       y += 20;

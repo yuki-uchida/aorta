@@ -27,9 +27,9 @@ export const RIVALS = Object.fromEntries(['libopus', 'pion', 'speexdsp', 'soxr',
 
 const contestants = {};
 /** `name` is what runs and `version` which build of it; `program` is the file name before the `@`. */
-function add(name, version, program, works, env = {}, inputs = {}) {
+function add(name, version, program, works, env = {}) {
   const full = `${name}@${version}`;
-  contestants[full] = { name: full, family: name, version, exe: `${program}@${version}.exe`, works, env, inputs };
+  contestants[full] = { name: full, family: name, version, exe: `${program}@${version}.exe`, works, env };
 }
 
 for (const file of fs.existsSync(inCodec('bin')) ? fs.readdirSync(inCodec('bin')) : []) {
@@ -52,10 +52,8 @@ for (const version of Object.keys(RIVALS.libopus.releases)) {
     }
   }
 }
-// Pion decodes only, so its memory is that of a decoder alone.
-for (const version of Object.keys(RIVALS.pion.releases)) {
-  add('pion', version, 'pion', [...OPUS.filter((work) => work !== 'opus_encode'), 'memory'], {}, { memory: 'celt32.opk' });
-}
+// Pion decodes only, so it has no memory to compare with that of a decoder and an encoder.
+for (const version of Object.keys(RIVALS.pion.releases)) add('pion', version, 'pion', ['opus_decode_celt', 'opus_decode_silk']);
 for (const [rival, settings] of Object.entries({
   speexdsp: { speexdsp_q4: { SPEEX_QUALITY: '4' }, speexdsp_q10: { SPEEX_QUALITY: '10' } },
   soxr: { soxr_hq: { SOXR_RECIPE: 'hq' }, soxr_lq: { SOXR_RECIPE: 'lq' } },
@@ -76,6 +74,6 @@ export function contestantOf(name) {
 }
 
 export const pathOf = (name) => inCodec('bin', contestantOf(name).exe);
-export const inputOf = (name, work) => inCodec('data', contestantOf(name).inputs[work] ?? WORKS[work].input);
+export const inputOf = (work) => inCodec('data', WORKS[work].input);
 export const buildOf = (name) => createHash('sha256').update(fs.readFileSync(pathOf(name))).digest('hex').slice(0, 12);
 export const newestRival = (name) => `${name}@${newestOf(name.startsWith('libopus') ? 'libopus' : name.split('_')[0])}`;
