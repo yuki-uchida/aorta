@@ -4,6 +4,8 @@ namespace rtc
 
 /// Most bytes that may wait here for others, by what we tell the other side.
 priv const MAX_INBOX: u64 = 1_048_576
+/// Most chunks and messages that may wait here for others. Each one that comes between them moves the rest.
+priv const MAX_WAITING: u64 = 2048
 /// How far a chunk may be ahead, because a SACK has 16 bits for it.
 priv const MAX_AHEAD: u64 = 65_535
 /// A SACK waits this long for a second packet (RFC 9260, section 6.2).
@@ -24,11 +26,19 @@ priv struct Island {
     last: u64,
 }
 
-/// What each end of a run of chunks that belong to one message knows: the other end, and the bytes of all.
-@derive(Copy)
-priv struct Run {
+/// A chunk of an unfinished message. The first and the last of a row of them without a hole know the other end of
+/// the row and the bytes of all.
+priv struct Part {
+    at: u64,
     other: u64,
     size: u64,
+    chunk: DataChunk,
+}
+
+/// A whole message before its turn.
+priv struct Early {
+    place: u64,
+    message: SctpMessage,
 }
 
 /// Numbers of chunks and of messages are counted on past the 32 and 16 bits that they have in a packet, so that
@@ -37,13 +47,12 @@ pub struct Inbox {
     /// The last chunk we have without a gap before it.
     priv have: u64,
     priv islands: Vec<Island>,
-    /// The chunks of unfinished messages.
-    priv parts: std.BTreeMap<u64, DataChunk>,
-    priv runs: std.Map<u64, Run>,
-    /// Whole messages before their turn, for each stream that has any.
-    priv early: std.Map<u16, std.BTreeMap<u64, SctpMessage>>,
+    /// By their numbers.
+    priv parts: Vec<Part>,
+    /// By stream, and then by place.
+    priv early: Vec<Early>,
     /// The number each stream goes on with, or 0 if it is not here.
-    priv turns: std.Map<u16, u64>,
+    priv turns: Vec<u64>,
     /// What `parts` and `early` count together.
     priv bytes: u64,
     /// Whether one packet with data has had no SACK yet.
@@ -54,8 +63,7 @@ pub struct Inbox {
 /// Waits for the chunk `first_tsn`.
 pub fn Inbox.new(first_tsn: u32) -> Inbox {
     Inbox {
-        have: first_tsn.to_u64() + 0xffff_ffff, islands: [], parts: std.BTreeMap.new(), runs: std.Map.new(), early: std.Map.new(),
-        turns: std.Map.new(), bytes: 0, owed: false, sack_at: .None,
+        have: first_tsn.to_u64() + 0xffff_ffff, islands: [], parts: [], early: [], turns: [], bytes: 0, owed: false, sack_at: .None,
     }
 }
 
@@ -68,14 +76,14 @@ pub fn Inbox.take(mut i: Inbox, now: u64, move chunk: DataChunk, mut messages: V
     let at = i.have + ahead
     let size = chunk.bytes.len() + CHUNK_OVERHEAD
     let known = ahead == 0 || ahead > MAX_AHEAD || i.islands.any(|s| s.first <= at && at <= s.last)
-    let full = ahead > 1 && (i.bytes + size > MAX_INBOX || i.islands.len() >= MAX_GAPS)
+    let waiting = i.parts.len() + i.early.len()
+    let full = ahead > 1 && (i.bytes + size > MAX_INBOX || i.islands.len() >= MAX_GAPS || waiting >= MAX_WAITING)
     if known || full { i.sack_at = .Some(now); return true }
     // A sender that keeps to the rules has at most one unfinished message before the first gap.
-    if i.bytes + size > 2 * MAX_INBOX { return false }
+    if i.bytes + size > 2 * MAX_INBOX || waiting >= 2 * MAX_WAITING { return false }
     let gap = !i.islands.is_empty() || ahead > 1
     i.note(at)
     i.sack_at = .Some(if gap || i.owed { now } else { now.saturating_add(SACK_DELAY_NS) })
-    i.bytes += size
     i.join(at, chunk, mut messages)
 }
 
@@ -93,46 +101,66 @@ priv fn Inbox.note(mut i: Inbox, tsn: u64) {
 }
 
 /// Joins a chunk with those of its message that are here, and delivers the message if that is all of it.
+/// Returns false if it gets too large.
 priv fn Inbox.join(mut i: Inbox, at: u64, move chunk: DataChunk, mut messages: Vec<SctpMessage>) -> bool {
+    let size = chunk.bytes.len()
+    if chunk.first && chunk.last {
+        i.deliver(chunk.number, chunk.ordered, SctpMessage { stream: chunk.stream, kind: chunk.kind, bytes: move chunk.bytes }, mut messages)
+        return true
+    }
+    i.bytes += size + CHUNK_OVERHEAD
+    let place = i.parts[..].partition_point(|x| x.at < at)
     let from = at
     let to = at
-    let size = chunk.bytes.len()
-    if !chunk.first && i.leads_on(at - 1) && i.runs.remove(at - 1) is .Some(run) { from = run.other; size += run.size }
-    if !chunk.last && i.goes_on(at + 1) && i.runs.remove(at + 1) is .Some(run) { to = run.other; size += run.size }
-    i.parts.insert(at, chunk)
+    if !chunk.first && place > 0 && i.parts[place - 1].at + 1 == at && !i.parts[place - 1].chunk.last {
+        from = i.parts[place - 1].other
+        size += i.parts[place - 1].size
+    }
+    if !chunk.last && place < i.parts.len() && i.parts[place].at == at + 1 && !i.parts[place].chunk.first {
+        to = i.parts[place].other
+        size += i.parts[place].size
+    }
+    let _ = i.parts.insert(place, Part { at, other: at, size, chunk }) catch { std.NotFound {} => return false }
     if size > MAX_MESSAGE { return false }
-    if !i.goes_on(from) && !i.leads_on(to) {
-        let _ = (i.runs.remove(from), i.runs.remove(to))
-        i.assemble(from, to, mut messages)
+    let head = place - (at - from)
+    let tail = place + (to - at)
+    if i.parts[head].chunk.first && i.parts[tail].chunk.last {
+        i.assemble(head, tail, size, mut messages)
     } else {
-        i.runs.insert(from, Run { other: to, size })
-        i.runs.insert(to, Run { other: from, size })
+        i.parts[head].other = to
+        i.parts[head].size = size
+        i.parts[tail].other = from
+        i.parts[tail].size = size
     }
     true
 }
 
-/// Whether the chunk is here and the one after it belongs to the same message.
-priv fn Inbox.leads_on(i: Inbox, at: u64) -> bool { match i.parts.get_view(at) { .Some(part) => !part.last, .None => false } }
+/// Makes one message of the parts `head` to `tail`.
+priv fn Inbox.assemble(mut i: Inbox, head: u64, tail: u64, size: u64, mut messages: Vec<SctpMessage>) {
+    let bytes: Vec<u8> = Vec.with_capacity(size)
+    for part in i.parts[head..tail + 1] { bytes.push_bytes(part.chunk.bytes) }
+    i.bytes -= size + (tail - head + 1) * CHUNK_OVERHEAD
+    let (number, ordered) = (i.parts[head].chunk.number, i.parts[head].chunk.ordered)
+    let message = SctpMessage { stream: i.parts[head].chunk.stream, kind: i.parts[head].chunk.kind, bytes }
+    let (first, last) = (i.parts[head].at, i.parts[tail].at)
+    i.parts.retain(|x| x.at < first || x.at > last)
+    i.deliver(number, ordered, message, mut messages)
+}
 
-/// Whether the chunk is here and the one before it belongs to the same message.
-priv fn Inbox.goes_on(i: Inbox, at: u64) -> bool { match i.parts.get_view(at) { .Some(part) => !part.first, .None => false } }
-
-priv fn Inbox.assemble(mut i: Inbox, from: u64, to: u64, mut messages: Vec<SctpMessage>) {
-    let .Some(head) = i.parts.remove(from) else { return }
-    i.bytes -= head.bytes.len() + CHUNK_OVERHEAD
-    let (number, ordered) = (head.number, head.ordered)
-    let message = SctpMessage { stream: head.stream, kind: head.kind, bytes: move head.bytes }
-    for at in from + 1..to + 1 {
-        let .Some(part) = i.parts.remove(at) else { break }
-        i.bytes -= part.bytes.len() + CHUNK_OVERHEAD
-        message.bytes.push_bytes(part.bytes)
-    }
+priv fn Inbox.deliver(mut i: Inbox, number: u16, ordered: bool, move message: SctpMessage, mut messages: Vec<SctpMessage>) {
     if ordered { i.deliver_in_turn(number, message, mut messages) } else { messages.push(message) }
+}
+
+priv fn Inbox.turn(i: Inbox, stream: u16) -> u64 { if stream.to_u64() < i.turns.len() { i.turns[stream.to_u64()] } else { 0 } }
+
+priv fn Inbox.set_turn(mut i: Inbox, stream: u16, turn: u64) {
+    while i.turns.len() <= stream.to_u64() { i.turns.push(0) }
+    i.turns[stream.to_u64()] = turn
 }
 
 /// The number of a message of `stream` as we count, or nothing if its turn is over.
 priv fn Inbox.place_of(i: Inbox, stream: u16, number: u16) -> Option<u64> {
-    let turn = i.turns.lookup(stream) ?? 0
+    let turn = i.turn(stream)
     let ahead = number.wrapping_sub((turn & 0xffff).to_u16())
     if ahead < 0x8000 { .Some(turn + ahead.to_u64()) } else { .None }
 }
@@ -140,32 +168,39 @@ priv fn Inbox.place_of(i: Inbox, stream: u16, number: u16) -> Option<u64> {
 priv fn Inbox.deliver_in_turn(mut i: Inbox, number: u16, move message: SctpMessage, mut messages: Vec<SctpMessage>) {
     let stream = message.stream
     let place = i.place_of(stream, number) ?? return
-    if place == (i.turns.lookup(stream) ?? 0) {
+    if place == i.turn(stream) {
         messages.push(message)
         i.advance(stream, place + 1, mut messages)
         return
     }
-    let waiting = i.early.remove(stream) ?? std.BTreeMap.new()
-    if !waiting.contains(place) {
-        i.bytes += message.bytes.len() + CHUNK_OVERHEAD
-        waiting.insert(place, message)
-    }
-    i.early.insert(stream, waiting)
+    let at = i.waits_at(stream, place)
+    if at < i.early.len() && i.early[at].is_at(stream, place) { return }
+    i.bytes += message.bytes.len() + CHUNK_OVERHEAD
+    let _ = i.early.insert(at, Early { place, message }) catch { std.NotFound {} => return }
 }
+
+/// Where in `early` the message at `place` of `stream` is or belongs.
+priv fn Inbox.waits_at(i: Inbox, stream: u16, place: u64) -> u64 {
+    i.early[..].partition_point(|e| e.message.stream < stream || (e.message.stream == stream && e.place < place))
+}
+
+priv fn Early.is_at(e: Early, stream: u16, place: u64) -> bool { e.message.stream == stream && e.place == place }
 
 /// Goes on with message `next` of `stream`: delivers what is here from before it, and what follows without a gap.
 priv fn Inbox.advance(mut i: Inbox, stream: u16, next: u64, mut messages: Vec<SctpMessage>) {
     let turn = next
-    if i.early.remove(stream) is .Some(waiting) {
-        while waiting.pop_first() is .Some((place, message)) {
-            if place > turn { waiting.insert(place, message); break }
-            if place == turn { turn += 1 }
-            i.bytes -= message.bytes.len() + CHUNK_OVERHEAD
-            messages.push(message)
-        }
-        if !waiting.is_empty() { i.early.insert(stream, waiting) }
+    let from = i.waits_at(stream, 0)
+    let at = from
+    while at < i.early.len() && i.early[at].message.stream == stream && i.early[at].place <= turn {
+        if i.early[at].place == turn { turn += 1 }
+        let kind = i.early[at].message.kind
+        let bytes = std.mem.replace<Vec<u8>>(mut i.early[at].message.bytes, [])
+        i.bytes -= bytes.len() + CHUNK_OVERHEAD
+        messages.push(SctpMessage { stream, kind, bytes })
+        at += 1
     }
-    i.turns.insert(stream, turn)
+    if at > from { i.early.retain(|e| e.message.stream != stream || e.place >= turn) }
+    i.set_turn(stream, turn)
 }
 
 /// The other side has given up everything up to `cumulative` (RFC 3758, section 3.6). What has arrived whole
@@ -187,21 +222,22 @@ pub fn Inbox.skip(mut i: Inbox, now: u64, cumulative: u32, skipped: [StreamNumbe
 /// Drops the chunks up to `end`, and those behind it that belong to a message whose beginning is among them.
 priv fn Inbox.drop_parts(mut i: Inbox, end: u64) {
     let until = end
-    while i.parts.pop_first() is .Some((at, part)) {
-        if at > until { i.parts.insert(at, part); return }
-        if i.runs.remove(at) is .Some(run) { until = std.num.max<u64>(until, run.other) }
-        i.bytes -= part.bytes.len() + CHUNK_OVERHEAD
+    let count: u64 = 0
+    while count < i.parts.len() && i.parts[count].at <= until {
+        until = std.num.max<u64>(until, i.parts[count].other)
+        i.bytes -= i.parts[count].chunk.bytes.len() + CHUNK_OVERHEAD
+        count += 1
     }
+    i.parts.drop_front(count)
 }
 
 /// The other side starts `streams` over, or all of them if there are none (RFC 6525, section 5.2.2).
 pub fn Inbox.start_over(mut i: Inbox, streams: Vec<u16>) {
-    for stream in if streams.is_empty() { i.early.keys() } else { streams.clone() } {
-        let _ = i.turns.remove(stream)
-        let waiting = i.early.remove(stream) ?? continue
-        while waiting.pop_first() is .Some((_, message)) { i.bytes -= message.bytes.len() + CHUNK_OVERHEAD }
-    }
-    if streams.is_empty() { i.turns.clear() }
+    let all = streams.is_empty()
+    for e in i.early { if all || streams.contains(e.message.stream) { i.bytes -= e.message.bytes.len() + CHUNK_OVERHEAD } }
+    i.early.retain(|e| !all && !streams.contains(e.message.stream))
+    if all { i.turns.clear() }
+    for stream in streams { if stream.to_u64() < i.turns.len() { i.turns[stream.to_u64()] = 0 } }
 }
 
 pub fn Inbox.deadline(i: Inbox) -> Option<u64> { i.sack_at }

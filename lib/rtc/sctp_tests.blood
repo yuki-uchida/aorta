@@ -217,9 +217,9 @@ test "a message is whole only with all its pieces, and ordered ones wait for the
     assert got == [SctpMessage { stream: 5, kind: KIND_BINARY, bytes: b"any".to_vec() }]
     assert i.take(0, data_of(2, 5, 0, "", b"b"), mut got) && i.take(0, data_of(4, 5, 1, "be", b"second"), mut got)
     assert got.map(|m| std.bytes.to_str(m.bytes) ?? "") == ["any", "abc", "second", "third"]
-    assert i.bytes == 0 && i.have() == 6 && i.islands.is_empty() && i.parts.is_empty() && i.runs.is_empty()
+    assert i.bytes == 0 && i.have() == 6 && i.islands.is_empty() && i.parts.is_empty()
     // The numbers of messages wrap around too.
-    i.turns.insert(5, 65_535)
+    i.turns = [0, 0, 0, 0, 0, 65_535]
     assert i.take(0, data_of(7, 5, 0, "be", b"after"), mut got) && i.take(0, data_of(8, 5, 65_535, "be", b"before"), mut got)
     assert got.map(|m| std.bytes.to_str(m.bytes) ?? "")[4..] == ["before", "after"]
 }
@@ -268,10 +268,10 @@ test "what the other side gives up holds up nothing, and what came in time still
     assert i.have() == 6 && i.sack_at == .Some(5) && i.parts.len() == 1
     // An old one says nothing new.
     i.skip(5, 2, [StreamNumber { stream: 7, number: 9 }], mut got)
-    assert i.have() == 6 && got.len() == 3 && i.turns.lookup(7) == .Some(4)
+    assert i.have() == 6 && got.len() == 3 && i.turns[7] == 4
     // Neither does a number that has had its turn.
     i.skip(5, 7, [StreamNumber { stream: 7, number: 1 }], mut got)
-    assert i.have() == 7 && i.turns.lookup(7) == .Some(4)
+    assert i.have() == 7 && i.turns[7] == 4
     let before = i.bytes
     assert i.take(5, data_of(8, 7, 2, "be", b"late"), mut got) && got.len() == 3 && i.bytes == before
 }
@@ -282,9 +282,20 @@ test "a message whose beginning is given up leaves nothing behind" {
         assert i.take(0, part.clone(), mut [])
     }
     i.skip(0, 3, [], mut [])
-    assert i.parts.len() == 1 && i.runs.len() == 1 && i.bytes == 1 + CHUNK_OVERHEAD
+    assert i.parts.len() == 1 && i.bytes == 1 + CHUNK_OVERHEAD
     let got: Vec<SctpMessage> = []
     assert i.take(0, data_of(6, 0, 0, "eu", b"e"), mut got) && got.len() == 1 && i.bytes == 0
+}
+
+test "only so many small messages wait behind a gap, and the rest can come again" {
+    let i = inbox_of()
+    let got: Vec<SctpMessage> = []
+    let last: u32 = 3000
+    for tsn in 2..last + 1 { assert i.take(0, data_of(tsn, 0, (tsn - 1).to_u16(), "be", b"m"), mut got) }
+    assert got.is_empty() && i.early.len() == MAX_WAITING
+    assert i.take(0, data_of(1, 0, 0, "be", b"m"), mut got) && i.have().to_u64() == MAX_WAITING + 1
+    for tsn in i.have() + 1..last + 1 { assert i.take(0, data_of(tsn, 0, (tsn - 1).to_u16(), "be", b"m"), mut got) }
+    assert got.len() == last.to_u64() && i.early.is_empty() && i.bytes == 0
 }
 
 test "a stream that starts over forgets what waited on it" {
@@ -293,7 +304,7 @@ test "a stream that starts over forgets what waited on it" {
         let got: Vec<SctpMessage> = []
         assert i.take(0, data_of(1, 3, 1, "be", b"old"), mut got) && i.take(0, data_of(2, 4, 0, "be", b"other"), mut got)
         i.start_over(if all { [] } else { [3] })
-        assert i.bytes == 0 && i.turns.lookup(4) == (if all { .None } else { .Some(1) })
+        assert i.bytes == 0 && (if all { i.turns.is_empty() } else { i.turns[4] == 1 })
         assert i.take(0, data_of(3, 3, 0, "be", b"new"), mut got) && got.len() == 2
     }
 }
@@ -326,7 +337,7 @@ test "pieces in any order make the same messages" (seed: u64) {
         let at = rng.next() % std.num.min<u64>(60, sent.len())
         if rng.next() % 10 > 0 { assert i.take(0, sent.try_remove(at).get()?, mut got) } else { assert i.take(0, sent[at].clone(), mut got) }
     }
-    assert i.bytes == 0 && i.parts.is_empty() && i.runs.is_empty() && i.early.is_empty() && i.islands.is_empty()
+    assert i.bytes == 0 && i.parts.is_empty() && i.early.is_empty() && i.islands.is_empty()
     for stream in 1..3u16 { assert got.filter(|m| m.stream == stream) == whole.filter(|m| m.stream == stream) }
     assert got.len() == whole.len() && whole.all(|m| got.contains(m))
 }
