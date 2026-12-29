@@ -33,6 +33,17 @@ async function startTurn() {
   return { port, username, credential, stop: () => server.stop() };
 }
 
+/** A TCP port that leads to `port`, with nothing behind it for UDP. So who gets through has used TCP. */
+async function tcpDoor(port) {
+  const door = net.createServer((socket) => {
+    const inner = net.connect(port, '127.0.0.1');
+    socket.pipe(inner).pipe(socket);
+    for (const [one, other] of [[socket, inner], [inner, socket]]) one.on('error', () => other.destroy());
+  }).listen(0, '127.0.0.1');
+  await once(door, 'listening');
+  return { port: door.address().port, close: () => door.close() };
+}
+
 /** Runs in the page: calls through the relay alone and returns what came back, and how it went. */
 async function callThroughRelay(url, iceServers) {
   const pc = new RTCPeerConnection({ iceServers, iceTransportPolicy: 'relay' });
@@ -59,13 +70,14 @@ async function callThroughRelay(url, iceServers) {
 
 test('our caller reaches our echo through the TURN server over UDP and over TCP', async () => {
   const turn = await startTurn();
+  const door = await tcpDoor(turn.port);
   try {
-    await Promise.all(['turn', 'turn-tcp'].map(async (way) => {
-      const relay = `${way}=127.0.0.1:${turn.port},${turn.username},${turn.credential}`;
+    await Promise.all([['turn', turn.port], ['turn-tcp', door.port]].map(async ([way, port]) => {
+      const relay = `${way}=127.0.0.1:${port},${turn.username},${turn.credential}`;
       const echo = await startEcho('here', relay, 'only=relay');
       try {
-        const { port, pathname } = new URL(echo.url);
-        const caller = spawn(buildApp('rtc_call'), [port, pathname, 'sendrecv', '4', 'data', 'here', relay, 'only=relay'], { windowsHide: true });
+        const { port: signalling, pathname } = new URL(echo.url);
+        const caller = spawn(buildApp('rtc_call'), [signalling, pathname, 'sendrecv', '4', 'data', 'here', relay, 'only=relay'], { windowsHide: true });
         let output = '';
         caller.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
         await once(caller, 'close');
@@ -79,6 +91,7 @@ test('our caller reaches our echo through the TURN server over UDP and over TCP'
       }
     }));
   } finally {
+    door.close();
     await turn.stop();
   }
 });

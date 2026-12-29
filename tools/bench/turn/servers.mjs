@@ -18,8 +18,9 @@ export function commandOf(server, port) {
 }
 
 /**
- * The first digits of a hash of how a server is started: its arguments, its environment and the files they name,
- * alone or as `--option=FILE`. So a table never mixes two builds or two ways of starting one.
+ * The first digits of a hash of how a server is started: its arguments, its environment, and what is in the files
+ * that the arguments name, alone or as `--option=FILE`. So a table never mixes two builds or two ways of starting
+ * one. What is in a file that only the environment names doesn't count.
  */
 export function buildOf(server, port) {
   const { run, env } = commandOf(server, port);
