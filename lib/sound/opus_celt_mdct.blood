@@ -302,6 +302,7 @@ priv fn celt_mdct_backward(c: CeltDecoder, mut f: CeltFrame, in_base: u64, out_b
         f.mdct_f2[2 * i + 1] = yi + yr * sine
     }
     celt_ifft(c.tables, f.mdct_f2, mut f.mdct_f, shift)
+    // Each rotated point gives a real part from the front and an imaginary part from the back.
     for i in 0..n4 {
         let re = f.mdct_f[2 * i]
         let im = f.mdct_f[2 * i + 1]
@@ -309,12 +310,8 @@ priv fn celt_mdct_backward(c: CeltDecoder, mut f: CeltFrame, in_base: u64, out_b
         let t2 = c.tables.trig[((n4 - i) << shift)]
         let yr = re * t1 - im * t2
         let yi = im * t1 + re * t2
-        f.mdct_f[2 * i] = yr - yi * sine
-        f.mdct_f[2 * i + 1] = yi + yr * sine
-    }
-    for i in 0..n4 {
-        f.mdct_f2[2 * i] = -f.mdct_f[2 * i]
-        f.mdct_f2[2 * i + 1] = f.mdct_f[n2 - 1 - 2 * i]
+        f.mdct_f2[2 * i] = -(yr - yi * sine)
+        f.mdct_f2[n2 - 1 - 2 * i] = yi + yr * sine
     }
     let half = (n2 - overlap) / 2
     let c1 = n4 - overlap / 2
