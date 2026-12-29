@@ -6,12 +6,22 @@ namespace sound
 priv fn encode_fft(mut e: OpusEncoder, size: u64) {
     let points = CELT_FFT_SIZES[size]
     let scale = 1.0 / points.to_f32()
-    for i in 0..points {
-        e.mdct_f[2 * i] *= scale
-        e.mdct_f[2 * i + 1] *= -scale
+    let re: [f32; 480] = [0.0; 480]
+    let im: [f32; 480] = [0.0; 480]
+    for k in 0..points / 4 {
+        let place = celt_ifft_place(e.tables, size, k)
+        for lane in 0..4u64 {
+            re[place + lane] = e.mdct_f[8 * k + 2 * lane] * scale
+            im[place + lane] = e.mdct_f[8 * k + 2 * lane + 1] * -scale
+        }
     }
-    celt_ifft(e.tables, e.mdct_f, mut e.mdct_out, size)
-    for i in 0..points { e.mdct_out[2 * i + 1] = -e.mdct_out[2 * i + 1] }
+    let out_re: [f32; 480] = [0.0; 480]
+    let out_im: [f32; 480] = [0.0; 480]
+    celt_ifft(e.tables, mut re, mut im, mut out_re, mut out_im, size)
+    for i in 0..points {
+        e.mdct_out[2 * i] = out_re[i]
+        e.mdct_out[2 * i + 1] = -out_im[i]
+    }
 }
 
 /// The window at 16 kHz.

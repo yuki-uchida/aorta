@@ -72,9 +72,6 @@ priv struct CeltFrame {
     priv tf_res: [i64; 21],
     priv offsets: [i64; 21],
     priv cap: [i64; 21],
-    priv imdct_x: [f32; 1080],
-    priv mdct_f: [f32; 960],
-    priv mdct_f2: [f32; 960],
 }
 
 /// A decoder that writes 1 or 2 channels, at 48 kHz for a `step` of 1 and at 16 kHz for 3.
@@ -114,8 +111,7 @@ priv fn celt_frame_new(samples: u64, stream_channels: u64, start: u64, end: u64)
         intensity: 0, dual_stereo: false, balance: 0, coded_bands: 0,
         x_buf: [0.0; 1936], freq: [0.0; 1920], norm_buf: [0.0; 1952], band_e: [0.0; 42],
         collapse_masks: [0; 42], pulses: [0; 21], fine_quant: [0; 21], fine_priority: [0; 21],
-        tf_res: [0; 21], offsets: [0; 21], cap: [0; 21], imdct_x: [0.0; 1080],
-        mdct_f: [0.0; 960], mdct_f2: [0.0; 960],
+        tf_res: [0; 21], offsets: [0; 21], cap: [0; 21],
     }
 }
 

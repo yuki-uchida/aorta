@@ -2,29 +2,38 @@ namespace sound
 
 test "the inverse FFT matches the direct transform for every CELT size" {
     let c = CeltDecoder.new(1, 1)
-    let f = celt_frame_new(960, 1, 0, 21)
     for size in 0..CELT_FFT_SIZES.len() {
         let n = CELT_FFT_SIZES[size]
+        let x: [f32; 960] = [0.0; 960]
         for i in 0..n {
             let real = ((i * 37 + 11) % 29).to_i64().to_f32() - 14.0
             let imag = ((i * 19 + 7) % 23).to_i64().to_f32() - 11.0
-            f.mdct_f2[2 * i] = real
-            f.mdct_f2[2 * i + 1] = imag
+            x[2 * i] = real
+            x[2 * i + 1] = imag
         }
-        celt_ifft(c.tables, f.mdct_f2, mut f.mdct_f, size)
+        let re: [f32; 480] = [0.0; 480]
+        let im: [f32; 480] = [0.0; 480]
+        for i in 0..n {
+            let place = celt_ifft_place(c.tables, size, i / 4) + i % 4
+            re[place] = x[2 * i]
+            im[place] = x[2 * i + 1]
+        }
+        let out_re: [f32; 480] = [0.0; 480]
+        let out_im: [f32; 480] = [0.0; 480]
+        celt_ifft(c.tables, mut re, mut im, mut out_re, mut out_im, size)
         for k in 0..n {
             let er: f64 = 0.0
             let ei: f64 = 0.0
             for j in 0..n {
                 let ang = std.f64.TAU * (j * k).to_f64() / n.to_f64()
                 let (sn, cs) = (std.f64.sin(ang), std.f64.cos(ang))
-                let xr = f.mdct_f2[2 * j].to_f64()
-                let xi = f.mdct_f2[2 * j + 1].to_f64()
+                let xr = x[2 * j].to_f64()
+                let xi = x[2 * j + 1].to_f64()
                 er += xr * cs - xi * sn
                 ei += xr * sn + xi * cs
             }
-            let gotr = f.mdct_f[2 * k].to_f64()
-            let goti = f.mdct_f[2 * k + 1].to_f64()
+            let gotr = out_re[k].to_f64()
+            let goti = out_im[k].to_f64()
             assert (gotr - er) * (gotr - er) + (goti - ei) * (goti - ei) < 1e-4
         }
     }
@@ -32,18 +41,19 @@ test "the inverse FFT matches the direct transform for every CELT size" {
 
 test "inverse MDCT matches a direct evaluation" {
     let c = CeltDecoder.new(1, 1)
-    let f = celt_frame_new(960, 1, 0, 21)
+    let bins: [f32; 960] = [0.0; 960]
     for i in 0..960 {
         let v = (((i * 37 + 11) % 29).to_i64() - 14).to_f32() / 10.0
-        f.freq[i] = v
+        bins[i] = v
     }
-    celt_mdct_backward(c, mut f, 0, 0, 0, 1)
+    let out: [f32; 1080] = [0.0; 1080]
+    celt_mdct_backward(c.tables, bins, mut out, 0, 1)
     let expect: [f32; 10] = [0.0000388, -0.0012731, 0.0009606, -0.0061466, 0.0030492,
         -0.0132104, 0.0061480, -0.0207477, 0.0099668, -0.0267020]
-    for i in 0..10 { assert std.f32.abs(f.imdct_x[i] - expect[i]) < 0.0001 }
+    for i in 0..10 { assert std.f32.abs(out[i] - expect[i]) < 0.0001 }
     let mid: [f32; 5] = [6.3727986, -7.4815820, 5.3258572, -6.3730598, 4.5773645]
-    for i in 0..5 { assert std.f32.abs(f.imdct_x[500 + i] - mid[i]) < 0.001 }
-    assert std.f32.abs(f.imdct_x[1079] + 0.0001019) < 0.0001
+    for i in 0..5 { assert std.f32.abs(out[500 + i] - mid[i]) < 0.001 }
+    assert std.f32.abs(out[1079] + 0.0001019) < 0.0001
 }
 
 test "FFT bit-reversal tables match the RFC reference" {
