@@ -16,8 +16,10 @@ priv const AFTERWARDS: u64 = 2 * SECOND
 /// A request is sent this many times, the wait doubling from the first, before it has failed.
 priv const TRIES: u64 = 5
 priv const FIRST_WAIT: u64 = 300 * MS
-/// A server gets this long for one packet of `bulk` or `allocate` before it counts as lost.
-priv const LOST_AFTER: u64 = SECOND
+/// A server gets this long for one packet before it counts as lost: `bulk` goes on with another one, and `allocate`,
+/// which has only that one, waits longer.
+priv const BULK_LOST_AFTER: u64 = SECOND
+priv const CYCLE_LOST_AFTER: u64 = 3 * SECOND
 /// Permissions last five minutes and allocations ten.
 priv const RENEW: u64 = 240 * SECOND
 priv const SMALL: u64 = 120
@@ -230,8 +232,18 @@ priv fn Load.add(mut l: Load, now: u64) needs { std.sys.Net, std.sys.Poll } fail
 
 /// A new cycle of `allocate`: the same peer, a new client, a new allocation.
 priv fn Load.again(mut l: Load, i: u64, now: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    std.sys.Poll.deregister_fd(mut l.poller, std.os.Fd.borrow(l.allocs[i].client))?
-    let fresh: std.os.Fd = l.open_client()?
+    let fresh: std.os.Fd = match try l.open_client() {
+        .Ok(fd) => fd,
+        // The cycle is over and will be tried again.
+        .Err(e) => {
+            l.note("no_socket", i, "${e}")
+            return
+        },
+    }
+    if (try std.sys.Poll.deregister_fd(mut l.poller, std.os.Fd.borrow(l.allocs[i].client))) is .Err(e) {
+        std.sys.Net.close_quiet(move fresh)
+        fail e
+    }
     let old = std.mem.replace(mut l.allocs[i].client, fresh)
     std.sys.Net.close_quiet(move old)
     l.watch(i, 0)?
@@ -358,7 +370,10 @@ priv fn Load.answer(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.Net,
         }
         l.allocs[i].relay = reply.relayed
         // Only what comes from the relay reaches the peer.
-        std.sys.Net.connect_fd(l.allocs[i].peer, std.sys.SocketAddr.localhost(reply.relayed))?
+        if (try std.sys.Net.connect_fd(l.allocs[i].peer, std.sys.SocketAddr.localhost(reply.relayed))) is .Err(e) {
+            l.fail_alloc(i, "the peer cannot reach the relay: ${e}")
+            return
+        }
     }
     l.next(i, now, request)?
 }
@@ -603,9 +618,10 @@ priv fn Load.timers(mut l: Load, now: u64) needs { std.sys.Net, std.sys.Poll } f
             l.allocs[i].renew_at = now + RENEW
             l.ask(i, now, .Permission)
         }
-        let late = l.allocs[i].flying.len() > 0 && l.allocs[i].flying[0].1 + LOST_AFTER <= now
+        let patience = if l.work == .Bulk { BULK_LOST_AFTER } else { CYCLE_LOST_AFTER }
+        let late = l.allocs[i].flying.len() > 0 && l.allocs[i].flying[0].1 + patience <= now
         if late {
-            l.allocs[i].flying.retain(|f| f.1 + LOST_AFTER > now)
+            l.allocs[i].flying.retain(|f| f.1 + patience > now)
             if l.work == .Bulk {
                 l.fill(i, now)
             } else if l.allocs[i].phase == .Up {
@@ -782,6 +798,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
         started: 0, slot: 0, out: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), ready: [], said: [],
     }
     let outcome = try l.run(count, time)
+    if outcome is .Err(e) { l.note("load_failed", 0, "${e}") }
     print_all(mut l.said)
     close(move l)
     if outcome? { 0 } else { 1 }
