@@ -1,0 +1,22 @@
+[package]
+name = "echo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# The default features: ring for SRTP, p256 for DTLS.
+rustrtc = "=0.3.80"
+tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.small]
+inherits = "release"
+opt-level = "z"
+

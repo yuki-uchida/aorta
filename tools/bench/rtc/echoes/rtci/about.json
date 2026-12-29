@@ -1,0 +1,26 @@
+{
+  "name": "rtci",
+  "language": "Rust",
+  "license": "MIT OR Apache-2.0",
+  "site": "https://github.com/rtci-dev/rtci",
+  "newest": "crates:rtci",
+  "builds": [
+    "rtci",
+    "rtci_small"
+  ],
+  "releases": {
+    "0.5.0": {
+      "date": "2026-11-30",
+      "notes": ""
+    },
+    "1.0.0": {
+      "date": "2026-12-14",
+      "notes": "Names zero-allocation RTP header parsing and writing (0.7.0), higher SCTP throughput over wide-area paths, and a faster TURN server.",
+      "source": "https://github.com/rtci-dev/rtci/blob/master/CHANGELOG.md"
+    },
+    "1.6.1": {
+      "date": "2026-12-29",
+      "notes": ""
+    }
+  }
+}

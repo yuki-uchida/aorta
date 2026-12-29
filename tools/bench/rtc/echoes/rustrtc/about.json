@@ -1,0 +1,27 @@
+{
+  "name": "rustrtc",
+  "language": "Rust",
+  "license": "MIT",
+  "site": "https://github.com/restsend/rustrtc",
+  "newest": "crates:rustrtc",
+  "builds": [
+    "rustrtc",
+    "rustrtc_small"
+  ],
+  "changed": "All three versions: a patch makes the DTLS server send a CertificateRequest (RFC 5246 7.4.4), which the library never does, because a caller that must show its certificate otherwise gives up (in 0.3.0 the same message, written for its older send function). 0.3.0 and 0.3.80 are locked to rcgen 0.14.8: with rcgen 0.14.12, which a fresh build takes, their DTLS server cannot read its own key. Their echo code differs: both set the transceivers to sendrecv, and 0.3.0 has no rewrite bridge, so it hands each frame to the sending track.",
+  "releases": {
+    "0.3.0": {
+      "date": "2026-01-12",
+      "notes": ""
+    },
+    "0.3.80": {
+      "date": "2026-06-20",
+      "notes": ""
+    },
+    "0.6.18": {
+      "date": "2026-12-18",
+      "notes": "Faster SRTP and a leaner SCTP send path (0.6.6), and fewer allocations and no blocking reception reports on the RTP relay path (0.6.11).",
+      "source": "https://github.com/restsend/rustrtc/blob/main/CHANGELOG.md"
+    }
+  }
+}

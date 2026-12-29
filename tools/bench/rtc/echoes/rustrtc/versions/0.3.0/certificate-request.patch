@@ -1,0 +1,36 @@
+--- a/src/transports/dtls/mod.rs
++++ b/src/transports/dtls/mod.rs
+@@ -910,6 +910,33 @@
+         flight_buffer.extend_from_slice(&buf);
+         ctx.message_seq += 1;
+ 
++        // CertificateRequest (RFC 5246 §7.4.4): ecdsa_sign, ecdsa_secp256r1_sha256, no authorities.
++        let request = Bytes::from_static(&[1, 64, 0, 2, 4, 3, 0, 0]);
++        let handshake_msg = HandshakeMessage {
++            msg_type: HandshakeType::CertificateRequest,
++            total_length: request.len() as u32,
++            message_seq: ctx.message_seq,
++            fragment_offset: 0,
++            fragment_length: request.len() as u32,
++            body: request,
++        };
++
++        let mut buf = BytesMut::new();
++        handshake_msg.encode(&mut buf);
++        ctx.handshake_messages.extend_from_slice(&buf);
++
++        let buf = self
++            .send_handshake_message(
++                handshake_msg,
++                ctx.epoch,
++                &mut ctx.sequence_number,
++                None,
++                is_client,
++            )
++            .await?;
++        flight_buffer.extend_from_slice(&buf);
++        ctx.message_seq += 1;
++
+         // Send ServerHelloDone
+         let done_msg = ServerHelloDone {};
+         let mut body = BytesMut::new();
