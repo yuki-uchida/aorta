@@ -990,9 +990,9 @@ priv fn handle_conn<A: App>(mut l: Loop, mut app: A, slot: u64, conn: u64, ev: s
         l.conns[slot].read_turn = l.turn
         l.conns[slot].read_count = 0
     }
-    let at_once = std.num.min<u64>(READ_AT_ONCE, l.read_share)
     while l.conns[slot].read_count < l.read_share {
         if l.stopped { return }
+        let at_once = std.num.min<u64>(READ_AT_ONCE, l.read_share - l.conns[slot].read_count)
         l.scratch.clear()
         let got: Result<u64, std.sys.IoError> = if l.fds[slot] is .Some(fd) {
             try std.sys.Net.recv_upto(fd, mut l.scratch, at_once)

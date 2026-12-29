@@ -144,8 +144,12 @@ test "a TCP connection has to get a relay within half a minute" {
     let w = world(.Some(77))
     w.pass(0)
     w.server.accepted(78, 0, mut w.io)
-    for now in 1..=41 { w.pass(now * SECOND) }
-    assert w.ended == [78] && w.server.streams.len() == 1
+    for now in 1..=29 { w.pass(now * SECOND) }
+    assert w.ended.is_empty()
+    w.io.now = 41 * SECOND
+    w.server.tick(mut w.io)
+    // `close` would wait for the client to end too.
+    assert w.io.take_requests() == [.Abort { conn: 78 }]
 }
 
 test "a TCP connection that keeps talking without a relay ends, and one with a relay goes on" {

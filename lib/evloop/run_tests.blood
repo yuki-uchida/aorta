@@ -1561,17 +1561,22 @@ impl App for Tally {
 @timeout(ms: 1900)
 test "a connection gets no more than its share of a turn, and the next wait comes at once" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
-        let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)], read_share: 1000 })?
-        defer close_loop(move l)
-        let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.ports()[0]), .None)?
-        defer std.sys.Net.close_quiet(move client)
-        std.sys.Net.send(client, Vec.filled<u8>(3500, 7))?
-        let app = Tally {}
-        while app.bytes < 3500 {
-            let before = app.bytes
-            let _ = l.turn(mut app)?
-            assert app.bytes - before <= 1000
-            assert app.bytes - before < 1000 || l.datagrams > BUSY
+        // One smaller than a single read, and one that takes two.
+        for share in [1000u64, READ_AT_ONCE + 1000] {
+            let l = Loop.open(Config { listen: [std.sys.SocketAddr.localhost(0)], read_share: share })?
+            defer close_loop(move l)
+            let client: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(l.ports()[0]), .None)?
+            defer std.sys.Net.close_quiet(move client)
+            std.sys.Net.send(client, Vec.filled<u8>(share * 2 + 500, 7))?
+            let app = Tally {}
+            let most: u64 = 0
+            while app.bytes < share * 2 + 500 {
+                let before = app.bytes
+                let _ = l.turn(mut app)?
+                most = std.num.max<u64>(most, app.bytes - before)
+                assert app.bytes - before < share || l.datagrams > BUSY
+            }
+            assert most == share
         }
     }
 }
