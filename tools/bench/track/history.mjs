@@ -38,7 +38,9 @@ function valuesOf(library, contestant, rows) {
       if (fs.existsSync(program)) { const mb = round(fs.statSync(program).size / 1e6); values[key] = [mb, mb, mb, 1]; }
       continue;
     }
-    const found = rows.filter((row) => nameOf(row) === contestant && row.work === work && !row.failed).map((row) => row[of]);
+    const good = rows.filter((row) => nameOf(row) === contestant && !row.failed);
+    const first = [work].flat().find((one) => good.some((row) => row.work === one));
+    const found = good.filter((row) => row.work === first).map((row) => row[of]);
     if (found.length) values[key] = [round(Math.min(...found)), round(median(found)), round(Math.max(...found)), found.length];
   }
   return values;

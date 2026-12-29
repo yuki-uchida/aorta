@@ -7,7 +7,8 @@
 // `paths` is what the contestant is made of: a commit that touches none of it changes no number.
 // `runs` are the arguments of `bench` between FILE and the contestants, without the number of rounds. `prepare` is a
 // script that runs once before them, with FILE and the contestants.
-// A metric takes the field `of` from the trials of `work`. Without `work` it is the size of the program.
+// A metric takes the field `of` from the trials of `work`. Where `work` is a list, a contestant gets it from the first of
+// them that it did. Without `work` it is the size of the program.
 // A rival may have several `builds` in its about.json, such as one for speed and one for size. Each metric takes the
 // better one.
 
@@ -102,5 +103,24 @@ export const LIBRARIES = {
       size,
     ],
     rivals: ['hyper', 'go', 'node', 'uws', 'uvicorn'],
+  },
+  agent: {
+    title: 'voice and studio: a whole voice agent',
+    about: 'Every program takes the same calls and answers each question through the same speech recognition, language model and speech synthesis.',
+    own: 'apps/studio', paths: ['lib', 'apps/studio'],
+    load: 'tools/bench/caller', bench: 'agents/bench.mjs', home: 'agents', bin: 'agent/bin',
+    runs: [['websocket', 5], ['webrtc', 5]],
+    metrics: [
+      { key: 'webrtc', title: 'A call over WebRTC', unit: '% of a core', work: 'webrtc', of: 'cpu_per_call' },
+      { key: 'websocket', title: 'A call over WebSocket', unit: '% of a core', work: 'websocket', of: 'cpu_per_call' },
+      { key: 'memory_webrtc', title: 'Memory in 5 calls, WebRTC', unit: 'MB', work: 'webrtc', of: 'busy_mb' },
+      { key: 'memory_websocket', title: 'Memory in 5 calls, WebSocket', unit: 'MB', work: 'websocket', of: 'busy_mb' },
+      { key: 'idle', title: 'Memory while it waits', unit: 'MB', work: ['websocket', 'webrtc'], of: 'idle_mb' },
+      { key: 'start', title: 'Start', unit: 'ms', work: ['websocket', 'webrtc'], of: 'startup_ms' },
+      { key: 'delay_webrtc', title: 'Delay of the answer, WebRTC', unit: 'ms', work: 'webrtc', of: 'late_ms' },
+      { key: 'delay_websocket', title: 'Delay of the answer, WebSocket', unit: 'ms', work: 'websocket', of: 'late_ms' },
+      size,
+    ],
+    rivals: ['pipecat', 'livekit', 'ten'],
   },
 };
