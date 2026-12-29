@@ -1,13 +1,15 @@
 /// Calls the echo at `http://127.0.0.1:PORT/` many times at once and checks every byte that comes back.
 ///
 /// `audio` sends a packet of 80 bytes on each call every 20 ms, and `data` a message of the same size on a
-/// data channel. `bulk` keeps 256 KiB on their way through one data channel per call. `connect` only makes calls and ends them,
-/// one after the other. A line of JSON says when all calls are connected, and another one when the time is over.
+/// data channel. `bulk` keeps 256 KiB on their way through one data channel per call. `connect` makes one call after the
+/// other and ends each as soon as its first packet of audio has come back. A line of JSON says when all calls are connected, and another one when the time is over.
 namespace rtc_load
 
 priv const MS: u64 = 1_000_000
 priv const SECOND: u64 = 1_000_000_000
 priv const FRAME: u64 = 20 * MS
+/// How often `connect` tries whether audio gets through.
+priv const TRY: u64 = 5 * MS
 priv const SMALL: u64 = 80
 priv const LARGE: u64 = 16_384
 /// Messages on their way in `bulk`.
@@ -26,14 +28,17 @@ priv const MAX_TIMES: u64 = 2_000_000
 priv enum Work { Audio, Data, Bulk, Connect }
 
 @derive(Copy, Eq)
-priv enum Stage { Waiting { since: u64 }, Up, Over }
+priv enum Stage { Waiting, Up, Over }
 
 priv struct Call {
+    /// Its place in `calls` changes when others end.
+    number: u64,
     socket: std.os.Fd,
     peer: rtc.Peer,
     track: Option<u64>,
     channel: Option<u16>,
     stage: Stage,
+    since: u64,
     next: u64,
     sent: u64,
     back: u64,
@@ -73,11 +78,11 @@ priv fn write_message(call: u64, number: u64, at: u64, size: u64) -> Vec<u8> {
 priv fn Load.check(mut l: Load, i: u64, now: u64, payload: [u8], size: u64) {
     let genuine = payload.len == size && {
         let (call, number, at) = (std.bytes.load_u64_be(payload, 0), std.bytes.load_u64_be(payload, 8), std.bytes.load_u64_be(payload, 16))
-        call == i && number < l.calls[i].sent && at <= now && write_message(call, number, at, size).view_of() == payload
+        call == l.calls[i].number && number < l.calls[i].sent && at <= now && write_message(call, number, at, size).view_of() == payload
     }
     if !genuine { l.wrong += 1; return }
     l.calls[i].back += 1
-    if l.times.len() < MAX_TIMES { l.times.push((now - std.bytes.load_u64_be(payload, 16)) / 1000) }
+    if l.work != .Connect && l.times.len() < MAX_TIMES { l.times.push((now - std.bytes.load_u64_be(payload, 16)) / 1000) }
 }
 
 /// Posts `offer` and waits for the answer.
@@ -147,7 +152,7 @@ priv fn Load.call(mut l: Load) needs { std.sys.Net, std.sys.Poll, std.sys.Clock 
     match move made {
         .Some((peer, track)) => {
             let since = std.sys.Clock.now()
-            l.calls.push(Call { socket, peer, track, channel: .None, stage: .Waiting { since }, next: 0, sent: 0, back: 0 })
+            l.calls.push(Call { number: l.made, socket, peer, track, channel: .None, stage: .Waiting, since, next: 0, sent: 0, back: 0 })
         },
         .None => {
             std.sys.Net.close_quiet(move socket)
@@ -161,7 +166,7 @@ priv fn Load.follow(mut l: Load, i: u64, now: u64, move out: Vec<rtc.Transmit>, 
     for event in move events {
         match move event {
             .Connected => {
-                if l.work == .Connect && l.calls[i].stage is .Waiting { since } { l.times.push((now - since) / 1000) }
+                l.calls[i].next = now
                 if l.calls[i].track is .Some(_) { l.calls[i].stage = .Up }
             },
             .ChannelOpen { channel, .. } => { l.calls[i].channel = .Some(channel); l.calls[i].stage = .Up },
@@ -181,10 +186,12 @@ priv fn Load.follow(mut l: Load, i: u64, now: u64, move out: Vec<rtc.Transmit>, 
 
 priv fn Load.send(mut l: Load, i: u64, now: u64, mut out: Vec<rtc.Transmit>) {
     let size = if l.work == .Bulk { LARGE } else { SMALL }
-    let message = write_message(i, l.calls[i].sent, now, size)
+    let message = write_message(l.calls[i].number, l.calls[i].sent, now, size)
     if l.calls[i].track is .Some(track) {
+        let before = out.len()
         l.calls[i].peer.send(now, track, message, mut out)
-        l.calls[i].sent += 1
+        // Nothing goes out before ICE has chosen a path.
+        if out.len() > before { l.calls[i].sent += 1 }
     } else if l.calls[i].channel is .Some(channel) {
         let sent = try l.calls[i].peer.send_message(now, channel, .Binary(message), mut out)
         if sent is .Ok(_) { l.calls[i].sent += 1 }
@@ -197,12 +204,11 @@ priv fn Load.tick(mut l: Load, i: u64, now: u64) needs { std.sys.Net } {
     let out: Vec<rtc.Transmit> = []
     let events: Vec<rtc.PeerEvent> = []
     if l.calls[i].peer.deadline() is .Some(at) { if at <= now { l.calls[i].peer.tick(now, mut out, mut events) } }
-    if l.calls[i].stage is .Waiting { since } {
-        if now > since + PATIENCE {
-            l.note("never connected", i, "")
-            l.failed += 1
-            l.calls[i].stage = .Over
-        }
+    let waits = l.calls[i].stage == .Waiting || (l.work == .Connect && l.calls[i].back == 0)
+    if waits && now > l.calls[i].since + PATIENCE {
+        l.note("never connected", i, "")
+        l.failed += 1
+        l.calls[i].stage = .Over
     }
     if l.sending && l.calls[i].stage == .Up {
         if l.work == .Bulk {
@@ -212,7 +218,8 @@ priv fn Load.tick(mut l: Load, i: u64, now: u64) needs { std.sys.Net } {
                 if l.calls[i].sent == before { break }
             }
         } else {
-            while l.calls[i].next <= now { l.send(i, now, mut out); l.calls[i].next += FRAME }
+            let step = if l.work == .Connect { TRY } else { FRAME }
+            while l.calls[i].next <= now { l.send(i, now, mut out); l.calls[i].next += step }
         }
     }
     l.follow(i, now, out, events)
@@ -267,7 +274,7 @@ priv fn Load.note(mut l: Load, event: str, call: u64, why: str) {
     l.said.push(json.finish())
 }
 
-priv fn Load.waiting(l: Load) -> u64 { l.calls.count(|c| c.stage is .Waiting { .. }) }
+priv fn Load.waiting(l: Load) -> u64 { l.calls.count(|c| c.stage == .Waiting) }
 
 /// The round trip that `percent` of all took at most.
 priv fn percentile(sorted: [u64], percent: u64) -> u64 {
@@ -310,15 +317,17 @@ priv fn Load.sweep(mut l: Load) needs { std.sys.Net, std.sys.Poll } fails { std.
     }
 }
 
-/// Makes calls and ends each one as soon as it is connected, until it is `until`.
+/// Makes calls and ends each one as soon as audio comes back, until it is `until`.
 priv fn Load.connect(mut l: Load, count: u64, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio }
     fails { std.sys.IoError } {
+    l.sending = true
     while std.sys.Clock.now() < until && l.failed < MOST_FAILURES {
         if l.calls.len() < count { l.call()? }
         l.turn(if l.calls.len() < count { 0 } else { until })?
         let now = std.sys.Clock.now()
         for i in 0..l.calls.len() {
-            if l.calls[i].stage != .Up { continue }
+            if l.calls[i].stage != .Up || l.calls[i].back == 0 { continue }
+            l.times.push((now - l.calls[i].since) / 1000)
             let out: Vec<rtc.Transmit> = []
             l.calls[i].peer.close(now, mut out)
             l.follow(i, now, out, [])
