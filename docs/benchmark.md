@@ -1,6 +1,6 @@
 # Benchmark
 
-Our studio against Pipecat, LiveKit Agents and TEN Framework, on 29 December 2026: how long each takes to start, and how much memory and processor time it needs while it waits and while it talks. The computer has an Intel Core i7-10700F, 32 GB of memory and Windows 11.
+Our studio against Pipecat, LiveKit Agents and TEN Framework, on 29 December 2026: how long each takes to start, and how much memory and processor time it needs while it waits and while it talks. The computer has an Intel Core i7-10700F, 32 GB of memory and Windows 11. [benchmark/](benchmark/README.md) has every trial, what was tried to get here, and how it was checked.
 
 ## Results
 
