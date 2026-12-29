@@ -60,22 +60,51 @@ priv fn celt_comb_filter(mut c: CeltDecoder, base_abs: u64, k: CeltCombFilter) {
     }
 }
 
+priv const CELT_DEEMPHASIS: f32 = 0.85000610
+
 /// Appends the decoded frame, de-emphasised and interleaved, to `out`: every sample at 48 kHz, or every
 /// third one, where nothing above 8 kHz is left that could fold over.
 priv fn celt_deemphasis(mut c: CeltDecoder, frame_size: u64, mut out: Vec<f32>) {
-    let coef: f32 = 0.85000610
-    let until_next: u64 = 1
-    for j in 0..frame_size {
-        until_next -= 1
-        let keep = until_next == 0
-        if keep { until_next = c.step }
-        for ch in 0..c.channels {
-            let at = ch * CELT_CHANNEL_MEM + (CELT_DECODE_BUFFER - frame_size) + j
-            let x = c.decode_mem[at]
-            let m = c.preemph_mem[ch]
-            let tmp = x + m
-            c.preemph_mem[ch] = coef * tmp
-            if keep { out.push(tmp * (1.0 / 32768.0)) }
+    let first = out.len()
+    let count = frame_size / c.step * c.channels
+    out.reserve(count)
+    for _ in 0..count { out.push(0.0) }
+    for ch in 0..c.channels {
+        let from = ch * CELT_CHANNEL_MEM + CELT_DECODE_BUFFER - frame_size
+        let x = c.decode_mem[from..from + frame_size]
+        let left = c.preemph_mem[ch]
+        c.preemph_mem[ch] = if c.step == 1 {
+            celt_deemphasis_all(x, left, mut out[first + ch..out.len()], c.channels)
+        } else {
+            celt_deemphasis_third(x, left, mut out[first + ch..out.len()], c.channels)
         }
     }
+}
+
+/// Writes every sample to every `stride`th place of `out`. `left` is what the filter kept from the frame before.
+/// Returns what it keeps for the next one.
+priv fn celt_deemphasis_all(x: [f32], left: f32, mut out: [f32], stride: u64) -> f32 {
+    let kept = left
+    for i in 0..x.len {
+        let y = x[i] + kept
+        out[i * stride] = y * (1.0 / 32768.0)
+        kept = CELT_DEEMPHASIS * y
+    }
+    kept
+}
+
+/// The same for the first of every three samples. The filter goes three samples at once: what the two others
+/// add doesn't have to wait for the sample before.
+priv fn celt_deemphasis_third(x: [f32], left: f32, mut out: [f32], stride: u64) -> f32 {
+    let twice = CELT_DEEMPHASIS * CELT_DEEMPHASIS
+    let thrice = twice * CELT_DEEMPHASIS
+    let others: f32 = 0.0
+    let kept = left
+    for i in 0..x.len / 3 {
+        let y = x[3 * i] + others + kept
+        out[i * stride] = y * (1.0 / 32768.0)
+        others = CELT_DEEMPHASIS * x[3 * i + 2] + twice * x[3 * i + 1]
+        kept = thrice * y
+    }
+    others + kept
 }
