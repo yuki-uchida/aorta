@@ -1,0 +1,40 @@
+namespace turn_load
+
+fn signed_request(login: Login) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    begin(mut out, BIND, [7; 12])
+    number_attribute(mut out, CHANNEL_NUMBER, 0x4000_0000)
+    peer_address(mut out, 40_000)
+    sign(mut out, login)
+    out.into_vec()
+}
+
+fn a_login() -> Login { Login { realm: "bench", nonce: "n", key: [3; 16] } }
+
+test "a signed request is read back with its peer and its integrity holds" {
+    let bytes = signed_request(a_login())
+    let .Some(reply) = read_message(bytes.view_of()) else { assert(false); return }
+    assert(reply.kind == BIND && reply.peer == 40_000 && reply.integrity_at != 0)
+    assert(is_genuine(bytes.view_of(), reply.integrity_at, [3; 16]))
+    assert(!is_genuine(bytes.view_of(), reply.integrity_at, [4; 16]))
+}
+
+test "a message cut at any point or damaged in any byte is refused or read without trapping" {
+    let bytes = signed_request(a_login())
+    for n in 0..bytes.len() { assert(read_message(bytes.view_of()[0..n]) is .None) }
+    for i in 0..bytes.len() {
+        for bit in 0..8u32 {
+            let damaged = bytes.clone()
+            damaged[i] ^= 1u8 << bit.to_u8()
+            if read_message(damaged.view_of()) is .Some(reply) {
+                if reply.integrity_at != 0 { let _ = is_genuine(damaged.view_of(), reply.integrity_at, [3; 16]) }
+            }
+        }
+    }
+}
+
+test "a window takes each number once" {
+    let w = Window { top: 0, mask: 0 }
+    assert(w.accept(2) && w.accept(1) && !w.accept(2) && !w.accept(1))
+    assert(w.accept(100) && !w.accept(100) && w.accept(99))
+}

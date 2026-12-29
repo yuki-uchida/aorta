@@ -1,0 +1,154 @@
+/// The few STUN and TURN messages a load generator writes and reads (RFC 8489, RFC 8656), IPv4 only.
+/// `rtc.Turn` cannot send indications without binding a channel, nor give an allocation back.
+namespace turn_load
+
+priv const MAGIC: u32 = 0x2112_a442
+priv const ALLOCATE: u16 = 0x0003
+priv const REFRESH: u16 = 0x0004
+priv const PERMISSION: u16 = 0x0008
+priv const BIND: u16 = 0x0009
+priv const SEND_INDICATION: u16 = 0x0016
+priv const DATA_INDICATION: u16 = 0x0017
+priv const SUCCESS: u16 = 0x0100
+priv const ERROR: u16 = 0x0110
+
+priv const USERNAME: u16 = 0x0006
+priv const INTEGRITY: u16 = 0x0008
+priv const ERROR_CODE: u16 = 0x0009
+priv const CHANNEL_NUMBER: u16 = 0x000c
+priv const LIFETIME: u16 = 0x000d
+priv const PEER: u16 = 0x0012
+priv const DATA: u16 = 0x0013
+priv const REALM: u16 = 0x0014
+priv const NONCE: u16 = 0x0015
+priv const RELAYED: u16 = 0x0016
+priv const TRANSPORT: u16 = 0x0019
+
+/// The longest realm or nonce that is taken from a server.
+priv const MAX_TEXT: u64 = 512
+
+priv fn begin(mut out: std.bytes.Bytes, kind: u16, transaction: [u8; 12]) {
+    out.clear()
+    out.push_u16_be(kind)
+    out.push_u16_be(0)
+    out.push_u32_be(MAGIC)
+    for i in 0..12 { out.push_byte(transaction[i]) }
+}
+
+/// Writes the length of the attributes, as if the message ended `after` bytes from here.
+priv fn set_length(mut out: std.bytes.Bytes, after: u64) {
+    let length = (out.len() + after - 20).to_u16()
+    std.bytes.store_u16_be_slice(mut out.slice_mut(2, 4), 0, length)
+}
+
+priv fn attribute(mut out: std.bytes.Bytes, kind: u16, value: [u8]) {
+    out.push_u16_be(kind)
+    out.push_u16_be(value.len.to_u16())
+    out.push_bytes(value)
+    while out.len() % 4 != 0 { out.push_byte(0) }
+}
+
+/// An XOR-PEER-ADDRESS of `127.0.0.1:port`.
+priv fn peer_address(mut out: std.bytes.Bytes, port: u16) {
+    out.push_u16_be(PEER)
+    out.push_u16_be(8)
+    out.push_u16_be(1)
+    out.push_u16_be(port ^ 0x2112)
+    out.push_u32_be(0x7f00_0001 ^ MAGIC)
+}
+
+priv fn number_attribute(mut out: std.bytes.Bytes, kind: u16, value: u32) {
+    out.push_u16_be(kind)
+    out.push_u16_be(4)
+    out.push_u32_be(value)
+}
+
+/// Ends a request: MESSAGE-INTEGRITY with the long-term key, if the server has given its realm and nonce.
+priv fn sign(mut out: std.bytes.Bytes, login: Login) {
+    if login.nonce.is_empty() {
+        set_length(mut out, 0)
+        return
+    }
+    attribute(mut out, USERNAME, USER_NAME)
+    attribute(mut out, REALM, login.realm)
+    attribute(mut out, NONCE, login.nonce)
+    set_length(mut out, 24)
+    let tag = std.crypto.hmac_sha1(login.key, out.view_of())
+    attribute(mut out, INTEGRITY, tag)
+}
+
+/// What the server has said about who we are to it.
+priv struct Login {
+    realm: str,
+    nonce: str,
+    key: [u8; 16],
+}
+
+priv fn no_login() -> Login { Login { realm: "", nonce: "", key: [0; 16] } }
+
+/// A STUN message from the server. `data` is where the payload of a Data indication is.
+priv struct Reply {
+    kind: u16,
+    transaction: [u8; 12],
+    error: u16,
+    realm: str,
+    nonce: str,
+    relayed: u16,
+    peer: u16,
+    data: (u64, u64),
+    integrity_at: u64,
+}
+
+/// The port of a XOR address if it is an IPv4 address on this computer, else 0.
+priv fn loopback_port(value: [u8]) -> u16 {
+    if value.len != 8 || value[1] != 1 { return 0 }
+    if (std.bytes.load_u32_be(value, 4) ^ MAGIC) != 0x7f00_0001 { return 0 }
+    std.bytes.load_u16_be(value, 2) ^ 0x2112
+}
+
+/// Reads `d`, or `.None` if it is not a whole STUN message.
+priv fn read_message(d: [u8]) -> Option<Reply> {
+    if d.len < 20 || std.bytes.load_u32_be(d, 4) != MAGIC { return .None }
+    if std.bytes.load_u16_be(d, 2).to_u64() + 20 != d.len { return .None }
+    let transaction = [0u8; 12]
+    for i in 0..12 { transaction[i] = d[8 + i] }
+    let reply = Reply {
+        kind: std.bytes.load_u16_be(d, 0), transaction, error: 0, realm: "", nonce: "", relayed: 0, peer: 0,
+        data: (0, 0), integrity_at: 0,
+    }
+    let at: u64 = 20
+    while at + 4 <= d.len {
+        let kind = std.bytes.load_u16_be(d, at)
+        let len = std.bytes.load_u16_be(d, at + 2).to_u64()
+        let from = at + 4
+        if len > d.len - from { return .None }
+        let value = d[from..from + len]
+        if kind == ERROR_CODE && len >= 4 {
+            reply.error = (value[2] & 7).to_u16() * 100 + value[3].to_u16()
+        } else if kind == REALM || kind == NONCE {
+            if len > MAX_TEXT { return .None }
+            let text = std.bytes.to_str(value) catch { std.Malformed { .. } => return .None }
+            if kind == REALM { reply.realm = text } else { reply.nonce = text }
+        } else if kind == RELAYED {
+            reply.relayed = loopback_port(value)
+        } else if kind == PEER {
+            reply.peer = loopback_port(value)
+        } else if kind == DATA {
+            reply.data = (from, from + len)
+        } else if kind == INTEGRITY && len == 20 {
+            reply.integrity_at = at
+            return .Some(reply)
+        }
+        at = from + ((len + 3) / 4) * 4
+    }
+    .Some(reply)
+}
+
+/// Whether the MESSAGE-INTEGRITY of `d` at `at` was made with `key`.
+priv fn is_genuine(d: [u8], at: u64, key: [u8; 16]) -> bool {
+    if at < 20 || at + 24 > d.len { return false }
+    let signed = std.bytes.Bytes.with_capacity(at)
+    signed.push_bytes(d[0..at])
+    std.bytes.store_u16_be_slice(mut signed.slice_mut(2, 4), 0, (at + 4).to_u16())
+    std.crypto.hmac_sha1(key, signed.view_of()) == d[at + 4..at + 24]
+}

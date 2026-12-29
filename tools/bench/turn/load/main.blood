@@ -1,0 +1,775 @@
+/// Plays the clients and the peers of a TURN server on 127.0.0.1:PORT and checks every byte that goes through it.
+///
+/// `channel` sends a packet of 120 bytes each way 50 times a second on every allocation, `indication` does the same
+/// with Send and Data indications, `bulk` keeps 16 packets of 1200 bytes on their way through every channel and back,
+/// `allocate` makes allocations, sends one packet through and back and gives them up again, and `idle` only holds
+/// them. A line of JSON says when the measured time begins and ends, and another one two seconds later.
+namespace turn_load
+
+priv const USER_NAME: str = "user"
+priv const PASSWORD: str = "pass"
+priv const MS: u64 = 1_000_000
+priv const SECOND: u64 = 1_000_000_000
+priv const FRAME: u64 = 20 * MS
+priv const WARMUP: u64 = SECOND
+priv const AFTERWARDS: u64 = 2 * SECOND
+/// A request is sent this many times, the wait doubling from the first, before it has failed.
+priv const TRIES: u64 = 5
+priv const FIRST_WAIT: u64 = 300 * MS
+/// A server gets this long for one packet of `bulk` or `allocate` before it counts as lost.
+priv const LOST_AFTER: u64 = SECOND
+/// Permissions last five minutes and allocations ten.
+priv const RENEW: u64 = 240 * SECOND
+priv const SMALL: u64 = 120
+priv const LARGE: u64 = 1_200
+priv const HEADER: u64 = 24
+priv const WINDOW: u64 = 16
+priv const AT_ONCE: u64 = 16
+/// No more allocations are made after so many failed ones if none has worked.
+priv const MOST_FAILURES: u64 = 8
+priv const MOST_ALLOCATIONS: u64 = 4_000
+priv const MOST_NOTES: u64 = 20
+priv const MAX_DATAGRAM: u64 = 2_048
+/// Datagrams taken from one socket before the others get their turn.
+priv const BURST: u64 = 64
+/// The times are counted in steps of a microsecond up to a second.
+priv const BUCKETS: u64 = 1_000_000
+priv const DOWN: u64 = 1 << 63
+
+@derive(Copy, Eq)
+priv enum Work { Channel, Indication, Bulk, Allocate, Idle }
+
+@derive(Copy, Eq)
+priv enum Phase { Setting, Up, Releasing, Over }
+
+@derive(Copy, Eq, Show)
+priv enum Request { Allocate, Permission, Bind, Release, Refresh }
+
+/// A request that waits for its answer.
+priv struct Pending {
+    request: Request,
+    transaction: [u8; 12],
+    bytes: Vec<u8>,
+    tries: u64,
+    due: u64,
+}
+
+/// Which numbers of one direction have arrived, so that a packet that comes twice is not counted twice.
+@derive(Copy)
+pub struct Window {
+    top: u64,
+    mask: u64,
+}
+
+pub fn Window.accept(mut w: Window, number: u64) -> bool {
+    if number > w.top {
+        let shift = number - w.top
+        w.mask = if shift >= 64 { 0 } else { w.mask << shift }
+        w.mask |= 1
+        w.top = number
+        return true
+    }
+    let age = w.top - number
+    if age >= 64 { return true }
+    if (w.mask >> age) & 1 == 1 { return false }
+    w.mask |= 1 << age
+    true
+}
+
+priv struct Alloc {
+    client: std.os.Fd,
+    peer: std.os.Fd,
+    peer_port: u16,
+    relay: u16,
+    phase: Phase,
+    login: Login,
+    pending: Option<Pending>,
+    /// Requests that follow the pending one.
+    retries: u64,
+    since: u64,
+    renew_at: u64,
+    up_number: u64,
+    down_number: u64,
+    up: Window,
+    down: Window,
+    /// The packets of `bulk` and of `allocate` that are on their way: number and time.
+    flying: Vec<(u64, u64)>,
+}
+
+/// Counts of times in microseconds.
+priv struct Times {
+    buckets: Vec<u32>,
+    count: u64,
+    max: u64,
+}
+
+priv fn Times.new() -> Times { Times { buckets: Vec.filled<u32>(BUCKETS, 0), count: 0, max: 0 } }
+
+priv fn Times.add(mut t: Times, us: u64) {
+    let i = std.num.min<u64>(us, BUCKETS - 1)
+    t.buckets[i] = t.buckets[i].saturating_add(1)
+    t.count += 1
+    t.max = std.num.max<u64>(t.max, us)
+}
+
+priv fn Times.percentile(t: Times, percent: u64) -> u64 {
+    if t.count == 0 { return 0 }
+    let wanted = t.count * percent / 100
+    let seen: u64 = 0
+    for i in 0..BUCKETS {
+        seen += t.buckets[i].to_u64()
+        if seen > wanted { return i }
+    }
+    t.max
+}
+
+priv fn Times.clear(mut t: Times) {
+    for i in 0..BUCKETS { t.buckets[i] = 0 }
+    t.count = 0
+    t.max = 0
+}
+
+priv struct Load {
+    port: u16,
+    work: Work,
+    size: u64,
+    poller: std.sys.Poller,
+    allocs: Vec<Alloc>,
+    /// Makes transaction numbers that no other run has.
+    salt: u32,
+    transactions: u64,
+    failed: u64,
+    wrong: u64,
+    twice: u64,
+    unsent: u64,
+    sent: u64,
+    back: u64,
+    times: Times,
+    /// How long after its moment a packet of `channel` or `indication` left.
+    lag: Times,
+    busy_ns: u64,
+    since_report: u64,
+    notes: u64,
+    sending: bool,
+    cycling: bool,
+    /// The moment of the first packet of the schedule, and how many have been sent since.
+    started: u64,
+    slot: u64,
+    out: std.bytes.Bytes,
+    inbox: std.bytes.Bytes,
+    ready: Vec<std.sys.PollEvent>,
+    said: Vec<str>,
+}
+
+priv fn print_all(mut said: Vec<str>) needs { std.sys.Stdio } {
+    for line in said { std.sys.Stdio.write_out(std.bytes.of_str("${line}\n")) ?? () }
+    said.clear()
+}
+
+/// Says what went wrong with allocation `i`, at most `MOST_NOTES` times.
+priv fn Load.note(mut l: Load, event: str, i: u64, why: str) {
+    l.notes += 1
+    if l.notes > MOST_NOTES { return }
+    let json = std.json.Writer.new()
+    json.begin_object()
+    json.field_str("event", event)
+    json.field_u64("allocation", i)
+    json.field_str("why", why)
+    json.end_object()
+    l.said.push(json.finish())
+}
+
+/// A socket of this computer that does not wait.
+priv fn udp_socket() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+    if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    }
+    fd
+}
+
+priv fn Load.watch(mut l: Load, i: u64, which: u64) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let fd = if which == 0 { std.os.Fd.borrow(l.allocs[i].client) } else { std.os.Fd.borrow(l.allocs[i].peer) }
+    std.sys.Poll.register_fd(mut l.poller, fd, std.sys.Token { raw: i * 2 + which }, std.sys.Interest.of(.Readable))?
+}
+
+/// A socket that talks to the server.
+priv fn Load.open_client(l: Load) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd: std.os.Fd = udp_socket()?
+    if (try std.sys.Net.connect_fd(fd, std.sys.SocketAddr.localhost(l.port))) is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    }
+    fd
+}
+
+/// Adds allocation number `allocs.len()` and asks for it.
+priv fn Load.add(mut l: Load, now: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let client: std.os.Fd = l.open_client()?
+    let peer: std.os.Fd = match try udp_socket() {
+        .Ok(fd) => fd,
+        .Err(e) => {
+            std.sys.Net.close_quiet(move client)
+            fail e
+        },
+    }
+    let i = l.allocs.len()
+    l.allocs.push(Alloc {
+        client, peer, peer_port: 0, relay: 0, phase: .Setting, login: no_login(), pending: .None, retries: 0, since: now,
+        renew_at: u64.MAX, up_number: 0, down_number: 0, up: Window { top: 0, mask: 0 }, down: Window { top: 0, mask: 0 }, flying: [],
+    })
+    l.allocs[i].peer_port = std.sys.Net.local_port(l.allocs[i].peer)?
+    l.watch(i, 0)?
+    l.watch(i, 1)?
+    l.ask(i, now, .Allocate)
+}
+
+/// A new cycle of `allocate`: the same peer, a new client, a new allocation.
+priv fn Load.again(mut l: Load, i: u64, now: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Poll.deregister_fd(mut l.poller, std.os.Fd.borrow(l.allocs[i].client))?
+    let fresh: std.os.Fd = l.open_client()?
+    let old = std.mem.replace(mut l.allocs[i].client, fresh)
+    std.sys.Net.close_quiet(move old)
+    l.watch(i, 0)?
+    l.allocs[i].phase = .Setting
+    l.allocs[i].login = no_login()
+    l.allocs[i].pending = .None
+    l.allocs[i].retries = 0
+    l.allocs[i].since = now
+    l.allocs[i].flying.clear()
+    l.sent += 1
+    l.ask(i, now, .Allocate)
+}
+
+/// Writes `request` for allocation `i`, sends it and waits for the answer.
+priv fn Load.ask(mut l: Load, i: u64, now: u64, request: Request) needs { std.sys.Net } {
+    l.transactions += 1
+    let transaction = [0u8; 12]
+    for k in 0..4 { transaction[k] = ((l.salt >> (8 * k.to_u32())) & 0xff).to_u8() }
+    for k in 0..8 { transaction[4 + k] = ((l.transactions >> (8 * k.to_u32())) & 0xff).to_u8() }
+    let out = std.bytes.Bytes.new()
+    let kind: u16 = match request { .Allocate => ALLOCATE, .Permission => PERMISSION, .Bind => BIND, .Release | .Refresh => REFRESH }
+    begin(mut out, kind, transaction)
+    match request {
+        .Allocate => number_attribute(mut out, TRANSPORT, 17 << 24),
+        .Permission => peer_address(mut out, l.allocs[i].peer_port),
+        .Bind => {
+            number_attribute(mut out, CHANNEL_NUMBER, channel_of(i).to_u32() << 16)
+            peer_address(mut out, l.allocs[i].peer_port)
+        },
+        .Release => number_attribute(mut out, LIFETIME, 0),
+        .Refresh => number_attribute(mut out, LIFETIME, 600),
+    }
+    sign(mut out, l.allocs[i].login)
+    let bytes = out.into_vec()
+    l.put(i, 0, bytes.view_of())
+    l.allocs[i].pending = .Some(Pending { request, transaction, bytes, tries: 1, due: now + FIRST_WAIT })
+}
+
+/// Sends from the client (0) or the peer (1) of allocation `i`. A socket that has no room loses the packet.
+priv fn Load.put(mut l: Load, i: u64, which: u64, bytes: [u8]) -> bool needs { std.sys.Net } {
+    let sent = if which == 0 { try std.sys.Net.send(l.allocs[i].client, bytes) } else { try std.sys.Net.send(l.allocs[i].peer, bytes) }
+    if sent is .Ok(_) { return true }
+    l.unsent += 1
+    false
+}
+
+priv fn channel_of(i: u64) -> u16 { 0x4000 + (i % 0x1000).to_u16() }
+
+priv fn Load.fail_alloc(mut l: Load, i: u64, why: str) {
+    l.note("refused", i, why)
+    l.failed += 1
+    l.allocs[i].pending = .None
+    l.allocs[i].phase = .Over
+    l.allocs[i].flying.clear()
+}
+
+/// The next step of setting up, or of renewing, after `done` has been answered.
+priv fn Load.next(mut l: Load, i: u64, now: u64, done: Request) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let renewing = l.allocs[i].phase == .Up
+    match done {
+        .Allocate => l.ask(i, now, .Permission),
+        .Permission => {
+            if l.work == .Indication {
+                if renewing { l.ask(i, now, .Refresh) } else { l.up(i, now) }
+            } else {
+                l.ask(i, now, .Bind)
+            }
+        },
+        .Bind => if renewing { l.ask(i, now, .Refresh) } else { l.up(i, now) },
+        .Release => {
+            l.allocs[i].phase = .Over
+            if l.work == .Allocate {
+                l.back += 1
+                l.times.add((now - l.allocs[i].since) / 1000)
+                if l.cycling { l.again(i, now)? }
+            }
+        },
+        .Refresh => {},
+    }
+}
+
+priv fn Load.up(mut l: Load, i: u64, now: u64) needs { std.sys.Net } {
+    l.allocs[i].phase = .Up
+    l.allocs[i].renew_at = now + RENEW
+    if l.work == .Allocate { l.fly(i, now) }
+}
+
+/// Reads an answer to the pending request.
+priv fn Load.answer(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let .Some(reply) = read_message(d) else {
+        l.wrong += 1
+        return
+    }
+    let .Some(pending) = l.allocs[i].pending else { return }
+    if reply.transaction != pending.transaction { return }
+    let request = pending.request
+    let method: u16 = std.bytes.load_u16_be(pending.bytes.view_of(), 0)
+    if reply.kind == method + ERROR {
+        // 401 asks us who we are, 438 gives a new nonce.
+        if (reply.error == 401 && l.allocs[i].login.nonce.is_empty()) || reply.error == 438 {
+            if !reply.realm.is_empty() { l.allocs[i].login.realm = reply.realm }
+            l.allocs[i].login.nonce = reply.nonce
+            l.allocs[i].login.key = std.crypto.md5(std.bytes.of_str("${USER_NAME}:${l.allocs[i].login.realm}:${PASSWORD}").view_of())
+            l.allocs[i].retries += 1
+            if l.allocs[i].retries <= 4 {
+                l.ask(i, now, request)
+                return
+            }
+        }
+        l.fail_alloc(i, "${request} answered with error ${reply.error}")
+        return
+    }
+    if reply.kind != method + SUCCESS { return }
+    if reply.integrity_at == 0 || !is_genuine(d, reply.integrity_at, l.allocs[i].login.key) {
+        l.fail_alloc(i, "${request} answered without a right MESSAGE-INTEGRITY")
+        return
+    }
+    l.allocs[i].pending = .None
+    l.allocs[i].retries = 0
+    if request == .Allocate {
+        if reply.relayed == 0 {
+            l.fail_alloc(i, "no relayed address on this computer")
+            return
+        }
+        l.allocs[i].relay = reply.relayed
+        // Only what comes from the relay reaches the peer.
+        std.sys.Net.connect_fd(l.allocs[i].peer, std.sys.SocketAddr.localhost(reply.relayed))?
+    }
+    l.next(i, now, request)?
+}
+
+/// Appends a packet: who, which number and direction, when, and a pattern made from the first two.
+priv fn write_payload(mut out: std.bytes.Bytes, i: u64, number: u64, at: u64, size: u64) {
+    out.push_u64_be(i)
+    out.push_u64_be(number)
+    out.push_u64_be(at)
+    let x = pattern_of(i, number)
+    for _ in 0..(size - HEADER) / 8 {
+        x = step(x)
+        out.push_u64_be(x)
+    }
+}
+
+priv fn pattern_of(i: u64, number: u64) -> u64 {
+    i.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ number.wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+}
+
+priv fn step(x: u64) -> u64 { (x ^ (x >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9) }
+
+/// The number and time of a packet that is exactly as it was written for allocation `i` in `direction`.
+priv fn read_payload(d: [u8], i: u64, direction: u64, size: u64) -> Option<(u64, u64)> {
+    if d.len != size || std.bytes.load_u64_be(d, 0) != i { return .None }
+    let number = std.bytes.load_u64_be(d, 8)
+    if number & DOWN != direction { return .None }
+    let x = pattern_of(i, number)
+    let at: u64 = HEADER
+    while at < size {
+        x = step(x)
+        if std.bytes.load_u64_be(d, at) != x { return .None }
+        at += 8
+    }
+    .Some((number ^ direction, std.bytes.load_u64_be(d, 16)))
+}
+
+/// Starts a packet to the other side as ChannelData or, for `indication` from the client, a Send indication.
+priv fn Load.wrap(mut l: Load, i: u64, number: u64, now: u64) {
+    l.out.clear()
+    if l.work == .Indication {
+        let transaction = [0u8; 12]
+        l.transactions += 1
+        for k in 0..8 { transaction[4 + k] = ((l.transactions >> (8 * k.to_u32())) & 0xff).to_u8() }
+        begin(mut l.out, SEND_INDICATION, transaction)
+        peer_address(mut l.out, l.allocs[i].peer_port)
+        l.out.push_u16_be(DATA)
+        l.out.push_u16_be(l.size.to_u16())
+        write_payload(mut l.out, i, number, now, l.size)
+        set_length(mut l.out, 0)
+    } else {
+        l.out.push_u16_be(channel_of(i))
+        l.out.push_u16_be(l.size.to_u16())
+        write_payload(mut l.out, i, number, now, l.size)
+    }
+}
+
+/// Sends the next packet from the client of allocation `i` towards its peer.
+priv fn Load.send_up(mut l: Load, i: u64, now: u64) -> bool needs { std.sys.Net } {
+    let number = l.allocs[i].up_number + 1
+    l.wrap(i, number, now)
+    let out = std.mem.replace(mut l.out, std.bytes.Bytes.new())
+    let sent = l.put(i, 0, out.view_of())
+    l.out = out
+    if sent { l.allocs[i].up_number = number }
+    sent
+}
+
+/// Sends the next packet from the peer of allocation `i` to its relay.
+priv fn Load.send_down(mut l: Load, i: u64, now: u64) -> bool needs { std.sys.Net } {
+    let number = l.allocs[i].down_number + 1
+    l.out.clear()
+    write_payload(mut l.out, i, number | DOWN, now, l.size)
+    let out = std.mem.replace(mut l.out, std.bytes.Bytes.new())
+    let sent = l.put(i, 1, out.view_of())
+    l.out = out
+    if sent { l.allocs[i].down_number = number }
+    sent
+}
+
+/// One packet of `bulk` or `allocate` that has to come back to the client.
+priv fn Load.fly(mut l: Load, i: u64, now: u64) needs { std.sys.Net } {
+    if !l.send_up(i, now) { return }
+    l.allocs[i].flying.push((l.allocs[i].up_number, now))
+    if l.work == .Bulk { l.sent += 1 }
+}
+
+priv fn Load.fill(mut l: Load, i: u64, now: u64) needs { std.sys.Net } {
+    while l.sending && l.allocs[i].flying.len() < WINDOW {
+        let before = l.allocs[i].flying.len()
+        l.fly(i, now)
+        if l.allocs[i].flying.len() == before { return }
+    }
+}
+
+/// The peer's datagram: what the client sent, without the TURN around it.
+priv fn Load.at_peer(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.Net } {
+    let .Some((number, at)) = read_payload(d, i, 0, l.size) else {
+        l.wrong += 1
+        return
+    }
+    if number > l.allocs[i].up_number || at > now { l.wrong += 1; return }
+    if !l.allocs[i].up.accept(number) { l.twice += 1; return }
+    if l.work == .Channel || l.work == .Indication {
+        l.back += 1
+        l.times.add((now - at) / 1000)
+    } else {
+        // `bulk` and `allocate` send it back as it is.
+        let _ = l.put(i, 1, d)
+    }
+}
+
+/// Where the payload of a datagram from the server is, and `.None` if it is not one of this channel or peer.
+priv fn Load.payload_in(l: Load, i: u64, d: [u8]) -> Option<(u64, u64)> {
+    if d.len >= 4 && d[0] >= 0x40 && d[0] <= 0x7f {
+        if std.bytes.load_u16_be(d, 0) != channel_of(i) { return .None }
+        let len = std.bytes.load_u16_be(d, 2).to_u64()
+        // A server may pad it to a multiple of four.
+        if 4 + len > d.len || d.len > 4 + len + 3 { return .None }
+        return .Some((4, 4 + len))
+    }
+    let reply = read_message(d) ?? return .None
+    if reply.kind != DATA_INDICATION || reply.peer != l.allocs[i].peer_port || reply.data.0 == 0 { return .None }
+    .Some(reply.data)
+}
+
+priv fn Load.at_client(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    // STUN begins with two zero bits.
+    let is_answer = d.len >= 20 && d[0] < 0x40 && std.bytes.load_u16_be(d, 0) != DATA_INDICATION
+    if is_answer {
+        l.answer(i, now, d)?
+        return
+    }
+    let .Some((from, to)) = l.payload_in(i, d) else {
+        l.wrong += 1
+        return
+    }
+    if l.work == .Channel || l.work == .Indication {
+        let .Some((number, at)) = read_payload(d[from..to], i, DOWN, l.size) else {
+            l.wrong += 1
+            return
+        }
+        if number > l.allocs[i].down_number || at > now { l.wrong += 1; return }
+        if !l.allocs[i].down.accept(number) { l.twice += 1; return }
+        l.back += 1
+        l.times.add((now - at) / 1000)
+        return
+    }
+    let .Some((number, at)) = read_payload(d[from..to], i, 0, l.size) else {
+        l.wrong += 1
+        return
+    }
+    if number > l.allocs[i].up_number || at > now { l.wrong += 1; return }
+    if !l.allocs[i].down.accept(number) { l.twice += 1; return }
+    l.land(i, number)
+    if l.work == .Bulk {
+        l.back += 1
+        l.times.add((now - at) / 1000)
+        l.fill(i, now)
+    } else if l.allocs[i].phase == .Up {
+        l.allocs[i].phase = .Releasing
+        l.ask(i, now, .Release)
+    }
+}
+
+priv fn Load.land(mut l: Load, i: u64, number: u64) {
+    for k in 0..l.allocs[i].flying.len() {
+        if l.allocs[i].flying[k].0 == number {
+            let _ = l.allocs[i].flying.try_remove(k)
+            return
+        }
+    }
+}
+
+/// Takes what has arrived at one socket.
+priv fn Load.receive(mut l: Load, token: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let i = token / 2
+    for _ in 0..BURST {
+        l.inbox.clear()
+        let got = if token % 2 == 0 {
+            try std.sys.Net.recv_upto(l.allocs[i].client, mut l.inbox, MAX_DATAGRAM)
+        } else {
+            try std.sys.Net.recv_upto(l.allocs[i].peer, mut l.inbox, MAX_DATAGRAM)
+        }
+        match got {
+            .Ok(_) => {},
+            .Err(e) => {
+                if e.kind is .WouldBlock { return }
+                // A port that nobody listens on any more says so once for each packet sent to it.
+                if l.notes < MOST_NOTES { l.note("lost_socket", i, "${e.kind}") }
+                continue
+            },
+        }
+        let now = std.sys.Clock.now()
+        let inbox = std.mem.replace(mut l.inbox, std.bytes.Bytes.new())
+        if token % 2 == 0 {
+            l.at_client(i, now, inbox.view_of())?
+        } else {
+            l.at_peer(i, now, inbox.view_of())
+        }
+        l.inbox = inbox
+    }
+}
+
+/// Sends the packets whose moment has come. Every allocation has two moments in a frame, one for each way.
+priv fn Load.pace(mut l: Load, now: u64) needs { std.sys.Net } {
+    let count = l.allocs.len()
+    loop {
+        let due = l.started + l.slot * FRAME / (2 * count)
+        if due > now { return }
+        let turn = l.slot % (2 * count)
+        let i = turn % count
+        l.slot += 1
+        if l.allocs[i].phase != .Up { continue }
+        let sent = if turn < count { l.send_up(i, now) } else { l.send_down(i, now) }
+        if sent {
+            l.sent += 1
+            l.lag.add((now - due) / 1000)
+        }
+    }
+}
+
+/// Retransmits, gives up, renews, and counts what `bulk` and `allocate` have lost.
+priv fn Load.timers(mut l: Load, now: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    for i in 0..l.allocs.len() {
+        let due = if l.allocs[i].pending is .Some(p) { p.due } else { u64.MAX }
+        if due <= now {
+            let .Some(pending) = std.mem.take(mut l.allocs[i].pending) else { continue }
+            if pending.tries >= TRIES {
+                l.fail_alloc(i, "${pending.request} got no answer")
+            } else {
+                let _ = l.put(i, 0, pending.bytes.view_of())
+                let tries = pending.tries + 1
+                let due = now + (FIRST_WAIT << pending.tries.to_u32())
+                let Pending { request, transaction, bytes, .. } = pending
+                l.allocs[i].pending = .Some(Pending { request, transaction, bytes, tries, due })
+            }
+        }
+        if l.allocs[i].phase == .Up && l.allocs[i].pending is .None && l.allocs[i].renew_at <= now {
+            l.allocs[i].renew_at = now + RENEW
+            l.ask(i, now, .Permission)
+        }
+        let late = l.allocs[i].flying.len() > 0 && l.allocs[i].flying[0].1 + LOST_AFTER <= now
+        if late {
+            l.allocs[i].flying.retain(|f| f.1 + LOST_AFTER > now)
+            if l.work == .Bulk {
+                l.fill(i, now)
+            } else if l.allocs[i].phase == .Up {
+                // The one packet of the cycle is lost: the allocation is still given back.
+                l.note("lost", i, "the packet through the new allocation never came back")
+                l.failed += 1
+                l.allocs[i].phase = .Releasing
+                l.ask(i, now, .Release)
+            }
+        }
+        if l.work == .Allocate && l.cycling && l.allocs[i].phase == .Over { l.again(i, now)? }
+    }
+}
+
+/// Waits for datagrams until `until` at the latest, and handles them and everything that is due.
+priv fn Load.turn(mut l: Load, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let paced = l.sending && (l.work == .Channel || l.work == .Indication)
+    // `WSAPoll` waits whole milliseconds at best, so the packets of a schedule are waited for by asking again.
+    let wait = if paced { 0 } else { std.num.min<u64>(until.saturating_sub(std.sys.Clock.now()), 50 * MS) }
+    let _ = std.sys.Poll.wait(mut l.poller, mut l.ready, .Some(wait))?
+    let woke = std.sys.Clock.now()
+    let worked = l.ready.len() > 0
+    let ready = std.mem.replace(mut l.ready, [])
+    for event in ready { l.receive(event.token.raw)? }
+    l.ready = ready
+    let now = std.sys.Clock.now()
+    if paced { l.pace(now) }
+    l.timers(now)?
+    if worked { l.busy_ns += std.sys.Clock.now() - woke }
+    print_all(mut l.said)
+}
+
+priv fn Load.go_on(mut l: Load, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    while std.sys.Clock.now() < until { l.turn(until)? }
+}
+
+priv fn Load.up_count(l: Load) -> u64 { l.allocs.count(|a| a.phase == .Up) }
+
+/// Says `event` with the counts since the start and the times since the last report.
+priv fn Load.report(mut l: Load, event: str, now: u64) {
+    let json = std.json.Writer.new()
+    json.begin_object()
+    json.field_str("event", event)
+    json.field_u64("allocations", l.allocs.len())
+    json.field_u64("up", l.up_count())
+    json.field_u64("failed", l.failed)
+    json.field_u64("wrong", l.wrong)
+    json.field_u64("twice", l.twice)
+    json.field_u64("unsent", l.unsent)
+    json.field_u64("sent", l.sent)
+    json.field_u64("back", l.back)
+    json.field_u64("median_us", l.times.percentile(50))
+    json.field_u64("p99_us", l.times.percentile(99))
+    json.field_u64("max_us", l.times.max)
+    json.field_u64("lag_p99_us", l.lag.percentile(99))
+    json.field_u64("busy_percent", l.busy_ns * 100 / std.num.max<u64>(now - l.since_report, 1))
+    json.end_object()
+    l.said.push(json.finish())
+    l.times.clear()
+    l.lag.clear()
+    l.busy_ns = 0
+    l.since_report = now
+}
+
+priv fn Load.print(mut l: Load, event: str) needs { std.sys.Clock, std.sys.Stdio } {
+    l.report(event, std.sys.Clock.now())
+    print_all(mut l.said)
+}
+
+/// Makes `count` allocations that stay, a few at a time.
+priv fn Load.gather(mut l: Load, count: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        let setting = l.allocs.count(|a| a.phase == .Setting)
+        let hopeless = l.failed >= MOST_FAILURES && l.up_count() == 0
+        let wanted = l.allocs.len() < count && !hopeless
+        if !wanted && setting == 0 { return }
+        if wanted && setting < AT_ONCE {
+            l.add(std.sys.Clock.now())?
+            l.turn(0)?
+        } else {
+            l.turn(std.sys.Clock.now() + SECOND)?
+        }
+    }
+}
+
+/// Gives every allocation back, so that the server is empty for the next run.
+priv fn Load.release(mut l: Load) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    for i in 0..l.allocs.len() {
+        if l.allocs[i].phase != .Up { continue }
+        l.allocs[i].phase = .Releasing
+        l.ask(i, now, .Release)
+    }
+    let until = now + SECOND
+    while std.sys.Clock.now() < until && l.allocs.any(|a| a.phase == .Releasing && a.pending is .Some(_)) { l.turn(until)? }
+}
+
+/// Does the work with `count` allocations for `time` and says how it went. `.False` if no allocation worked.
+priv fn Load.run(mut l: Load, count: u64, time: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    if l.work == .Allocate {
+        l.cycling = true
+        let now = std.sys.Clock.now()
+        for _ in 0..count { l.add(now)?; l.sent += 1 }
+    } else {
+        l.gather(count)?
+        if l.up_count() == 0 { return false }
+        l.started = std.sys.Clock.now()
+        l.sending = l.work != .Idle
+        if l.work == .Bulk {
+            for i in 0..l.allocs.len() { if l.allocs[i].phase == .Up { l.fill(i, l.started) } }
+        }
+    }
+    l.go_on(std.sys.Clock.now() + WARMUP)?
+    l.print("begin")
+    l.go_on(std.sys.Clock.now() + time)?
+    l.print("end")
+    l.sending = false
+    l.cycling = false
+    if l.work == .Idle {
+        // One packet each way shows that the allocations are still there.
+        let now = std.sys.Clock.now()
+        for i in 0..l.allocs.len() {
+            if l.allocs[i].phase != .Up { continue }
+            if l.send_up(i, now) { l.sent += 1 }
+            if l.send_down(i, now) { l.sent += 1 }
+            if i % 32 == 31 { l.turn(std.sys.Clock.now())? }
+        }
+        l.work = .Channel
+    }
+    l.go_on(std.sys.Clock.now() + AFTERWARDS)?
+    l.print("over")
+    if l.work != .Allocate { l.release()? }
+    print_all(mut l.said)
+    true
+}
+
+priv fn close(move l: Load) needs { std.sys.Net, std.sys.Poll } {
+    let Load { allocs, poller, .. } = l
+    for a in move allocs {
+        let Alloc { client, peer, .. } = a
+        std.sys.Net.close_quiet(move client)
+        std.sys.Net.close_quiet(move peer)
+    }
+    std.sys.Poll.close(mut poller) ?? ()
+}
+
+/// Usage: turn_load PORT channel|indication|bulk|allocate|idle ALLOCATIONS SECONDS
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Env, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() != 4 { return 2 }
+    let work: Work = match args[1] {
+        "channel" => .Channel, "indication" => .Indication, "bulk" => .Bulk, "allocate" => .Allocate, "idle" => .Idle,
+        _ => return 2,
+    }
+    let port = std.num.parse_u64(args[0])?.to_u16()
+    let count = std.num.parse_u64(args[2])?
+    let time = std.num.parse_u64(args[3])? * SECOND
+    if count == 0 || count > MOST_ALLOCATIONS { return 2 }
+    let random = std.sys.Random.bytes(4)?
+    let l = Load {
+        port, work, size: if work == .Bulk { LARGE } else { SMALL }, poller: std.sys.Poll.open()?, allocs: [],
+        salt: std.bytes.load_u32_be(random.view_of(), 0), transactions: 0, failed: 0, wrong: 0, twice: 0, unsent: 0, sent: 0, back: 0,
+        times: Times.new(), lag: Times.new(), busy_ns: 0, since_report: std.sys.Clock.now(), notes: 0, sending: false, cycling: false,
+        started: 0, slot: 0, out: std.bytes.Bytes.new(), inbox: std.bytes.Bytes.new(), ready: [], said: [],
+    }
+    let outcome = try l.run(count, time)
+    print_all(mut l.said)
+    close(move l)
+    if outcome? { 0 } else { 1 }
+}

@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.25"
-    members: ["lib/*", "apps/*", "tools/e2e/*", "tools/bench/*", "tools/bench/rtc/*"]
+    members: ["lib/*", "apps/*", "tools/e2e/*", "tools/bench/*", "tools/bench/rtc/*", "tools/bench/turn/*"]
 }

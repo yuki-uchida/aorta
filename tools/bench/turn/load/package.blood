@@ -1,0 +1,7 @@
+/// The client and the peers of the TURN server benchmark: many allocations at once, on one thread.
+Package {
+    name: "turn_load"
+    version: "0.1.0"
+    entry: "turn_load.main"
+    caps: [.Clock, .Net, .Stdio, .Env, .Random]
+}
