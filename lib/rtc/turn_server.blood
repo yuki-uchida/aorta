@@ -126,8 +126,6 @@ pub struct TurnServer {
     priv free: Vec<u64>,
     priv clients: std.SecureMap<Addr, u64>,
     priv users: std.SecureMap<str, u64>,
-    /// The addresses we have lent. None of them may become a client, or relays could be chained into a loop.
-    priv relays: std.SecureMap<Addr, u64>,
     priv hash_key: std.crypto.SipKey,
     priv indications: u64,
     /// No allocation ends before this.
@@ -195,7 +193,7 @@ pub fn TurnServer.new(move config: TurnServerConfig, secret: [u8; 32], now: u64,
         realm: config.realm.clone(), logins, peers: config.peers, has_v6: config.has_v6,
         max_allocations: config.max_allocations, max_per_user: config.max_per_user, secret, start: now,
         unix_start: unix_now, slots: [], free: [], clients: std.SecureMap.with_key(hash_key),
-        users: std.SecureMap.with_key(hash_key), relays: std.SecureMap.with_key(hash_key), hash_key,
+        users: std.SecureMap.with_key(hash_key), hash_key,
         indications: 0, next_end: u64.MAX, walked: 0,
     }
 }
@@ -239,7 +237,6 @@ pub fn TurnServer.opened(mut s: TurnServer, now: u64, relay: u64, at: Addr, mut 
     let relayed = Addr { via: .Udp, is_v6: at.is_v6, ip: at.ip, port: at.port }
     s.slots[i].state = .Open
     s.slots[i].relayed = relayed
-    s.relays.insert(relayed, i)
     s.allocated(now, i, s.slots[i].transaction, mut out)
 }
 
@@ -305,7 +302,6 @@ priv fn TurnServer.release(mut s: TurnServer, i: u64, mut out: Vec<TurnStep>) {
 
 priv fn TurnServer.forget_allocation(mut s: TurnServer, i: u64) {
     let _ = s.clients.remove(s.slots[i].client)
-    if s.slots[i].state == .Open { let _ = s.relays.remove(s.slots[i].relayed) }
     let user = s.user_of(s.slots[i].username)
     let count = s.users.get_cloned(user) ?? 0
     if count <= 1 {
@@ -372,7 +368,9 @@ priv fn TurnServer.data_indication(mut s: TurnServer, from: Addr, data: [u8]) ->
     msg.into_vec()
 }
 
-/// `.None` unless the whole of `d` is one STUN message. A wrong FINGERPRINT makes it none (RFC 8489, section 6.3).
+/// `.None` unless the whole of `d` is one STUN message. A wrong FINGERPRINT makes it none (RFC 8489, section 6.3), but
+/// that of a Send indication is not looked at: we don't need it, UDP and TCP check the bytes already, and it costs 9 ns
+/// a byte.
 priv fn ts_read(d: [u8]) -> Option<TsMessage> requires d.len >= 20 {
     let body = std.bytes.load_u16_be(d, 2).to_u64()
     if body % 4 != 0 || d.len != 20 + body { return .None }
@@ -389,7 +387,8 @@ priv fn ts_read(d: [u8]) -> Option<TsMessage> requires d.len >= 20 {
         if padded > d.len - at - 4 { return .None }
         let value = TsSpan { from: at + 4, len }
         if kind == ATTR_FINGERPRINT {
-            if len != 4 || at + 8 != d.len || !verify_fingerprint(d, at) { return .None }
+            if len != 4 || at + 8 != d.len { return .None }
+            if m.kind != TURN_TYPE_SEND_INDICATION && !verify_fingerprint(d, at) { return .None }
         } else if m.integrity_at is .Some(_) {
             // RFC 8489, section 14.5: what follows MESSAGE-INTEGRITY is ignored.
         } else if kind == ATTR_MESSAGE_INTEGRITY {
@@ -508,13 +507,11 @@ priv fn TurnServer.request(mut s: TurnServer, now: u64, from: Addr, d: [u8], m: 
         .Some(i) => Option.Some(s.slots[i].key),
         .None => key_of(s, username),
     }
-    let expected: [u8] = s.realm
-    if found is .None || !std.bytes.eq(d[realm.from..realm.from + realm.len], expected) {
-        s.challenge(now, from, m, 401, mut out)
-        return
-    }
+    // Checked also for a name we don't know, so that the time of the answer doesn't tell which names exist.
     let key = found ?? [0; 16]
-    if !verify_integrity_key(d, integrity_at, key) {
+    let is_signed = verify_integrity_key(d, integrity_at, key)
+    let expected: [u8] = s.realm
+    if found is .None || !is_signed || !std.bytes.eq(d[realm.from..realm.from + realm.len], expected) {
         s.challenge(now, from, m, 401, mut out)
         return
     }
@@ -693,6 +690,15 @@ priv fn TurnServer.set_end(mut s: TurnServer, now: u64, i: u64, lifetime: u32) {
     s.next_end = std.num.min<u64>(s.next_end, s.slots[i].until)
 }
 
+/// Whether this client is one of the relays we have lent.
+priv fn TurnServer.is_relay(s: TurnServer, a: Addr) -> bool {
+    if a.via != .Udp { return false }
+    for slot in s.slots {
+        if slot.state == .Open && slot.relayed == a { return true }
+    }
+    false
+}
+
 /// The checks of RFC 8656, section 7.2, in its order.
 priv fn TurnServer.allocate(mut s: TurnServer, now: u64, from: Addr, d: [u8], m: TsMessage, username: str, key: [u8; 16],
     mut out: Vec<TurnStep>) {
@@ -727,7 +733,7 @@ priv fn TurnServer.allocate(mut s: TurnServer, now: u64, from: Addr, d: [u8], m:
         return
     }
     // RFC 8656, sections 21.1.7 and 21.4: no loop through a tunnel or through one of our own relays.
-    if is_tunnel(from) || (from.via == .Udp && s.relays.contains(from)) {
+    if is_tunnel(from) || s.is_relay(from) {
         ts_error(from, method, tx, 403, key, mut out)
         return
     }
@@ -857,6 +863,8 @@ priv fn TurnServer.permit(mut s: TurnServer, i: u64, now: u64, ip: [u8; 16]) {
             return
         }
     }
+    // Most allocations have one peer, and a new list has room for more.
+    if s.slots[i].permissions.is_empty() { s.slots[i].permissions = Vec.with_capacity(1) }
     s.slots[i].permissions.push(TsPermission { ip, until })
 }
 
@@ -889,6 +897,10 @@ priv fn TurnServer.create_permission(mut s: TurnServer, now: u64, i: u64, d: [u8
     let peers = peers_of(d, m) ?? []
     if peers.is_empty() {
         ts_error(client, m.kind, m.transaction, 400, key, mut out)
+        return
+    }
+    if peers.len() > TS_MAX_PERMISSIONS {
+        ts_error(client, m.kind, m.transaction, 508, key, mut out)
         return
     }
     for peer in peers {
@@ -959,7 +971,10 @@ priv fn TurnServer.channel_bind(mut s: TurnServer, now: u64, i: u64, d: [u8], m:
     let until = now.saturating_add(TS_CHANNEL_NS)
     match found {
         .Some(at) => s.slots[i].channels[at].until = until,
-        .None => s.slots[i].channels.push(TsChannel { number, peer, until }),
+        .None => {
+            if s.slots[i].channels.is_empty() { s.slots[i].channels = Vec.with_capacity(1) }
+            s.slots[i].channels.push(TsChannel { number, peer, until })
+        },
     }
     s.permit(i, now, peer.ip)
     let msg = std.bytes.Bytes.new()

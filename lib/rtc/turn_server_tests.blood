@@ -653,6 +653,8 @@ test "an allocation has at most 256 permissions and 256 channels" {
     assert tst_code(tst_permit(mut s, 0, mut c, [tst_peer_addr(1)])) == 508
     assert tst_code(tst_bind(mut s, 0, mut c, 0x4000, tst_peer_addr(1))) == 508
     assert tst_answer(tst_permit(mut s, 0, mut c, [many[7]])).msg_type == TURN_TYPE_PERMISSION_SUCCESS
+    let repeated = Vec.filled<Addr>(257, many[7])
+    assert tst_code(tst_permit(mut s, 0, mut c, repeated)) == 508
     for i in 0..256u64 {
         let _ = tst_bind(mut s, 0, mut c, (0x4000 + i).to_u16(), many[i])
     }
