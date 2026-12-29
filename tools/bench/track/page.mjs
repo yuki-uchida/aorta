@@ -46,7 +46,7 @@ ${about}
 
 ${picture('benchmark/charts', name, `${title}: our numbers after each change, next to other implementations`)}
 
-The median of all trials, with the lowest and the highest in brackets. Measured on ${machine}.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on ${machine}.
 
 ${table(['', ...heads], [['**aorta**', ...metrics.map(({ key }) => range(points.at(-1).values[key]))], ...newest])}
 

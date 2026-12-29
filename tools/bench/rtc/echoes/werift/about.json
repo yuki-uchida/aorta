@@ -2,6 +2,6 @@
   "newest": "npm:werift",
   "changed": "0.22.2 and 0.24.0 have their fallback to Google's STUN server cut out, which 0.29.4 turns off by an option; all run on the same Node, and each older release with the newest packages that its requirements allowed at its release date.",
   "releases": {
-    "0.22.2": { "date": "2025-06-29" },
+    "0.22.2": { "date": "2025-06-29", "notes": "In our trials with several calls its messages came back about a second late and some were missing at the end, so it has no number for them." },
     "0.24.0": { "date": "2026-07-24", "notes": "0.22.3 removed dependencies, and 0.23.0 names performance work and new CRC32 and CRC32C code.", "source": "https://github.com/shinyoshiaki/werift-webrtc/releases/tag/v0.23.0" },
     "0.29.4": { "date": "2026-12-12", "notes": "0.24.1 removed runtime dependencies, 0.26.0 fixed memory leaks after close(), and 0.29.0 stopped SCTP from flooding the network with small messages.", "source": "https://github.com/shinyoshiaki/werift-webrtc/releases" } } }
