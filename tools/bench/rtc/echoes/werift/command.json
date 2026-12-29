@@ -1,0 +1,1 @@
+{ "run": ["node", "{files}/echo.mjs", "{port}"] }

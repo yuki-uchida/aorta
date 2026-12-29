@@ -1,1 +1,1 @@
-{"run": ["node", "{bin}/node-turn/server.js", "{port}"], "env": {}}
+{"run": ["node", "{files}/server.js", "{port}"], "env": {}}

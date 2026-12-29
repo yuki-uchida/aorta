@@ -1,13 +1,14 @@
 // node bench.mjs FILE WORK CALLS SECONDS ROUNDS ECHO... : gives each echo the same work in turn, and adds a line of JSON per trial to FILE.
-// WORK is audio, data, bulk or connect, see load/main.blood. An ECHO is a name in `echoes.mjs` or a path to an .exe.
+// WORK is audio, data, bulk or connect, see load/main.blood. An ECHO is NAME@VERSION, see `rivals.mjs`, or a path to an .exe.
 // The order moves on by one each round. A trial that went wrong is written down as `failed` and not repeated.
 import net from 'node:net';
 import path from 'node:path';
 import { metered, rounds as runRounds, talker, wait } from '../metered.mjs';
 import { busySeconds } from '../trial.mjs';
+import { contestantsOf } from '../rivals.mjs';
 import { inWork } from '../work.mjs';
-import { commandOf, buildOf } from './echoes.mjs';
 
+const { buildOf, commandOf } = contestantsOf('rtc/echoes', 'rtc/bin');
 const PORT = Number(process.env.BENCH_PORT ?? 45900);
 /** Longer than any honest run. A client that is still there then waits for something that never comes. */
 const LIMIT_MS = 120_000;
@@ -57,7 +58,7 @@ async function measure(look, work, calls, seconds) {
 export async function trial(echo, work, calls, seconds) {
   if (await accepts()) throw new Error(`port ${PORT} is taken`);
   const { run, env } = commandOf(echo, PORT);
-  return metered({ echo, build: buildOf(echo), work, calls, seconds }, {
+  return metered({ echo, build: buildOf(echo, PORT), work, calls, seconds }, {
     run, env, log: inWork('logs', `rtc_${path.basename(echo)}.log`), ready: accepts,
     measure: (look) => measure(look, work, calls, seconds),
   });

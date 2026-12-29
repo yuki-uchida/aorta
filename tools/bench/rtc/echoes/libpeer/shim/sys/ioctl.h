@@ -1,0 +1,1 @@
+/* Nothing is needed from here on Windows. */

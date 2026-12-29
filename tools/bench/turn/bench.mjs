@@ -1,6 +1,6 @@
 // node bench.mjs FILE WORK ALLOCATIONS SECONDS ROUNDS SERVER... : gives each TURN server the same work in turn, and adds
 // a line of JSON per trial to FILE. WORK is channel, indication, bulk, allocate or idle, see load/main.blood, and a
-// SERVER is what `servers.mjs` knows. The load program is `turn/bin/load.exe` in the work folder.
+// SERVER is NAME@VERSION, see `rivals.mjs`. The load program is `turn/bin/load.exe` in the work folder.
 // The order moves on by one each round. A trial that went wrong is written down as `failed` and not repeated.
 import { randomBytes } from 'node:crypto';
 import dgram from 'node:dgram';
@@ -8,9 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { metered, rounds as runRounds, talker, wait } from '../metered.mjs';
 import { busySeconds } from '../trial.mjs';
+import { contestantsOf } from '../rivals.mjs';
 import { inWork } from '../work.mjs';
-import { buildOf, commandOf } from './servers.mjs';
 
+const { buildOf, commandOf } = contestantsOf('turn/servers', 'turn/bin');
 const PORT = Number(process.env.BENCH_PORT ?? 45950);
 /** Longer than any honest run. A load program that is still there then waits for something that never comes. */
 const LIMIT_MS = 120_000;
