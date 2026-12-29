@@ -52,6 +52,7 @@ export const LIBRARIES = {
   sound: {
     title: 'sound: codecs and sample rates',
     about: 'Every program does the same work on the same speech, 20 ms at a time. Opus is encoded at 32 kbit/s from 16 kHz. libopus takes part with its cheapest setting, which writes what ours does. Its voice mode sounds better and costs several times as much, see [the quality](benchmark/sound.md).',
+    attempts: 'benchmark/attempts-sound.tsv',
     own: 'tools/bench/codec/own', paths: ['lib/sound'],
     prepare: 'codec/prepare.mjs', bench: 'codec/bench.mjs', home: 'codec/rivals', bin: 'codec/bin',
     runs: [['all']],
