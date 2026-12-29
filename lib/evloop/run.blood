@@ -8,6 +8,7 @@ priv const MAX_LISTENERS: u64 = 16
 priv const READ_PER_TURN: u64 = 65_536
 /// How much one read takes. On Windows each read first fills that much of the buffer with zeros.
 priv const READ_AT_ONCE: u64 = 16_384
+/// How many datagrams one socket may hand over in a turn.
 priv const DATAGRAMS_PER_TURN: u64 = 64
 /// The longest datagram that arrives. Most networks carry none over 1500 bytes.
 priv const MAX_DATAGRAM: u64 = 2_048
@@ -30,7 +31,7 @@ pub struct Config {
     pub listen: Vec<std.sys.SocketAddr> = [],
     /// UDP socket address, or none for a loop with no datagrams.
     pub udp: Option<std.sys.SocketAddr> = .None,
-    /// Most connections open at once, accepted and dialed together.
+    /// Most open at once of accepted and dialed connections and `Io.open_udp` sockets together.
     pub max_conns: u64 = 1024,
     /// Most unsent bytes one connection may queue before the loop drops it.
     pub max_queued: u64 = 4_194_304,
@@ -56,11 +57,14 @@ priv enum ConnState {
     /// All is sent and our side has ended. Closing while the peer's bytes lie unread would reset the
     /// connection, and the peer could lose our last bytes.
     Lingering,
+    /// A UDP socket. `told` is true once the app has heard `bound`.
+    Udp { told: bool },
 }
 
 @derive(Copy, Eq)
 priv enum Notice {
     Connected(u64),
+    Bound { socket: u64, port: u16 },
     Closed(u64),
 }
 
@@ -102,7 +106,8 @@ pub linear struct Loop {
     priv udp_port: Option<u16>,
     priv now: u64,
     priv turn: u64,
-    priv datagrams: u64,
+    /// How many slots are not free.
+    priv open: u64,
     priv close_check: Option<u64>,
     priv rest_until: Option<u64>,
     priv stopped: bool,
@@ -164,7 +169,7 @@ requires config.listen.len() <= MAX_LISTENERS
         udp_port,
         now: 0,
         turn: 0,
-        datagrams: 0,
+        open: 0,
         close_check: .None,
         rest_until: .None,
         stopped: false,
@@ -224,7 +229,6 @@ pub fn Loop.turn<A: App>(mut l: Loop, mut app: A) -> bool needs { std.sys.Net, s
     handle_timers(mut l, mut app)
     if l.stopped { return false }
     l.turn += 1
-    l.datagrams = 0
     let timeout = next_timeout(l, app.deadline())
     if timeout is .None && !any_watched(l) { return false }
     let _ = std.sys.Poll.wait(mut l.poller, mut l.events, timeout)?
@@ -402,6 +406,7 @@ priv fn drop_slot(mut l: Loop, slot: u64) -> u64 needs { std.sys.Net, std.sys.Po
         std.sys.Net.close_quiet(move fd)
     }
     l.conns[slot] = Conn {}
+    l.open -= 1
     io_reserve_release(mut l.io, conn)
     if l.listener_state is .Full && io_reserve_can_take(l.io) {
         resume_listeners(mut l)
@@ -415,6 +420,7 @@ priv fn attach_fd(mut l: Loop, slot: u64, move fd: std.os.Fd, conn: u64, state: 
     if move old is .Some(stale) {
         std.sys.Net.close_quiet(move stale)
     }
+    if l.conns[slot].state is .Free { l.open += 1 }
     l.conns[slot] = Conn { state, conn }
     if watch_slot(mut l, slot) { return true }
     drop_slot(mut l, slot)
@@ -578,7 +584,7 @@ priv fn request_send(mut l: Loop, conn: u64, move bytes: Vec<u8>) needs { std.sy
     let total: u64 = bytes.len()
     if total == 0 { return }
     let .Some(slot0) = live_slot(l, conn) else { return }
-    if is_closing(l.conns[slot0]) { return }
+    if is_closing(l.conns[slot0]) || (l.conns[slot0].state is .Udp { .. }) { return }
     if l.conns[slot0].state is .Active && l.conns[slot0].sent < l.conns[slot0].tx.len() {
         let outcome = flush_slot(mut l, slot0)
         if outcome is .Failed {
@@ -656,6 +662,10 @@ priv fn begin_close(mut l: Loop, slot: u64, heard_end: bool) needs { std.sys.Net
 priv fn request_close(mut l: Loop, conn: u64) needs { std.sys.Net, std.sys.Poll } {
     let .Some(slot) = live_slot(l, conn) else { return }
     if is_closing(l.conns[slot]) { return }
+    if l.conns[slot].state is .Udp { .. } {
+        drop_with_notice(mut l, slot)
+        return
+    }
     if l.conns[slot].state is .Connecting {
         l.conns[slot].state = .ConnectingClosing
         close_within(mut l, slot, CLOSE_TIMEOUT_NS)
@@ -702,8 +712,37 @@ priv fn request_connect(mut l: Loop, conn: u64, addr: std.sys.SocketAddr) needs 
     }
 }
 
-priv fn request_send_to(mut l: Loop, addr: std.sys.SocketAddr, bytes: Vec<u8>) needs { std.sys.Net } {
-    if l.udp is .Some(fd) {
+priv fn request_open_udp(mut l: Loop, socket: u64, addr: std.sys.SocketAddr) needs { std.sys.Net, std.sys.Poll } {
+    if socket >> 32 == 0 {
+        l.pending.push(.Closed(socket))
+        return
+    }
+    let opened: Result<(std.os.Fd, u16), std.sys.IoError> = try open_udp(addr)
+    match move opened {
+        .Ok((fd, port)) => {
+            if attach_fd(mut l, socket & MAX_CONNS, move fd, socket, .Udp { told: false }) {
+                l.pending.push(.Bound { socket, port })
+            } else {
+                l.pending.push(.Closed(socket))
+            }
+        },
+        .Err(_) => {
+            io_reserve_release(mut l.io, socket)
+            l.pending.push(.Closed(socket))
+        },
+    }
+}
+
+priv fn request_send_to(mut l: Loop, socket: u64, addr: std.sys.SocketAddr, bytes: Vec<u8>) needs { std.sys.Net } {
+    if socket == 0 {
+        if l.udp is .Some(fd) {
+            let _ = std.sys.Net.send_to(fd, addr, bytes.view_of()) ?? 0
+        }
+        return
+    }
+    let .Some(slot) = live_slot(l, socket) else { return }
+    if !(l.conns[slot].state is .Udp { .. }) { return }
+    if l.fds[slot] is .Some(fd) {
         let _ = std.sys.Net.send_to(fd, addr, bytes.view_of()) ?? 0
     }
 }
@@ -714,7 +753,8 @@ priv fn handle_request(mut l: Loop, move req: Request) needs { std.sys.Net, std.
         .Close { conn } => request_close(mut l, conn),
         .Abort { conn } => request_abort(mut l, conn),
         .Connect { conn, addr } => request_connect(mut l, conn, addr),
-        .SendTo { addr, bytes } => request_send_to(mut l, addr, bytes),
+        .OpenUdp { socket, addr } => request_open_udp(mut l, socket, addr),
+        .SendTo { socket, addr, bytes } => request_send_to(mut l, socket, addr, bytes),
         .Stop => l.stopped = true,
     }
 }
@@ -726,6 +766,14 @@ priv fn deliver_notice<A: App>(mut l: Loop, mut app: A, notice: Notice) needs { 
                 refresh_now(mut l)
                 l.io.now = l.now
                 app.connected(conn, mut l.io)
+            }
+        },
+        .Bound { socket, port } => {
+            if live_slot(l, socket) is .Some(slot) {
+                l.conns[slot].state = .Udp { told: true }
+                refresh_now(mut l)
+                l.io.now = l.now
+                app.bound(socket, port, mut l.io)
             }
         },
         .Closed(conn) => {
@@ -760,7 +808,7 @@ priv fn handle_event<A: App>(mut l: Loop, mut app: A, ev: std.sys.PollEvent) nee
     let token: u64 = ev.token.raw
     if token == UDP_TOKEN {
         if ev.readable || ev.error {
-            handle_udp(mut l, mut app)
+            handle_udp(mut l, mut app, 0, DATAGRAMS_PER_TURN)
         }
         return
     }
@@ -773,6 +821,11 @@ priv fn handle_event<A: App>(mut l: Loop, mut app: A, ev: std.sys.PollEvent) nee
     let slot: u64 = token & MAX_CONNS
     if slot >= l.conns.len() { return }
     if l.conns[slot].state is .Free || l.conns[slot].conn != token { return }
+    if l.conns[slot].state is .Udp { told } {
+        // Before `bound` the datagram stays in the socket, and the next wait reports it again.
+        if told && (ev.readable || ev.error) { handle_udp(mut l, mut app, token, DATAGRAMS_PER_TURN) }
+        return
+    }
     handle_conn(mut l, mut app, slot, token, ev)
 }
 
@@ -833,27 +886,27 @@ priv fn handle_accept<A: App>(mut l: Loop, mut app: A, listener: u64) needs { st
     }
 }
 
-priv fn handle_udp<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    while l.datagrams < DATAGRAMS_PER_TURN {
+/// Reads at most `share` datagrams from the socket with the number `socket`.
+priv fn handle_udp<A: App>(mut l: Loop, mut app: A, socket: u64, share: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    for _ in 0..share {
         if l.stopped { return }
         l.dgram.clear()
-        let got: Result<std.sys.DatagramInfo, std.sys.IoError> = if l.udp is .Some(fd) {
-            try std.sys.Net.recv_from(fd, mut l.dgram, MAX_DATAGRAM)
+        let got: Result<std.sys.DatagramInfo, std.sys.IoError> = if socket == 0 {
+            if l.udp is .Some(fd) { try std.sys.Net.recv_from(fd, mut l.dgram, MAX_DATAGRAM) } else { return }
         } else {
-            return
+            let .Some(slot) = live_slot(l, socket) else { return }
+            if l.fds[slot] is .Some(fd) { try std.sys.Net.recv_from(fd, mut l.dgram, MAX_DATAGRAM) } else { return }
         };
         match got {
             .Ok(info) => {
-                l.datagrams += 1
                 refresh_now(mut l)
                 l.io.now = l.now
-                app.datagram(info.addr, l.dgram.view_of(), mut l.io)
+                app.datagram(socket, info.addr, l.dgram.view_of(), mut l.io)
                 settle(mut l, mut app)
             },
             .Err(e) => {
                 if e.kind is std.sys.IoKind.WouldBlock { return }
                 // One that was too long, or word that one we sent never arrived. The next may be good.
-                l.datagrams += 1
             },
         }
     }
@@ -969,11 +1022,7 @@ priv fn next_timeout(l: Loop, deadline: Option<u64>) -> Option<u64> {
 
 priv fn any_watched(l: Loop) -> bool {
     if l.listener_state is .Watching { return true }
-    if l.udp is .Some(_) { return true }
-    for slot in 0..l.conns.len() {
-        if !(l.conns[slot].state is .Free) { return true }
-    }
-    false
+    l.udp is .Some(_) || l.open > 0
 }
 
 priv fn handle_timers<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {

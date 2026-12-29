@@ -253,7 +253,7 @@ impl evloop.App for Studio {
         }
     }
 
-    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
+    fn datagram(mut a: Self, socket: u64, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
         let arrived: Vec<lines.Arrival> = []
         a.lines.datagram(from, bytes, mut io, mut arrived)
         hear_calls(mut a, arrived, mut io)

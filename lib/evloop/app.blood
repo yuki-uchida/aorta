@@ -4,8 +4,8 @@
 /// plain data, so a test can drive an `App` without a network.
 namespace evloop
 
-/// A connection number contains a generation, so it is never used for two connections. Requests
-/// for a connection that is already closed are ignored.
+/// Connections and the UDP sockets of `Io.open_udp` have numbers from one table. A number contains a
+/// generation, so it is never used twice, and requests for one that is already closed are ignored.
 pub trait App {
     /// A client connected to the address at place `listener` of `Config.listen`. The app has heard `closed`
     /// for every connection that is gone, unless it dials in `closed` again and again and every dial ends
@@ -15,10 +15,13 @@ pub trait App {
     fn connected(mut a: Self, conn: u64, mut io: Io) {}
     /// Bytes arrived on the connection.
     fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {}
-    /// The connection is gone, whoever closed it. Comes exactly once per connection.
+    /// The connection or UDP socket is gone, whoever closed it. Comes exactly once per number.
     fn closed(mut a: Self, conn: u64, mut io: Io) {}
-    /// A datagram of at most 2048 bytes arrived on the UDP socket. Longer ones are lost.
-    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: Io) {}
+    /// The UDP socket asked for with `Io.open_udp` is open at `port`. Comes before its datagrams.
+    fn bound(mut a: Self, socket: u64, port: u16, mut io: Io) {}
+    /// A datagram of at most 2048 bytes arrived on `socket`, which is 0 for that of `Config.udp`.
+    /// Longer ones are lost.
+    fn datagram(mut a: Self, socket: u64, from: std.sys.SocketAddr, bytes: [u8], mut io: Io) {}
     /// When to call `tick`, in the time of `Io.now`. Asked before each wait and after what the wait brought.
     fn deadline(a: Self) -> Option<u64> { .None }
     /// The deadline `deadline` gave has passed.
@@ -36,8 +39,10 @@ pub enum Request {
     Abort { conn: u64 },
     /// Start connecting on `conn`, the number `Io.connect` returned.
     Connect { conn: u64, addr: std.sys.SocketAddr },
-    /// Send `bytes` as one datagram, dropped when the socket is full.
-    SendTo { addr: std.sys.SocketAddr, bytes: Vec<u8> },
+    /// Open a UDP socket at `addr` as `socket`, the number `Io.open_udp` returned.
+    OpenUdp { socket: u64, addr: std.sys.SocketAddr },
+    /// Send `bytes` from `socket` as one datagram, dropped when the socket is full.
+    SendTo { socket: u64, addr: std.sys.SocketAddr, bytes: Vec<u8> },
     /// End the loop after the requests before this one.
     Stop,
 }
@@ -50,7 +55,7 @@ pub struct Io {
     priv reserve: Reserve,
 }
 
-/// An `Io` for tests, starting at `now`, whose connections use a fresh table.
+/// An `Io` for tests, starting at `now`, whose numbers come from a fresh table.
 pub fn Io.for_test(now: u64) -> Io {
     Io.for_loop(now, std.u32.MAX_U64)
 }
@@ -79,9 +84,17 @@ pub fn Io.connect(mut io: Io, addr: std.sys.SocketAddr) -> u64 {
     conn
 }
 
-/// Queues `bytes` as one datagram to `addr`.
-pub fn Io.send_to(mut io: Io, addr: std.sys.SocketAddr, move bytes: Vec<u8>) {
-    io.requests.push(.SendTo { addr, bytes: move bytes })
+/// Reserves a number and asks for a UDP socket at `addr`. `bound` follows, or `closed` when it can't
+/// be had.
+pub fn Io.open_udp(mut io: Io, addr: std.sys.SocketAddr) -> u64 {
+    let socket: u64 = io_reserve_take(mut io)
+    io.requests.push(.OpenUdp { socket, addr })
+    socket
+}
+
+/// Queues `bytes` as one datagram from `socket` to `addr`.
+pub fn Io.send_to(mut io: Io, socket: u64, addr: std.sys.SocketAddr, move bytes: Vec<u8>) {
+    io.requests.push(.SendTo { socket, addr, bytes: move bytes })
 }
 
 /// Asks the loop to end.
@@ -99,7 +112,7 @@ pub fn Io.take_requests(mut io: Io) -> Vec<Request> {
     out
 }
 
-/// Which connection numbers a loop may still hand out. Free entries carry the generation to use
+/// Which numbers a loop may still hand out. Free entries carry the generation to use
 /// next; rejected numbers have generation zero and no slot.
 priv struct Reserve {
     free: Vec<u64>,

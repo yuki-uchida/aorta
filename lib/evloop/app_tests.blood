@@ -33,15 +33,18 @@ test "requests stay in the order the app made them" {
     io.close(2)
     io.abort(3)
     let conn = io.connect(std.sys.SocketAddr.localhost(9))
-    io.send_to(std.sys.SocketAddr.localhost(10), [120])
+    let socket = io.open_udp(std.sys.SocketAddr.localhost(11))
+    io.send_to(socket, std.sys.SocketAddr.localhost(10), [120])
     io.stop()
     assert conn == (1u64 << 32)
+    assert socket == (1u64 << 32) | 1
     assert io.take_requests() == [
         Request.Send { conn: 1, bytes: [97, 98] },
         Request.Close { conn: 2 },
         Request.Abort { conn: 3 },
         Request.Connect { conn, addr: std.sys.SocketAddr.localhost(9) },
-        Request.SendTo { addr: std.sys.SocketAddr.localhost(10), bytes: [120] },
+        Request.OpenUdp { socket, addr: std.sys.SocketAddr.localhost(11) },
+        Request.SendTo { socket, addr: std.sys.SocketAddr.localhost(10), bytes: [120] },
         Request.Stop,
     ]
     assert io.take_requests() == []

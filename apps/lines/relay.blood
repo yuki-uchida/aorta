@@ -122,7 +122,7 @@ pub fn Relay.stream(mut r: Relay, bytes: [u8], mut io: evloop.Io, mut arrived: V
 priv fn Relay.settle(mut r: Relay, move link: Link, move packets: Vec<Vec<u8>>, mut io: evloop.Io) {
     for packet in move packets {
         match link.way {
-            .Datagrams { to } => io.send_to(to, packet),
+            .Datagrams { to } => io.send_to(0, to, packet),
             .Stream { conn } => io.send(conn, packet),
         }
     }

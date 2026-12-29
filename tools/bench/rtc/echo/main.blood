@@ -48,7 +48,7 @@ impl evloop.App for Mirror {
         io.close(conn)
     }
     fn closed(mut a: Self, conn: u64, mut io: evloop.Io) { a.requests.retain(|r| r.conn != conn) }
-    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
+    fn datagram(mut a: Self, socket: u64, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
         let source = address(from)
         let .Some(i) = a.owner(from, source, bytes) else { return }
         let out: Vec<rtc.Transmit> = []
@@ -132,7 +132,7 @@ priv fn Mirror.follow(mut m: Mirror, i: u64, move events: Vec<rtc.PeerEvent>, mo
             _ => {},
         }
     }
-    for t in move out { io.send_to(socket_address(t.to), t.bytes) }
+    for t in move out { io.send_to(0, socket_address(t.to), t.bytes) }
     if over { m.remove(i) } else { m.calls[i].due = m.calls[i].peer.deadline() ?? u64.MAX }
 }
 

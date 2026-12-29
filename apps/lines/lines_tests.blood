@@ -29,7 +29,7 @@ test "a datagram goes out by UDP and one that comes in names its sender" {
     l.datagram(socket(5, 99), b"in", mut io, mut arrived)
     assert arrived == [Arrival { from: rtc_address(socket(5, 99), .Udp), bytes: [105, 110] }]
     l.send([rtc.Transmit { to: arrived[0].from, bytes: [111] }], mut io)
-    assert io.take_requests() == [evloop.Request.SendTo { addr: socket(5, 99), bytes: [111] }]
+    assert io.take_requests() == [evloop.Request.SendTo { socket: 0, addr: socket(5, 99), bytes: [111] }]
 }
 
 test "a datagram over TCP is put together from pieces and answered on the same connection" {

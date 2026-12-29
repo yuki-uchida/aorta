@@ -446,7 +446,7 @@ priv fn srvw_exchange(mut server: Server, mut browser: rtc.FakeBrowser, now: u64
     let target = from
     for request in io.take_requests() {
         match request {
-            .SendTo { addr, bytes } => {
+            .SendTo { addr, bytes, .. } => {
                 if addr == target { browser.receive(now, bytes, mut pending) }
             },
             _ => {},
@@ -483,7 +483,7 @@ priv fn srvw_tick_rtc(mut server: Server, mut browser: rtc.FakeBrowser, now: u64
         let target = lines.socket_address(browser.addr())
         for request in io.take_requests() {
             match request {
-                .SendTo { addr, bytes } => {
+                .SendTo { addr, bytes, .. } => {
                     if addr == target { browser.receive(at, bytes, mut pending) }
                 },
                 _ => {},

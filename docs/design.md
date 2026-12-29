@@ -42,21 +42,23 @@ pub trait App {
     fn connected(mut a: Self, conn: u64, mut io: Io)             // io.connect has connected
     fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io)
     fn closed(mut a: Self, conn: u64, mut io: Io)                // exactly once, whoever closed it
-    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: Io)
+    fn bound(mut a: Self, socket: u64, port: u16, mut io: Io)    // io.open_udp has its socket
+    fn datagram(mut a: Self, socket: u64, from: std.sys.SocketAddr, bytes: [u8], mut io: Io)
     fn deadline(a: Self) -> Option<u64>
     fn tick(mut a: Self, mut io: Io)
 }
 io.now  io.send(conn, bytes)  io.close(conn)  io.abort(conn)  io.connect(addr) -> u64
-io.send_to(addr, bytes)  io.stop()
+io.open_udp(addr) -> u64  io.send_to(socket, addr, bytes)  io.stop()
 evloop.run<A: App>(mut app, config) fails { std.sys.IoError }
 Loop.open(config)  loop.ports()  loop.udp_port()  loop.run(mut app)  loop.turn(mut app) -> bool   // waits once; false means it is over
 ```
 
 - An `App` can't touch the OS (a Blood trait can't have side effects). For work such as reading and writing files, the app stores a request as data, and `main` does it between calls of `loop.turn` and hands back the result. If the app answers `deadline` with a time that has passed, `tick` is called right away in the next turn.
 - A connection's number contains a generation and is never used again. A `send` to a closed connection is ignored.
+- UDP sockets come and go while the loop runs: `open_udp` asks for one, and `bound` tells its port before its first datagram, or `closed` comes. They share the numbers and `max_conns` with connections. `send` on one is ignored, and `close` and `abort` both close it at once, since what was sent has gone. The socket of `Config.udp` has the number 0 and takes no place.
 - `close` sends what is left, tells the peer that our side has ended, reads and discards for up to 2 seconds until the peer ends too, and then closes. Closing with unread data would cut the connection before the last answer reaches the peer. `abort` closes at once.
 - A connection with too much unsent data is cut off. We don't keep using memory for a slow peer.
-- Each wait reads a limited amount, so that one connection doesn't make the others wait. A datagram of more than 2048 bytes is lost.
+- Each wait reads a limited amount from each connection and each UDP socket, so that a busy one doesn't make the others wait. A datagram of more than 2048 bytes is lost.
 - To use several cores, run one loop per thread. A conversation stays within one loop, so no locks are needed.
 
 ## web: HTTP and WebSocket

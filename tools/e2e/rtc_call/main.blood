@@ -94,7 +94,7 @@ impl evloop.App for Caller {
         if a.lines.closed(conn, io.now) is .Some(gone) { a.peer.forget(io.now, gone) }
         if a.post is .Some(post) && post.conn == conn { a.end("no whole answer to the offer, status ${post.status}", mut io) }
     }
-    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
+    fn datagram(mut a: Self, socket: u64, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
         let arrived: Vec<lines.Arrival> = []
         a.lines.datagram(from, bytes, mut io, mut arrived)
         a.hear(arrived, mut io)

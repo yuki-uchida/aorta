@@ -97,11 +97,12 @@ priv struct UdpEcho {
 }
 
 impl App for UdpEcho {
-    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: Io) {
+    fn datagram(mut a: Self, socket: u64, from: std.sys.SocketAddr, bytes: [u8], mut io: Io) {
+        assert socket == 0
         assert from == a.expect_from
         assert bytes.eq(b"hello")
         a.done = true
-        io.send_to(from, std.slice.to_vec(bytes))
+        io.send_to(socket, from, std.slice.to_vec(bytes))
         io.stop()
     }
 }
@@ -138,7 +139,7 @@ test "UDP echo sends the datagram back to its sender" {
 priv struct UdpSizes { heard: Vec<u64> }
 
 impl App for UdpSizes {
-    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: Io) {
+    fn datagram(mut a: Self, socket: u64, from: std.sys.SocketAddr, bytes: [u8], mut io: Io) {
         a.heard.push(bytes.len)
         if a.heard.len() == 2 { io.stop() }
     }
@@ -1202,5 +1203,311 @@ test "a loop listens on several addresses and says which one a connection came t
         defer std.sys.Net.close_quiet(move first)
         while l.turn(mut app)? {}
         assert app.seen == [1, 0]
+    }
+}
+
+/// What `Sockets` asks of the loop at its next tick.
+priv enum Order {
+    Open(std.sys.SocketAddr),
+    Dial(std.sys.SocketAddr),
+    SendTo(u64, std.sys.SocketAddr, u8),
+    Send(u64, u8),
+    Close(u64),
+    Abort(u64),
+}
+
+/// Does what a test puts in `orders` and notes what happens. It wakes every 5 ms, so a turn never
+/// blocks for good.
+priv struct Sockets {
+    orders: Vec<Order> = [],
+    numbers: Vec<u64> = [],
+    bound: Vec<(u64, u16)> = [],
+    closed: Vec<u64> = [],
+    /// The socket and first byte of each datagram.
+    heard: Vec<(u64, u8)> = [],
+    accepted: u64 = 0,
+    wake: u64 = 0,
+}
+
+impl App for Sockets {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) { a.accepted += 1 }
+    fn closed(mut a: Self, conn: u64, mut io: Io) { a.closed.push(conn) }
+    fn bound(mut a: Self, socket: u64, port: u16, mut io: Io) { a.bound.push((socket, port)) }
+    fn datagram(mut a: Self, socket: u64, from: std.sys.SocketAddr, bytes: [u8], mut io: Io) {
+        a.heard.push((socket, bytes[0]))
+    }
+    fn deadline(a: Self) -> Option<u64> { .Some(a.wake) }
+    fn tick(mut a: Self, mut io: Io) {
+        a.wake = io.now + 5 * MS
+        for order in std.mem.replace<Vec<Order>>(mut a.orders, []) {
+            match order {
+                .Open(addr) => a.numbers.push(io.open_udp(addr)),
+                .Dial(addr) => a.numbers.push(io.connect(addr)),
+                .SendTo(socket, addr, byte) => io.send_to(socket, addr, [byte]),
+                .Send(conn, byte) => io.send(conn, [byte]),
+                .Close(number) => io.close(number),
+                .Abort(number) => io.abort(number),
+            }
+        }
+    }
+}
+
+priv fn turns(mut l: Loop, mut app: Sockets, count: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    // The first turn may only wake the app, so its orders go out in the second.
+    app.wake = 0
+    for _ in 0..count { let _ = l.turn(mut app)? }
+}
+
+priv fn here(port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(port) }
+
+priv fn bound_client() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.bind_udp(here(0))?
+    let port = std.sys.Net.local_port(fd) ?? 0
+    (fd, port)
+}
+
+priv fn next_datagram(fd: std.os.Fd) -> (std.sys.SocketAddr, u8) needs { std.sys.Net } fails { std.sys.IoError } {
+    let rx = std.bytes.Bytes.new()
+    let info = std.sys.Net.recv_from(fd, mut rx, 64)?
+    (info.addr, rx.view_of()[0])
+}
+
+@timeout(ms: 1900)
+test "a socket opened at run time gets its port and its datagrams, and sends from that port" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (client, client_port) = bound_client()?
+        defer std.sys.Net.close_quiet(move client)
+        let l = Loop.open(Config {})?
+        defer Loop.close(move l)
+        let app = Sockets { orders: [Order.Open(here(0))] }
+        turns(mut l, mut app, 3)?
+        assert app.bound.len() == 1
+        let (socket, port) = app.bound[0]
+        assert socket == app.numbers[0] && port > 0
+        let _ = std.sys.Net.send_to(client, here(port), [7])?
+        turns(mut l, mut app, 2)?
+        assert app.heard == [(socket, 7u8)]
+        app.orders.push(.SendTo(socket, here(client_port), 8))
+        turns(mut l, mut app, 2)?
+        let (from, byte) = next_datagram(client)?
+        assert from == here(port) && byte == 8
+        assert app.closed == []
+    }
+}
+
+@timeout(ms: 1900)
+test "two sockets don't mix up what they get" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (client, _) = bound_client()?
+        defer std.sys.Net.close_quiet(move client)
+        let l = Loop.open(Config { udp: .Some(here(0)) })?
+        defer Loop.close(move l)
+        let app = Sockets { orders: [Order.Open(here(0)), Order.Open(here(0))] }
+        turns(mut l, mut app, 3)?
+        let (first, first_port) = app.bound[0]
+        let (second, second_port) = app.bound[1]
+        assert first != second && first_port != second_port
+        let _ = std.sys.Net.send_to(client, here(second_port), [2])?
+        let _ = std.sys.Net.send_to(client, here(first_port), [1])?
+        let _ = std.sys.Net.send_to(client, here(l.udp_port() ?? 0), [0])?
+        turns(mut l, mut app, 3)?
+        app.heard.sort_by({ a, b => a.1.cmp(b.1) })
+        assert app.heard == [(0u64, 0u8), (first, 1u8), (second, 2u8)]
+    }
+}
+
+@timeout(ms: 1900)
+test "a socket for a taken port ends in closed" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (holder, port) = bound_client()?
+        defer std.sys.Net.close_quiet(move holder)
+        let l = Loop.open(Config {})?
+        defer Loop.close(move l)
+        let app = Sockets { orders: [Order.Open(here(port))] }
+        turns(mut l, mut app, 4)?
+        assert app.bound == []
+        assert app.closed == app.numbers
+        assert app.closed.len() == 1
+    }
+}
+
+@timeout(ms: 1900)
+test "closed comes once, at once, however often a socket is closed" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config {})?
+        defer Loop.close(move l)
+        let app = Sockets { orders: [Order.Open(here(0)), Order.Open(here(0))] }
+        turns(mut l, mut app, 3)?
+        let a = app.numbers[0]
+        let b = app.numbers[1]
+        app.orders = [.Close(a), .Close(a), .Abort(a), .Abort(b), .Close(b)]
+        turns(mut l, mut app, 4)?
+        assert app.closed == [a, b]
+    }
+}
+
+@timeout(ms: 1900)
+test "requests for a closed socket are ignored, also when another has its slot" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (client, client_port) = bound_client()?
+        defer std.sys.Net.close_quiet(move client)
+        let l = Loop.open(Config {})?
+        defer Loop.close(move l)
+        let app = Sockets { orders: [Order.Open(here(0))] }
+        turns(mut l, mut app, 3)?
+        let old = app.numbers[0]
+        app.orders = [.Close(old)]
+        turns(mut l, mut app, 2)?
+        app.orders = [.Open(here(0))]
+        turns(mut l, mut app, 3)?
+        let new = app.numbers[1]
+        assert new != old && (new & 0xffff_ffff) == (old & 0xffff_ffff)
+        app.orders = [
+            .SendTo(old, here(client_port), 1),
+            .Send(old, 1),
+            .Close(old),
+            .Abort(old),
+            .SendTo(new, here(client_port), 2),
+        ]
+        turns(mut l, mut app, 2)?
+        let (_, byte) = next_datagram(client)?
+        assert byte == 2
+        assert app.closed == [old]
+    }
+}
+
+@timeout(ms: 1900)
+test "send does nothing to a UDP socket, nor send_to to a connection" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let server = std.sys.Net.listen(here(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let l = Loop.open(Config { max_queued: 0 })?
+        defer Loop.close(move l)
+        let app = Sockets { orders: [Order.Open(here(0)), Order.Dial(here(std.sys.Net.local_port(server) ?? 0))] }
+        turns(mut l, mut app, 3)?
+        let socket = app.numbers[0]
+        let conn = app.numbers[1]
+        let peer = std.sys.Net.accept(server)?
+        defer std.sys.Net.close_quiet(move peer)
+        app.orders = [.Send(socket, 1), .SendTo(conn, here(9), 2), .Send(conn, 3)]
+        turns(mut l, mut app, 3)?
+        let rx = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv_upto(peer, mut rx, 64)?
+        assert rx.view_of().eq([3u8])
+        assert app.closed == []
+    }
+}
+
+@timeout(ms: 1900)
+test "max_conns bounds sockets and connections together" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config { listen: [here(0)], max_conns: 2 })?
+        defer Loop.close(move l)
+        let port = l.ports()[0]
+        let app = Sockets { orders: [Order.Open(here(0)), Order.Open(here(0)), Order.Open(here(0))] }
+        turns(mut l, mut app, 3)?
+        assert app.bound.len() == 2
+        assert app.closed == [app.numbers[2]]
+        let client = std.sys.Net.connect(here(port), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        turns(mut l, mut app, 3)?
+        assert app.accepted == 0
+        app.orders.push(.Close(app.numbers[0]))
+        turns(mut l, mut app, 4)?
+        assert app.accepted == 1
+    }
+}
+
+@timeout(ms: 1900)
+test "a busy socket doesn't starve a quiet one" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (client, _) = bound_client()?
+        defer std.sys.Net.close_quiet(move client)
+        let l = Loop.open(Config {})?
+        defer Loop.close(move l)
+        let app = Sockets { orders: [Order.Open(here(0)), Order.Open(here(0))] }
+        turns(mut l, mut app, 3)?
+        let (_, busy) = app.bound[0]
+        let (quiet_socket, quiet) = app.bound[1]
+        for _ in 0..100 { let _ = std.sys.Net.send_to(client, here(busy), [1])? }
+        let _ = std.sys.Net.send_to(client, here(quiet), [2])?
+        let _ = l.turn(mut app)?
+        assert app.heard.contains((quiet_socket, 2u8))
+        assert app.heard.len() == DATAGRAMS_PER_TURN + 1
+    }
+}
+
+/// Opens a socket and, if `close`, closes it as soon as it is bound. Else it sends itself a datagram
+/// and stops when that arrives.
+priv struct Alone {
+    close: bool,
+    asked: bool = false,
+    heard: bool = false,
+}
+
+impl App for Alone {
+    fn bound(mut a: Self, socket: u64, port: u16, mut io: Io) {
+        if a.close { io.close(socket) } else { io.send_to(socket, here(port), [1]) }
+    }
+    fn datagram(mut a: Self, socket: u64, from: std.sys.SocketAddr, bytes: [u8], mut io: Io) {
+        a.heard = true
+        io.stop()
+    }
+    fn deadline(a: Self) -> Option<u64> { if a.asked { .None } else { .Some(0) } }
+    fn tick(mut a: Self, mut io: Io) {
+        a.asked = true
+        let _ = io.open_udp(here(0))
+    }
+}
+
+@timeout(ms: 1900)
+test "the loop goes on while only a UDP socket is open, and ends when it is closed" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let l = Loop.open(Config {})?
+        let app = Alone { close: false }
+        l.run(mut app)?
+        assert app.heard
+        let again = Loop.open(Config {})?
+        let closing = Alone { close: true }
+        again.run(mut closing)?
+        assert !closing.heard
+    }
+}
+
+/// Opens a second socket while it is told of the first, and sends to it at once, so a datagram waits
+/// in it before `bound` has been said.
+priv struct Early {
+    port: u16,
+    first: u64 = 0,
+    second: u64 = 0,
+    second_bound: bool = false,
+}
+
+impl App for Early {
+    fn bound(mut a: Self, socket: u64, port: u16, mut io: Io) {
+        if socket == a.first {
+            a.second = io.open_udp(here(a.port))
+            io.send_to(socket, here(a.port), [1])
+        } else {
+            a.second_bound = true
+        }
+    }
+    fn datagram(mut a: Self, socket: u64, from: std.sys.SocketAddr, bytes: [u8], mut io: Io) {
+        assert socket == a.second && a.second_bound
+        io.stop()
+    }
+    fn deadline(a: Self) -> Option<u64> { if a.first == 0 { .Some(0) } else { .None } }
+    fn tick(mut a: Self, mut io: Io) { a.first = io.open_udp(here(0)) }
+}
+
+@timeout(ms: 1900)
+test "bound comes before the first datagram of its socket" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let (holder, port) = bound_client()?
+        std.sys.Net.close_quiet(move holder)
+        let l = Loop.open(Config {})?
+        let app = Early { port }
+        l.run(mut app)?
+        assert app.second_bound
     }
 }
