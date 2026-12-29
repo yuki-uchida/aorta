@@ -1,0 +1,230 @@
+/// ECDSA P-256 verification. Every value here is public, so unlike the code that handles a private
+/// key it branches and indexes on what it computes with.
+namespace rtc
+
+/// The point `(x / z^2, y / z^3)`, or the point at infinity when `z` is zero.
+priv struct P256Jacobian {
+    x: [u64; 4]
+    y: [u64; 4]
+    z: [u64; 4]
+}
+
+priv fn p256_jacobian_copy(p: P256Jacobian) -> P256Jacobian {
+    P256Jacobian { x: p.x, y: p.y, z: p.z }
+}
+
+/// Doubling for `a = -3`, `dbl-2001-b` in the Explicit-Formulas Database.
+priv fn p256_jacobian_double(p: P256Jacobian) -> P256Jacobian {
+    let delta = p256_fe_sq(p.z)
+    let gamma = p256_fe_sq(p.y)
+    let beta = p256_fe_mul(p.x, gamma)
+    let third = p256_fe_mul(p256_fe_sub(p.x, delta), p256_fe_add(p.x, delta))
+    let alpha = p256_fe_add(p256_fe_add(third, third), third)
+    let beta2 = p256_fe_add(beta, beta)
+    let beta4 = p256_fe_add(beta2, beta2)
+    let x = p256_fe_sub(p256_fe_sq(alpha), p256_fe_add(beta4, beta4))
+    let z = p256_fe_sub(p256_fe_sq(p256_fe_add(p.y, p.z)), p256_fe_add(gamma, delta))
+    let square = p256_fe_sq(gamma)
+    let square2 = p256_fe_add(square, square)
+    let square4 = p256_fe_add(square2, square2)
+    let y = p256_fe_sub(
+        p256_fe_mul(alpha, p256_fe_sub(beta4, x)),
+        p256_fe_add(square4, square4),
+    )
+    P256Jacobian { x, y, z }
+}
+
+/// `add-2007-bl` in the same database, with the cases it leaves out: either point at infinity, equal
+/// points and opposite points. A `q` with `z` one saves five multiplications.
+priv fn p256_jacobian_add(p: P256Jacobian, q: P256Jacobian) -> P256Jacobian {
+    if p256_limbs_zero(p.z) { return p256_jacobian_copy(q) }
+    if p256_limbs_zero(q.z) { return p256_jacobian_copy(p) }
+    let pzz = p256_fe_sq(p.z)
+    let u1: [u64; 4] = p.x
+    let s1: [u64; 4] = p.y
+    let z: [u64; 4] = p.z
+    if !p256_limbs_eq(q.z, P256_FE_ONE) {
+        let qzz = p256_fe_sq(q.z)
+        u1 = p256_fe_mul(p.x, qzz)
+        s1 = p256_fe_mul(p.y, p256_fe_mul(q.z, qzz))
+        z = p256_fe_mul(p.z, q.z)
+    }
+    let h = p256_fe_sub(p256_fe_mul(q.x, pzz), u1)
+    let r = p256_fe_sub(p256_fe_mul(q.y, p256_fe_mul(p.z, pzz)), s1)
+    if p256_limbs_zero(h) {
+        if p256_limbs_zero(r) { return p256_jacobian_double(p) }
+        return P256Jacobian { x: P256_ZERO, y: P256_FE_ONE, z: P256_ZERO }
+    }
+    let hh = p256_fe_sq(h)
+    let hhh = p256_fe_mul(h, hh)
+    let v = p256_fe_mul(u1, hh)
+    let x = p256_fe_sub(p256_fe_sub(p256_fe_sq(r), hhh), p256_fe_add(v, v))
+    let y = p256_fe_sub(p256_fe_mul(r, p256_fe_sub(v, x)), p256_fe_mul(s1, hhh))
+    P256Jacobian { x, y, z: p256_fe_mul(z, h) }
+}
+
+/// The width-5 non-adjacent form of `k < n`: `k` is the sum of `digits[i] * 2^i`, each digit is zero
+/// or odd in `-15..=15`, and of five digits in a row at most one is not zero.
+@overflow(wrap)
+priv fn p256_wnaf(k: [u64; 4]) -> [i8; 257] {
+    let digits: [i8; 257] = [0i8; 257]
+    let rest: [u64; 4] = k
+    for i in 0..257u64 {
+        if (rest[0] & 1u64) == 1u64 {
+            let low: u64 = rest[0] & 31u64
+            // Taking the digit away leaves the low five bits zero.
+            rest[0] = rest[0] - low
+            if low < 16u64 {
+                digits[i] = low.to_i8()
+            } else {
+                digits[i] = -((32u64 - low).to_i8())
+                let carry: u64 = 32u64
+                for j in 0..4 {
+                    let (word, c) = std.u64.add_carry(rest[j], carry, 0u64)
+                    rest[j] = word
+                    carry = c
+                }
+            }
+        }
+        for j in 0..3 { rest[j] = (rest[j] >> 1u64) | (rest[j + 1] << 63u64) }
+        rest[3] = rest[3] >> 1u64
+    }
+    digits
+}
+
+/// `u1 * G + u2 * q` in one pass of doublings, for `u1` and `u2` below `n` and a finite `q` with `z`
+/// one. `q` goes by its width-5 digits (the trick of Strauss and Shamir), and the columns of
+/// `p256_base_mul`'s comb are added in the last 26 doublings.
+priv fn p256_two_mul(u1: [u64; 4], u2: [u64; 4], q: P256Jacobian) -> P256Jacobian {
+    let twice = p256_jacobian_double(q)
+    let odd: Vec<P256Jacobian> = Vec.with_capacity<P256Jacobian>(8u64)
+    odd.push(p256_jacobian_copy(q))
+    for i in 1..8u64 { odd.push(p256_jacobian_add(odd[i - 1u64], twice)) }
+    let digits = p256_wnaf(u2)
+    let (signs, negated) = p256_comb_scalar(u1)
+    let sum = P256Jacobian { x: P256_ZERO, y: P256_FE_ONE, z: P256_ZERO }
+    for step in 0..257u64 {
+        let at: u64 = 256u64 - step
+        sum = p256_jacobian_double(sum)
+        let digit: i8 = digits[at]
+        if digit != 0i8 {
+            let minus: bool = digit < 0i8
+            let size: i8 = if minus { -digit } else { digit }
+            let entry: u64 = size.to_u64() >> 1u64
+            if minus {
+                let y = p256_fe_sub(P256_ZERO, odd[entry].y)
+                sum = p256_jacobian_add(sum, P256Jacobian { x: odd[entry].x, y, z: odd[entry].z })
+            } else {
+                sum = p256_jacobian_add(sum, odd[entry])
+            }
+        }
+        if at >= 26u64 { continue }
+        for table in 0..2u64 {
+            let (index, minus) = p256_comb_digit(signs, at, table)
+            let row: [u64; 8] = P256_COMB[16u64 * table + index]
+            let y: [u64; 4] = [row[4], row[5], row[6], row[7]]
+            sum = p256_jacobian_add(sum, P256Jacobian {
+                x: [row[0], row[1], row[2], row[3]],
+                y: if minus != negated { p256_fe_sub(P256_ZERO, y) } else { y },
+                z: P256_FE_ONE,
+            })
+        }
+    }
+    sum
+}
+
+/// `x^-1 mod n` for `x` in `1..n`, by the binary extended Euclidean algorithm (HAC 14.61). Its time
+/// depends on `x`.
+@overflow(wrap)
+priv fn p256_sc_inv_public(x: [u64; 4]) -> [u64; 4] {
+    let u: [u64; 4] = x
+    let v: [u64; 4] = P256_N
+    // `u = a * x` and `v = b * x` modulo `n` throughout.
+    let a: [u64; 4] = P256_ONE
+    let b: [u64; 4] = P256_ZERO
+    loop {
+        while (u[0] & 1u64) == 0u64 {
+            u = p256_halve(u, 0u64)
+            a = p256_sc_halve(a)
+        }
+        if p256_limbs_eq(u, P256_ONE) { return a }
+        while (v[0] & 1u64) == 0u64 {
+            v = p256_halve(v, 0u64)
+            b = p256_sc_halve(b)
+        }
+        if p256_limbs_eq(v, P256_ONE) { return b }
+        if p256_limbs_lt(u, v) {
+            let (difference, _) = p256_sub4(v, u)
+            v = difference
+            b = p256_sc_sub(b, a)
+        } else {
+            let (difference, _) = p256_sub4(u, v)
+            u = difference
+            a = p256_sc_sub(a, b)
+        }
+    }
+}
+
+/// `(x + 2^256 * top) / 2`.
+priv fn p256_halve(x: [u64; 4], top: u64) -> [u64; 4] {
+    [
+        (x[0] >> 1u64) | (x[1] << 63u64),
+        (x[1] >> 1u64) | (x[2] << 63u64),
+        (x[2] >> 1u64) | (x[3] << 63u64),
+        (x[3] >> 1u64) | (top << 63u64),
+    ]
+}
+
+/// `x / 2 mod n`.
+@overflow(wrap)
+priv fn p256_sc_halve(x: [u64; 4]) -> [u64; 4] {
+    if (x[0] & 1u64) == 0u64 { return p256_halve(x, 0u64) }
+    let (r0, c) = std.u64.add_carry(x[0], P256_N0, 0u64)
+    let (r1, c) = std.u64.add_carry(x[1], P256_N1, c)
+    let (r2, c) = std.u64.add_carry(x[2], P256_N2, c)
+    let (r3, c) = std.u64.add_carry(x[3], P256_N3, c)
+    p256_halve([r0, r1, r2, r3], c)
+}
+
+/// `a - b mod n`.
+@overflow(wrap)
+priv fn p256_sc_sub(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    let (difference, borrow) = p256_sub4(a, b)
+    if borrow == 0u64 { return difference }
+    let (r0, c) = std.u64.add_carry(difference[0], P256_N0, 0u64)
+    let (r1, c) = std.u64.add_carry(difference[1], P256_N1, c)
+    let (r2, c) = std.u64.add_carry(difference[2], P256_N2, c)
+    let (r3, _) = std.u64.add_carry(difference[3], P256_N3, c)
+    [r0, r1, r2, r3]
+}
+
+/// Whether the affine x coordinate of the finite point `p`, reduced modulo `n`, is `r`. It compares
+/// `x` with `r * z^2`, so nothing is inverted.
+@overflow(wrap)
+priv fn p256_x_is(p: P256Jacobian, r: [u64; 4]) -> bool {
+    let zz = p256_fe_sq(p.z)
+    if p256_limbs_eq(p256_fe_mul(p256_fe_to_mont(r), zz), p.x) { return true }
+    // `x` is below `p`, which is above `n`: it may also have been `r + n`.
+    let (r0, c) = std.u64.add_carry(r[0], P256_N0, 0u64)
+    let (r1, c) = std.u64.add_carry(r[1], P256_N1, c)
+    let (r2, c) = std.u64.add_carry(r[2], P256_N2, c)
+    let (r3, c) = std.u64.add_carry(r[3], P256_N3, c)
+    let above: [u64; 4] = [r0, r1, r2, r3]
+    c == 0u64 && p256_limbs_lt(above, P256_P)
+        && p256_limbs_eq(p256_fe_mul(p256_fe_to_mont(above), zz), p.x)
+}
+
+/// Verifies a strict DER ECDSA signature over a 32-byte digest. Any byte string is accepted as
+/// input and answers `true` or `false` without a trap.
+pub fn p256_verify(public: [u8], digest: [u8; 32], signature: [u8]) -> bool {
+    let pub_opt = p256_parse_public(public)
+    let .Some(q) = pub_opt else { return false }
+    let sig_opt = p256_parse_der_signature(signature)
+    let .Some(pair) = sig_opt else { return false }
+    let r: [u64; 4] = pair.0
+    let w = p256_sc_inv_public(pair.1)
+    let u1 = p256_sc_mul(p256_sc_mod_n(digest), w)
+    let u2 = p256_sc_mul(r, w)
+    let sum = p256_two_mul(u1, u2, P256Jacobian { x: q.x, y: q.y, z: q.z })
+    !p256_limbs_zero(sum.z) && p256_x_is(sum, r)
+}

@@ -531,17 +531,17 @@ priv fn p256_comb_entry(table: u64, index: u64) -> [u64; 8] {
     out
 }
 
-/// `scalar` times the generator for a `scalar` in `0..n`, by the signed comb of Hamburg (IACR
-/// 2012/309) with two tables of five teeth, 26 bits apart. An odd `k` of up to 260 bits is the sum
-/// of `+2^i` or `-2^i` for every `i`, with the plus where bit `i` of `k / 2 + 2^259` is set, so no
-/// digit is zero. An even `scalar` is taken as `n - scalar` and the result negated.
+/// A scalar as the comb of Hamburg (IACR 2012/309) reads it, with two tables of five teeth, 26 bits
+/// apart. An odd `k` of up to 260 bits is the sum of `+2^i` or `-2^i` for every `i`, with the plus
+/// where bit `i` of `signs = k / 2 + 2^259` is set, so no digit is zero. An even scalar is taken as
+/// `n` minus itself. Returns `signs`, and 1 if the scalar was taken so.
 @overflow(wrap)
-priv fn p256_base_mul(scalar: [u64; 4]) -> P256Point {
-    let even: u64 = 1u64 - (scalar[0] & 1u64)
-    let flip: u64 = std.crypto.ct_mask_u64(even)
-    let (negated, _) = p256_sub4(P256_N, scalar)
+priv fn p256_comb_scalar(scalar: [u64; 4]) -> ([u64; 5], u64) {
+    let negated: u64 = 1u64 - (scalar[0] & 1u64)
+    let mask: u64 = std.crypto.ct_mask_u64(negated)
+    let (other, _) = p256_sub4(P256_N, scalar)
     let k: [u64; 4] = scalar
-    for i in 0..4 { k[i] = std.crypto.ct_pick_u64(flip, negated[i], k[i]) }
+    for i in 0..4 { k[i] = std.crypto.ct_pick_u64(mask, other[i], k[i]) }
     let signs: [u64; 5] = [
         (k[0] >> 1u64) | (k[1] << 63u64),
         (k[1] >> 1u64) | (k[2] << 63u64),
@@ -549,19 +549,34 @@ priv fn p256_base_mul(scalar: [u64; 4]) -> P256Point {
         k[3] >> 1u64,
         1u64 << 3u64,
     ]
+    std.mem.volatile_zero_slice(mut k)
+    std.mem.volatile_zero_slice(mut other)
+    (signs, negated)
+}
+
+/// Which entry of a table stands for the five teeth of `column`, and 1 if it is to be negated.
+@overflow(wrap)
+priv fn p256_comb_digit(signs: [u64; 5], column: u64, table: u64) -> (u64, u64) {
+    let teeth: u64 = 0u64
+    for tooth in 0..5u64 {
+        let at: u64 = column + 26u64 * (table + 2u64 * tooth)
+        teeth = teeth | (((signs[at >> 6u64] >> (at & 63u64)) & 1u64) << tooth)
+    }
+    // A minus at the top tooth is the negation of the entry with every sign turned.
+    let minus: u64 = 1u64 - (teeth >> 4u64)
+    ((teeth ^ (minus * 15u64)) & 15u64, minus)
+}
+
+/// `scalar` times the generator for a `scalar` in `0..n`: 25 doublings and 52 additions.
+@overflow(wrap)
+priv fn p256_base_mul(scalar: [u64; 4]) -> P256Point {
+    let (signs, negated) = p256_comb_scalar(scalar)
     let result = p256_point_inf()
     for step in 0..26u64 {
-        let column: u64 = 25u64 - step
         result = p256_point_double(result)
         for table in 0..2u64 {
-            let teeth: u64 = 0u64
-            for tooth in 0..5u64 {
-                let at: u64 = column + 26u64 * (table + 2u64 * tooth)
-                teeth = teeth | (((signs[at >> 6u64] >> (at & 63u64)) & 1u64) << tooth)
-            }
-            // A minus at the top tooth is the negation of the entry with every sign turned.
-            let minus: u64 = 1u64 - (teeth >> 4u64)
-            let entry = p256_comb_entry(table, (teeth ^ (minus * 15u64)) & 15u64)
+            let (index, minus) = p256_comb_digit(signs, 25u64 - step, table)
+            let entry = p256_comb_entry(table, index)
             let y: [u64; 4] = [entry[4], entry[5], entry[6], entry[7]]
             result = p256_point_add_affine(
                 result,
@@ -570,9 +585,7 @@ priv fn p256_base_mul(scalar: [u64; 4]) -> P256Point {
             )
         }
     }
-    result.y = p256_fe_negate_if(result.y, even)
-    std.mem.volatile_zero_slice(mut k)
-    std.mem.volatile_zero_slice(mut negated)
+    result.y = p256_fe_negate_if(result.y, negated)
     std.mem.volatile_zero_slice(mut signs)
     result
 }
@@ -886,28 +899,4 @@ priv fn p256_parse_public(public: [u8]) -> Option<P256Point> {
     let rhs = p256_fe_add(p256_fe_sub(x3, three_x), P256_B_MONT)
     if !p256_limbs_eq(p256_fe_sq(ym), rhs) { return .None }
     .Some(P256Point { x: xm, y: ym, z: P256_FE_ONE })
-}
-
-/// Verifies a strict DER ECDSA signature over a 32-byte digest. Any byte string is accepted as
-/// input and answers `true` or `false` without a trap.
-pub fn p256_verify(public: [u8], digest: [u8; 32], signature: [u8]) -> bool {
-    let pub_opt = p256_parse_public(public)
-    if pub_opt is .None { return false }
-    let .Some(q) = pub_opt else { return false }
-    let sig_opt = p256_parse_der_signature(signature)
-    if sig_opt is .None { return false }
-    let .Some(pair) = sig_opt else { return false }
-    let r: [u64; 4] = pair.0
-    let s: [u64; 4] = pair.1
-    let z = p256_sc_mod_n(digest)
-    let w = p256_sc_inv(s)
-    let u1 = p256_sc_mul(z, w)
-    let u2 = p256_sc_mul(r, w)
-    let p1 = p256_point_mul(p256_generator(), u1)
-    let p2 = p256_point_mul(q, u2)
-    let sum = p256_point_add(p1, p2)
-    if p256_limbs_zero(sum.z) { return false }
-    let x = p256_affine_x(sum)
-    let r_check = p256_reduce_once(x, 0u64, P256_N)
-    p256_limbs_eq(r_check, r)
 }

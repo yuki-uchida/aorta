@@ -1,0 +1,117 @@
+namespace rtc
+
+priv fn jacobian_of(p: P256Point) -> P256Jacobian {
+    P256Jacobian { x: p.x, y: p.y, z: p.z }
+}
+
+/// Whether the Jacobian point `a` is the projective point `b`, by their affine coordinates.
+priv fn jacobian_is(a: P256Jacobian, b: P256Point) -> bool {
+    if p256_limbs_zero(a.z) { return p256_limbs_zero(b.z) }
+    if p256_limbs_zero(b.z) { return false }
+    let zz = p256_fe_sq(a.z)
+    let zzz = p256_fe_mul(zz, a.z)
+    p256_limbs_eq(p256_fe_mul(a.x, b.z), p256_fe_mul(b.x, zz))
+        && p256_limbs_eq(p256_fe_mul(a.y, b.z), p256_fe_mul(b.y, zzz))
+}
+
+/// `k * G` as verification takes a public key: affine, with `z` one.
+priv fn public_multiple(k: [u64; 4]) -> P256Point {
+    let bytes = p256_uncompressed(slow_point_mul(p256_generator(), k))
+    let .Some(q) = p256_parse_public(bytes) else { assert false; return p256_point_inf() }
+    q
+}
+
+test "the joint multiplication of verification agrees with doubling and adding" {
+    let g = p256_generator()
+    let scalars = hard_scalars()
+    let n = scalars.len()
+    for i in 0..n {
+        let u1 = scalars[i]
+        let u2 = scalars[(i * 7 + 3) % n]
+        let q = public_multiple(scalars[n - 1 - i % 20])
+        let want = p256_point_add(slow_point_mul(g, u1), slow_point_mul(q, u2))
+        assert jacobian_is(p256_two_mul(u1, u2, jacobian_of(q)), want)
+        assert jacobian_is(p256_two_mul(u1, [0; 4], jacobian_of(q)), slow_point_mul(g, u1))
+        assert jacobian_is(p256_two_mul([0; 4], u2, jacobian_of(q)), slow_point_mul(q, u2))
+    }
+}
+
+test "the joint multiplication adds equal and opposite parts" {
+    let g = p256_generator()
+    for k in hard_scalars() {
+        if p256_limbs_zero(k) { continue }
+        // `u1 * G` against `u2 * q` with `q = G` and `q = -G`.
+        let same = jacobian_of(public_multiple(P256_ONE))
+        let other = jacobian_of(public_multiple(P256_N_MINUS_1))
+        assert jacobian_is(p256_two_mul(k, k, same), slow_point_mul(g, p256_sc_add(k, k)))
+        assert p256_limbs_zero(p256_two_mul(k, k, other).z)
+    }
+}
+
+test "Jacobian addition handles equal points, opposite points and infinity" {
+    let g = p256_generator()
+    let one = jacobian_of(g)
+    let two = p256_jacobian_double(one)
+    let minus_two = P256Jacobian { x: two.x, y: p256_fe_sub(P256_ZERO, two.y), z: two.z }
+    let infinity = P256Jacobian { x: P256_ZERO, y: P256_FE_ONE, z: P256_ZERO }
+    let twice = slow_point_mul(g, [2, 0, 0, 0])
+    assert jacobian_is(two, twice)
+    assert jacobian_is(p256_jacobian_add(one, one), twice)
+    assert jacobian_is(p256_jacobian_add(two, two), slow_point_mul(g, [4, 0, 0, 0]))
+    assert p256_limbs_zero(p256_jacobian_add(two, minus_two).z)
+    assert jacobian_is(p256_jacobian_add(infinity, two), twice)
+    assert jacobian_is(p256_jacobian_add(two, infinity), twice)
+    assert jacobian_is(p256_jacobian_add(two, one), slow_point_mul(g, [3, 0, 0, 0]))
+}
+
+/// A DER signature with the given `r` and `s`.
+priv fn signature_of(r: [u64; 4], s: [u64; 4]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(0x30u8)
+    out.push((p256_der_int_len(r) + p256_der_int_len(s)).to_u8())
+    p256_der_int(mut out, r)
+    p256_der_int(mut out, s)
+    out
+}
+
+test "verification where u1 G and u2 Q are equal is accepted, and where they are opposite refused" {
+    let g = p256_generator()
+    for i in 1..6u64 {
+        let d_label = "rtc p256 d ${i}"
+        let k_label = "rtc p256 k ${i}"
+        let d = p256_sc_mod_n(std.crypto.sha256(std.bytes.of_str(d_label)))
+        let k = p256_sc_mod_n(std.crypto.sha256(std.bytes.of_str(k_label)))
+        let public = p256_uncompressed(slow_point_mul(g, d))
+        let r = p256_reduce_once(p256_affine_x(slow_point_mul(g, k)), 0u64, P256_N)
+        // With `z = r d`, `u1 = z / s` equals `u2 d = r d / s`, and `s = 2 z / k` signs `z`.
+        let z = p256_sc_mul(r, d)
+        let s = p256_sc_mul(p256_sc_add(z, z), p256_sc_inv(k))
+        assert p256_verify(public, p256_store_be32(z), signature_of(r, s).view_of())
+        // With `z = -r d` the two cancel, whatever `s` is.
+        let (minus_z, _) = p256_sub4(P256_N, z)
+        assert !p256_verify(public, p256_store_be32(minus_z), signature_of(r, s).view_of())
+    }
+}
+
+test "the variable-time scalar inverse agrees with the constant-time one" {
+    for k in hard_scalars() {
+        if p256_limbs_zero(k) { continue }
+        assert p256_limbs_eq(p256_sc_inv_public(k), p256_sc_inv(k))
+    }
+}
+
+test "an x coordinate of n or more matches r = x - n" {
+    // The point with the smallest x above n, which is n + 3, found by a script.
+    let x: [u64; 4] = [0xf3b9_cac2_fc63_2554, 0xbce6_faad_a717_9e84, 0xffff_ffff_ffff_ffff, 0xffff_ffff_0000_0000]
+    let y: [u64; 4] = [0xe31d_ffe8_61b5_d23f, 0x5d7a_545e_198a_c7ee, 0xa808_4589_14f3_2871, 0x484f_0c0f_da43_4ef0]
+    let z = p256_fe_to_mont([7, 0, 0, 0])
+    let zz = p256_fe_sq(z)
+    let p = P256Jacobian {
+        x: p256_fe_mul(p256_fe_to_mont(x), zz),
+        y: p256_fe_mul(p256_fe_to_mont(y), p256_fe_mul(zz, z)),
+        z,
+    }
+    assert p256_x_is(p, [3, 0, 0, 0])
+    assert !p256_x_is(p, [4, 0, 0, 0])
+    assert p256_x_is(p, x)
+}
