@@ -39,6 +39,25 @@ Each one has a folder next to the benchmark, such as `tools/bench/rtc/echoes/str
 
 For a new release, add it to `about.json`, call `build` and then `run`. It measures the new version and the one before in the same session, so that the difference counts. A version that hasn't been built is left out, and `run` says so. To add a rival, write such a folder and name it in `tools/bench/track/libraries.mjs`. A rival that is measured with several settings lists them as `builds`, such as `soxr_hq` for the program `soxr`.
 
+## The voice agent
+
+`track.mjs run agent` measures `lib` and `apps/studio` as one program that answers calls, next to Pipecat, LiveKit Agents and TEN Framework, with 5 calls at a time over WebSocket and over WebRTC. [benchmark.md](../benchmark.md) says what a call is and how to build the others. TEN has no WebRTC here and LiveKit Agents no WebSocket, so each misses the numbers of the other. Memory while it waits and the start are from the WebSocket trials, or from WebRTC for LiveKit.
+
+We are one program. The others need all of this installed, measured in MB without compiled caches and without what Windows brings:
+
+| | Packages of the newest version | of the oldest | Also |
+| --- | ---: | ---: | --- |
+| Pipecat | 408 | 642 | Python 3.12, 54 MB |
+| LiveKit Agents | 385 | 302 | Python 3.12, 54 MB, and the LiveKit server, 63 MB |
+| TEN Framework | 162 | 128 | Python 3.10, 52 MB, and MinGW's libraries |
+
+What differs between the versions, beside the framework itself:
+
+- **Dependencies** of Pipecat and LiveKit Agents are those of the day of the version's release. TEN's Python base library `ten_ai_base` (0.7.67) and its detector `ten-vad` (1.0.6.10) are the same for all three versions, and so are its Python packages' names.
+- **Pipecat 0.0.98** has no turn strategies. A turn ends 50 ms after the detector's silence: with no wait at all it keeps a processor busy while it waits.
+- **LiveKit Agents 1.3.6** has no built-in detector, so it gets the Silero plugin, which a job loads ahead.
+- **WebRTC sound stays on 127.0.0.1** for us and for Pipecat, whose library would offer the addresses of the network cards. LiveKit's needs one.
+
 ## In CI
 
 The command is the same: `track.mjs run` for each library on every push to `main`, then a commit of `docs/` and the README. `track.mjs newest` once a week tells of new releases of the others. No step needs a person, except adding a version with its notes. What to know before:
