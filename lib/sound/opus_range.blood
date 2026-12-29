@@ -124,6 +124,17 @@ pub fn RangeDecoder.symbol(mut r: RangeDecoder, table: [u8], log: u64) -> u64
     k
 }
 
+/// Whether the second symbol of a table with the two entries `first` and 0 comes. For signs and lowest bits,
+/// which a processor can't foresee, so there is no branch on it.
+priv fn range_either(mut r: RangeDecoder, first: u64) -> bool {
+    let bottom = (r.range >> 8) * first
+    let second = r.value < bottom
+    r.value -= if second { 0 } else { bottom }
+    r.range = if second { bottom } else { r.range - bottom }
+    r.normalize()
+    second
+}
+
 /// One of `count` equally likely numbers from 0 on. A number that is too large, which only a damaged
 /// frame has, becomes the last one.
 pub fn RangeDecoder.uniform(mut r: RangeDecoder, count: u64) -> u64 requires count > 1 && count <= 1 << 32 {
