@@ -1517,3 +1517,35 @@ test "a crowded loop pauses after a quiet turn, but not past its deadline or whe
     assert pause_left(CROWD, 1, 100_000, .Some(7)) == 7 && pause_left(CROWD, 1, CROWD_PAUSE_NS, .None) == 0
     assert pause_left(CROWD - 1, 1, 0, .None) == 0 && pause_left(CROWD, BUSY + 1, 0, .None) == 0
 }
+
+/// A wait in which nothing arrives and all of its time passes.
+priv layer NothingComes: std.sys.Poll needs { std.sys.Poll, std.sys.Clock.TestControl } {
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        out.clear()
+        std.sys.Clock.TestControl.advance(std.time.Duration { ns: (timeout_ns ?? 0).to_i64() })
+        0
+    }
+    ..
+}
+
+/// Notes when it is called.
+priv struct Alarm { due: u64, rang_at: Option<u64> = .None }
+
+impl App for Alarm {
+    fn deadline(a: Self) -> Option<u64> { .Some(a.due) }
+    fn tick(mut a: Self, mut io: Io) { a.rang_at = .Some(io.now) }
+}
+
+test "the pause of a crowded loop is part of the wait for a deadline" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Test } {
+        provide { NothingComes } {
+            let l = Loop.open(Config {})?
+            defer close_loop(move l)
+            l.open = CROWD
+            l.events.push(std.sys.PollEvent { token: std.sys.Token { raw: 0 }, readable: false, writable: false, hangup: false, error: false })
+            let app = Alarm { due: 300_000 }
+            let _ = l.turn(mut app)?
+            assert app.rang_at == .Some(300_000)
+        }
+    }
+}

@@ -311,7 +311,7 @@ The JSON of a flow has this fixed form.
 - **`apps/studio`**: draw a flow on the page, save it, and try it right there by talking. For the language model and the rest it connects to OpenAI-compatible HTTP servers (such as Ollama or a local Whisper). Without them you can still try a flow that has no `model`, by text.
 - **`apps/call`**: the wiring of one call, which the two apps share. It only joins the libraries and holds no sockets (`caps: []`).
 - **`apps/lines`**: how the datagrams of calls get in and out, which the apps and the call tools share: one UDP port, up to 128 TCP connections and a TURN server. When all are taken, the oldest that no call uses gives up its place. A call has at most 8. It joins `evloop` and `rtc`.
-- **`apps/turn`**: a TURN server for others to use, over UDP and TCP at one IPv4 address, with a UDP socket of its own for each relay. The port of a relay is random, so that nobody can guess it. A TCP connection that has no allocation after 30 seconds is closed. It joins `evloop` and `rtc`, and `lines` cuts TCP into packets.
+- **`apps/turn`**: a TURN server for others to use, over UDP and TCP at one IPv4 address, with a UDP socket of its own for each relay. The port of a relay is random, so that nobody can guess it. A TCP connection that has no allocation is closed after 30 to 40 seconds. It joins `evloop` and `rtc`, and takes the stand-in addresses of TCP clients from `lines`.
 
 ```blood
 Talk                               // one conversation: finds speech, records it, and gives out the reply's audio on time; always 16 kHz

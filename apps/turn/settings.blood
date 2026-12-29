@@ -60,7 +60,10 @@ pub fn Settings.parse(args: [str]) -> Parsed fails { BadSettings } {
         match name {
             "--address" => { s.address = read_ip(name, value)?; has_address = true },
             "--public-address" => s.public_address = .Some(read_ip(name, value)?),
-            "--port" => s.port = read_number(name, value, 65_535)?.to_u16(),
+            "--port" => {
+                s.port = read_number(name, value, 65_535)?.to_u16()
+                if s.port == 0 { fail BadSettings { message: "$name must be 1 at least" } }
+            },
             "--relay-ports" => {
                 let dash = value.find("-") ?? fail BadSettings { message: "$name must look like 49152-65535: $value" }
                 let first = read_number(name, value[0..dash], 65_535)?

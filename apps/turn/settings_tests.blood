@@ -30,7 +30,7 @@ test "every option is read" {
 test "a wrong option is named" {
     let good = ["--address", "192.0.2.7"]
     for (option, value) in [
-        ("--port", "65536"), ("--port", "x"), ("--relay-ports", "5000"), ("--relay-ports", "6000-5000"), ("--relay-ports", "0-9"),
+        ("--port", "65536"), ("--port", "0"), ("--port", "x"), ("--relay-ports", "5000"), ("--relay-ports", "6000-5000"), ("--relay-ports", "0-9"),
         ("--public-address", "example.org"), ("--address", "0.0.0.0"), ("--address", "::1"), ("--realm", ""), ("--realm", "a b"),
         ("--user", "a:b"), ("--max-relays", "-1"), ("--colour", "red"),
     ] {

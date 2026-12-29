@@ -3,7 +3,7 @@ namespace turn
 
 /// Most TCP connections at once. They need no login, so they can't be left to grow with the relays.
 pub const MAX_STREAMS: u64 = 1024
-/// How long a TCP connection may stay open without an allocation, and how often we look.
+/// A TCP connection without an allocation is closed at the first look after its patience has ended.
 priv const PATIENCE_NS: u64 = 30_000_000_000
 priv const LOOK_NS: u64 = 10_000_000_000
 /// How many ports a relay tries before the client is told that there is none.
