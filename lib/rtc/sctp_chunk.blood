@@ -235,7 +235,7 @@ pub struct Packer {
     priv peer_port: u16,
     priv tag: u32,
     priv open: Vec<u8>,
-    /// Goes along in the first packet that begins with a chunk that leaves room for it, or alone.
+    /// Goes along in the first packet that has room left for it, or alone.
     priv sack: Vec<u8>,
     priv full: Vec<Vec<u8>>,
 }
@@ -247,21 +247,17 @@ pub fn Packer.add(mut p: Packer, chunk: Chunk) {
     let bytes: Vec<u8> = []
     write_chunk(chunk, mut bytes)
     if p.open.len() + bytes.len() > SCTP_PACKET { p.seal() }
-    if p.open.is_empty() {
-        p.push_header()
-        // Before the data (RFC 9260, section 6.10).
-        if SCTP_HEADER + p.sack.len() + bytes.len() <= SCTP_PACKET { p.push_sack() }
-    }
+    if p.open.is_empty() { p.push_header() }
     p.open.push_bytes(bytes)
+}
+
+/// Whether `data` fits into the first packet.
+pub fn Packer.has_place(p: Packer, data: DataChunk) -> bool {
+    p.full.is_empty() && p.open.len() + DATA_HEADER + padded(data.bytes.len()) <= SCTP_PACKET
 }
 
 /// Data that follows may take the SACK along.
 pub fn Packer.add_sack(mut p: Packer, sack: Chunk) { write_chunk(sack, mut p.sack) }
-
-priv fn Packer.push_sack(mut p: Packer) {
-    p.open.push_bytes(p.sack)
-    p.sack.clear()
-}
 
 priv fn Packer.push_header(mut p: Packer) {
     p.open.push_u16_be(SCTP_PORT)
@@ -270,9 +266,18 @@ priv fn Packer.push_header(mut p: Packer) {
     p.open.push_u32_be(0)
 }
 
-priv fn Packer.seal(mut p: Packer) {
+/// Closes the open packet. What follows goes into another one.
+pub fn Packer.seal(mut p: Packer) {
     let packet = std.mem.replace<Vec<u8>>(mut p.open, [])
     if packet.is_empty() { return }
+    if !p.sack.is_empty() && packet.len() + p.sack.len() <= SCTP_PACKET {
+        // Before the data (RFC 9260, section 6.10).
+        let data = std.slice.to_vec(packet[SCTP_HEADER..])
+        packet.truncate(SCTP_HEADER)
+        packet.push_bytes(p.sack)
+        packet.push_bytes(data)
+        p.sack.clear()
+    }
     packet.put_u32_le(8, sctp_checksum(packet))
     p.full.push(packet)
 }
@@ -283,7 +288,6 @@ pub fn Packer.finish(move p: Packer, mut out: Vec<Vec<u8>>) {
     packer.seal()
     if !packer.sack.is_empty() {
         packer.push_header()
-        packer.push_sack()
         packer.seal()
     }
     out.append_move(move packer.full)

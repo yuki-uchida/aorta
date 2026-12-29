@@ -245,6 +245,33 @@ test "the short end of a long message waits for tick, and takes the next message
     assert pieces == [FRAGMENT, 100, FRAGMENT - DATA_HEADER - 100, FRAGMENT, 0, DATA_HEADER + 100]
 }
 
+test "a SACK goes along with what can leave, even if the end of the last message can't" {
+    let (a, _) = sctp_pair()
+    a.outbox.room = FRAGMENT + 100
+    let out: Vec<Vec<u8>> = []
+    for packet in packets_of(a.us.tag, [small(a.inbox.have().wrapping_add(1), 0)]) { a.receive(5, packet, mut out, mut []) }
+    for size in [FRAGMENT + 100, FRAGMENT] { assert a.push(5, 1, KIND_BINARY, true, .None, Vec.filled(size, 1u8)) }
+    a.transmit(5, mut out)
+    assert out.map(|p| p.len()) == [SCTP_PACKET, SCTP_HEADER + 16 + DATA_HEADER + 100] && a.inbox.deadline() is .None
+    let .Some((_, chunks)) = read_sctp(out[1], SCTP_PORT) else { assert false; return }
+    assert chunks[0] is .Sack { .. }
+}
+
+test "what is given up is told in a packet of its own, because control chunks come before data" {
+    let (a, _) = sctp_pair()
+    assert a.push(0, 1, KIND_BINARY, true, .Lifetime(1), Vec.filled(FRAGMENT + 100, 1u8))
+    let out: Vec<Vec<u8>> = []
+    a.transmit(0, mut out)
+    a.outbox.acknowledge(0, a.us.first_tsn, 1_000_000, [])
+    assert a.push(2, 2, KIND_BINARY, true, .None, b"x")
+    out.clear()
+    a.transmit(2, mut out)
+    assert out.len() == 2
+    let .Some((_, first)) = read_sctp(out[0], SCTP_PORT) else { assert false; return }
+    let .Some((_, second)) = read_sctp(out[1], SCTP_PORT) else { assert false; return }
+    assert first.len() == 1 && first[0] is .Data(_) && second.len() == 1 && second[0] is .ForwardTsn { .. }
+}
+
 priv fn inbox_of() -> Inbox { Inbox.new(1) }
 
 test "a message is whole only with all its pieces, and ordered ones wait for their turn" {
@@ -475,7 +502,7 @@ test "the window opens with what arrives, and a full round is needed above the t
     idle.acknowledge(0, 1, 1_000_000, [])
     assert idle.congestion.window == FIRST_WINDOW && idle.timer is .None && idle.bytes == 0
     let late = outbox_of(2, 1_000_000)
-    late.congestion = Congestion { window: 6000, threshold: 5000, acked: 5999, recovery: .None, rush: false }
+    late.congestion = Congestion { window: 6000, threshold: 5000, acked: 5999, recovery: .None, rush: false, single: false }
     assert sent_at(mut late, 0) == [1, 2]
     late.acknowledge(0, 2, 1_000_000, [])
     assert late.congestion.window == 6000
@@ -512,6 +539,23 @@ test "without an answer everything goes out again, one packet at first and each 
     // A chunk that went out more than once says nothing about the round trip.
     o.acknowledge(100 * RTO_FIRST_NS, 1, 1_000_000, [])
     assert o.round_trip is .None && sent_at(mut o, 100 * RTO_FIRST_NS) == [2, 3]
+}
+
+test "after a timeout one packet goes out, with all the pieces that fit, until something has arrived" {
+    let o = outbox_of(0, 5000)
+    for (size, count) in [(1044u64, 1u64), (1160, 1), (80, 20)] {
+        for _ in 0..count { assert o.push(0, 0, KIND_BINARY, true, .None, Vec.filled(size, 1u8)) }
+    }
+    assert sent_at(mut o, 0).len() == 22
+    o.tick(RTO_FIRST_NS)
+    assert sent_at(mut o, RTO_FIRST_NS) == [1] && sent_at(mut o, RTO_FIRST_NS) == []
+    o.acknowledge(RTO_FIRST_NS, 2, 5000, [])
+    assert sent_at(mut o, RTO_FIRST_NS).len() == 15
+    let due = o.deadline().get()?
+    o.tick(due)
+    assert sent_at(mut o, due) == [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] && sent_at(mut o, due) == []
+    o.acknowledge(due, 14, 5000, [])
+    assert sent_at(mut o, due) == [15, 16, 17, 18, 19, 20, 21, 22]
 }
 
 test "messages are given up after their limit, and the other side hears it when nothing else is before them" {

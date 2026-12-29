@@ -262,12 +262,16 @@ pub fn Inbox.start_over(mut i: Inbox, streams: Vec<u16>) {
 
 pub fn Inbox.deadline(i: Inbox) -> Option<u64> { i.sack_at }
 
-/// The SACK for what has arrived since the last one.
-pub fn Inbox.sack(mut i: Inbox) -> Option<Chunk> {
+/// The SACK for what has arrived since the last one that was `sacked`.
+pub fn Inbox.sack(i: Inbox) -> Option<Chunk> {
     if i.sack_at is .None { return .None }
-    i.sack_at = .None
-    i.owed = false
     let have = i.have
     let gaps = i.islands.map(|s| Gap { first: (s.first - have).to_u16(), last: (s.last - have).to_u16() })
     .Some(.Sack { cumulative: i.have(), window: MAX_INBOX.saturating_sub(i.bytes).to_u32(), gaps })
+}
+
+/// The SACK is on its way.
+pub fn Inbox.sacked(mut i: Inbox) {
+    i.sack_at = .None
+    i.owed = false
 }
