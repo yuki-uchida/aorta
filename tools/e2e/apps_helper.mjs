@@ -75,8 +75,27 @@ export function oneAtATime(work) {
 }
 
 /**
- * Build a program of APP_SPECS into a temporary folder and return the
- * executable path. Its variable, such as PARROT_EXE, skips the build.
+ * Moves a program that was just built to the place it had in earlier runs of this checkout. Windows' firewall knows
+ * programs by their path and would ask about a new one each time. While another test runs an older build there, it
+ * stays where it is.
+ */
+function toUsualPlace(exe) {
+  const checkout = crypto.createHash('sha256').update(REPO_ROOT).digest('hex').slice(0, 8);
+  const usual = path.join(os.tmpdir(), 'blood-e2e-programs', checkout, path.basename(exe));
+  try {
+    if (!fs.existsSync(usual) || !fs.readFileSync(usual).equals(fs.readFileSync(exe))) {
+      fs.mkdirSync(path.dirname(usual), { recursive: true });
+      fs.copyFileSync(exe, usual);
+    }
+    return usual;
+  } catch {
+    return exe;
+  }
+}
+
+/**
+ * Build a program of APP_SPECS and return the executable path. Its variable,
+ * such as PARROT_EXE, skips the build.
  */
 export function buildApp(name) {
   const spec = APP_SPECS[name];
@@ -93,20 +112,25 @@ export function buildApp(name) {
   rememberBuildDir(dir);
   const exe = path.join(dir, spec.exe);
   const blood = findBlood();
-  const result = oneAtATime(() => spawnSync(blood, ['build', spec.entry, '-o', exe], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    timeout: 100_000,
-    windowsHide: true,
-  }));
+  let place = exe;
+  const result = oneAtATime(() => {
+    const ended = spawnSync(blood, ['build', spec.entry, '-o', exe], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      timeout: 100_000,
+      windowsHide: true,
+    });
+    if (ended.status === 0 && fs.existsSync(exe)) place = toUsualPlace(exe);
+    return ended;
+  });
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim();
   if (result.error || result.status !== 0 || !fs.existsSync(exe)) {
     throw new Error(
       `blood build ${spec.entry} -o ${exe} failed (${result.error?.message ?? `exit ${result.status}`}) from ${REPO_ROOT}\n${output.slice(-6000) || '(no output)'}`,
     );
   }
-  built.set(spec.entry, exe);
-  return exe;
+  built.set(spec.entry, place);
+  return place;
 }
 
 /** Start apps/parrot with `--port 0`; returns the server handle plus wsUrl. */
