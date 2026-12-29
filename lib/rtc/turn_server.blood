@@ -363,10 +363,7 @@ priv fn TurnServer.data_indication(mut s: TurnServer, from: Addr, data: [u8]) ->
     let msg = std.bytes.Bytes.with_capacity(52 + data.len)
     push_header(mut msg, TURN_TYPE_DATA_INDICATION, tx)
     push_xor_address(mut msg, TURN_ATTR_XOR_PEER_ADDRESS, tx, from)
-    msg.push_u16_be(TURN_ATTR_DATA)
-    msg.push_u16_be(data.len.to_u16())
-    msg.push_bytes(data)
-    while msg.len() % 4 != 0 { msg.push_byte(0) }
+    push_attribute(mut msg, TURN_ATTR_DATA, data)
     msg.put_u16_be(2, (msg.len() - 20).to_u16())
     msg.into_vec()
 }
@@ -628,11 +625,7 @@ priv fn ts_send(to: Addr, move msg: std.bytes.Bytes, key: Option<[u8; 16]>, mut 
 priv fn ts_error_message(method: u16, transaction: [u8; 12], code: u16) -> std.bytes.Bytes {
     let msg = std.bytes.Bytes.new()
     push_header(mut msg, method | 0x0110, transaction)
-    msg.push_u16_be(ATTR_ERROR_CODE)
-    msg.push_u16_be(4)
-    msg.push_u16_be(0)
-    msg.push_byte((code / 100).to_u8())
-    msg.push_byte((code % 100).to_u8())
+    push_attribute(mut msg, ATTR_ERROR_CODE, [0, 0, (code / 100).to_u8(), (code % 100).to_u8()])
     msg
 }
 
@@ -673,10 +666,9 @@ priv fn ts_unknown(to: Addr, d: [u8], m: TsMessage, key: Option<[u8; 16]>, mut o
         at += 4 + (std.bytes.load_u16_be(d, at + 2).to_u64() + 3) / 4 * 4
     }
     let msg = ts_error_message(m.kind, m.transaction, 420)
-    msg.push_u16_be(ATTR_UNKNOWN_ATTRIBUTES)
-    msg.push_u16_be((unknown.len() * 2).to_u16())
-    for kind in unknown { msg.push_u16_be(kind) }
-    if unknown.len() % 2 != 0 { msg.push_u16_be(0) }
+    let value = std.bytes.Bytes.new()
+    for kind in unknown { value.push_u16_be(kind) }
+    push_attribute(mut msg, ATTR_UNKNOWN_ATTRIBUTES, value.view_of())
     ts_send(to, move msg, key, mut out)
 }
 
@@ -771,9 +763,9 @@ priv fn TurnServer.allocate(mut s: TurnServer, now: u64, from: Addr, d: [u8], m:
 }
 
 priv fn push_lifetime(mut msg: std.bytes.Bytes, lifetime: u32) {
-    msg.push_u16_be(TURN_ATTR_LIFETIME)
-    msg.push_u16_be(4)
-    msg.push_u32_be(lifetime)
+    let value: [u8; 4] = [0; 4]
+    std.bytes.store_u32_be_slice(mut value, 0, lifetime)
+    push_attribute(mut msg, TURN_ATTR_LIFETIME, value)
 }
 
 priv fn TurnServer.allocated(s: TurnServer, now: u64, i: u64, transaction: [u8; 12], mut out: Vec<TurnStep>) {
