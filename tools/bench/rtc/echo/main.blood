@@ -1,0 +1,164 @@
+/// Answers a WebRTC offer that comes as the body of an HTTP POST to 127.0.0.1:PORT, and sends every packet of
+/// audio and every message back. All calls share one UDP port.
+namespace rtc_mirror
+
+priv const MAX_CALLS: u64 = 1024
+priv const MAX_REQUESTS: u64 = 32
+
+priv struct Call {
+    peer: rtc.Peer,
+    /// When the call has to do something by itself.
+    due: u64,
+    /// Where its datagrams come from.
+    from: Vec<std.sys.SocketAddr>,
+}
+
+priv struct Request {
+    conn: u64,
+    reader: web.RequestReader,
+}
+
+pub struct Mirror {
+    priv identity: rtc.Identity,
+    priv reach: rtc.Reach,
+    priv seed: [u8; 32],
+    priv made: u64,
+    priv requests: Vec<Request>,
+    priv calls: Vec<Call>,
+    /// The place in `calls` of the call that an address belongs to.
+    priv owners: Map<std.sys.SocketAddr, u64>,
+}
+
+impl evloop.App for Mirror {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: evloop.Io) {
+        if a.requests.len() >= MAX_REQUESTS { io.abort(conn); return }
+        a.requests.push(Request { conn, reader: web.RequestReader.new(4096, 65536) })
+    }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: evloop.Io) {
+        let .Some(i) = a.requests.find_index(|r| r.conn == conn) else { return }
+        let parsed = a.requests[i].reader.receive(bytes) catch { web.BadRequest { .. } => { io.abort(conn); return } }
+        let .Some(request) = parsed else { return }
+        let offer = std.bytes.to_str(request.body) catch { std.Malformed { .. } => { io.abort(conn); return } }
+        let answer = a.answer(io.now, offer) catch { rtc.BadSdp { .. } => { io.abort(conn); return } }
+        let out = std.bytes.Bytes.new()
+        web.respond(mut out, 201, [web.Header { name: "Content-Type", value: "application/sdp" }], answer) catch {
+            web.BadHeader { .. } => { io.abort(conn); return },
+        }
+        io.send(conn, out.view_of())
+        io.close(conn)
+    }
+    fn closed(mut a: Self, conn: u64, mut io: evloop.Io) { a.requests.retain(|r| r.conn != conn) }
+    fn datagram(mut a: Self, from: std.sys.SocketAddr, bytes: [u8], mut io: evloop.Io) {
+        let source = address(from)
+        let .Some(i) = a.owner(from, source, bytes) else { return }
+        let out: Vec<rtc.Transmit> = []
+        let events: Vec<rtc.PeerEvent> = []
+        a.calls[i].peer.receive(io.now, a.identity, source, bytes, mut out, mut events)
+        a.follow(i, events, out, mut io)
+    }
+    fn deadline(a: Self) -> Option<u64> {
+        let best = u64.MAX
+        for call in a.calls { best = std.num.min<u64>(best, call.due) }
+        if best == u64.MAX { .None } else { .Some(best) }
+    }
+    fn tick(mut a: Self, mut io: evloop.Io) {
+        let i = a.calls.len()
+        while i > 0 {
+            i -= 1
+            if a.calls[i].due > io.now { continue }
+            let out: Vec<rtc.Transmit> = []
+            let events: Vec<rtc.PeerEvent> = []
+            a.calls[i].peer.tick(io.now, mut out, mut events)
+            a.follow(i, events, out, mut io)
+        }
+    }
+}
+
+priv fn address(at: std.sys.SocketAddr) -> rtc.Addr {
+    match at {
+        .V4 { ip, port } => {
+            let octets = ip.octets()
+            let raw = [0u8; 16]
+            for i in 0..4 { raw[i] = octets[i] }
+            rtc.Addr { ip: raw, port }
+        },
+        .V6 { ip, port, .. } => rtc.Addr { is_v6: true, ip: ip.octets(), port },
+    }
+}
+
+priv fn socket_address(a: rtc.Addr) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([a.ip[0], a.ip[1], a.ip[2], a.ip[3]]), a.port)
+}
+
+priv fn Mirror.answer(mut m: Mirror, now: u64, offer: str) -> str fails { rtc.BadSdp } {
+    if m.calls.len() >= MAX_CALLS { fail rtc.BadSdp { why: "too many calls" } }
+    let id = m.made
+    m.made += 1
+    let entropy = [0u8; 64]
+    for half in 0..2 {
+        let data: Vec<u8> = []
+        data.push_u64_be(id * 2 + half)
+        let part = std.crypto.hmac_sha256(m.seed, data.view_of())
+        for i in 0..32 { entropy[half * 32 + i] = part[i] }
+    }
+    let peer = rtc.Peer.new(m.identity, m.reach.clone(), entropy)
+    let answer = peer.answer(now, offer)?
+    let due = peer.deadline() ?? u64.MAX
+    m.calls.push(Call { peer, due, from: [] })
+    answer
+}
+
+/// The place of the call that a datagram is for. A check of ICE may be for another one than the last datagram
+/// from the same address.
+priv fn Mirror.owner(mut m: Mirror, from: std.sys.SocketAddr, source: rtc.Addr, bytes: [u8]) -> Option<u64> {
+    let known = m.owners.lookup(from)
+    if known is .Some(i) { if m.calls[i].peer.claims(source, bytes) { return known } }
+    let i = m.calls.find_index(|c| c.peer.claims(source, bytes))?
+    if known is .None { m.calls[i].from.push(from) }
+    m.owners.insert(from, i)
+    .Some(i)
+}
+
+/// Sends back what was heard and forgets the call when it is over.
+priv fn Mirror.follow(mut m: Mirror, i: u64, move events: Vec<rtc.PeerEvent>, move out: Vec<rtc.Transmit>, mut io: evloop.Io) {
+    let over = false
+    for event in move events {
+        match move event {
+            .Audio { track, codec, payload } => {
+                if m.calls[i].peer.sending(track) == .Some(codec) { m.calls[i].peer.send(io.now, track, payload, mut out) }
+            },
+            .Message { channel, message } => m.calls[i].peer.send_message(io.now, channel, message, mut out) ?? (),
+            .Closed { .. } => over = true,
+            _ => {},
+        }
+    }
+    for t in move out { io.send_to(socket_address(t.to), t.bytes) }
+    if over { m.remove(i) } else { m.calls[i].due = m.calls[i].peer.deadline() ?? u64.MAX }
+}
+
+priv fn Mirror.remove(mut m: Mirror, i: u64) {
+    m.owners.retain(|_, at| at != i)
+    let _ = m.calls.swap_remove(i) catch { std.NotFound { .. } => return }
+    if i >= m.calls.len() { return }
+    for from in m.calls[i].from { m.owners.insert(from, i) }
+}
+
+/// Usage: rtc_mirror PORT
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let random = std.sys.Random.bytes(64)?
+    let key = [0u8; 32]
+    let seed = [0u8; 32]
+    for i in 0..32 { key[i] = random[i]; seed[i] = random[32 + i] }
+    let here = std.sys.SocketAddr.localhost(std.num.parse_u64(args[0])?.to_u16())
+    let opened = evloop.Loop.open(evloop.Config { listen: [here], udp: .Some(std.sys.SocketAddr.localhost(0)) })?
+    let mirror = Mirror {
+        identity: rtc.Identity.new(key, (std.time.wall_ns() / 1_000_000_000).to_u64()),
+        reach: rtc.Reach { udp: address(std.sys.SocketAddr.localhost(opened.udp_port() ?? 0)) },
+        seed, made: 0, requests: [], calls: [], owners: Map.new(),
+    }
+    evloop.Loop.run(move opened, mut mirror)?
+    0
+}

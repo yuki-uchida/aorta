@@ -1,0 +1,12 @@
+/// The client of the WebRTC library benchmark: many calls at once, each with a UDP port of its own.
+Package {
+    name: "rtc_load"
+    version: "0.1.0"
+    entry: "rtc_load.main"
+    caps: [.Clock, .Net, .Stdio, .Env, .Random]
+    deps: [
+        Dep { name: "web" }
+        Dep { name: "rtc" }
+        Dep { name: "lines", caps: [.Clock, .Net] }
+    ]
+}

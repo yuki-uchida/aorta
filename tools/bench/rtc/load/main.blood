@@ -1,0 +1,410 @@
+/// Calls the echo at `http://127.0.0.1:PORT/` many times at once and checks every byte that comes back.
+///
+/// `audio` sends a packet of 80 bytes on each call every 20 ms, and `data` a message of the same size on a
+/// data channel. `bulk` keeps 256 KiB on their way through one data channel per call. `connect` only makes calls and ends them,
+/// one after the other. A line of JSON says when all calls are connected, and another one when the time is over.
+namespace rtc_load
+
+priv const MS: u64 = 1_000_000
+priv const SECOND: u64 = 1_000_000_000
+priv const FRAME: u64 = 20 * MS
+priv const SMALL: u64 = 80
+priv const LARGE: u64 = 16_384
+/// Messages on their way in `bulk`.
+priv const WINDOW: u64 = 16
+/// Calls that are being set up at the same time.
+priv const AT_ONCE: u64 = 4
+priv const PATIENCE: u64 = 15 * SECOND
+/// No more calls are made after so many failed ones.
+priv const MOST_FAILURES: u64 = 8
+/// How long the calls go on after the time is over, so that a meter can look at them.
+priv const AFTERWARDS: u64 = 2 * SECOND
+priv const MAX_DATAGRAM: u64 = 2_048
+priv const MAX_TIMES: u64 = 2_000_000
+
+@derive(Copy, Eq)
+priv enum Work { Audio, Data, Bulk, Connect }
+
+@derive(Copy, Eq)
+priv enum Stage { Waiting { since: u64 }, Up, Over }
+
+priv struct Call {
+    socket: std.os.Fd,
+    peer: rtc.Peer,
+    track: Option<u64>,
+    channel: Option<u16>,
+    stage: Stage,
+    next: u64,
+    sent: u64,
+    back: u64,
+}
+
+priv struct Load {
+    port: u16,
+    work: Work,
+    identity: rtc.Identity,
+    seed: [u8; 32],
+    poller: std.sys.Poller,
+    calls: Vec<Call>,
+    made: u64,
+    failed: u64,
+    wrong: u64,
+    /// Round trips in microseconds.
+    times: Vec<u64>,
+    sending: bool,
+    inbox: std.bytes.Bytes,
+    said: Vec<str>,
+}
+
+/// The bytes of message `number` of call `call`: both numbers, when it was sent, and a pattern made from them.
+priv fn write_message(call: u64, number: u64, at: u64, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(size)
+    out.push_u64_be(call)
+    out.push_u64_be(number)
+    out.push_u64_be(at)
+    let x = call.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ number.wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+    while out.len() + 8 <= size {
+        x = (x ^ (x >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+        out.push_u64_be(x)
+    }
+    out
+}
+
+priv fn Load.check(mut l: Load, i: u64, now: u64, payload: [u8], size: u64) {
+    let genuine = payload.len == size && {
+        let (call, number, at) = (std.bytes.load_u64_be(payload, 0), std.bytes.load_u64_be(payload, 8), std.bytes.load_u64_be(payload, 16))
+        call == i && number < l.calls[i].sent && at <= now && write_message(call, number, at, size).view_of() == payload
+    }
+    if !genuine { l.wrong += 1; return }
+    l.calls[i].back += 1
+    if l.times.len() < MAX_TIMES { l.times.push((now - std.bytes.load_u64_be(payload, 16)) / 1000) }
+}
+
+/// Posts `offer` and waits for the answer.
+priv fn post(port: u16, offer: str) -> str needs { std.sys.Net } fails { std.sys.IoError, web.BadHeader, web.BadResponse, std.Malformed } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    let out = std.bytes.Bytes.new()
+    web.write_request(mut out, "POST", "127.0.0.1:${port}", "/", [web.Header { name: "Content-Type", value: "application/sdp" }], offer)?
+    std.sys.Net.send(fd, out.view_of())?
+    let reader = web.ResponseReader.new(16384)
+    let body: Vec<u8> = []
+    loop {
+        let part = std.bytes.Bytes.new()
+        if std.sys.Net.recv_upto(fd, mut part, 65536)? == 0 { return std.bytes.to_str(body)? }
+        let events: Vec<web.ResponseEvent> = []
+        reader.receive(part.view_of(), mut events)?
+        for event in move events {
+            match move event {
+                .Body(bytes) => body.push_bytes(bytes),
+                .End => return std.bytes.to_str(body)?,
+                _ => {},
+            }
+        }
+    }
+}
+
+/// A call that has the echo's answer, for a socket at `port`.
+priv fn Load.offer(mut l: Load, port: u16) -> (rtc.Peer, Option<u64>) needs { std.sys.Net, std.sys.Clock }
+    fails { std.sys.IoError, web.BadHeader, web.BadResponse, std.Malformed, rtc.TooMany, rtc.BadSdp } {
+    let entropy = [0u8; 64]
+    for half in 0..2 {
+        let data: Vec<u8> = []
+        data.push_u64_be(l.made * 2 + half)
+        let part = std.crypto.hmac_sha256(l.seed, data.view_of())
+        for k in 0..32 { entropy[half * 32 + k] = part[k] }
+    }
+    l.made += 1
+    let peer = rtc.Peer.new(l.identity, rtc.Reach { udp: lines.rtc_address(std.sys.SocketAddr.localhost(port), .Udp) }, entropy)
+    let track: Option<u64> = if l.work == .Audio || l.work == .Connect { .Some(peer.add_audio(.SendRecv)?) } else { .None }
+    if track is .None { peer.open_channel("echo")? }
+    let answer = post(l.port, peer.offer())?
+    peer.accept(std.sys.Clock.now(), answer)?
+    (peer, track)
+}
+
+priv fn Load.refused(mut l: Load, why: str) -> Option<(rtc.Peer, Option<u64>)> {
+    l.note("refused", l.made, why)
+    .None
+}
+
+/// Starts one more call. One that the echo refuses counts as failed.
+priv fn Load.call(mut l: Load) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let socket: std.os.Fd = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+    let made: Option<(rtc.Peer, Option<u64>)> = try {
+        std.sys.Net.set_nonblocking(socket, true)?
+        let made = l.offer(std.sys.Net.local_port(socket)?)?
+        std.sys.Poll.register_fd(mut l.poller, std.os.Fd.borrow(socket), std.sys.Token { raw: l.calls.len() }, std.sys.Interest.of(.Readable))?
+        .Some(made)
+    } catch {
+        std.sys.IoError { kind, .. } => l.refused("${kind}"),
+        web.BadHeader { .. } => l.refused("bad header"),
+        web.BadResponse { .. } => l.refused("bad HTTP response"),
+        std.Malformed { .. } => l.refused("the answer is not UTF-8"),
+        rtc.TooMany { .. } => l.refused("too many"),
+        rtc.BadSdp { why } => l.refused(why),
+    }
+    match move made {
+        .Some((peer, track)) => {
+            let since = std.sys.Clock.now()
+            l.calls.push(Call { socket, peer, track, channel: .None, stage: .Waiting { since }, next: 0, sent: 0, back: 0 })
+        },
+        .None => {
+            std.sys.Net.close_quiet(move socket)
+            l.failed += 1
+        },
+    }
+}
+
+priv fn Load.follow(mut l: Load, i: u64, now: u64, move out: Vec<rtc.Transmit>, move events: Vec<rtc.PeerEvent>) needs { std.sys.Net } {
+    for t in out { let _ = std.sys.Net.send_to(l.calls[i].socket, lines.socket_address(t.to), t.bytes) ?? 0 }
+    for event in move events {
+        match move event {
+            .Connected => {
+                if l.work == .Connect && l.calls[i].stage is .Waiting { since } { l.times.push((now - since) / 1000) }
+                if l.calls[i].track is .Some(_) { l.calls[i].stage = .Up }
+            },
+            .ChannelOpen { channel, .. } => { l.calls[i].channel = .Some(channel); l.calls[i].stage = .Up },
+            .Audio { payload, .. } => l.check(i, now, payload, SMALL),
+            .Message { message, .. } => {
+                if message is .Binary(bytes) { l.check(i, now, bytes, if l.work == .Bulk { LARGE } else { SMALL }) } else { l.wrong += 1 }
+            },
+            .Closed { why } => {
+                l.note("closed", i, "${why}")
+                l.failed += 1
+                l.calls[i].stage = .Over
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn Load.send(mut l: Load, i: u64, now: u64, mut out: Vec<rtc.Transmit>) {
+    let size = if l.work == .Bulk { LARGE } else { SMALL }
+    let message = write_message(i, l.calls[i].sent, now, size)
+    if l.calls[i].track is .Some(track) {
+        l.calls[i].peer.send(now, track, message, mut out)
+        l.calls[i].sent += 1
+    } else if l.calls[i].channel is .Some(channel) {
+        let sent = try l.calls[i].peer.send_message(now, channel, .Binary(message), mut out)
+        if sent is .Ok(_) { l.calls[i].sent += 1 }
+    }
+}
+
+/// Lets time pass for call `i`: its own timers, and what it has to send by now.
+priv fn Load.tick(mut l: Load, i: u64, now: u64) needs { std.sys.Net } {
+    if l.calls[i].stage == .Over { return }
+    let out: Vec<rtc.Transmit> = []
+    let events: Vec<rtc.PeerEvent> = []
+    if l.calls[i].peer.deadline() is .Some(at) { if at <= now { l.calls[i].peer.tick(now, mut out, mut events) } }
+    if l.calls[i].stage is .Waiting { since } {
+        if now > since + PATIENCE {
+            l.note("never connected", i, "")
+            l.failed += 1
+            l.calls[i].stage = .Over
+        }
+    }
+    if l.sending && l.calls[i].stage == .Up {
+        if l.work == .Bulk {
+            while l.calls[i].sent < l.calls[i].back + WINDOW {
+                let before = l.calls[i].sent
+                l.send(i, now, mut out)
+                if l.calls[i].sent == before { break }
+            }
+        } else {
+            while l.calls[i].next <= now { l.send(i, now, mut out); l.calls[i].next += FRAME }
+        }
+    }
+    l.follow(i, now, out, events)
+}
+
+priv fn Load.receive(mut l: Load, i: u64) needs { std.sys.Net, std.sys.Clock } {
+    loop {
+        l.inbox.clear()
+        let got = try std.sys.Net.recv_from(l.calls[i].socket, mut l.inbox, MAX_DATAGRAM)
+        let info = match got {
+            .Ok(info) => info,
+            .Err(e) => if e.kind is .WouldBlock { return } else { continue },
+        }
+        if l.calls[i].stage == .Over { continue }
+        let now = std.sys.Clock.now()
+        let out: Vec<rtc.Transmit> = []
+        let events: Vec<rtc.PeerEvent> = []
+        l.calls[i].peer.receive(now, l.identity, lines.rtc_address(info.addr, .Udp), l.inbox.view_of(), mut out, mut events)
+        l.follow(i, now, out, events)
+        if l.work == .Bulk { l.tick(i, now) }
+    }
+}
+
+/// Waits until a datagram arrives, a call has something to do or it is `until`, and handles it.
+priv fn Load.turn(mut l: Load, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let due = until
+    for call in l.calls {
+        if call.stage == .Over { continue }
+        due = std.num.min<u64>(due, call.peer.deadline() ?? u64.MAX)
+        if l.sending && l.work != .Bulk { due = std.num.min<u64>(due, call.next) }
+    }
+    let ready: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut l.poller, mut ready, .Some(due.saturating_sub(std.sys.Clock.now())))?
+    for event in ready { l.receive(event.token.raw) }
+    let now = std.sys.Clock.now()
+    for i in 0..l.calls.len() { l.tick(i, now) }
+    print_all(mut l.said)
+}
+
+priv fn print_all(mut lines: Vec<str>) needs { std.sys.Stdio } {
+    for line in lines { std.sys.Stdio.write_out(std.bytes.of_str("${line}\n")) ?? () }
+    lines.clear()
+}
+
+/// Says what went wrong with a call.
+priv fn Load.note(mut l: Load, event: str, call: u64, why: str) {
+    let json = std.json.Writer.new()
+    json.begin_object()
+    json.field_str("event", event)
+    json.field_u64("call", call)
+    json.field_str("why", why)
+    json.end_object()
+    l.said.push(json.finish())
+}
+
+priv fn Load.waiting(l: Load) -> u64 { l.calls.count(|c| c.stage is .Waiting { .. }) }
+
+/// The round trip that `percent` of all took at most.
+priv fn percentile(sorted: [u64], percent: u64) -> u64 {
+    if sorted.len == 0 { return 0 }
+    sorted[std.num.min<u64>(sorted.len * percent / 100, sorted.len - 1)]
+}
+
+/// Says `event` and what has happened since the last time it was asked.
+priv fn Load.report(mut l: Load, event: str) {
+    let (sent, back) = (0u64, 0u64)
+    for call in l.calls { sent += call.sent; back += call.back }
+    l.times.sort()
+    let json = std.json.Writer.new()
+    json.begin_object()
+    json.field_str("event", event)
+    json.field_u64("calls", l.made)
+    json.field_u64("failed", l.failed)
+    json.field_u64("wrong", l.wrong)
+    json.field_u64("sent", sent)
+    json.field_u64("back", back)
+    json.field_u64("median_us", percentile(l.times, 50))
+    json.field_u64("p99_us", percentile(l.times, 99))
+    json.end_object()
+    l.said.push(json.finish())
+    l.times.clear()
+}
+
+/// Forgets the calls that are over.
+priv fn Load.sweep(mut l: Load) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let i = l.calls.len()
+    while i > 0 {
+        i -= 1
+        if l.calls[i].stage != .Over { continue }
+        std.sys.Poll.deregister_fd(mut l.poller, std.os.Fd.borrow(l.calls[i].socket))?
+        let gone = l.calls.swap_remove(i) catch { std.NotFound { .. } => return }
+        std.sys.Net.close_quiet(move gone.socket)
+        if i < l.calls.len() {
+            std.sys.Poll.modify_fd(mut l.poller, std.os.Fd.borrow(l.calls[i].socket), std.sys.Token { raw: i }, std.sys.Interest.of(.Readable))?
+        }
+    }
+}
+
+/// Makes calls and ends each one as soon as it is connected, until it is `until`.
+priv fn Load.connect(mut l: Load, count: u64, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    while std.sys.Clock.now() < until && l.failed < MOST_FAILURES {
+        if l.calls.len() < count { l.call()? }
+        l.turn(if l.calls.len() < count { 0 } else { until })?
+        let now = std.sys.Clock.now()
+        for i in 0..l.calls.len() {
+            if l.calls[i].stage != .Up { continue }
+            let out: Vec<rtc.Transmit> = []
+            l.calls[i].peer.close(now, mut out)
+            l.follow(i, now, out, [])
+            l.calls[i].stage = .Over
+        }
+        l.sweep()?
+    }
+}
+
+/// Makes `count` calls that stay.
+priv fn Load.gather(mut l: Load, count: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    loop {
+        let wanted = l.made < count && l.failed < MOST_FAILURES
+        if !wanted && l.waiting() == 0 { break }
+        let more = wanted && l.waiting() < AT_ONCE
+        if more { l.call()? }
+        l.turn(if more { 0 } else { std.sys.Clock.now() + SECOND })?
+    }
+    let now = std.sys.Clock.now()
+    for i in 0..l.calls.len() { l.calls[i].next = now + FRAME * i / count }
+    l.sending = true
+}
+
+priv fn Load.go_on(mut l: Load, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    while std.sys.Clock.now() < until { l.turn(until)? }
+}
+
+/// Does the work with `count` calls for `time` and says how it went.
+priv fn Load.run(mut l: Load, count: u64, time: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if l.work == .Connect {
+        l.report("begin")
+        print_all(mut l.said)
+        l.connect(count, std.sys.Clock.now() + time)?
+        l.report("end")
+        print_all(mut l.said)
+        return
+    }
+    l.gather(count)?
+    l.go_on(std.sys.Clock.now() + SECOND)?
+    l.report("begin")
+    l.go_on(std.sys.Clock.now() + time)?
+    l.report("end")
+    l.go_on(std.sys.Clock.now() + AFTERWARDS)?
+    l.sending = false
+    l.go_on(std.sys.Clock.now() + SECOND / 2)?
+    l.report("over")
+    print_all(mut l.said)
+    let now = std.sys.Clock.now()
+    for i in 0..l.calls.len() {
+        let out: Vec<rtc.Transmit> = []
+        l.calls[i].peer.close(now, mut out)
+        l.follow(i, now, out, [])
+    }
+}
+
+priv fn close(move l: Load) needs { std.sys.Net, std.sys.Poll } {
+    let Load { calls, poller, .. } = l
+    for call in move calls {
+        let Call { socket, .. } = call
+        std.sys.Net.close_quiet(move socket)
+    }
+    std.sys.Poll.close(mut poller) ?? ()
+}
+
+/// Usage: rtc_load PORT CALLS SECONDS audio|data|bulk|connect
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Env, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() != 4 { return 2 }
+    let work: Work = match args[3] { "audio" => .Audio, "data" => .Data, "bulk" => .Bulk, "connect" => .Connect, _ => return 2 }
+    let port = std.num.parse_u64(args[0])?.to_u16()
+    let count = std.num.parse_u64(args[1])?
+    let time = std.num.parse_u64(args[2])? * SECOND
+    let random = std.sys.Random.bytes(64)?
+    let key = [0u8; 32]
+    let seed = [0u8; 32]
+    for i in 0..32 { key[i] = random[i]; seed[i] = random[32 + i] }
+    let identity = rtc.Identity.new(key, (std.time.wall_ns() / 1_000_000_000).to_u64())
+    let l = Load {
+        port, work, seed, identity, poller: std.sys.Poll.open()?, calls: [], made: 0, failed: 0, wrong: 0, times: [],
+        sending: false, inbox: std.bytes.Bytes.new(), said: [],
+    }
+    let outcome = try l.run(count, time)
+    close(move l)
+    outcome?
+    0
+}

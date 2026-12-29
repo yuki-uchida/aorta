@@ -1,0 +1,12 @@
+/// Our own program in the WebRTC library benchmark: it sends back everything that a call brings.
+Package {
+    name: "rtc_mirror"
+    version: "0.1.0"
+    entry: "rtc_mirror.main"
+    caps: [.Clock, .Net, .Env, .Random]
+    deps: [
+        Dep { name: "evloop", caps: [.Clock, .Net] }
+        Dep { name: "web" }
+        Dep { name: "rtc" }
+    ]
+}
