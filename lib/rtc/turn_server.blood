@@ -256,6 +256,9 @@ pub fn TurnServer.gone(mut s: TurnServer, from: Addr, mut out: Vec<TurnStep>) {
     s.release(i, mut out)
 }
 
+/// Whether this client has an allocation. A TCP connection without one is of no use for long.
+pub fn TurnServer.holds(s: TurnServer, from: Addr) -> bool { s.clients.contains(from) }
+
 /// When `tick` next has something to do, or earlier.
 pub fn TurnServer.deadline(s: TurnServer) -> Option<u64> {
     if s.clients.is_empty() { return .None }
@@ -561,7 +564,7 @@ priv fn key_of(s: TurnServer, username: str) -> Option<[u8; 16]> {
         .Shared(secret) => {
             if time_of(username) is .None { return .None }
             let name: [u8] = username
-            let password = std.enc.base64_str(std.crypto.hmac_sha1(secret, name), .Standard)
+            let password = std.enc.base64_str(HmacSha1.new(secret).sign(name, []), .Standard)
             .Some(turn_key(username, s.realm, password))
         },
     }
@@ -643,8 +646,8 @@ priv fn ts_refuse(to: Addr, m: TsMessage, code: u16, mut out: Vec<TurnStep>) {
 }
 
 priv fn TurnServer.push_realm_and_nonce(s: TurnServer, now: u64, from: Addr, mut msg: std.bytes.Bytes) {
-    turn_push_attr_text(mut msg, ATTR_REALM, s.realm)
-    turn_push_attr_text(mut msg, ATTR_NONCE, s.nonce_for(seconds(now), from))
+    push_attribute(mut msg, ATTR_REALM, s.realm)
+    push_attribute(mut msg, ATTR_NONCE, s.nonce_for(seconds(now), from))
 }
 
 /// The answer to a request without a good login. It is the same whether the name exists or not.
@@ -666,7 +669,7 @@ priv fn ts_unknown(to: Addr, d: [u8], m: TsMessage, key: Option<[u8; 16]>, mut o
     let at: u64 = 20
     while at < m.end && unknown.len() < TS_MAX_UNKNOWN {
         let kind = std.bytes.load_u16_be(d, at)
-        if is_unknown(kind) && !unknown.contains(kind) { unknown.push(kind) }
+        if is_unknown(kind) && !has(unknown, kind) { unknown.push(kind) }
         at += 4 + (std.bytes.load_u16_be(d, at + 2).to_u64() + 3) / 4 * 4
     }
     let msg = ts_error_message(m.kind, m.transaction, 420)
@@ -913,7 +916,7 @@ priv fn TurnServer.create_permission(mut s: TurnServer, now: u64, i: u64, d: [u8
     s.slots[i].permissions.retain(|p| p.until > now)
     let new: Vec<[u8; 16]> = []
     for peer in peers {
-        if !s.has_permission(i, now, peer.ip) && !new.contains(peer.ip) { new.push(peer.ip) }
+        if !s.has_permission(i, now, peer.ip) && !has(new, peer.ip) { new.push(peer.ip) }
     }
     if s.slots[i].permissions.len() + new.len() > TS_MAX_PERMISSIONS {
         ts_error(client, m.kind, m.transaction, 508, key, mut out)
