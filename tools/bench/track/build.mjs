@@ -2,6 +2,7 @@
 // contestant itself, so that two commits differ in nothing but the libraries. Each folder in `variants` next to the
 // contestant has the files that were different for an earlier API, and in `before` the commit that ended it. Without
 // one that fits, a commit for which today's source doesn't build gets the source of that time, or the first there was.
+// A contestant that is tracked itself, such as the studio, is always the one of that commit.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -65,7 +66,8 @@ export function buildAt(commit, folder, bin, paths) {
     const first = fs.existsSync(path.join(tree, folder)) ? commit : git('log', '--diff-filter=A', '--format=%h', '--', folder).split('\n').at(-1);
     const variant = variantFor(commit, folder);
     const today = () => { overlay(tree, folder); if (variant) fs.cpSync(variant, path.join(tree, folder), { recursive: true }); };
-    const sources = [
+    const isTracked = paths.some((one) => folder === one || folder.startsWith(`${one}/`));
+    const sources = isTracked ? [() => {}] : [
       today,
       () => { today(); narrow(tree, [...paths.filter((one) => fs.existsSync(path.join(tree, one))), folder]); },
       () => { fs.rmSync(path.join(tree, folder), { recursive: true }); run('git', ['checkout', first, '--', folder], tree); },
