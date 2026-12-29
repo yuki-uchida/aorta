@@ -26,8 +26,8 @@ priv fn shifted(value: u32, bits: u64, polynomial: u32) -> u32 {
     crc
 }
 
-/// How long each of the three parts is that `crc32c` takes at once. Together they are a little less than a full packet.
-priv const PART: u64 = 384
+/// How long each of the three parts is that `in_three` takes at once.
+priv const PART: u64 = 68
 
 /// What each bit of a checksum adds to the one `PART` bytes later.
 priv const PART_LATER: [u32; 32] = bits_part_later()
@@ -52,31 +52,83 @@ priv fn next_word(crc: u32, bytes: [u8], at: u64) -> u32 {
     CRC32C[3][(c & 0xff).to_u64()] ^ CRC32C[2][(c >> 8 & 0xff).to_u64()] ^ CRC32C[1][(c >> 16 & 0xff).to_u64()] ^ CRC32C[0][(c >> 24).to_u64()]
 }
 
-/// Goes on with a CRC-32C (RFC 9260, appendix A) that has come to `crc`, which is 0 at the start.
+/// Each word waits for the one before it, so three parts side by side take little longer than one.
 @overflow(wrap)
-pub fn crc32c(crc: u32, bytes: [u8]) -> u32 {
-    let c = ~crc
+priv fn in_three(crc: u32, bytes: [u8]) -> u32 {
+    let first = crc
+    let second: u32 = 0
+    let third: u32 = 0
     let at: u64 = 0
-    // Each word waits for the one before it, so three parts side by side take little longer than one.
-    while at + 3 * PART <= bytes.len {
-        let second: u32 = 0
-        let third: u32 = 0
-        let end = at + PART
-        while at < end {
-            c = next_word(c, bytes, at)
-            second = next_word(second, bytes, at + PART)
-            third = next_word(third, bytes, at + 2 * PART)
-            at += 4
-        }
-        c = part_later(part_later(c) ^ second) ^ third
-        at += 2 * PART
+    while at < PART {
+        first = next_word(first, bytes, at)
+        second = next_word(second, bytes, at + PART)
+        third = next_word(third, bytes, at + 2 * PART)
+        at += 4
+    }
+    part_later(part_later(first) ^ second) ^ third
+}
+
+@overflow(wrap)
+priv fn by_table(crc: u32, bytes: [u8]) -> u32 {
+    let c = crc
+    let at: u64 = 0
+    if bytes.len >= 3 * PART {
+        c = in_three(c, bytes)
+        at = 3 * PART
     }
     while at + 4 <= bytes.len {
         c = next_word(c, bytes, at)
         at += 4
     }
     for byte in bytes[at..] { c = (c >> 8) ^ CRC32C[0][((c ^ byte.to_u32()) & 0xff).to_u64()] }
-    ~c
+    c
+}
+
+/// `x^(8*209) + x^(8*144) + x^(8*54) + x^(8*39) + x^(8*14) + 1` is a multiple of the polynomial. So a byte can be
+/// left out if it is added to the bytes 65, 155, 170, 195 and 209 places after it.
+priv const REACH: u64 = 209
+
+/// The most bytes that `folded` takes. A full packet is a little shorter.
+priv const FOLDED_AT_MOST: u64 = 1216
+
+/// 32 bytes at `at` and what the bytes left out before them add. `left_out[REACH + n]` is byte `n`, or 0 if it stays.
+@inline(always) @overflow(wrap)
+priv fn with_left_out(bytes: [u8], left_out: [u8], at: u64) -> simd<u8, 32> {
+    std.simd.u8x32.load(bytes, at) ^ std.simd.u8x32.load(left_out, at) ^ std.simd.u8x32.load(left_out, at + 14)
+        ^ std.simd.u8x32.load(left_out, at + 39) ^ std.simd.u8x32.load(left_out, at + 54) ^ std.simd.u8x32.load(left_out, at + 144)
+}
+
+/// Leaves out all but the last 209 to 240 bytes, 32 at a time, which needs neither a table nor a multiplication.
+@overflow(wrap)
+priv fn folded(crc: u32, bytes: [u8]) -> u32 requires bytes.len >= REACH + 32 && bytes.len <= FOLDED_AT_MOST {
+    let left_out = [0u8; 1425]
+    std.bytes.store_u32_le_slice(mut left_out, 0, crc)
+    let start: u64 = 0
+    while start + 32 + REACH <= bytes.len {
+        std.simd.u8x32.store(with_left_out(bytes, left_out, start), mut left_out, start + REACH)
+        start += 32
+    }
+    let size = bytes.len - start
+    let last = [0u8; 240]
+    let at: u64 = 0
+    while at < size {
+        let from = std.num.min<u64>(at, size - 32)
+        std.simd.u8x32.store(with_left_out(bytes, left_out, start + from), mut last, from)
+        at += 32
+    }
+    by_table(0, last[..size])
+}
+
+/// Goes on with a CRC-32C (RFC 9260, appendix A) that has come to `crc`, which is 0 at the start.
+pub fn crc32c(crc: u32, bytes: [u8]) -> u32 {
+    let c = ~crc
+    let rest = bytes
+    while rest.len >= 320 {
+        let size = std.num.min<u64>(rest.len, FOLDED_AT_MOST)
+        c = folded(c, rest[..size])
+        rest = rest[size..]
+    }
+    ~by_table(c, rest)
 }
 
 /// The CRC-32 of a STUN message (RFC 8489, section 14.7). Few and short messages need it, so it has no table.
