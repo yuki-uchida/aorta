@@ -2,8 +2,6 @@
 # libjuice (the library violet is built on) with a minimal host program, for Windows with MSVC.
 # Run from Git Bash: sh build.sh WORK [VERSION], VERSION 1.7.6 (the default), 1.7.2 or 1.5.9. Puts
 # violet@VERSION.exe (speed) and violet_small@VERSION.exe (size) into ${BIN:-WORK/../../bin}.
-# find-allocation.patch is NOT applied: it shows the fix for a lookup bug of libjuice that makes some
-# requests fail with error 437 once allocations have been deleted.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd -W 2>/dev/null || pwd)
 version=${2:-1.7.6}
