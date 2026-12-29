@@ -23,9 +23,6 @@ priv const P256_N_MINUS_1: [u64; 4] = [
 priv const P256_N_MINUS_2: [u64; 4] = [
     0xF3B9CAC2FC63254Fu64, 0xBCE6FAADA7179E84u64, 0xFFFFFFFFFFFFFFFFu64, 0xFFFFFFFF00000000u64,
 ]
-priv const P256_P_MINUS_2: [u64; 4] = [
-    0xFFFFFFFFFFFFFFFDu64, 0x00000000FFFFFFFFu64, 0x0000000000000000u64, 0xFFFFFFFF00000001u64,
-]
 priv const P256_ZERO: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
 priv const P256_ONE: [u64; 4] = [1u64, 0u64, 0u64, 0u64]
 
@@ -161,18 +158,19 @@ priv fn p256_big_mul(a: [u64; 4], b: [u64; 4]) -> [u64; 8] {
     [r0[0], r1[0], r2[0], r3[0], r3[1], r3[2], r3[3], r3[4]]
 }
 
-@inline(always) @overflow(wrap)
-priv fn p256_mont_mul(a: [u64; 4], b: [u64; 4], modulus: [u64; 4], np: u64) -> [u64; 4] {
+/// The Montgomery product modulo the group order `n`.
+@overflow(wrap)
+priv fn p256_sc_mont_mul(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
     let prod = p256_big_mul(a, b)
     let t = prod
     // Carry out of word i + 4, which round i + 1 adds to its own word i + 4. It is 0 or 1.
     let top: u64 = 0u64
     for i in 0..4 {
-        let m: u64 = t[i] * np
-        let p0 = m.mul_wide(modulus[0])
-        let p1 = m.mul_wide(modulus[1])
-        let p2 = m.mul_wide(modulus[2])
-        let p3 = m.mul_wide(modulus[3])
+        let m: u64 = t[i] * P256_NP
+        let p0 = m.mul_wide(P256_N0)
+        let p1 = m.mul_wide(P256_N1)
+        let p2 = m.mul_wide(P256_N2)
+        let p3 = m.mul_wide(P256_N3)
         let (_, c) = std.u64.add_carry(t[i], p0.lo, 0u64)
         let (r1, c) = std.u64.add_carry(t[i + 1], p1.lo, c)
         let (r2, c) = std.u64.add_carry(t[i + 2], p2.lo, c)
@@ -188,7 +186,7 @@ priv fn p256_mont_mul(a: [u64; 4], b: [u64; 4], modulus: [u64; 4], np: u64) -> [
         t[i + 3] = r3
         t[i + 4] = r4
     }
-    p256_reduce_once([t[4], t[5], t[6], t[7]], top, modulus)
+    p256_reduce_once([t[4], t[5], t[6], t[7]], top, P256_N)
 }
 
 /// Montgomery reduction for `p`: the factor of each round is the lowest word `m` itself, and
@@ -219,12 +217,14 @@ priv fn p256_fe_redc(t: [u64; 8]) -> [u64; 4] {
     p256_reduce_once([t4, t5, t6, t7], top, P256_P)
 }
 
+@inline
 priv fn p256_fe_mul(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
     p256_fe_redc(p256_big_mul(a, b))
 }
 
 /// `p256_fe_mul(a, a)` with each of the six cross products computed once.
 @overflow(wrap)
+@inline
 priv fn p256_fe_sq(a: [u64; 4]) -> [u64; 4] {
     let p01 = a[0].mul_wide(a[1])
     let p02 = a[0].mul_wide(a[2])
@@ -262,49 +262,52 @@ priv fn p256_fe_to_mont(x: [u64; 4]) -> [u64; 4] { p256_fe_mul(x, P256_FE_R2) }
 priv fn p256_fe_from_mont(x: [u64; 4]) -> [u64; 4] { p256_fe_mul(x, P256_ONE) }
 
 @inline(always)
-priv fn p256_sc_to_mont(x: [u64; 4]) -> [u64; 4] {
-    p256_mont_mul(x, P256_SC_R2, P256_N, P256_NP)
-}
+priv fn p256_sc_to_mont(x: [u64; 4]) -> [u64; 4] { p256_sc_mont_mul(x, P256_SC_R2) }
 
 @inline(always)
-priv fn p256_sc_from_mont(x: [u64; 4]) -> [u64; 4] {
-    p256_mont_mul(x, P256_ONE, P256_N, P256_NP)
-}
-
-@inline(always)
-priv fn p256_sc_mont_mul(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
-    p256_mont_mul(a, b, P256_N, P256_NP)
-}
+priv fn p256_sc_from_mont(x: [u64; 4]) -> [u64; 4] { p256_sc_mont_mul(x, P256_ONE) }
 
 @inline(always)
 priv fn p256_sc_mul(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
     p256_sc_mont_mul(a, p256_sc_to_mont(b))
 }
 
-@overflow(wrap)
-priv fn p256_fe_inv(x: [u64; 4]) -> [u64; 4] {
-    let r: [u64; 4] = P256_FE_ONE
-    let i: u64 = 256u64
-    while i > 0u64 {
-        i = i - 1u64
-        r = p256_fe_sq(r)
-        if ((P256_P_MINUS_2[i >> 6] >> (i & 63u64)) & 1u64) == 1u64 { r = p256_fe_mul(r, x) }
-    }
+priv fn p256_fe_sq_times(x: [u64; 4], times: u64) -> [u64; 4] {
+    let r: [u64; 4] = x
+    for _ in 0..times { r = p256_fe_sq(r) }
     r
 }
 
-@overflow(wrap)
+/// `x^(p - 2)`, the inverse, by an addition chain: `xk` is `x` raised to `k` one bits.
+priv fn p256_fe_inv(x: [u64; 4]) -> [u64; 4] {
+    let x2 = p256_fe_mul(p256_fe_sq(x), x)
+    let x3 = p256_fe_mul(p256_fe_sq(x2), x)
+    let x6 = p256_fe_mul(p256_fe_sq_times(x3, 3u64), x3)
+    let x12 = p256_fe_mul(p256_fe_sq_times(x6, 6u64), x6)
+    let x15 = p256_fe_mul(p256_fe_sq_times(x12, 3u64), x3)
+    let x30 = p256_fe_mul(p256_fe_sq_times(x15, 15u64), x15)
+    let x32 = p256_fe_mul(p256_fe_sq_times(x30, 2u64), x2)
+    let r = p256_fe_mul(p256_fe_sq_times(x32, 32u64), x)
+    r = p256_fe_mul(p256_fe_sq_times(r, 128u64), x32)
+    r = p256_fe_mul(p256_fe_sq_times(r, 32u64), x32)
+    r = p256_fe_mul(p256_fe_sq_times(r, 30u64), x30)
+    p256_fe_mul(p256_fe_sq_times(r, 2u64), x)
+}
+
+/// `x^(n - 2)`, the inverse, four exponent bits at a time. The exponent is public, so it may index
+/// the table of powers.
 priv fn p256_sc_inv(x: [u64; 4]) -> [u64; 4] {
-    let base: [u64; 4] = p256_sc_to_mont(x)
+    let powers: [[u64; 4]; 16] = [P256_SC_ONE; 16]
+    powers[1] = p256_sc_to_mont(x)
+    for i in 2..16 { powers[i] = p256_sc_mont_mul(powers[i - 1], powers[1]) }
     let r: [u64; 4] = P256_SC_ONE
-    let i: u64 = 256u64
-    while i > 0u64 {
-        i = i - 1u64
-        r = p256_sc_mont_mul(r, r)
-        if ((P256_N_MINUS_2[i >> 6] >> (i & 63u64)) & 1u64) == 1u64 {
-            r = p256_sc_mont_mul(r, base)
-        }
+    for w in 0..64u64 {
+        for _ in 0..4 { r = p256_sc_mont_mul(r, r) }
+        let at: u64 = 252u64 - 4u64 * w
+        let digit: u64 = (P256_N_MINUS_2[at >> 6u64] >> (at & 63u64)) & 15u64
+        if digit != 0u64 { r = p256_sc_mont_mul(r, powers[digit]) }
     }
+    for i in 1..16 { std.mem.volatile_zero_slice(mut powers[i]) }
     p256_sc_from_mont(r)
 }
 

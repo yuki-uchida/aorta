@@ -395,7 +395,7 @@ test "the field product and square for this prime agree with doubling and adding
         [0; 4],
         [1, 0, 0, 0],
         [2, 0, 0, 0],
-        P256_P_MINUS_2,
+        [0xffff_ffff_ffff_fffd, 0xffff_ffff, 0, 0xffff_ffff_0000_0001],
         [0xffff_ffff_ffff_fffe, 0xffff_ffff, 0, 0xffff_ffff_0000_0001],
         [0xffff_ffff_ffff_ffff, 0, 0, 0],
         [0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0],
@@ -418,5 +418,18 @@ test "the field product and square for this prime agree with doubling and adding
             assert p256_limbs_eq(slow_mul(p256_fe_mul(a, b), r, P256_P), slow_mul(a, b, P256_P))
         }
         assert p256_limbs_eq(slow_mul(p256_fe_sq(a), r, P256_P), slow_mul(a, a, P256_P))
+    }
+}
+
+test "both inverses give one when multiplied back" {
+    let field_one = slow_mod_r(P256_P)
+    for i in 1..40u64 {
+        let label = "rtc p256 inverse ${i}"
+        let value = p256_load_be32(std.crypto.sha256(std.bytes.of_str(label)))
+        assert p256_limbs_eq(p256_fe_mul(value, p256_fe_inv(value)), field_one)
+        assert p256_limbs_eq(slow_mul(value, p256_sc_inv(value), P256_N), P256_ONE)
+    }
+    for value in [P256_ONE, P256_N_MINUS_1] {
+        assert p256_limbs_eq(slow_mul(value, p256_sc_inv(value), P256_N), P256_ONE)
     }
 }
