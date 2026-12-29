@@ -68,6 +68,7 @@ An HTTP/1.1 server and client, Server-Sent Events, and both ends of WebSocket. T
 
 ```blood
 RequestReader.new(max_head, max_body)  .receive(bytes) -> Option<Request> fails { BadRequest }
+Request                                .method .target .body  .header(name) .headers() .lists(name, token)
 respond(mut out, status, headers, body) fails { BadHeader }
 write_request(mut out, method, host, target, headers, body) fails { BadHeader }
 ResponseReader.new(max_head)  .receive(bytes, mut events)  .finish(mut events)  // Head / Body (a piece) / End
@@ -76,6 +77,7 @@ accept_ws(request, max_message, mut out) -> Ws fails { BadRequest }
 WsConnect.new(nonce, seed, max_message)  .write_request(..)  .accept(head) -> Ws   // the client side; the caller passes in the randomness
 ```
 
+- A `Request` keeps its field lines as they arrived and notes where each name and value is. A string is made only when somebody asks for one. `Request.new` builds one by hand, for tests of code that answers requests.
 - We refuse requests that two servers could read differently: folded headers, a space before the colon, a bare line feed, a missing or repeated `Host`, and `Content-Length` together with `Transfer-Encoding`.
 - `write_request` writes `Host` and `Content-Length` itself and refuses headers of those names from the caller. Headers written in a flow's `call` can't change where a request ends.
 

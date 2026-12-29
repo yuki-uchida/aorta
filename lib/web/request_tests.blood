@@ -226,3 +226,73 @@ test "review: a body in small pieces costs linear memory" {
     let large = rv_body_bytes(2_000)?
     assert large < small * 6
 }
+
+test "headers keep their order, with names in lower case and values without blanks around them" {
+    let r = RequestReader.new(1024, 0)
+    let .Some(req) = read(mut r, std.bytes.of_str("GET / HTTP/1.1\r\nHOST: h\r\nX-Empty:\r\nX-Pad: \t a b \t\r\nX-Name: é\r\n\r\n")) else { assert false; return }
+    assert req.headers() == [
+        Header { name: "host", value: "h" },
+        Header { name: "x-empty", value: "" },
+        Header { name: "x-pad", value: "a b" },
+        Header { name: "x-name", value: "é" },
+    ]
+    assert req.header("x-PAD") == .Some("a b")
+    assert req.header("x-pa") is .None
+}
+
+priv fn copy_of(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in bytes { out.push(b) }
+    out
+}
+
+priv fn status(line: str) -> u16 {
+    refusal(std.bytes.of_str("GET / HTTP/1.1\r\nHost: h\r\n$line\r\n\r\n"), 1024, 1024)
+}
+
+test "a head with a bare CR, a bare LF, an empty name or bytes that are no text is refused" {
+    assert status("X: a b") == 0
+    assert status("X: a\rb") == 400
+    assert status("X: a\nY: b") == 400
+    assert status("X: a\r") == 400
+    // Each would read as a second field if the end of a line weren't checked byte by byte.
+    assert status("X: a\rzY: b") == 400
+    assert status("X: a\nzY: b") == 400
+    assert status("X: a\x00zY: b") == 400
+    assert status(": a") == 400
+    assert status("X") == 400
+    assert status("X y: a") == 400
+    let wire = copy_of(std.bytes.of_str("GET / HTTP/1.1\r\nHost: h\r\nX: ?\r\n\r\n"))
+    wire[wire.len() - 5] = 0xff
+    assert refusal(wire.view_of(), 1024, 1024) == 400
+}
+
+test "damaged requests never trap the reader, and what it accepts keeps its Host" (seed: u64) {
+    let rng = std.rand.seeded(seed + 7)
+    let good = std.bytes.of_str("POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nAccept: a, b\r\n\r\nok")
+    let accepted: u64 = 0
+    for _ in 0..300 {
+        let wire = copy_of(good)
+        for _ in 0..1 + rng.next() % 3 { wire[rng.next() % wire.len()] = rng.next().to_u8() }
+        let r = RequestReader.new(128, 16)
+        if read(mut r, wire.view_of()) is .Some(req) {
+            let _ = req.lists("accept", "b")
+            let _ = req.is_same_origin()
+            let hosts: u64 = 0
+            for h in req.headers() {
+                if h.name == "host" { hosts += 1 }
+            }
+            assert hosts == 1
+            accepted += 1
+        }
+    }
+    assert accepted > 0
+}
+
+test "a request made by hand answers like one that was read" {
+    let req = Request.new("GET", "/a?b", [Header { name: "Host", value: "h" }, Header { name: "Connection", value: "a, Upgrade" }], b"x")
+    assert req.path() == "/a"
+    assert req.header("host") == .Some("h")
+    assert req.lists("connection", "upgrade")
+    assert req.body == std.bytes.of_str("x")
+}

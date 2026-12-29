@@ -14,7 +14,7 @@ priv fn make(method: str, target: str, host: str, extra: [web.Header], body: [u8
     for h in extra {
         headers.push(web.Header { name: h.name.clone(), value: h.value.clone() })
     }
-    web.Request { method: method.clone(), target: target.clone(), headers, body: body.to_vec() }
+    web.Request.new(method, target, headers, body)
 }
 
 priv fn get(target: str) -> web.Request {
@@ -254,9 +254,9 @@ test "the talk and unknown routes answer as the protocol says" {
 
 
 priv fn with_lang(request: web.Request, lang: str) -> web.Request {
-    let headers = request.headers.clone()
+    let headers = request.headers()
     headers.push(web.Header { name: "accept-language", value: lang.clone() })
-    web.Request { method: request.method.clone(), target: request.target.clone(), headers, body: request.body.clone() }
+    web.Request.new(request.method, request.target, headers, request.body.view_of())
 }
 
 test "Accept-Language picks the first tag's primary subtag" {

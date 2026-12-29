@@ -281,10 +281,9 @@ priv fn parse_response_head(head: [u8]) -> ParsedHead fails { BadResponse } {
     let headers: Vec<Header> = []
     let at = end + 2
     while at < head.len() {
-        end = std.bytes.find(head, at, head.len(), b"\r\n")
-        let header = parse_header(head[at..end]) catch { BadRequest { .. } => fail BadResponse {} }
-        headers.push(header)
-        at = end + 2
+        let field = scan_field(head, at) catch { BadRequest { .. } => fail BadResponse {} }
+        headers.push(header_at(head, field) catch { BadRequest { .. } => fail BadResponse {} })
+        at = field.end + 2
     }
     ParsedHead { status, headers }
 }
@@ -327,7 +326,7 @@ priv fn body_framing(headers: [Header]) -> Framing fails { BadResponse } {
 }
 
 priv fn parse_decimal(value: str) -> u64 fails { BadResponse } {
-    match scan_decimal(value) {
+    match scan_decimal(std.bytes.of_str(value)) {
         .Value(n) => n,
         .Malformed => fail BadResponse {},
         .Overflow => fail BadResponse {},

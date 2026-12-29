@@ -5,11 +5,21 @@
 /// or repeated `Host`, and a body whose framing is ambiguous.
 namespace web
 
-/// One header field. `name` is in lower case after parsing.
+/// One header field, with the name in lower case.
 @derive(Eq, Show)
 pub struct Header {
     pub name: str,
     pub value: str,
+}
+
+/// Where the name and the value of a field line are, and where the CRLF that ends it starts.
+@derive(Copy, Eq, Show)
+priv struct Field {
+    name_from: u64,
+    name_to: u64,
+    value_from: u64,
+    value_to: u64,
+    end: u64,
 }
 
 @derive(Eq, Show)
@@ -17,7 +27,9 @@ pub struct Request {
     pub method: str,
     /// Path and query as sent, always starting with `/`.
     pub target: str,
-    pub headers: Vec<Header>,
+    /// The field lines as received, and where each name and value is in them.
+    priv head: Vec<u8>,
+    priv fields: Vec<Field>,
     /// The whole body, already read and limited by the reader's `max_body`.
     pub body: Vec<u8>,
 }
@@ -98,15 +110,48 @@ pub fn RequestReader.into_rest(move r: RequestReader) -> std.bytes.Bytes {
     move rx
 }
 
-/// The value of `name` (in lower case), or `.None` if it is missing or was sent more than once.
-pub fn Request.header(r: Request, name: str) -> Option<str> {
-    let found: Option<str> = .None
-    for h in r.headers {
-        if h.name != name { continue }
-        if found is .Some(_) { return .None }
-        found = .Some(h.value.clone())
+/// A request as if it had arrived, for code that answers requests and its tests. Nothing is checked.
+pub fn Request.new(method: str, target: str, headers: [Header], body: [u8]) -> Request {
+    let head = std.bytes.Bytes.new()
+    let fields: Vec<Field> = []
+    for h in headers {
+        let name_from = head.len()
+        head.push_str(h.name)
+        let name_to = head.len()
+        let value_from = name_to
+        head.push_str(h.value)
+        fields.push(Field { name_from, name_to, value_from, value_to: head.len(), end: head.len() })
     }
-    found
+    Request { method: method.clone(), target: target.clone(), head: head.view_of().to_vec(), fields, body: body.to_vec() }
+}
+
+/// The value of `name`, in any letter case, or `.None` if it is missing or was sent more than once.
+pub fn Request.header(r: Request, name: str) -> Option<str> {
+    let found: Option<Field> = .None
+    for f in r.fields {
+        if !is_named(r.head.view_of(), f, name) { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(f)
+    }
+    let .Some(f) = found else { return .None }
+    try std.bytes.to_str(r.head.view_of()[f.value_from..f.value_to])
+}
+
+/// All header fields in the order in which they came.
+pub fn Request.headers(r: Request) -> Vec<Header> {
+    let all: Vec<Header> = Vec.with_capacity<Header>(r.fields.len())
+    for f in r.fields {
+        all.push(header_at(r.head.view_of(), f) catch { BadRequest { .. } => continue })
+    }
+    all
+}
+
+priv fn is_named(head: [u8], f: Field, name: str) -> bool {
+    std.bytes.eq_ignore_ascii_case(head, f.name_from, f.name_to, name)
+}
+
+priv fn header_at(head: [u8], f: Field) -> Header fails { BadRequest } {
+    Header { name: std.text.ascii_lower_str(text(head[f.name_from..f.name_to])?), value: text(head[f.value_from..f.value_to])? }
 }
 
 priv fn header_lists(headers: [Header], name: str, token: str) -> bool {
@@ -121,7 +166,21 @@ priv fn header_lists(headers: [Header], name: str, token: str) -> bool {
 
 /// Whether the comma-separated list in header `name` contains `token`, in any letter case.
 pub fn Request.lists(r: Request, name: str, token: str) -> bool {
-    header_lists(r.headers, name, token)
+    let head = r.head.view_of()
+    for f in r.fields {
+        if !is_named(head, f, name) { continue }
+        let from = f.value_from
+        while from <= f.value_to {
+            let comma = std.bytes.find_byte(head, from, f.value_to, ',')
+            let start = from
+            let end = comma
+            while start < end && is_blank(head[start]) { start += 1 }
+            while end > start && is_blank(head[end - 1]) { end -= 1 }
+            if std.bytes.eq_ignore_ascii_case(head, start, end, token) { return true }
+            from = comma + 1
+        }
+    }
+    false
 }
 
 /// `target` without its query.
@@ -135,8 +194,8 @@ pub fn Request.path(r: Request) -> str {
 /// this before accepting one.
 pub fn Request.is_same_origin(r: Request) -> bool {
     let origins: u64 = 0
-    for h in r.headers {
-        if h.name == "origin" { origins += 1 }
+    for f in r.fields {
+        if is_named(r.head.view_of(), f, "origin") { origins += 1 }
     }
     if origins == 0 { return true }
     let origin = r.header("origin") ?? return false
@@ -151,12 +210,13 @@ priv fn content_length(r: Request, max_body: u64) -> u64 fails { BadRequest } {
     let length: u64 = 0
     let seen_length = false
     let seen_transfer = false
-    for h in r.headers {
-        if h.name == "content-length" {
+    let head = r.head.view_of()
+    for f in r.fields {
+        if is_named(head, f, "content-length") {
             if seen_length || seen_transfer { fail BadRequest { status: 400 } }
-            length = parse_length(h.value, max_body)?
+            length = parse_length(head[f.value_from..f.value_to], max_body)?
             seen_length = true
-        } else if h.name == "transfer-encoding" {
+        } else if is_named(head, f, "transfer-encoding") {
             if seen_length { fail BadRequest { status: 400 } }
             seen_transfer = true
         }
@@ -172,13 +232,13 @@ priv enum DecimalDigits {
     Overflow,
 }
 
-priv fn scan_decimal(value: str) -> DecimalDigits {
+priv fn scan_decimal(value: [u8]) -> DecimalDigits {
     let n = value.len()
     if n == 0 { return .Malformed }
     let result: u64 = 0
     let over = false
     for i in 0..n {
-        let b = value.byte(i)
+        let b = value[i]
         if b < '0' || b > '9' { return .Malformed }
         let digit = (b - '0').to_u64()
         if !over {
@@ -194,7 +254,7 @@ priv fn scan_decimal(value: str) -> DecimalDigits {
 }
 
 /// A `Content-Length` value: non-empty digits only, and not over `max_body`.
-priv fn parse_length(value: str, max_body: u64) -> u64 fails { BadRequest } {
+priv fn parse_length(value: [u8], max_body: u64) -> u64 fails { BadRequest } {
     let length: u64 = match scan_decimal(value) {
         .Value(n) => n,
         .Malformed => fail BadRequest { status: 400 },
@@ -207,16 +267,20 @@ priv fn parse_length(value: str, max_body: u64) -> u64 fails { BadRequest } {
 priv fn parse_head(head: [u8]) -> Request fails { BadRequest } {
     let end = std.bytes.find(head, 0, head.len(), b"\r\n")
     let request = parse_request_line(head[0..end])?
+    let lines = head[end + 2..head.len()]
+    // Names are tokens, so this is about the values.
+    if !std.bytes.is_valid_utf8(lines) { fail BadRequest { status: 400 } }
+    request.fields.reserve(16)
     let hosts: u64 = 0
-    let at = end + 2
-    while at < head.len() {
-        end = std.bytes.find(head, at, head.len(), b"\r\n")
-        let header = parse_header(head[at..end])?
-        if header.name == "host" { hosts += 1 }
-        request.headers.push(header)
-        at = end + 2
+    let at: u64 = 0
+    while at < lines.len() {
+        let field = scan_field(lines, at)?
+        if is_named(lines, field, "host") { hosts += 1 }
+        request.fields.push(field)
+        at = field.end + 2
     }
     if hosts != 1 { fail BadRequest { status: 400 } }
+    request.head.push_bytes(lines)
     request
 }
 
@@ -233,7 +297,9 @@ priv fn parse_request_line(line: [u8]) -> Request fails { BadRequest } {
     if !std.bytes.eq(version, b"HTTP/1.1") {
         fail BadRequest { status: if is_http_version(version) { 505 } else { 400 } }
     }
-    Request { method: text(line[0..method_end])?, target: text(line[target_at..target_end])?, headers: [], body: [] }
+    let method = text(line[0..method_end])?
+    let target = text(line[target_at..target_end])?
+    Request { method, target, head: [], fields: [], body: [] }
 }
 
 /// `HTTP/` followed by one digit, a dot and one digit.
@@ -245,17 +311,22 @@ priv fn is_http_version(version: [u8]) -> bool {
     (major >= '0' && major <= '9') && dot == '.' && (minor >= '0' && minor <= '9')
 }
 
-priv fn parse_header(line: [u8]) -> Header fails { BadRequest } {
-    let colon = std.bytes.find_byte(line, 0, line.len(), ':')
-    // A folded line starts with a space, which is no token either.
-    if colon == line.len() || !is_token(line[0..colon]) || !is_field_value(line[colon + 1..line.len()]) {
-        fail BadRequest { status: 400 }
-    }
-    let from = colon + 1
-    let to = line.len()
-    while from < to && is_blank(line[from]) { from += 1 }
-    while to > from && is_blank(line[to - 1]) { to -= 1 }
-    Header { name: std.text.ascii_lower_str(text(line[0..colon])?), value: text(line[from..to])? }
+/// Reads the field line that starts at `from` in lines that each end in CRLF. A folded line starts
+/// with a space, which is no token, and a bare CR or LF is a control character before the end.
+priv fn scan_field(lines: [u8], from: u64) -> Field fails { BadRequest } {
+    let n = lines.len()
+    let at = from
+    while at < n && is_token_byte(lines[at]) { at += 1 }
+    if at == from || at == n || lines[at] != ':' { fail BadRequest { status: 400 } }
+    let name_to = at
+    at += 1
+    while at < n && is_blank(lines[at]) { at += 1 }
+    let value_from = at
+    while at < n && !is_control(lines[at]) { at += 1 }
+    if at + 1 >= n || lines[at] != '\r' || lines[at + 1] != '\n' { fail BadRequest { status: 400 } }
+    let value_to = at
+    while value_to > value_from && is_blank(lines[value_to - 1]) { value_to -= 1 }
+    Field { name_from: from, name_to, value_from, value_to, end: at }
 }
 
 priv fn text(bytes: [u8]) -> str fails { BadRequest } {
@@ -264,19 +335,28 @@ priv fn text(bytes: [u8]) -> str fails { BadRequest } {
 
 priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' }
 
+priv fn is_control(b: u8) -> bool { (b < 0x20 && b != '\t') || b == 0x7f }
+
 /// No control characters, so a value can't smuggle in another line.
 priv fn is_field_value(bytes: [u8]) -> bool {
     for b in bytes {
-        if (b < 0x20 && b != '\t') || b == 0x7f { return false }
+        if is_control(b) { return false }
     }
     true
 }
 
-/// A `token` of RFC 9110, section 5.6.2.
+/// A character of a `token` of RFC 9110, section 5.6.2.
+priv fn is_token_byte(b: u8) -> bool {
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' { return true }
+    match b {
+        '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '.' | '^' | '_' | '`' | '|' | '~' => true,
+        _ => false,
+    }
+}
+
 priv fn is_token(bytes: [u8]) -> bool {
     for b in bytes {
-        let alphanumeric = (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
-        if !alphanumeric && std.bytes.find_byte_opt(b"!#$%&'*+-.^_`|~", b) is .None { return false }
+        if !is_token_byte(b) { return false }
     }
     bytes.len() > 0
 }
