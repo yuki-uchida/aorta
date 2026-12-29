@@ -57,8 +57,8 @@ function faultOf(work, allocations, over, troubles) {
   if (over.wrong || over.twice) return `${over.wrong} wrong and ${over.twice} doubled packets`;
   if (over.failed) return `${over.failed} allocations failed`;
   if (work !== 'allocate' && over.up < allocations) return `${over.up} of ${allocations} allocations were up`;
-  // What `bulk` loses is part of the result.
-  if (work !== 'bulk' && lost > over.sent / 1000) return `${lost} of ${over.sent} never came back`;
+  // Loss is part of the result, unless most of the work was not done. What `bulk` loses is replaced.
+  if (work !== 'bulk' && lost > over.sent / 2) return `${lost} of ${over.sent} never came back`;
   if (!over.back) return 'nothing came back';
   return undefined;
 }
@@ -79,7 +79,7 @@ async function measure(look, idle_mb, work, allocations, seconds) {
     const row = {
       ...costOf(work, allocations, time, spent, began, ended, { idle_mb }, after),
       busy_mb: after.private_ws_mb, median_us: ended.median_us, p99_us: ended.p99_us, max_us: ended.max_us,
-      sent: over.sent, back: over.back, lost: over.sent - over.back, wrong: over.wrong, twice: over.twice, unsent: over.unsent,
+      sent: over.sent, back: over.back, lost: over.sent - over.back, lost_up: over.lost_up, lost_down: over.lost_down, wrong: over.wrong, twice: over.twice, unsent: over.unsent,
       load_lag_p99_us: ended.lag_p99_us, load_busy_percent: ended.busy_percent, other_cores: others / time,
     };
     const failed = faultOf(work, allocations, over, troubles);

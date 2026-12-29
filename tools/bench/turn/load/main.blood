@@ -92,6 +92,9 @@ priv struct Alloc {
     down_number: u64,
     up: Window,
     down: Window,
+    /// Packets that arrived, each once.
+    up_seen: u64,
+    down_seen: u64,
     /// The packets of `bulk` and of `allocate` that are on their way: number and time.
     flying: Vec<(u64, u64)>,
 }
@@ -217,7 +220,7 @@ priv fn Load.add(mut l: Load, now: u64) needs { std.sys.Net, std.sys.Poll } fail
     let i = l.allocs.len()
     l.allocs.push(Alloc {
         client, peer, peer_port: 0, relay: 0, phase: .Setting, login: no_login(), pending: .None, retries: 0, since: now,
-        renew_at: u64.MAX, up_number: 0, down_number: 0, up: Window { top: 0, mask: 0 }, down: Window { top: 0, mask: 0 }, flying: [],
+        renew_at: u64.MAX, up_number: 0, down_number: 0, up: Window { top: 0, mask: 0 }, down: Window { top: 0, mask: 0 }, up_seen: 0, down_seen: 0, flying: [],
     })
     l.allocs[i].peer_port = std.sys.Net.local_port(l.allocs[i].peer)?
     l.watch(i, 0)?
@@ -459,6 +462,7 @@ priv fn Load.at_peer(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.Net
     }
     if number > l.allocs[i].up_number || at > now { l.wrong += 1; return }
     if !l.allocs[i].up.accept(number) { l.twice += 1; return }
+    l.allocs[i].up_seen += 1
     if l.work == .Channel || l.work == .Indication {
         l.back += 1
         l.times.add((now - at) / 1000)
@@ -500,6 +504,7 @@ priv fn Load.at_client(mut l: Load, i: u64, now: u64, d: [u8]) needs { std.sys.N
         }
         if number > l.allocs[i].down_number || at > now { l.wrong += 1; return }
         if !l.allocs[i].down.accept(number) { l.twice += 1; return }
+        l.allocs[i].down_seen += 1
         l.back += 1
         l.times.add((now - at) / 1000)
         return
@@ -652,6 +657,14 @@ priv fn Load.report(mut l: Load, event: str, now: u64) {
     json.field_u64("unsent", l.unsent)
     json.field_u64("sent", l.sent)
     json.field_u64("back", l.back)
+    // Which way the loss was: from the clients to the peers, or the other.
+    let (up_lost, down_lost) = (0u64, 0u64)
+    for a in l.allocs {
+        up_lost += a.up_number - a.up_seen
+        down_lost += a.down_number - a.down_seen
+    }
+    json.field_u64("lost_up", up_lost)
+    json.field_u64("lost_down", down_lost)
     json.field_u64("median_us", l.times.percentile(50))
     json.field_u64("p99_us", l.times.percentile(99))
     json.field_u64("max_us", l.times.max)
