@@ -23,9 +23,12 @@ priv fn srtp_hex_eq(bytes: [u8], hex: str) -> bool {
 
 priv fn srtp_sha1(key: [u8; 16], salt: [u8; 14]) -> Srtp { Srtp.new(.Sha1 { key, salt }) }
 
-/// The keys that sign RTP and RTCP.
-priv fn srtp_auth_keys(s: Srtp) -> ([u8; 20], [u8; 20]) {
-    match s.keys.view() { .Sha1 { rtp, rtcp } => (rtp.auth, rtcp.auth), .Gcm { .. } => ([0; 20], [0; 20]) }
+/// The tag that `s` expects on an SRTP or SRTCP packet.
+priv fn srtp_sign(s: Srtp, is_rtcp: bool, data: [u8]) -> [u8; 10] {
+    match s.keys.view() {
+        .Sha1 { rtp, rtcp } => if is_rtcp { hmac_tag(rtcp.auth, data, []) } else { hmac_tag(rtp.auth, data, []) },
+        .Gcm { .. } => [0; 10],
+    }
 }
 
 priv fn srtp_masters() -> [SrtpMaster; 2] {
@@ -304,7 +307,7 @@ test "SRTCP unprotects an unencrypted packet with E=0" {
     let packet: Vec<u8> = []
     packet.push_bytes(plain.view_of())
     packet.push_bytes(b"\x00\x00\x00\x07")
-    let tag = hmac_tag(srtp_auth_keys(receiver).1, packet.view_of())
+    let tag = srtp_sign(receiver, true, packet.view_of())
     packet.push_bytes(tag)
     assert receiver.unprotect_rtcp(packet.view_of())? == plain
     assert receiver.received_rtcp[0].max == 7
@@ -368,7 +371,7 @@ test "SRTP unprotect refuses authenticated payloads over 1 MiB without trapping"
     packet[0] = 0x80u8
     let auth = packet.clone()
     auth.push_bytes(b"\x00\x00\x00\x00")
-    let tag = hmac_tag(srtp_auth_keys(receiver).0, auth.view_of())
+    let tag = srtp_sign(receiver, false, auth.view_of())
     packet.push_bytes(tag)
     assert srtp_refuses(mut receiver, packet.view_of())
 }
@@ -549,5 +552,19 @@ test "an SRTP packet cut anywhere is refused under both profiles" {
         let sender = Srtp.new(master)
         sender.protect(srtp_rtp_bytes(9, 1, 0, b"some audio").view_of(), mut wire)?
         for cut in 0..wire.len() { assert srtp_refuses_fresh(master, wire[0..cut]) }
+    }
+}
+
+test "the HMAC with a key hashed in gives the tags of std.crypto.hmac_sha1, whole or in two parts" {
+    let key: [u8; 20] = [0; 20]
+    for i in 0..20 { key[i] = (7 * i + 1).to_u8() }
+    let keyed = hmac_new(key)
+    let data: Vec<u8> = []
+    for n in 0..200u64 {
+        let want = std.crypto.hmac_sha1(key, data.view_of())
+        for at in [0u64, n / 2, n] {
+            assert hmac_tag(keyed, data[0..at], data[at..n]) == want[0..10]
+        }
+        data.push(n.to_u8())
     }
 }

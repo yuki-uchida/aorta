@@ -6,7 +6,6 @@
 namespace rtc
 
 priv const SRTP_TAG_LEN: u64 = 10
-priv const SRTP_AUTH_LEN: u64 = 20
 priv const GCM_TAG_LEN: u64 = 16
 /// None is forgotten while the keys live, because its packets could then be sent again.
 priv const MAX_SOURCES: u64 = 1024
@@ -42,9 +41,15 @@ priv struct GcmKeys {
     salt: [u8; 12],
 }
 
+/// HMAC-SHA1 (RFC 2104) with a key that has been hashed in already, inner and outer.
+priv struct HmacSha1 {
+    inner: std.crypto.Sha1,
+    outer: std.crypto.Sha1,
+}
+
 priv struct CmKeys {
     cipher: Aes128,
-    auth: [u8; 20],
+    auth: HmacSha1,
     salt: [u8; 14],
 }
 
@@ -99,7 +104,9 @@ priv fn cm_keys(master: Aes128, master_salt: [u8; 14], first: u8) -> CmKeys requ
     derive_key(master, master_salt, first + 2, mut salt)
     let cipher = aes128_new(key)
     std.mem.volatile_zero(mut key)
-    CmKeys { cipher, auth, salt }
+    let keyed = hmac_new(auth)
+    std.mem.volatile_zero(mut auth)
+    CmKeys { cipher, auth: keyed, salt }
 }
 
 /// Creates the keys for one direction from its master key and master salt.
@@ -182,9 +189,28 @@ priv fn gcm_iv(salt: [u8; 12], ssrc: u32, index: u64) -> [u8; 12] {
     iv
 }
 
-priv fn hmac_tag(key: [u8], data: [u8]) -> [u8; 10] {
+priv fn hmac_new(key: [u8; 20]) -> HmacSha1 {
+    let pad: [u8; 64] = [0x36; 64]
+    for i in 0..20 { pad[i] ^= key[i] }
+    let inner = std.crypto.Sha1.new()
+    inner.update(pad)
+    for i in 0..64 { pad[i] ^= 0x36 ^ 0x5c }
+    let outer = std.crypto.Sha1.new()
+    outer.update(pad)
+    std.mem.volatile_zero(mut pad)
+    HmacSha1 { inner, outer }
+}
+
+/// The 80-bit tag over `data` followed by `more`.
+priv fn hmac_tag(key: HmacSha1, data: [u8], more: [u8]) -> [u8; 10] {
     let full: [u8; 20] = [0; 20]
-    std.crypto.hmac_sha1_into(key, data, mut full)
+    let inner = key.inner
+    inner.update(data)
+    inner.update(more)
+    inner.finish_into_wipe(mut full)
+    let outer = key.outer
+    outer.update(full)
+    outer.finish_into_wipe(mut full)
     let tag: [u8; 10] = [0; 10]
     for i in 0..10 { tag[i] = full[i] }
     std.mem.volatile_zero(mut full)
@@ -313,10 +339,10 @@ pub fn Srtp.protect(mut s: Srtp, packet: [u8], mut out: Vec<u8>) fails { BadPack
 }
 
 /// The tag over an RTP packet and its rollover counter (RFC 3711, section 4.2).
-priv fn rtp_tag(key: [u8], packet: [u8], roc: u64) -> [u8; 10] {
-    let signed: Vec<u8> = std.slice.to_vec(packet)
-    signed.push_u32_be(roc.to_u32())
-    hmac_tag(key, signed)
+priv fn rtp_tag(key: HmacSha1, packet: [u8], roc: u64) -> [u8; 10] {
+    let counter: [u8; 4] = [0; 4]
+    std.bytes.store_u32_be_slice(mut counter, 0, roc.to_u32())
+    hmac_tag(key, packet, counter)
 }
 
 priv fn cm_open_rtp(k: CmKeys, packet: [u8], header_len: u64, ssrc: u32, index: u64) -> Vec<u8> fails { BadPacket } {
@@ -388,7 +414,7 @@ pub fn Srtp.protect_rtcp(mut s: Srtp, packet: [u8], mut out: Vec<u8>) fails { Ba
                 aes128_cm_xor_in_place(rtcp.cipher, cm_iv(rtcp.salt, ssrc, index.to_u64()), mut body)
             }
             out.push_u32_be(word)
-            let tag = hmac_tag(rtcp.auth, out.view_of()[mark..out.len()])
+            let tag = hmac_tag(rtcp.auth, out.view_of()[mark..out.len()], [])
             out.push_bytes(tag)
         },
     }
@@ -421,7 +447,7 @@ priv fn cm_open_rtcp(k: CmKeys, packet: [u8]) -> (u64, Vec<u8>) fails { BadPacke
     let trailer_pos = tag_pos - 4
     let word = std.bytes.load_u32_be(packet, trailer_pos)
     let index = (word & RTCP_INDEX_MASK).to_u64()
-    let expected = hmac_tag(k.auth, packet[0..tag_pos])
+    let expected = hmac_tag(k.auth, packet[0..tag_pos], [])
     if !std.crypto.ct_eq_fixed(packet[tag_pos..packet.len()], expected) { fail BadPacket {} }
     let plain: Vec<u8> = std.slice.to_vec(packet[0..trailer_pos])
     if (word & 0x80000000) != 0 {
