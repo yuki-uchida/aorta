@@ -29,6 +29,7 @@ async function measure(look, work, calls, seconds) {
     const [before, busy] = [await look(), busySeconds()];
     const ended = await wait(load, 'end', troubles);
     const after = await look();
+    const others = busySeconds() - busy - (after.cpu_s - before.cpu_s);
     const over = work === 'connect' ? ended : await wait(load, 'over', troubles);
     const [time, spent] = [after.at - before.at, after.cycles_s - before.cycles_s];
     const back = ended.back - began.back;
@@ -40,7 +41,7 @@ async function measure(look, work, calls, seconds) {
     }[work];
     const row = {
       ...cost, busy_mb: after.private_ws_mb, median_us: ended.median_us, p99_us: ended.p99_us,
-      sent: over.sent, back: over.back, wrong: over.wrong, other_cores: (busySeconds() - busy - (after.cpu_s - before.cpu_s)) / time,
+      sent: over.sent, back: over.back, wrong: over.wrong, other_cores: others / time,
     };
     const lost = work === 'bulk' ? 0 : over.sent - over.back;
     if (troubles.length) row.failed = `${troubles.length} times: ${troubles[0]}`;
