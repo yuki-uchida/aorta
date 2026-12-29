@@ -1,6 +1,7 @@
 """Starts a program in a Windows job object and says what the whole tree of its processes has used.
 
-python meter.py CWD PROGRAM ARG...   then one line of JSON for every line on stdin; "stop" ends the tree.
+python meter.py CWD PROGRAM ARG...   then one line of JSON for every line on stdin: "look" and the ids of the
+processes that give it work, whose processor time comes as `load_cpu_s`. "stop" ends the tree.
 The program's own output goes to the file named by METER_LOG, and METER_PRIORITY_CLASS is its priority. Standard library only.
 """
 import ctypes as C
@@ -24,6 +25,7 @@ for f, res, args in [
     (k32.CloseHandle, W.BOOL, [W.HANDLE]),
     (k32.GetCurrentProcess, W.HANDLE, []),
     (k32.GetPriorityClass, W.DWORD, [W.HANDLE]),
+    (k32.GetProcessTimes, W.BOOL, [W.HANDLE] + [C.POINTER(C.c_uint64)] * 4),
     (k32.SetPriorityClass, W.BOOL, [W.HANDLE, W.DWORD]),
     (k32.QueryProcessCycleTime, W.BOOL, [W.HANDLE, C.POINTER(C.c_uint64)]),
     (psapi.GetProcessMemoryInfo, W.BOOL, [W.HANDLE, C.c_void_p, W.DWORD]),
@@ -97,6 +99,19 @@ def snapshot(job, hz):
             "private_ws_mb": private_ws / 1048576}
 
 
+def seconds_of(pids, handles):
+    """`handles` keeps a process that ends between two looks within reach."""
+    total = 0
+    for pid in pids:
+        if pid not in handles:
+            handles[pid] = k32.OpenProcess(0x1000, False, int(pid))
+        made, ended, kernel, user = (C.c_uint64() for _ in range(4))
+        if not (handles[pid] and k32.GetProcessTimes(handles[pid], *map(C.byref, (made, ended, kernel, user)))):
+            raise C.WinError(C.get_last_error())
+        total += kernel.value + user.value
+    return total / 1e7
+
+
 def main():
     hz = cycles_per_second()
     job = k32.CreateJobObjectW(None, None)
@@ -109,10 +124,12 @@ def main():
     k32.AssignProcessToJobObject(job, int(p._handle))
     ntdll.NtResumeProcess(int(p._handle))
     print(json.dumps({"began": began}), flush=True)
+    handles = {}
     for line in sys.stdin:
-        if line.strip() == "stop":
+        word, *load = line.split()
+        if word == "stop":
             break
-        print(json.dumps(snapshot(job, hz)), flush=True)
+        print(json.dumps({**snapshot(job, hz), "load_cpu_s": seconds_of(load, handles)}), flush=True)
     last = snapshot(job, hz)
     k32.TerminateJobObject(job, 1)
     k32.QueryInformationJobObject(job, 9, C.byref(lim), C.sizeof(lim), None)

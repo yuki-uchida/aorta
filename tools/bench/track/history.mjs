@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { contestantsOf } from '../rivals.mjs';
-import { counted, median } from '../work.mjs';
+import { checkSession, counted, median, nameOf, readRows } from '../work.mjs';
 import { git, ROOT } from './build.mjs';
 import { LIBRARIES } from './libraries.mjs';
 
@@ -14,12 +14,9 @@ const fileOf = (library) => path.join(ROOT, 'docs/benchmark/history', `${library
 /** Numbers of two computers never share a chart. */
 export const MACHINE = process.env.BENCH_MACHINE ?? `${os.cpus()[0].model.trim()}, ${os.version()}`;
 const round = (x) => Number(x.toPrecision(4));
-const nameOf = (row) => row.echo ?? row.server;
+/** Fewer trials that did their work say too little. */
+const LEAST_TRIALS = 3;
 
-export function readRows(file) {
-  if (!fs.existsSync(file)) return [];
-  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
-}
 export const readHistory = (library) => readRows(fileOf(library));
 
 export function aboutOf(library, rival) {
@@ -40,28 +37,17 @@ function valuesOf(library, contestant, rows) {
     }
     const first = [work].flat().find((one) => good.some((row) => row.work === one));
     const found = counted(good.filter((row) => row.work === first)).map((row) => row[of]);
-    if (found.length) values[key] = [round(Math.min(...found)), round(median(found)), round(Math.max(...found)), found.length];
+    if (found.length >= LEAST_TRIALS) values[key] = [round(Math.min(...found)), round(median(found)), round(Math.max(...found)), found.length];
   }
   return values;
 }
 
-/** For each metric the build of a rival with the lowest median. */
-function bestOf(builds) {
-  const best = {};
-  for (const values of builds) for (const [key, value] of Object.entries(values)) if (!best[key] || value[1] < best[key][1]) best[key] = value;
-  return best;
-}
-
-/** Refuses trials that can't be one session: a program that changed on the way, or work that wasn't the same for all. */
-function checkSession(rows) {
-  const good = rows.filter((row) => !row.failed);
-  for (const [name, own] of Map.groupBy(good, nameOf)) {
-    if (new Set(own.map((row) => row.build)).size > 1) throw new Error(`the trials of ${name} are from more than one build`);
-  }
-  for (const [work, all] of Map.groupBy(good, (row) => row.work)) {
-    const settings = new Set(all.map((row) => `${row.calls ?? row.allocations} at a time for ${row.seconds} s`));
-    if (settings.size > 1) throw new Error(`not all trials of ${work} had the same work: ${[...settings].join(', ')}`);
-  }
+/** For each metric the numbers of the build of a rival with the lowest median, of itself or of the metric it goes `with`. */
+function bestOf(library, builds) {
+  return Object.fromEntries(LIBRARIES[library].metrics.flatMap(({ key, with: leader = key }) => {
+    const best = builds.filter((values) => values[leader]).sort((a, b) => a[leader][1] - b[leader][1])[0];
+    return best?.[key] ? [[key, best[key]]] : [];
+  }));
 }
 
 /**
@@ -72,7 +58,7 @@ export function addSession(library, rows, commits) {
   checkSession(rows);
   const newest = valuesOf(library, `aorta@${commits.at(-1)}`, rows);
   const missing = LIBRARIES[library].metrics.filter(({ key }) => !newest[key]).map(({ title }) => title);
-  if (missing.length) throw new Error(`no good trial of ${commits.at(-1)} for: ${missing.join(', ')}`);
+  if (missing.length) throw new Error(`too few good trials of ${commits.at(-1)} for: ${missing.join(', ')}`);
   const session = Math.max(0, ...readHistory(library).map((row) => row.session)) + 1;
   const measured = new Set(rows.map(nameOf));
   const ours = commits.map((commit) => ({
@@ -84,7 +70,7 @@ export function addSession(library, rows, commits) {
     return Object.keys(releases)
       .map((version) => ({ version, present: builds.map((build) => `${build}@${version}`).filter((one) => measured.has(one)) }))
       .filter(({ present }) => present.length)
-      .map(({ version, present }) => ({ session, machine: MACHINE, rival, version, values: bestOf(present.map((one) => valuesOf(library, one, rows))) }));
+      .map(({ version, present }) => ({ session, machine: MACHINE, rival, version, values: bestOf(library, present.map((one) => valuesOf(library, one, rows))) }));
   });
   const lines = [...ours, ...others].filter((row) => Object.keys(row.values).length).map((row) => `${JSON.stringify(row)}\n`);
   fs.mkdirSync(path.dirname(fileOf(library)), { recursive: true });

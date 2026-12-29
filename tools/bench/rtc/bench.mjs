@@ -3,12 +3,12 @@
 // `rounds` in ../metered.mjs says how they take turns. A trial that went wrong is written down as `failed`.
 import net from 'node:net';
 import path from 'node:path';
-import { metered, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
-import { busySeconds } from '../trial.mjs';
+import { metered, otherCores, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
 import { contestantsOf } from '../rivals.mjs';
 import { inWork } from '../work.mjs';
 
 const { buildOf, bytesOf, commandOf } = contestantsOf('rtc/echoes', 'rtc/bin');
+const LOAD = inWork('rtc/bin/load.exe');
 const PORT = Number(process.env.BENCH_PORT ?? 45900);
 /** Longer than any honest run. A client that is still there then waits for something that never comes. */
 const LIMIT_MS = 120_000;
@@ -38,14 +38,13 @@ function faultOf(work, calls, seconds, time, back, began, ended, over, troubles)
 
 async function measure(look, work, calls, seconds) {
   const troubles = [];
-  const load = talker(inWork('rtc/bin/load.exe'), [String(PORT), String(calls), String(seconds), work]);
+  const load = talker(LOAD, [String(PORT), String(calls), String(seconds), work]);
   const limit = setTimeout(() => load.child.kill(), LIMIT_MS + seconds * 1000);
   try {
     const began = await wait(load, 'begin', troubles);
-    const [before, busy] = [await look(), busySeconds()];
+    const before = await look(load);
     const ended = await wait(load, 'end', troubles);
-    const after = await look();
-    const others = busySeconds() - busy - (after.cpu_s - before.cpu_s);
+    const after = await look(load);
     const over = work === 'connect' ? ended : await wait(load, 'over', troubles);
     const [time, spent] = [after.at - before.at, after.cycles_s - before.cycles_s];
     const back = ended.back - began.back;
@@ -57,7 +56,7 @@ async function measure(look, work, calls, seconds) {
     }[work];
     const row = {
       ...cost, measured_s: time, busy_mb: after.private_ws_mb, median_us: ended.median_us, p99_us: ended.p99_us,
-      sent: over.sent, back: over.back, wrong: over.wrong, other_cores: others / time,
+      sent: over.sent, back: over.back, wrong: over.wrong, other_cores: otherCores(before, after),
     };
     const failed = faultOf(work, calls, seconds, time, back, began, ended, over, troubles);
     if (failed) row.failed = failed;
@@ -73,7 +72,7 @@ export async function trial(echo, work, calls, seconds) {
   await untilFree(PORT, async () => !(await accepts()));
   const { run, env } = commandOf(echo, PORT);
   return metered({ echo, build: buildOf(echo, PORT), size_bytes: bytesOf(echo), work, calls, seconds }, {
-    run, env, log: inWork('logs', `rtc_${path.basename(echo)}.log`), ready: accepts,
+    run, env, log: inWork('logs', `rtc_${path.basename(echo)}.log`), load: LOAD, ready: accepts,
     measure: (look) => measure(look, work, calls, seconds),
   });
 }

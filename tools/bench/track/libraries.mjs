@@ -10,7 +10,7 @@
 // A metric takes the field `of` from the trials of `work`. Where `work` is a list, a contestant gets it from the first of
 // them that it did. Without `work` it is the size of the program. With `chart: false` it is only in the table.
 // A rival may have several `builds` in its about.json, such as one for speed and one for size. Each metric takes the
-// better one.
+// better one. A metric `with` another one takes the build that was better at that one, because the two belong together.
 
 const PER_20_MS = 'µs of CPU per 20 ms';
 const size = { key: 'size', title: 'Size of the program', unit: 'MB' };
@@ -44,7 +44,7 @@ export const LIBRARIES = {
       { key: 'channel', title: 'Audio over channels, 100 clients', unit: 'µs of CPU per packet', work: 'channel', of: 'us_per_packet' },
       { key: 'indication', title: 'Audio in indications, 100 clients', unit: 'µs of CPU per packet', work: 'indication', of: 'us_per_packet' },
       { key: 'bulk', title: 'As much as goes through', unit: 'ms of CPU per MB', work: 'bulk', of: 'ms_per_mb' },
-      { key: 'lost', title: 'Lost in that', unit: '% of the packets', work: 'bulk', of: 'lost_percent', chart: false },
+      { key: 'lost', title: 'Lost in that', unit: '% of the packets', work: 'bulk', of: 'lost_percent', with: 'bulk', chart: false },
       { key: 'allocate', title: 'A new relay', unit: 'ms of CPU', work: 'allocate', of: 'ms_per_allocation' },
       { key: 'memory', title: 'Memory for one of 1000 relays', unit: 'KB', work: 'idle', of: 'kb_per_allocation' },
       size,
@@ -78,8 +78,8 @@ export const LIBRARIES = {
     runs: [['tcp', 100, 2], ['flood', 50, 2], ['udp', 100, 2], ['idle', 1000, 2]],
     metrics: [
       { key: 'tcp', title: 'Short messages, 100 connections', unit: 'µs of CPU per message', work: 'tcp', of: 'us_per_message' },
-      { key: 'tcp_delay', title: 'Their delay, median', unit: 'µs', work: 'tcp', of: 'median_us' },
-      { key: 'tcp_delay_99', title: 'Their delay, 99 %', unit: 'µs', work: 'tcp', of: 'p99_us' },
+      { key: 'tcp_delay', title: 'Their delay, median', unit: 'µs', work: 'tcp', of: 'median_us', with: 'tcp' },
+      { key: 'tcp_delay_99', title: 'Their delay, 99 %', unit: 'µs', work: 'tcp', of: 'p99_us', with: 'tcp' },
       { key: 'flood', title: 'As fast as they come back, 50 connections', unit: 'µs of CPU per message', work: 'flood', of: 'us_per_message' },
       { key: 'udp', title: 'Datagrams, 100 senders', unit: 'µs of CPU per datagram', work: 'udp', of: 'us_per_packet' },
       { key: 'memory', title: 'Memory for one of 1000 idle connections', unit: 'KB', work: 'idle', of: 'kb_per_connection' },
@@ -98,7 +98,7 @@ export const LIBRARIES = {
       { key: 'http', title: 'A request on a kept connection', unit: 'µs of CPU', work: 'http', of: 'us_per_request' },
       { key: 'http_new', title: 'A request on a new connection', unit: 'µs of CPU', work: 'http_new', of: 'us_per_request' },
       { key: 'ws', title: 'A WebSocket message of 640 bytes', unit: 'µs of CPU', work: 'ws', of: 'us_per_message' },
-      { key: 'ws_delay', title: 'Its delay, median', unit: 'µs', work: 'ws', of: 'median_us' },
+      { key: 'ws_delay', title: 'Its delay, median', unit: 'µs', work: 'ws', of: 'median_us', with: 'ws' },
       { key: 'idle', title: 'Memory for one of 1000 idle WebSockets', unit: 'KB', work: 'idle', of: 'kb_per_connection' },
       { key: 'memory', title: 'Memory with 100 busy WebSockets', unit: 'MB', work: 'ws', of: 'busy_mb' },
       { key: 'start', title: 'From start to the first answer', unit: 'ms', work: 'http', of: 'startup_ms' },
@@ -119,8 +119,8 @@ export const LIBRARIES = {
       { key: 'memory_websocket', title: 'Memory in 5 calls, WebSocket', unit: 'MB', work: 'websocket', of: 'busy_mb' },
       { key: 'idle', title: 'Memory while it waits', unit: 'MB', work: ['websocket', 'webrtc'], of: 'idle_mb' },
       { key: 'start', title: 'Start', unit: 'ms', work: ['websocket', 'webrtc'], of: 'startup_ms' },
-      { key: 'delay_webrtc', title: 'Delay of the answer, WebRTC', unit: 'ms', work: 'webrtc', of: 'late_ms' },
-      { key: 'delay_websocket', title: 'Delay of the answer, WebSocket', unit: 'ms', work: 'websocket', of: 'late_ms' },
+      { key: 'delay_webrtc', title: 'Delay of the answer, WebRTC', unit: 'ms', work: 'webrtc', of: 'late_ms', with: 'webrtc' },
+      { key: 'delay_websocket', title: 'Delay of the answer, WebSocket', unit: 'ms', work: 'websocket', of: 'late_ms', with: 'websocket' },
       size,
     ],
     rivals: ['pipecat', 'livekit', 'ten'],

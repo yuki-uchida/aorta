@@ -1,9 +1,8 @@
 // node table.mjs FILE... : the tables of a benchmark that runs a server under a load program (rtc/bench.mjs, turn/bench.mjs).
 // One table for each kind of work, with the median of the trials that count, see `counted`, and the lowest and the highest
 // in brackets.
-import fs from 'node:fs';
 import path from 'node:path';
-import { counted, median } from './work.mjs';
+import { checkSession, counted, median, readRows } from './work.mjs';
 
 const COSTS = {
   ms_per_mb: 'CPU per MB, ms', us_per_packet: 'CPU per packet, µs', ms_per_connection: 'CPU per connection, ms',
@@ -21,7 +20,8 @@ function cell(trials, value) {
   return `${text(median(values))} (${text(Math.min(...values))} to ${text(Math.max(...values))})`;
 }
 
-const rows = process.argv.slice(2).flatMap((file) => fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line)));
+const rows = process.argv.slice(2).flatMap(readRows);
+checkSession(rows);
 const tables = Map.groupBy(rows, (row) => `${row.work}, ${row.calls ?? row.allocations} at a time`);
 for (const [title, all] of tables) {
   const good = all.filter((row) => !row.failed);

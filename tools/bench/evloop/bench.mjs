@@ -6,9 +6,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { metered, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
+import { metered, otherCores, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
 import { contestantsOf } from '../rivals.mjs';
-import { busySeconds } from '../trial.mjs';
 import { inWork } from '../work.mjs';
 
 const PORT = Number(process.env.BENCH_PORT ?? 46100);
@@ -21,6 +20,7 @@ const PRIORITY_CLASS = 0x8000;
 const RATE = 50;
 
 const { bytesOf, commandOf, buildOf } = contestantsOf('evloop/rivals', 'evloop/bin');
+const LOAD = inWork('evloop/bin/load.exe');
 
 const accepts = () => new Promise((resolve) => {
   const socket = net.connect(PORT, '127.0.0.1');
@@ -49,17 +49,16 @@ async function measure(look, idle_mb, work, connections, seconds) {
   const count = work === 'flood' ? FLOOD_LOADERS : 1;
   const loads = Array.from({ length: count }, (_, i) => {
     const share = Math.floor(connections / count) + (i < connections % count ? 1 : 0);
-    return talker(inWork('evloop/bin/load.exe'), [String(PORT), work, String(share), String(seconds)]);
+    return talker(LOAD, [String(PORT), work, String(share), String(seconds)]);
   });
   const limit = setTimeout(() => loads.forEach((load) => load.child.kill()), LIMIT_MS + seconds * 1000);
   const all = (event) => Promise.all(loads.map((load) => wait(load, event, troubles)));
   try {
     loads.forEach((load) => os.setPriority(load.child.pid, PRIORITY));
     const began = await all('begin');
-    const [before, busy] = [await look(), busySeconds()];
+    const before = await look(...loads);
     const ended = await all('end');
-    const after = await look();
-    const others = busySeconds() - busy - (after.cpu_s - before.cpu_s);
+    const after = await look(...loads);
     const over = await all('over');
     const [time, spent] = [after.at - before.at, after.cycles_s - before.cycles_s];
     const back = sum(ended, 'back') - sum(began, 'back');
@@ -78,7 +77,7 @@ async function measure(look, idle_mb, work, connections, seconds) {
       row.p99_us = most(ended, 'p99_us');
     }
     if (work === 'tcp' || work === 'udp') row.load_lag_p99_us = most(ended, 'lag_p99_us');
-    row.other_cores = others / time;
+    row.other_cores = otherCores(before, after);
     const failed = faultOf(work, connections, seconds, time, back, began, over, troubles);
     if (failed) row.failed = failed;
     return row;
@@ -97,7 +96,7 @@ async function trial(name, work, connections, seconds) {
   if (!builds.has(name)) builds.set(name, buildOf(name, PORT));
   const row = { server: name, build: builds.get(name), size_bytes: bytesOf(name), work, calls: connections, seconds };
   return metered(row, {
-    run, env: { ...env, METER_PRIORITY_CLASS: String(PRIORITY_CLASS) }, log: inWork('logs', `evloop_${path.basename(name)}.log`), ready: accepts,
+    run, env: { ...env, METER_PRIORITY_CLASS: String(PRIORITY_CLASS) }, log: inWork('logs', `evloop_${path.basename(name)}.log`), load: LOAD, ready: accepts,
     measure: (look) => measure(look, row.idle_mb, work, connections, seconds),
   });
 }

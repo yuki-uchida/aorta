@@ -13,11 +13,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { contestantsOf } from './rivals.mjs';
 import { buildAt, git, ROOT } from './track/build.mjs';
-import { aboutOf, addSession, MACHINE, readHistory, readRows } from './track/history.mjs';
+import { aboutOf, addSession, MACHINE, readHistory } from './track/history.mjs';
 import { LIBRARIES } from './track/libraries.mjs';
 import { reportNewest } from './track/newest.mjs';
 import { writePages } from './track/page.mjs';
-import { HERE, inWork } from './work.mjs';
+import { HERE, inWork, readRows } from './work.mjs';
 
 const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 5);
 const USAGE = `node track.mjs run|add|build ${Object.keys(LIBRARIES).join('|')} ..., or node track.mjs draw|newest`;

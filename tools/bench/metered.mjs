@@ -1,12 +1,14 @@
 // What the benchmarks that drive a server with a load program share: the server runs under `meter.py`, the load
 // program prints lines of JSON, and each trial becomes one line of a file.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { HERE, sleep } from './work.mjs';
+import { busySeconds } from './trial.mjs';
+import { checkSession, HERE, nameOf, readRows, sleep } from './work.mjs';
 
 const START_LIMIT_MS = 60_000;
 const IDLE_MS = 1500;
@@ -52,14 +54,27 @@ export function skewed(time, seconds, began) {
   return undefined;
 }
 
+const hashOf = (...files) => files.reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex').slice(0, 12);
+
+/** How many processors were busy between two looks with neither the contestant nor what gave it work. */
+export const otherCores = (before, after) => {
+  const [busy, own, load] = ['busy_s', 'cpu_s', 'load_cpu_s'].map((key) => after[key] - before[key]);
+  return (busy - own - load) / (after.at - before.at);
+};
+
 /**
  * Runs `run` under `meter.py`, waits until `ready` says so, lets it rest, and adds to `row` what `measure(look)`
- * found, `startup_ms`, `idle_mb` and `peak_commit_mb`. A trial that went wrong gets `failed`.
+ * found, `startup_ms`, `idle_mb` and `peak_commit_mb`. A trial that went wrong gets `failed`. `load` is the file of the
+ * program that gives the work, and `look` takes the talkers that run it.
  */
-export async function metered(row, { run, env, log, ready, measure }) {
+export async function metered(row, { run, env, log, load, ready, measure }) {
+  row.measured_by = hashOf(load, path.join(HERE, 'meter.py'));
   fs.mkdirSync(path.dirname(log), { recursive: true });
   const meter = talker(process.env.BENCH_PYTHON ?? 'python', ['-I', 'meter.py', HERE, ...run], { env: { ...env, METER_LOG: log } });
-  const look = () => { meter.child.stdin.write('look\n'); return meter.next(); };
+  const look = async (...loads) => {
+    meter.child.stdin.write(`look ${loads.map(({ child }) => child.pid).join(' ')}\n`);
+    return { ...await meter.next(), busy_s: busySeconds() };
+  };
   try {
     const { began } = await meter.next();
     while (!(await ready())) {
@@ -87,31 +102,26 @@ export async function untilFree(port, isFree) {
 }
 
 /**
- * Gives each of `names` trials of `work`, in turn, until `file` has `count` from each that other programs didn't
- * disturb. Trials that are there already count, so a run that was stopped goes on where it was. The place in the turn
- * changes a lot from round to round, or the same few would meet every busy hour.
+ * Gives each of `names` trials of `work`, in turn, until `file` has `count` from each that did their work while other
+ * programs left it alone. Trials that are there already count, so a run that was stopped goes on where it was. The place
+ * in the turn changes a lot from round to round, or the same few would meet every busy hour.
  */
 export async function rounds(file, count, names, work, trial, summary) {
-  const made = new Map(names.map((name) => [name, { all: 0, quiet: 0 }]));
-  const note = (row) => {
-    const one = made.get(row.echo ?? row.server);
-    if (!one || row.work !== work) return;
-    one.all++;
-    if (!(row.other_cores > MOST_OTHERS)) one.quiet++;
-  };
-  if (fs.existsSync(file)) fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).forEach((line) => note(JSON.parse(line)));
+  const rows = readRows(file).filter((row) => row.work === work);
+  const of = (name) => rows.filter((row) => nameOf(row) === name);
+  const quiet = (name) => of(name).filter((row) => !row.failed && !(row.other_cores > MOST_OTHERS));
   for (;;) {
-    const wanting = names.filter((name) => made.get(name).quiet < count && made.get(name).all < count * PATIENCE);
+    const wanting = names.filter((name) => quiet(name).length < count && of(name).length < count * PATIENCE);
     if (!wanting.length) return;
-    const turn = Math.min(...wanting.map((name) => made.get(name).all));
+    const turn = Math.min(...wanting.map((name) => of(name).length));
     const first = Math.floor(((turn * GOLDEN) % 1) * wanting.length);
     for (let i = 0; i < wanting.length; i++) {
       const name = wanting[(first + i) % wanting.length];
-      const round = made.get(name).all;
-      const rows = [await trial(name)].flat().map((row) => ({ round, ...row }));
-      fs.appendFileSync(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(''));
-      note(rows.at(-1));
-      console.log(round, ...summary(rows.at(-1)));
+      const row = { round: of(name).length, ...await trial(name) };
+      checkSession([...rows, row]);
+      rows.push(row);
+      fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
+      console.log(row.round, ...summary(row));
     }
   }
 }

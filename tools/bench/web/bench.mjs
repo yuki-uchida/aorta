@@ -4,14 +4,15 @@
 // with one request on its way. A NAME is NAME@VERSION, see ../rivals.mjs; `NAME_mt` is that program with more threads.
 // `rounds` in ../metered.mjs says how they take turns. A trial that went wrong is written down as `failed`.
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
-import { metered, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
+import { metered, otherCores, rounds as runRounds, skewed, talker, untilFree, wait } from '../metered.mjs';
 import { contestantsOf } from '../rivals.mjs';
-import { busySeconds } from '../trial.mjs';
 import { inWork } from '../work.mjs';
 
 const { bytesOf, commandOf, buildOf } = contestantsOf('web/rivals', 'web/bin');
+const LOAD = inWork('web/bin/load.exe');
 
 const PORT = Number(process.env.BENCH_PORT ?? 46150);
 /** Longer than any honest run. A load program that is still there then waits for something that never comes. */
@@ -61,16 +62,15 @@ async function measure(look, idle_mb, work, connections, seconds) {
   const count = LOADS[work] ?? connections;
   const each = work === 'http_new' ? 1 : connections / count;
   if (!Number.isInteger(each)) throw new Error(`${connections} connections can't be shared by ${count} load programs`);
-  const loads = Array.from({ length: count }, () => talker(inWork('web/bin/load.exe'), [String(PORT), work, String(each), String(seconds)]));
+  const loads = Array.from({ length: count }, () => talker(LOAD, [String(PORT), work, String(each), String(seconds)]));
   const all = (event) => Promise.all(loads.map((load) => wait(load, event, troubles)));
   const limit = setTimeout(() => loads.forEach((load) => load.child.kill()), LIMIT_MS + seconds * 1000);
   try {
     for (const load of loads) os.setPriority(load.child.pid, PRIORITY);
     const began = await all('begin');
-    const [before, busy] = [await look(), busySeconds()];
+    const before = await look(...loads);
     const ended = await all('end');
-    const after = await look();
-    const others = busySeconds() - busy - (after.cpu_s - before.cpu_s);
+    const after = await look(...loads);
     const over = await all('over');
     const [time, spent, back] = [after.at - before.at, after.cycles_s - before.cycles_s, sum(ended, 'back') - sum(began, 'back')];
     const row = {
@@ -81,7 +81,7 @@ async function measure(look, idle_mb, work, connections, seconds) {
       sent: sum(over, 'sent'), back: sum(over, 'back'),
       load_lag_p99_us: work === 'ws' ? most(ended, 'lag_p99_us') : undefined,
       load_handling_percent: work === 'http_new' ? undefined : most(ended, 'handling_percent'),
-      other_cores: others / time,
+      other_cores: otherCores(before, after),
     };
     const failed = faultOf(work, connections, seconds, time, back, began, over, troubles);
     if (failed) row.failed = failed;
@@ -99,29 +99,38 @@ function commandFor(server, port) {
   return { run: server.split('@')[0].endsWith('_mt') ? [...run, 'mt'] : run, env };
 }
 
-/** One trial of `server`, as a list of rows: `inside` gives a row for each thing it times. */
+const rowOf = (server, work, connections, seconds) => ({ server, build: buildOf(server, PORT), size_bytes: bytesOf(server), work, calls: connections, seconds });
+
 async function trial(server, work, connections, seconds) {
-  const row = { server, build: buildOf(server, PORT), size_bytes: bytesOf(server), work, calls: connections, seconds };
-  if (work === 'inside') {
-    const [program, ...args] = commandFor(server, 'inside').run;
-    const lines = execFileSync(program, args).toString().trim().split('\n');
-    return lines.map((line) => ({ ...row, ...JSON.parse(line) }));
-  }
+  const row = rowOf(server, work, connections, seconds);
   await untilFree(PORT, async () => !(await answers(200)));
   const { run, env } = commandFor(server, PORT);
-  const done = await metered(row, {
+  return metered(row, {
     run, env: { ...env, METER_PRIORITY_CLASS: String(PRIORITY_CLASS) }, log: inWork('logs', `web_${server}.log`),
-    ready: () => answers(PROBE_MS), measure: (look) => measure(look, row.idle_mb, work, connections, seconds),
+    load: LOAD, ready: () => answers(PROBE_MS), measure: (look) => measure(look, row.idle_mb, work, connections, seconds),
   });
-  return [done];
 }
 
-const KEYS = { http: 'us_per_request', http_new: 'us_per_request', ws: 'us_per_message', idle: 'kb_per_connection', inside: 'ns_per_op' };
+/** Writes a row for each thing that the library of `server` does without sockets. Each row has its own `work`. */
+function timeInside(file, server, round) {
+  const [program, ...args] = commandFor(server, 'inside').run;
+  for (const line of execFileSync(program, args).toString().trim().split('\n')) {
+    const row = { round, ...rowOf(server, 'inside', 1, 0), ...JSON.parse(line) };
+    fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
+    console.log(round, server, row.work, `${row.ns_per_op.toFixed(2)} ns`);
+  }
+}
+
+const KEYS = { http: 'us_per_request', http_new: 'us_per_request', ws: 'us_per_message', idle: 'kb_per_connection' };
 
 const [file, work, connections, seconds, count, ...servers] = process.argv.slice(2);
-if (!KEYS[work] || !servers.length) throw new Error('node bench.mjs FILE http|http_new|ws|idle|inside CONNECTIONS SECONDS ROUNDS NAME...');
+if (!(KEYS[work] || work === 'inside') || !servers.length) throw new Error('node bench.mjs FILE http|http_new|ws|idle|inside CONNECTIONS SECONDS ROUNDS NAME...');
+if (work === 'inside') {
+  for (let round = 0; round < Number(count); round++) for (const server of servers) timeInside(file, server, round);
+  process.exit(0);
+}
 await runRounds(file, Number(count), servers, work, (server) => trial(server, work, Number(connections), Number(seconds)), (row) => [
-  work === 'inside' ? row.server : `${work} ${row.server}`,
-  row.failed ?? `${row[KEYS[work]].toFixed(2)} ${KEYS[work]}${row.busy_mb ? `, ${row.busy_mb.toFixed(2)} MB` : ''}${row.p99_us ? `, p99 ${row.p99_us} us` : ''}`,
+  work, row.server,
+  row.failed ?? `${row[KEYS[work]].toFixed(2)} ${KEYS[work]}, ${row.busy_mb.toFixed(2)} MB${row.p99_us ? `, p99 ${row.p99_us} us` : ''}, others ${row.other_cores.toFixed(1)}`,
 ]);
 process.exit(0);
