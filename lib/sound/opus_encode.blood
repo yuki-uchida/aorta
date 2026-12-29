@@ -34,7 +34,6 @@ pub struct OpusEncoder {
     priv analysis: Vec<f32>,
     priv tables: CeltTables,
     priv mdct_f: Vec<f32>,
-    priv mdct_out: Vec<f32>,
 }
 
 /// An encoder for packets of `bytes` bytes: 80 for 32 kbit/s. Silence takes only 3.
@@ -62,7 +61,6 @@ pub fn OpusEncoder.new(bytes: u64) -> OpusEncoder requires bytes >= 20 && bytes 
         analysis: Vec.filled<f32>((ENC_FRAME + ENC_OVERLAP) / 2, 0.0),
         tables: celt_tables(),
         mdct_f: Vec.filled<f32>(ENC_FRAME, 0.0),
-        mdct_out: Vec.filled<f32>(ENC_FRAME, 0.0),
     }
     e
 }

@@ -1,27 +1,20 @@
 /// Forward CELT MDCT (RFC 6716, section 4.3.7).
 namespace sound
 
-/// The forward FFT of `e.mdct_f` into `e.mdct_out`, divided by its number of points. It is the inverse
-/// one with every imaginary part negated before and after.
-priv fn encode_fft(mut e: OpusEncoder, size: u64) {
+/// The forward FFT of `e.mdct_f`, divided by its number of points. It is the inverse one with every imaginary
+/// part negated before, and with those in `out_im` still to be negated.
+priv fn encode_fft(mut e: OpusEncoder, mut out_re: [f32], mut out_im: [f32], size: u64) {
     let points = CELT_FFT_SIZES[size]
-    let scale = 1.0 / points.to_f32()
-    let re: [f32; 480] = [0.0; 480]
-    let im: [f32; 480] = [0.0; 480]
+    let scale = std.simd.f32x4.splat(1.0 / points.to_f32())
+    let re: [f32; 160] = [0.0; 160]
+    let im: [f32; 160] = [0.0; 160]
     for k in 0..points / 4 {
+        let (real, imaginary) = celt_evens_odds(e.mdct_f, 8 * k)
         let place = celt_ifft_place(e.tables, size, k)
-        for lane in 0..4u64 {
-            re[place + lane] = e.mdct_f[8 * k + 2 * lane] * scale
-            im[place + lane] = e.mdct_f[8 * k + 2 * lane + 1] * -scale
-        }
+        std.simd.f32x4.store_slice(real * scale, mut re, place)
+        std.simd.f32x4.store_slice(std.simd.f32x4.neg(imaginary * scale), mut im, place)
     }
-    let out_re: [f32; 480] = [0.0; 480]
-    let out_im: [f32; 480] = [0.0; 480]
     celt_ifft(e.tables, mut re, mut im, mut out_re, mut out_im, size)
-    for i in 0..points {
-        e.mdct_out[2 * i] = out_re[i]
-        e.mdct_out[2 * i + 1] = -out_im[i]
-    }
 }
 
 /// The window at 16 kHz.
@@ -72,12 +65,14 @@ priv fn encode_mdct_forward(mut e: OpusEncoder, in_base: u64, out_base: u64, siz
         e.mdct_f[2 * i] = yr + yi * sine
         e.mdct_f[2 * i + 1] = yi - yr * sine
     }
-    encode_fft(mut e, size)
+    let out_re: [f32; 160] = [0.0; 160]
+    let out_im: [f32; 160] = [0.0; 160]
+    encode_fft(mut e, mut out_re, mut out_im, size)
     let yp1 = out_base
     let yp2 = out_base + stride * (n2 - 1)
     for i in 0..n4 {
-        let re = e.mdct_out[2 * i]
-        let im = e.mdct_out[2 * i + 1]
+        let re = out_re[i]
+        let im = -out_im[i]
         let t0 = e.tables.trig[i * turn]
         let t1 = e.tables.trig[(n4 - i) * turn]
         let yr = im * t1 + re * t0
