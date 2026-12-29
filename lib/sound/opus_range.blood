@@ -20,6 +20,10 @@ priv fn range_tell_frac(bits: u64, range: u64) -> u64 {
     bits * 8 - length
 }
 
+/// `a / b` of two numbers below 1 << 32. Processors divide these several times as fast as longer ones.
+@inline
+priv fn quotient(a: u64, b: u64) -> u64 { (a.to_u32() / b.to_u32()).to_u64() }
+
 /// The number of bits it takes to write `n`.
 pub fn bit_length(n: u64) -> u64 { 64 - n.leading_zeros() }
 
@@ -62,13 +66,24 @@ priv fn RangeDecoder.normalize(mut r: RangeDecoder) {
 /// Where the next symbol lies among `total` equal steps. `take` has to follow with the steps of the
 /// symbol that this belongs to.
 pub fn RangeDecoder.peek(r: RangeDecoder, total: u64) -> u64 requires total > 0 && total <= 65536 {
-    total - std.num.min<u64>(r.value / (r.range / total) + 1, total)
+    range_peek(r, quotient(r.range, total), total)
+}
+
+/// The same for the size `step` that each of the `total` steps has now.
+@inline
+priv fn range_peek(r: RangeDecoder, step: u64, total: u64) -> u64 {
+    total - std.num.min<u64>(quotient(r.value, step) + 1, total)
 }
 
 /// Goes past the symbol that has the steps from `low` up to `high` of `total`.
 pub fn RangeDecoder.take(mut r: RangeDecoder, low: u64, high: u64, total: u64)
     requires low < high && high <= total && total <= 65536 {
-    let step = r.range / total
+    range_take(mut r, quotient(r.range, total), low, high, total)
+}
+
+/// The same for the size `step` that each of the `total` steps has now.
+@inline
+priv fn range_take(mut r: RangeDecoder, step: u64, low: u64, high: u64, total: u64) {
     let above = step * (total - high)
     // Only a frame that `peek` was not asked about could get below zero.
     r.value = r.value.saturating_sub(above)
@@ -114,14 +129,16 @@ pub fn RangeDecoder.symbol(mut r: RangeDecoder, table: [u8], log: u64) -> u64
 pub fn RangeDecoder.uniform(mut r: RangeDecoder, count: u64) -> u64 requires count > 1 && count <= 1 << 32 {
     let length = bit_length(count - 1)
     if length <= 8 {
-        let n = r.peek(count)
-        r.take(n, n + 1, count)
+        let step = quotient(r.range, count)
+        let n = range_peek(r, step, count)
+        range_take(mut r, step, n, n + 1, count)
         return n
     }
     let low_bits = length - 8
     let total = ((count - 1) >> low_bits) + 1
-    let high = r.peek(total)
-    r.take(high, high + 1, total)
+    let step = quotient(r.range, total)
+    let high = range_peek(r, step, total)
+    range_take(mut r, step, high, high + 1, total)
     std.num.min<u64>((high << low_bits) | r.raw(low_bits), count - 1)
 }
 

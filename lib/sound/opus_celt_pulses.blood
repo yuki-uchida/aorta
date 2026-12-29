@@ -125,25 +125,29 @@ priv fn celt_decode_pulses(mut r: RangeDecoder, mut y: [f32], pulses: u64) -> f3
     let k = pulses
     let n = y.len
     while k > 0 && n > 0 {
-        if n > k {
-            // Most numbers are 0. As long as `n` stays above `k`, their counts lie side by side in two rows.
-            let row = k * CELT_TAILS_COLUMNS
-            while n > k {
-                let here = CELT_TAILS[row + n].to_u64()
-                if index < here || index >= CELT_TAILS[row + CELT_TAILS_COLUMNS + n].to_u64() { break }
-                index -= here
-                n -= 1
-            }
+        // Where the count for `n` and `k` is, and how far it is to the one for `k + 1`.
+        let wide = n > k
+        let at = if wide { k * CELT_TAILS_COLUMNS + n } else { n * CELT_TAILS_COLUMNS + k }
+        let step = if wide { CELT_TAILS_COLUMNS } else { 1 }
+        // Most numbers are 0. As long as `n` stays above `k`, their counts lie side by side in two rows.
+        while n > k && index >= CELT_TAILS[at].to_u64() && index < CELT_TAILS[at + step].to_u64() {
+            index -= CELT_TAILS[at].to_u64()
+            at -= 1
+            n -= 1
         }
-        let below = celt_tails(n, k + 1)
+        if wide && n == k { continue }
+        let below = CELT_TAILS[at + step].to_u64()
         let negative = index >= below
-        if negative { index -= below }
+        index -= if negative { below } else { 0 }
         let left = k
-        while celt_tails(n, left) > index { left -= 1 }
-        index -= celt_tails(n, left)
+        while CELT_TAILS[at].to_u64() > index {
+            at -= step
+            left -= 1
+        }
+        index -= CELT_TAILS[at].to_u64()
         let size = k - left
         energy += size * size
-        y[y.len - n] = if negative { -size.to_f32() } else { size.to_f32() }
+        y[y.len - n] = size.to_f32() * (if negative { -1.0 } else { 1.0 })
         k = left
         n -= 1
     }
