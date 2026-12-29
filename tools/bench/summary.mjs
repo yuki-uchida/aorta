@@ -15,7 +15,7 @@ const COLUMNS = [
 ];
 
 const rows = process.argv.slice(2).flatMap((file) => fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse));
-const groups = Map.groupBy(rows, (row) => row.contestant);
+const groups = Map.groupBy(rows, (row) => row.server ?? row.contestant);
 
 function cell(group, key, digits) {
   const values = group.map((row) => row[key]).filter((x) => x !== undefined && x !== null);

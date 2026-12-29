@@ -1,0 +1,4 @@
+{
+  "run": ["{bin}/livekit@{version}/venv/Scripts/python.exe", "-O", "{bin}/livekit@{version}/agent.py", "start"],
+  "env": { "LIVEKIT_URL": "ws://127.0.0.1:17880", "LIVEKIT_API_KEY": "devkey", "LIVEKIT_API_SECRET": "secretsecretsecretsecretsecretsecret", "AI_URL": "http://127.0.0.1:18000/v1", "IDLE_PROCESSES": "1" }
+}

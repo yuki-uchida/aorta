@@ -1,0 +1,136 @@
+// node bench.mjs FILE WORK CALLS ROUNDS NAME@VERSION... : gives each contestant the same calls in turn, and adds a line of
+// JSON per trial to FILE. WORK is websocket or webrtc. A contestant that can't do WORK gets no trial. The names are those of
+// the folders here, see `../rivals.mjs`, and `aorta@COMMIT` is our studio. The order moves on by one each round. A trial
+// that went wrong is written down as `failed` and not repeated.
+//
+// The same calls for all: a caller asks a question every ten seconds, and speech recognition, the language model and speech
+// synthesis are one local server that answers at once. Everything listens at 127.0.0.1, and so does all sound, except that
+// LiveKit's server and clients need the address of a network card.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { rounds as runRounds, untilFree } from '../metered.mjs';
+import { contestantsOf } from '../rivals.mjs';
+import { accepts, QUESTIONS_PER_CALL, trial } from '../trial.mjs';
+import { HERE, inWork } from '../work.mjs';
+import { properties } from './ten/graphs.mjs';
+
+const { buildOf, commandOf, aboutOf } = contestantsOf('agents', 'agent/bin');
+const AI_PORT = 18000;
+/** With more, the last call would begin too late for its questions. */
+const MOST_CALLS = 16;
+
+/** LiveKit's server wants an address of a real network card, even when both ends are on this computer. */
+function serverConfig(key, secret) {
+  const { address } = Object.values(os.networkInterfaces()).flat().find((a) => a.family === 'IPv4' && !a.internal);
+  const ip = process.env.BENCH_IP ?? address;
+  return JSON.stringify({
+    port: 17880,
+    bind_addresses: ['127.0.0.1'],
+    rtc: { udp_port: 17882, tcp_port: 17881, use_external_ip: false, node_ip: ip, ips: { includes: [`${ip}/32`] }, stun_servers: [] },
+    keys: { [key]: secret },
+    logging: { level: 'error' },
+  });
+}
+
+/** Binary or JSON messages over one WebSocket for each call, or a `caller` process for each call over WebRTC. */
+const callers = (program, kind, url) => (calls, seconds) => ['node', `callers/${program}.mjs`, kind, url, String(calls), String(seconds)];
+
+// What each contestant needs for each kind of WORK, beside what its command.json says.
+const WAYS = {
+  aorta: {
+    websocket: () => ({ port: 18200, callers: callers('websocket', 'aorta', 'ws://127.0.0.1:18200/api/talk') }),
+    webrtc: () => ({ port: 18200, callers: callers('webrtc', 'aorta', 'http://127.0.0.1:18200') }),
+  },
+  pipecat: {
+    websocket: () => ({ port: 18100, callers: callers('websocket', 'pipecat', 'ws://127.0.0.1:18100/ws') }),
+    webrtc: () => ({ port: 18100, env: { RTC: '1' }, callers: callers('webrtc', 'pipecat', 'http://127.0.0.1:18100') }),
+  },
+  livekit: {
+    webrtc(command) {
+      const config = inWork('agent/livekit.yaml');
+      const { LIVEKIT_URL: url, LIVEKIT_API_KEY: key, LIVEKIT_API_SECRET: secret } = command.env;
+      // Its callers are LiveKit's own client, from the newest version that is measured.
+      const newest = Object.keys(aboutOf('livekit').releases).at(-1);
+      const python = inWork('agent/bin', `livekit@${newest}`, 'venv/Scripts/python.exe');
+      return {
+        ready: /registered worker/,
+        prepare: () => fs.writeFileSync(config, serverConfig(key, secret)),
+        server: [inWork('agent/bin/livekit-server.exe'), '--config', config],
+        callers: (calls, seconds) => [python, 'callers/livekit_rooms.py', url, String(calls), String(seconds)],
+        callerEnv: { LIVEKIT_API_KEY: key, LIVEKIT_API_SECRET: secret, BENCH_SOUND: inWork('agent/sound') },
+      };
+    },
+  },
+  ten: {
+    websocket(command, files) {
+      const app = path.join(files, 'app');
+      return {
+        cwd: app,
+        port: 19000,
+        // Its WebSocket extension takes one caller, so there is one graph for each call, at ports from 19000 on.
+        prepare: (calls) => fs.writeFileSync(path.join(app, 'property.json'), properties(calls, 19000, `http://127.0.0.1:${AI_PORT}/v1`)),
+        callers: callers('websocket', 'ten', 'ws://127.0.0.1:PORT'),
+      };
+    },
+  },
+};
+
+/** "pipecat_light@1.19.0" is Pipecat. */
+const waysOf = (label) => WAYS[label.split('@')[0].replace(/_light$/, '')];
+
+function contestant(label, work) {
+  const command = commandOf(label, 0);
+  const way = waysOf(label)[work](command, inWork('agent/bin', label.replace(/_light@/, '@')));
+  // The port is part of a command, so it is made again with the right one.
+  const { run, env } = commandOf(label, way.port);
+  return { cwd: HERE, ...way, label, run, env: { ...env, ...way.env }, log: inWork('agent/logs', `${label}_${work}.log`) };
+}
+
+/** Records what the callers say and what the speech synthesis returns, once, with Windows' own voice. */
+function record() {
+  const sound = inWork('agent/sound');
+  if (fs.existsSync(path.join(sound, 'mic.opus_packets'))) return;
+  fs.mkdirSync(sound, { recursive: true });
+  const run = (program, ...args) => execFileSync(program, args, { cwd: HERE, stdio: 'inherit' });
+  run('powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'sound/speak.ps1', sound);
+  run('node', 'sound/microphone.mjs');
+  run('uv', 'run', '--quiet', '--no-project', '--python', '3.12', '--with', 'av==19.1.0', '--with', 'numpy', 'python', '-I', 'sound/packets.py', sound);
+}
+
+/** What went wrong: a trial that didn't answer every question didn't do its work. */
+function failure(row, calls) {
+  if (row.errors.length) return row.errors.join('; ');
+  const wanted = calls * QUESTIONS_PER_CALL;
+  if (row.asked < wanted) return `the calls began too late for ${wanted - row.asked} of ${wanted} questions`;
+  if (row.answered < row.asked) return `${row.asked - row.answered} of ${row.asked} questions got no answer`;
+  return undefined;
+}
+
+async function one(label, work, calls) {
+  const row = { server: label, build: buildOf(label, 0), work, calls };
+  try {
+    const how = contestant(label, work);
+    for (const port of [AI_PORT, how.port ?? 17880]) await untilFree(port, async () => !(await accepts(port)));
+    const { errors, ...found } = await trial(how, calls, ['node', 'callers/fake_ai.mjs', String(AI_PORT)]);
+    Object.assign(row, found);
+    const failed = failure({ errors, ...found }, calls);
+    if (failed) row.failed = failed;
+  } catch (error) {
+    row.failed = error.message;
+  }
+  return row;
+}
+
+const [file, work, callsText, roundsText, ...names] = process.argv.slice(2);
+const [calls, rounds] = [Number(callsText), Number(roundsText)];
+if (work !== 'websocket' && work !== 'webrtc') throw new Error(`WORK is websocket or webrtc, not ${work}`);
+if (!(calls >= 1 && calls <= MOST_CALLS)) throw new Error(`CALLS is 1 to ${MOST_CALLS}, not ${callsText}`);
+fs.mkdirSync(inWork('agent/logs'), { recursive: true });
+fs.mkdirSync(inWork('agent/flows'), { recursive: true });
+record();
+await runRounds(file, rounds, names.filter((name) => waysOf(name)[work]), (label) => one(label, work, calls), (row) => [
+  row.server, row.failed ?? `${row.cpu_per_call.toFixed(3)} % per call, ${row.busy_mb.toFixed(1)} MB, ${Math.round(row.startup_ms)} ms start, ${row.answered}/${row.asked}`,
+]);
+process.exit(0);

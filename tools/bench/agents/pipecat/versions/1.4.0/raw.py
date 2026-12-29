@@ -1,0 +1,11 @@
+"""`raw.py` for Pipecat before a serializer could give several payloads for one frame."""
+from pipecat.frames.frames import Frame, InputAudioRawFrame, OutputAudioRawFrame
+from pipecat.serializers.base_serializer import FrameSerializer
+
+
+class Raw(FrameSerializer):
+    async def serialize(self, frame: Frame) -> str | bytes | None:
+        return frame.audio if isinstance(frame, OutputAudioRawFrame) else None
+
+    async def deserialize(self, data: str | bytes) -> Frame | None:
+        return InputAudioRawFrame(audio=data, sample_rate=16000, num_channels=1) if isinstance(data, bytes) else None

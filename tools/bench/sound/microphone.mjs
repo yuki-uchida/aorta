@@ -4,5 +4,5 @@ import { inWork } from '../work.mjs';
 import { microphone } from '../callers/speech.mjs';
 
 const { pcm, askFrames } = microphone();
-fs.writeFileSync(inWork('sound/mic.pcm'), pcm);
-fs.writeFileSync(inWork('sound/ask_frames.txt'), String(askFrames));
+fs.writeFileSync(inWork('agent/sound/mic.pcm'), pcm);
+fs.writeFileSync(inWork('agent/sound/ask_frames.txt'), String(askFrames));

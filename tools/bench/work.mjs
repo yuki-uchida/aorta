@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const WORK = path.resolve(process.env.BENCH_WORK ?? path.join(HERE, 'work'));
 export const inWork = (...parts) => path.join(WORK, ...parts);
-export const python = (framework) => inWork(framework, '.venv/Scripts/python.exe');
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const median = (list) => {

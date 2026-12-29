@@ -15,7 +15,7 @@ const power = (pcm) => pcm.reduce((sum, x) => sum + x * x, 0) / pcm.length;
 
 /** The samples of a WAV file that Windows wrote, which has a header of 46 bytes. */
 export function readWav(name) {
-  const bytes = fs.readFileSync(inWork('sound', name)).subarray(46);
+  const bytes = fs.readFileSync(inWork('agent/sound', name)).subarray(46);
   return new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + (bytes.length & ~1)));
 }
 

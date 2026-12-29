@@ -12,7 +12,7 @@ from livekit import api, rtc
 
 URL, CALLS, SECONDS = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
 KEYS = (os.environ["LIVEKIT_API_KEY"], os.environ["LIVEKIT_API_SECRET"])
-SOUND = os.path.join(os.environ["BENCH_WORK"], "sound")
+SOUND = os.environ["BENCH_SOUND"]
 RATE, FRAME, FRAME_S = 16000, 320, 0.02
 CONNECT_S = 1.5
 VOICE = 200.0

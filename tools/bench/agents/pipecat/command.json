@@ -1,0 +1,4 @@
+{
+  "run": ["{files}/venv/Scripts/python.exe", "-O", "{files}/bot.py"],
+  "env": { "PORT": "{port}", "AI_URL": "http://127.0.0.1:18000/v1", "HF_HUB_OFFLINE": "1", "NLTK_DATA": "{files}/nltk_data" }
+}

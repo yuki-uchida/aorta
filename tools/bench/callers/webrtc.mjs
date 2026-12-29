@@ -53,7 +53,7 @@ console.log('ready');
 async function call(i) {
   await sleep((i * PERIOD_MS) / calls);
   const left = String(Math.round((end - performance.now()) / 1000));
-  const caller = spawn(inWork('caller.exe'), [port, '/', left, inWork('sound/mic.opus_packets')], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const caller = spawn(inWork('agent/bin/load.exe'), [port, '/', left, inWork('agent/sound/mic.opus_packets')], { stdio: ['ignore', 'pipe', 'inherit'] });
   let out = '';
   caller.stdout.on('data', (part) => { out += part; });
   await new Promise((resolve) => caller.on('exit', resolve));
