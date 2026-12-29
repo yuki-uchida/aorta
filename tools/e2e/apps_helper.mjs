@@ -121,9 +121,12 @@ export async function startParrot(options = {}) {
   return app;
 }
 
-/** Start tools/e2e/rtc_echo, which answers posted offers and sends audio and messages back. `words` are those of tools/e2e/ways. */
+/**
+ * Start tools/e2e/rtc_echo, which answers posted offers and sends audio and messages back. `words` are those of
+ * tools/e2e/ways. It keeps to 127.0.0.1, so that no firewall asks about it.
+ */
 export async function startEcho(...words) {
-  return startUrlServer(buildApp('rtc_echo'), words, { name: 'rtc_echo', timeoutMs: 20_000 });
+  return startUrlServer(buildApp('rtc_echo'), ['here', ...words], { name: 'rtc_echo', timeoutMs: 20_000 });
 }
 
 /**
@@ -142,7 +145,7 @@ export async function startStudio(options = {}) {
     voice = 'alloy',
     language,
     ttsRate,
-    address,
+    address = '127.0.0.1',
     tcpPort,
     apiKey,
     env = {},
@@ -160,7 +163,7 @@ export async function startStudio(options = {}) {
   }
   if (language) args.push('--language', language);
   if (ttsRate) args.push('--tts-rate', String(ttsRate));
-  if (address) args.push('--address', address);
+  args.push('--address', address);
   if (tcpPort !== undefined) args.push('--tcp-port', String(tcpPort));
   const mergedEnv = { ...env };
   if (apiKey !== undefined) mergedEnv.STUDIO_AI_KEY = apiKey;

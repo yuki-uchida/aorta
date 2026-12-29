@@ -552,6 +552,7 @@ export async function launchBrowser(options = {}) {
     '--autoplay-policy=no-user-gesture-required',
     '--use-fake-ui-for-media-stream',
     '--use-fake-device-for-media-stream',
+    '--allow-loopback-in-peer-connection',
     `--window-size=${windowSize.width},${windowSize.height}`,
     '--hide-scrollbars',
     `--lang=${language}`,

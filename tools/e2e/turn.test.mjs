@@ -74,7 +74,7 @@ test('our caller reaches our echo through the TURN server over UDP and over TCP'
   try {
     await Promise.all([['turn', turn.port], ['turn-tcp', door.port]].map(async ([way, port]) => {
       const relay = `${way}=127.0.0.1:${port},${turn.username},${turn.credential}`;
-      const echo = await startEcho('here', relay, 'only=relay');
+      const echo = await startEcho(relay, 'only=relay');
       try {
         const { port: signalling, pathname } = new URL(echo.url);
         const caller = spawn(buildApp('rtc_call'), [signalling, pathname, 'sendrecv', '4', 'data', 'here', relay, 'only=relay'], { windowsHide: true });
@@ -98,7 +98,7 @@ test('our caller reaches our echo through the TURN server over UDP and over TCP'
 
 test('Chrome reaches our echo through the TURN server over UDP and over TCP', async () => {
   const turn = await startTurn();
-  const echo = await startEcho('here');
+  const echo = await startEcho();
   // A page may only post to where it came from.
   const site = http.createServer(async (request, response) => {
     if (request.method === 'GET') { response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html>'); return; }

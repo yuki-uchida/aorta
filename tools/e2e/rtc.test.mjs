@@ -13,7 +13,7 @@ const FRAMES_A_SECOND = 50;
 /** Lets rtc_call offer to `url` with the given words and returns the JSON it ends with. */
 async function callTo(url, ...words) {
   const { port, pathname } = new URL(url);
-  const caller = spawn(buildApp('rtc_call'), [port, pathname, 'sendrecv', String(SECONDS), ...words], { windowsHide: true });
+  const caller = spawn(buildApp('rtc_call'), [port, pathname, 'sendrecv', String(SECONDS), 'here', ...words], { windowsHide: true });
   let output = '';
   caller.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
   await once(caller, 'close');
@@ -99,8 +99,11 @@ async function answerInPage(sdp, setup) {
   return pc.localDescription.sdp;
 }
 
-/** Runs in the page: calls the echo with two tones and a channel, then adds a third tone and restarts ICE. */
-async function callFromPage(url, onlyTcp) {
+/**
+ * Runs in the page: calls the echo with two tones and a channel, then adds a third tone and restarts ICE. It doesn't
+ * learn of the echo's address for the protocol `barred`.
+ */
+async function callFromPage(url, barred) {
   const pc = new RTCPeerConnection();
   const context = new AudioContext();
   await context.resume();
@@ -126,7 +129,7 @@ async function callFromPage(url, onlyTcp) {
     const response = await fetch(url, { method: 'POST', body: pc.localDescription.sdp });
     url = new URL(response.headers.get('location') ?? url, url);
     let sdp = await response.text();
-    if (onlyTcp) sdp = sdp.replaceAll(/a=candidate:\S+ \d+ udp .*\r\n/gi, '');
+    sdp = sdp.replaceAll(new RegExp(`a=candidate:\\S+ \\d+ ${barred} .*\\r\\n`, 'gi'), '');
     await pc.setRemoteDescription({ type: 'answer', sdp });
   };
   const logins = () => [pc.localDescription, pc.remoteDescription].map(({ sdp }) => sdp.match(/a=ice-ufrag:(\S+)/)[1]);
@@ -232,7 +235,7 @@ test('Chrome calls our echo over UDP and over TCP, adds a track and starts ICE a
   try {
     await Promise.all(['udp', 'tcp'].map(async (protocol) => {
       const page = await browser.open(site.url);
-      const result = await page.evaluate(`(${callFromPage})('${site.url}', ${protocol === 'tcp'})`, { timeoutMs: 40_000 });
+      const result = await page.evaluate(`(${callFromPage})('${site.url}', '${protocol === 'tcp' ? 'udp' : 'tcp'}')`, { timeoutMs: 40_000 });
       assert.deepEqual(result, { messages: ['before', 'after'], protocol, srtpCipher: 'SRTP_AEAD_AES_128_GCM' });
     }));
   } finally {
