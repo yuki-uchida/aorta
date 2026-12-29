@@ -6,6 +6,15 @@ priv fn has<T: Eq>(list: [T], wanted: T) -> bool {
     false
 }
 
+/// Removes the items from `from` up to `to`. Unlike `retain` it doesn't look at those before them.
+priv fn drop_between<T>(mut list: Vec<T>, from: u64, to: u64)
+requires from <= to && to <= list.len()
+{
+    if from == to { return }
+    for i in to..list.len() { list.swap(i - (to - from), i) }
+    list.truncate(list.len() - (to - from))
+}
+
 /// The text before and after the first `mark`.
 priv fn split_at(text: str, mark: u8) -> (str, str) {
     let bytes: [u8] = text

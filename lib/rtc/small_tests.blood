@@ -28,3 +28,13 @@ test "a list has what is in it" {
     assert !has<u16>([1, 2, 3], 4)
     assert !has<u16>([], 0)
 }
+
+test "a range of a list goes, and the rest keeps its order" {
+    for from in 0..=4u64 {
+        for to in from..=4u64 {
+            let list: Vec<u64> = [0, 1, 2, 3]
+            drop_between(mut list, from, to)
+            assert list == Vec.from_fn(4, |n| n).filter(|n| n < from || n >= to)
+        }
+    }
+}

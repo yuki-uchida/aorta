@@ -147,8 +147,7 @@ priv fn Inbox.assemble(mut i: Inbox, head: u64, tail: u64, size: u64, mut messag
     i.bytes -= size + (tail - head + 1) * CHUNK_OVERHEAD
     let (number, ordered) = (i.parts[head].chunk.number, i.parts[head].chunk.ordered)
     let message = SctpMessage { stream: i.parts[head].chunk.stream, kind: i.parts[head].chunk.kind, bytes }
-    let (first, last) = (i.parts[head].at, i.parts[tail].at)
-    i.parts.retain(|x| x.at < first || x.at > last)
+    drop_between(mut i.parts, head, tail + 1)
     i.deliver(number, ordered, message, mut messages)
 }
 
@@ -210,7 +209,7 @@ priv fn Inbox.advance(mut i: Inbox, stream: u16, next: u64, mut messages: Vec<Sc
         messages.push(SctpMessage { stream, kind, bytes })
         at += 1
     }
-    if at > from { i.early.retain(|e| e.message.stream != stream || e.place >= turn) }
+    drop_between(mut i.early, from, at)
     i.set_turn(stream, turn)
 }
 
@@ -244,11 +243,21 @@ priv fn Inbox.drop_parts(mut i: Inbox, end: u64) {
 
 /// The other side starts `streams` over, or all of them if there are none (RFC 6525, section 5.2.2).
 pub fn Inbox.start_over(mut i: Inbox, streams: Vec<u16>) {
-    let all = streams.is_empty()
-    for e in i.early { if all || has(streams, e.message.stream) { i.bytes -= e.message.bytes.len() + CHUNK_OVERHEAD } }
-    i.early.retain(|e| !all && !has(streams, e.message.stream))
-    if all { i.turns.clear() }
-    for stream in streams { if i.turn(stream) != 0 { i.set_turn(stream, 0) } }
+    if streams.is_empty() {
+        for e in i.early { i.bytes -= e.message.bytes.len() + CHUNK_OVERHEAD }
+        i.early.clear()
+        i.turns.clear()
+    }
+    for stream in streams {
+        let from = i.waits_at(stream, 0)
+        let to = from
+        while to < i.early.len() && i.early[to].message.stream == stream {
+            i.bytes -= i.early[to].message.bytes.len() + CHUNK_OVERHEAD
+            to += 1
+        }
+        drop_between(mut i.early, from, to)
+        if i.turn(stream) != 0 { i.set_turn(stream, 0) }
+    }
 }
 
 pub fn Inbox.deadline(i: Inbox) -> Option<u64> { i.sack_at }

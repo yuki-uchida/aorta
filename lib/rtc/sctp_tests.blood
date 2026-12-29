@@ -370,6 +370,28 @@ test "naming every stream again and again takes no time that grows with their nu
     assert i.turn(0) == 1 && i.turn(65_535) == 1
 }
 
+@timeout(ms: 1000)
+test "a message that never ends doesn't slow down those that come after it" {
+    let i = inbox_of()
+    let got: Vec<SctpMessage> = []
+    // One piece behind a gap, so that the others are never at the end of the list.
+    assert i.take(0, data_of(61_000, 0, 0, "", b"x"), mut got) && i.islands.len() == 1
+    for n in 0..30_000u32 { assert i.take(0, data_of(1 + n, 0, 0, if n == 0 { "b" } else { "" }, b"x"), mut got) }
+    for n in 0..30_000u32 { assert i.take(0, data_of(30_001 + n, 1, (n / 2).to_u16(), if n % 2 == 0 { "b" } else { "e" }, b"x"), mut got) }
+    assert got.len() == 15_000
+}
+
+@timeout(ms: 2000)
+test "resets that name many streams don't look through all that waits for each of them" {
+    let i = inbox_of()
+    let got: Vec<SctpMessage> = []
+    for n in 0..2000u32 { assert i.take(0, data_of(1 + n, 9000, 1 + n.to_u16(), "be", b"x"), mut got) }
+    for _ in 0..300 { i.start_over(Vec.from_fn(990, |n| n.to_u16())) }
+    assert i.early.len() == 2000 && i.bytes > 0
+    i.start_over([9000])
+    assert i.early.is_empty() && i.bytes == 0
+}
+
 test "a stream with a high number takes little room" {
     let i = inbox_of()
     let got: Vec<SctpMessage> = []
