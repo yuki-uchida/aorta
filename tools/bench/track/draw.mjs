@@ -114,11 +114,20 @@ export function drawLibrary({ title, metrics }, { points, rivals }, theme) {
   return page(y + 4, `${title}: our numbers after each change, next to other implementations`, parts.join(''), c);
 }
 
-/** Round numbers between `low` and `high` for a scale on which each doubling takes the same room. */
-function doublings(low, high) {
+/**
+ * Round numbers between `low` and `high` for a scale on which each doubling takes the same room, the roundest first and
+ * none so close to another that their labels, at `xOf`, would touch.
+ */
+function doublings(low, high, xOf) {
   const ticks = [];
-  for (let power = 10 ** Math.floor(Math.log10(low)); power <= high; power *= 10) ticks.push(...[1, 2, 5].map((x) => Number((x * power).toPrecision(3))));
-  return ticks.filter((x) => x >= low && x <= high);
+  for (const steps of [[1], [2, 5], [1.5, 3, 7]]) {
+    for (let power = 10 ** Math.floor(Math.log10(low)); power <= high; power *= 10) {
+      for (const tick of steps.map((x) => Number((x * power).toPrecision(3)))) {
+        if (tick >= low && tick <= high && ticks.every((other) => Math.abs(xOf(tick) - xOf(other)) >= 34)) ticks.push(tick);
+      }
+    }
+  }
+  return ticks;
 }
 
 function versionsPanel(x, y, { key, title, unit }, points, rivals, c) {
@@ -136,14 +145,7 @@ function versionsPanel(x, y, { key, title, unit }, points, rivals, c) {
   const xOf = (value) => x0 + (Math.log(value / low) / Math.log(high / low)) * (x1 - x0);
   const bottom = y + 46 + rows.length * 20;
   const parts = [text(x, y + 14, title, c.ink, { size: 13, weight: 600 }), text(x, y + 30, `${unit}, less is better`, c.soft, { size: 11 })];
-  let labelled = -Infinity;
-  for (const tick of doublings(low, high)) {
-    parts.push(line(xOf(tick), y + 40, xOf(tick), bottom, c.grid));
-    // A label needs room after the one before it.
-    if (xOf(tick) - labelled < 32) continue;
-    labelled = xOf(tick);
-    parts.push(text(labelled, bottom + 14, tick, c.soft, { size: 10, anchor: 'middle' }));
-  }
+  for (const tick of doublings(low, high, xOf)) parts.push(line(xOf(tick), y + 40, xOf(tick), bottom, c.grid), text(xOf(tick), bottom + 14, tick, c.soft, { size: 10, anchor: 'middle' }));
   rows.forEach(({ label, dots, fill }, i) => {
     const at = y + 54 + i * 20;
     parts.push(text(x0 - 10, at + 4, label, i ? c.soft : c.ink, { size: 11, weight: i ? 400 : 600, anchor: 'end' }));
@@ -179,7 +181,7 @@ export function drawOverview(groups, theme) {
   const xOf = (percent) => left + (Math.min(percent, most) / most) * (WIDTH - left - right);
   const parts = [
     text(PAD, 32, 'aorta next to the best of the others', c.ink, { size: 17, weight: 600 }),
-    text(PAD, 52, 'CPU, memory and size in percent of the best other implementation of each row. Less is better.', c.soft),
+    text(PAD, 52, 'Each number in percent of the best other implementation of its row. Less is better.', c.soft),
   ];
   [[c.ours, 'less than the best of the others'], [c.behind, 'more']].forEach(([fill, words], i) => {
     parts.push(`<rect x="${PAD + i * 210}" y="64" width="10" height="10" rx="2" fill="${fill}"/>`, text(PAD + 16 + i * 210, 73, words, c.soft));
