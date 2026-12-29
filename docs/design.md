@@ -111,6 +111,15 @@ Turn.new(login, stream, family, entropy, now)                     // our place o
 turn.send(now, to, data, mut out)  turn.receive(now, packet, mut out) -> TurnEvent  turn.deadline()  turn.tick(now, mut out)
 turn.relayed() -> Option<Addr>   turn.mapped() -> Option<Addr>    // the address it lends us, and ours as it sees it
 Deframer.new(kind)  .push(bytes, mut packets)   frame(packet, mut out)    // datagrams in a TCP stream
+
+TurnServer.new(config, secret: [u8; 32], now, unix_now)           // our own TURN server, without its sockets
+TurnServerConfig { realm, logins, peers, has_v6, max_allocations, max_per_user }   // logins: Accounts or coturn's shared secret
+server.receive(now, from: Addr, packet, mut out: Vec<TurnStep>)   // from a client: a datagram, or a packet of its TCP stream
+server.from_peer(now, relay, from: Addr, bytes, mut out)          // a datagram on the socket of `relay`
+server.opened(now, relay, at: Addr, mut out)   server.refused(now, relay, mut out)
+server.gone(from, mut out)   server.deadline()   server.tick(now, mut out)
+
+TurnStep: ToClient { to, bytes } / ToPeer { relay, to, bytes } / Open { relay, is_v6 } / Close { relay }
 ```
 
 - `Session` holds what this side wants, what both sides agreed on and an offer of ours without its answer. It gives out an `Agreement`, and `Peer` makes the call match it. So a first offer and a later one take the same way, and a failed one changes nothing.
@@ -135,6 +144,16 @@ Deframer.new(kind)  .push(bytes, mut packets)   frame(packet, mut out)    // dat
 - `FakeBrowser` plays the browser's side, to try a call without a network. Only tests use it.
 - Not included: video, simulcast, asking again for lost packets, DTLS 1.3.
 - [webrtc-interop.md](webrtc-interop.md) lists the browsers, libraries and SFUs it has been tried with, and what is missing for more of them.
+
+The package also has a TURN server (`TurnServer`, RFC 8656), which calls don't use. So far only our own `Turn` has talked to it, in tests.
+
+- It gives out what to do as `TurnStep`s: what to send to whom, and which UDP socket of a relay to open and close. The app listens on one socket per transport and address family, because a client is known by its address and transport alone. A relay number carries a generation, so that a late word about a closed one is ignored.
+- A login is a long-term credential with MESSAGE-INTEGRITY. The nonce is the time and an HMAC over it and the client's address, so the server keeps none. A request without a good login gets the same 401 for a name that exists and one that doesn't, without SOFTWARE, so that little comes back to a forged address. What is neither STUN nor ChannelData of a client is dropped.
+- By default a peer has to be on the public internet (`TurnPeers.Public`): no loopback, private, link-local, multicast or other special address, so cloud metadata services stay out of reach. IPv6 peers have to be global unicast or NAT64 to a public IPv4 address. Teredo, 6to4 and port 0 are refused with any setting, and a relay of ours gets no allocation of its own (RFC 8656, sections 21.1.7 and 21.4).
+- Allocations, allocations per user, permissions and channels per allocation (256 each, which is what `Turn` may use) and the length of a request are limited. A lifetime is 10 to 60 minutes, a permission lasts 5 and a channel 10.
+- ChannelData takes one look-up of the client, then the channel, and one buffer for what goes out. On a desktop PC that is about 40 ns with one allocation and 100 ns with 5000, at 120 bytes, without the sockets. A Send or Data indication takes about 80 ns, and up to 150 ns with 5000. The FINGERPRINT of a Send indication is not checked, because that would cost 9 ns a byte.
+- An allocation with one peer takes about 460 bytes of memory.
+- Not included: TLS and DTLS, TCP relays (RFC 6062), EVEN-PORT and reserved ports (508), DONT-FRAGMENT, both address families in one allocation, MESSAGE-INTEGRITY-SHA256, reports of ICMP errors.
 
 ## sound: audio processing
 
@@ -344,3 +363,6 @@ WS   /api/talk               a trial run
 - The cryptography has not been audited, and neither has `std.crypto`. It needs an audit before use in public.
 - There is no TLS for outgoing connections, so cloud APIs are reached through a local proxy.
 - Blood is not at 1.0 yet, and a new version can mean rewriting. `workspace.blood` pins the version.
+- The TURN server limits no bandwidth and no rate of requests. A forged source address gets a 401 of up to four times what was sent, more with a long realm.
+- Without TLS, who listens to a TURN login can try passwords against it at leisure, so they have to be long and random. A shared secret makes such ones.
+- The TURN server doesn't know its own listening addresses, so a client with a login can reach them as peers. A relay of ours is only refused as a client when it comes from the very address that `opened` was told, which a NAT in between may change.
