@@ -26,14 +26,53 @@ priv fn shifted(value: u32, bits: u64, polynomial: u32) -> u32 {
     crc
 }
 
+/// How long each of the three parts is that `crc32c` takes at once. Together they are a little less than a full packet.
+priv const PART: u64 = 384
+
+/// What each bit of a checksum adds to the one `PART` bytes later.
+priv const PART_LATER: [u32; 32] = bits_part_later()
+
+@overflow(wrap)
+priv fn bits_part_later() -> [u32; 32] {
+    let out = [0u32; 32]
+    for bit in 0..32u64 { out[bit] = shifted(1u32 << bit.to_u32(), 8 * PART, 0x82f6_3b78) }
+    out
+}
+
+@overflow(wrap)
+priv fn part_later(crc: u32) -> u32 {
+    let sum: u32 = 0
+    for bit in 0..32u64 { sum ^= PART_LATER[bit] & (0 - (crc >> bit.to_u32() & 1)) }
+    sum
+}
+
+@inline(always) @overflow(wrap)
+priv fn next_word(crc: u32, bytes: [u8], at: u64) -> u32 {
+    let c = crc ^ std.bytes.load_u32_le(bytes, at)
+    CRC32C[3][(c & 0xff).to_u64()] ^ CRC32C[2][(c >> 8 & 0xff).to_u64()] ^ CRC32C[1][(c >> 16 & 0xff).to_u64()] ^ CRC32C[0][(c >> 24).to_u64()]
+}
+
 /// Goes on with a CRC-32C (RFC 9260, appendix A) that has come to `crc`, which is 0 at the start.
 @overflow(wrap)
 pub fn crc32c(crc: u32, bytes: [u8]) -> u32 {
     let c = ~crc
     let at: u64 = 0
+    // Each word waits for the one before it, so three parts side by side take little longer than one.
+    while at + 3 * PART <= bytes.len {
+        let second: u32 = 0
+        let third: u32 = 0
+        let end = at + PART
+        while at < end {
+            c = next_word(c, bytes, at)
+            second = next_word(second, bytes, at + PART)
+            third = next_word(third, bytes, at + 2 * PART)
+            at += 4
+        }
+        c = part_later(part_later(c) ^ second) ^ third
+        at += 2 * PART
+    }
     while at + 4 <= bytes.len {
-        c ^= std.bytes.load_u32_le(bytes, at)
-        c = CRC32C[3][(c & 0xff).to_u64()] ^ CRC32C[2][(c >> 8 & 0xff).to_u64()] ^ CRC32C[1][(c >> 16 & 0xff).to_u64()] ^ CRC32C[0][(c >> 24).to_u64()]
+        c = next_word(c, bytes, at)
         at += 4
     }
     for byte in bytes[at..] { c = (c >> 8) ^ CRC32C[0][((c ^ byte.to_u32()) & 0xff).to_u64()] }
