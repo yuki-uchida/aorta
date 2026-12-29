@@ -1,0 +1,7 @@
+{ "name": "pion", "language": "Go", "license": "MIT", "site": "https://github.com/pion/turn",
+  "newest": "go:github.com/pion/turn/v5", "builds": ["pion", "pion_4mb"],
+  "changed": "The library is as published; 4.0.1 gets its own main.go for its import path and its AuthHandler.",
+  "releases": {
+    "4.0.1": { "date": "2025-04-17" },
+    "5.0.10": { "date": "2026-06-09", "notes": "The changelogs since 4.0.1 say nothing about speed, memory or size.", "source": "https://github.com/pion/turn/releases/tag/v5.0.0" },
+    "5.1.5": { "date": "2026-12-24", "notes": "The changelogs since 5.0.10 say nothing about the server's speed, memory or size.", "source": "https://github.com/pion/turn/releases" } } }
