@@ -75,198 +75,180 @@ priv fn celt_tables() -> CeltTables {
     CeltTables { window, trig, twiddles, bitrev }
 }
 
-priv fn celt_ifft_bfly2(mut f: [f32], tw: [f32], fstride: u64, m: u64, n_blocks: u64, mm: u64) {
+/// Four complex numbers, one from each of the four quarter-size transforms that run side by side.
+@derive(Copy)
+priv struct CeltQuad {
+    priv r: simd<f32, 4>,
+    priv i: simd<f32, 4>,
+}
+
+@inline(always)
+priv fn celt_quad_load(re: [f32], im: [f32], k: u64) -> CeltQuad {
+    CeltQuad { r: std.simd.f32x4.load_slice(re, 4 * k), i: std.simd.f32x4.load_slice(im, 4 * k) }
+}
+
+@inline(always)
+priv fn celt_quad_store(mut re: [f32], mut im: [f32], k: u64, v: CeltQuad) {
+    std.simd.f32x4.store_slice(v.r, mut re, 4 * k)
+    std.simd.f32x4.store_slice(v.i, mut im, 4 * k)
+}
+
+@inline(always)
+priv fn celt_quad_add(a: CeltQuad, b: CeltQuad) -> CeltQuad { CeltQuad { r: a.r + b.r, i: a.i + b.i } }
+
+@inline(always)
+priv fn celt_quad_sub(a: CeltQuad, b: CeltQuad) -> CeltQuad { CeltQuad { r: a.r - b.r, i: a.i - b.i } }
+
+/// Element `k` times root of unity `w`, conjugated.
+@inline(always)
+priv fn celt_quad_twiddle(re: [f32], im: [f32], tw: [f32], k: u64, w: u64) -> CeltQuad {
+    let a = celt_quad_load(re, im, k)
+    let wr = std.simd.f32x4.splat(tw[2 * w])
+    let wi = std.simd.f32x4.splat(tw[2 * w + 1])
+    CeltQuad { r: a.r * wr + a.i * wi, i: a.i * wr - a.r * wi }
+}
+
+priv fn celt_ifft_bfly2(mut re: [f32], mut im: [f32], tw: [f32], fstride: u64, m: u64, n_blocks: u64, mm: u64) {
     for i in 0..n_blocks {
         let beg = i * mm
         for j in 0..m {
             let p0 = beg + j
             let p1 = p0 + m
-            let w = j * fstride
-            let wr = tw[2 * w]
-            let wi = tw[2 * w + 1]
-            let ar = f[2 * p0]
-            let ai = f[2 * p0 + 1]
-            let br = f[2 * p1]
-            let bi = f[2 * p1 + 1]
-            let tr = br * wr + bi * wi
-            let ti = bi * wr - br * wi
-            f[2 * p1] = ar - tr
-            f[2 * p1 + 1] = ai - ti
-            f[2 * p0] = ar + tr
-            f[2 * p0 + 1] = ai + ti
+            let a = celt_quad_load(re, im, p0)
+            let t = celt_quad_twiddle(re, im, tw, p1, j * fstride)
+            celt_quad_store(mut re, mut im, p1, celt_quad_sub(a, t))
+            celt_quad_store(mut re, mut im, p0, celt_quad_add(a, t))
         }
     }
 }
 
-priv fn celt_ifft_bfly4(mut f: [f32], tw: [f32], fstride: u64, m: u64, n_blocks: u64, mm: u64) {
-    let m2 = 2 * m
-    let m3 = 3 * m
+priv fn celt_ifft_bfly4(mut re: [f32], mut im: [f32], tw: [f32], fstride: u64, m: u64, n_blocks: u64, mm: u64) {
     for i in 0..n_blocks {
         let beg = i * mm
         for j in 0..m {
             let p0 = beg + j
-            let p1 = p0 + m
-            let p2 = p0 + m2
-            let p3 = p0 + m3
             let w1 = j * fstride
-            let w2 = 2 * w1
-            let w3 = 3 * w1
-            let a0r = f[2 * p0]
-            let a0i = f[2 * p0 + 1]
-            let b0r = f[2 * p1]
-            let b0i = f[2 * p1 + 1]
-            let c0r = f[2 * p2]
-            let c0i = f[2 * p2 + 1]
-            let d0r = f[2 * p3]
-            let d0i = f[2 * p3 + 1]
-            let wr1 = tw[2 * w1]
-            let wi1 = tw[2 * w1 + 1]
-            let s0r = b0r * wr1 + b0i * wi1
-            let s0i = b0i * wr1 - b0r * wi1
-            let wr2 = tw[2 * w2]
-            let wi2 = tw[2 * w2 + 1]
-            let s1r = c0r * wr2 + c0i * wi2
-            let s1i = c0i * wr2 - c0r * wi2
-            let wr3 = tw[2 * w3]
-            let wi3 = tw[2 * w3 + 1]
-            let s2r = d0r * wr3 + d0i * wi3
-            let s2i = d0i * wr3 - d0r * wi3
-            let s5r = a0r - s1r
-            let s5i = a0i - s1i
-            let foutr = a0r + s1r
-            let fouti = a0i + s1i
-            let s3r = s0r + s2r
-            let s3i = s0i + s2i
-            let s4r = s0r - s2r
-            let s4i = s0i - s2i
-            let fm2r = foutr - s3r
-            let fm2i = fouti - s3i
-            f[2 * p1] = s5r - s4i
-            f[2 * p1 + 1] = s5i + s4r
-            f[2 * p3] = s5r + s4i
-            f[2 * p3 + 1] = s5i - s4r
-            f[2 * p0] = foutr + s3r
-            f[2 * p0 + 1] = fouti + s3i
-            f[2 * p2] = fm2r
-            f[2 * p2 + 1] = fm2i
+            let a = celt_quad_load(re, im, p0)
+            let s0 = celt_quad_twiddle(re, im, tw, p0 + m, w1)
+            let s1 = celt_quad_twiddle(re, im, tw, p0 + 2 * m, 2 * w1)
+            let s2 = celt_quad_twiddle(re, im, tw, p0 + 3 * m, 3 * w1)
+            let s5 = celt_quad_sub(a, s1)
+            let out = celt_quad_add(a, s1)
+            let s3 = celt_quad_add(s0, s2)
+            let s4 = celt_quad_sub(s0, s2)
+            celt_quad_store(mut re, mut im, p0 + m, CeltQuad { r: s5.r - s4.i, i: s5.i + s4.r })
+            celt_quad_store(mut re, mut im, p0 + 3 * m, CeltQuad { r: s5.r + s4.i, i: s5.i - s4.r })
+            celt_quad_store(mut re, mut im, p0, celt_quad_add(out, s3))
+            celt_quad_store(mut re, mut im, p0 + 2 * m, celt_quad_sub(out, s3))
         }
     }
 }
 
-priv fn celt_ifft_bfly3(mut f: [f32], tw: [f32], fstride: u64, m: u64, n_blocks: u64, mm: u64) {
-    let epi_idx = fstride * m
-    let epi_i = tw[2 * epi_idx + 1]
-    let scale = -epi_i
+priv fn celt_ifft_bfly3(mut re: [f32], mut im: [f32], tw: [f32], fstride: u64, m: u64, n_blocks: u64, mm: u64) {
+    let half = std.simd.f32x4.splat(0.5)
+    let scale = std.simd.f32x4.splat(-tw[2 * fstride * m + 1])
     for i in 0..n_blocks {
         let beg = i * mm
         for u in 0..m {
             let p0 = beg + u
-            let p1 = p0 + m
-            let p2 = p0 + 2 * m
             let w1 = u * fstride
-            let w2 = 2 * w1
-            let a0r = f[2 * p0]
-            let a0i = f[2 * p0 + 1]
-            let b0r = f[2 * p1]
-            let b0i = f[2 * p1 + 1]
-            let c0r = f[2 * p2]
-            let c0i = f[2 * p2 + 1]
-            let wr1 = tw[2 * w1]
-            let wi1 = tw[2 * w1 + 1]
-            let s1r = b0r * wr1 + b0i * wi1
-            let s1i = b0i * wr1 - b0r * wi1
-            let wr2 = tw[2 * w2]
-            let wi2 = tw[2 * w2 + 1]
-            let s2r = c0r * wr2 + c0i * wi2
-            let s2i = c0i * wr2 - c0r * wi2
-            let s3r = s1r + s2r
-            let s3i = s1i + s2i
-            let s0r = s1r - s2r
-            let s0i = s1i - s2i
-            let fmr = a0r - 0.5 * s3r
-            let fmi = a0i - 0.5 * s3i
-            let zr = s0r * scale
-            let zi = s0i * scale
-            f[2 * p0] = a0r + s3r
-            f[2 * p0 + 1] = a0i + s3i
-            f[2 * p1] = fmr - zi
-            f[2 * p1 + 1] = fmi + zr
-            f[2 * p2] = fmr + zi
-            f[2 * p2 + 1] = fmi - zr
+            let a = celt_quad_load(re, im, p0)
+            let s1 = celt_quad_twiddle(re, im, tw, p0 + m, w1)
+            let s2 = celt_quad_twiddle(re, im, tw, p0 + 2 * m, 2 * w1)
+            let s3 = celt_quad_add(s1, s2)
+            let s0 = celt_quad_sub(s1, s2)
+            let fmr = a.r - half * s3.r
+            let fmi = a.i - half * s3.i
+            let zr = s0.r * scale
+            let zi = s0.i * scale
+            celt_quad_store(mut re, mut im, p0, celt_quad_add(a, s3))
+            celt_quad_store(mut re, mut im, p0 + m, CeltQuad { r: fmr - zi, i: fmi + zr })
+            celt_quad_store(mut re, mut im, p0 + 2 * m, CeltQuad { r: fmr + zi, i: fmi - zr })
         }
     }
 }
 
-/// Multiplies one complex sample by a twiddle factor, returning its real and imaginary parts.
-priv fn celt_ifft_twiddle(f: [f32], tw: [f32], at: u64, w: u64) -> (f32, f32) {
-    let ar = f[2 * at]
-    let ai = f[2 * at + 1]
-    let wr = tw[2 * w]
-    let wi = tw[2 * w + 1]
-    (ar * wr + ai * wi, ai * wr - ar * wi)
-}
-
-priv fn celt_ifft_bfly5(mut f: [f32], tw: [f32], fstride: u64, m: u64, n_blocks: u64, mm: u64) {
+priv fn celt_ifft_bfly5(mut re: [f32], mut im: [f32], tw: [f32], fstride: u64, m: u64, n_blocks: u64, mm: u64) {
     let ya_idx = fstride * m
     let yb_idx = fstride * 2 * m
-    let yar = tw[2 * ya_idx]
-    let yai = tw[2 * ya_idx + 1]
-    let ybr = tw[2 * yb_idx]
-    let ybi = tw[2 * yb_idx + 1]
+    let yar = std.simd.f32x4.splat(tw[2 * ya_idx])
+    let yai = std.simd.f32x4.splat(tw[2 * ya_idx + 1])
+    let ybr = std.simd.f32x4.splat(tw[2 * yb_idx])
+    let ybi = std.simd.f32x4.splat(tw[2 * yb_idx + 1])
     for i in 0..n_blocks {
         let beg = i * mm
         for u in 0..m {
             let p0 = beg + u
-            let p1 = p0 + m
-            let p2 = p0 + 2 * m
-            let p3 = p0 + 3 * m
-            let p4 = p0 + 4 * m
             let w1 = u * fstride
-            let a0r = f[2 * p0]
-            let a0i = f[2 * p0 + 1]
-            let (s1r, s1i) = celt_ifft_twiddle(f, tw, p1, w1)
-            let (s2r, s2i) = celt_ifft_twiddle(f, tw, p2, 2 * w1)
-            let (s3r, s3i) = celt_ifft_twiddle(f, tw, p3, 3 * w1)
-            let (s4r, s4i) = celt_ifft_twiddle(f, tw, p4, 4 * w1)
-            let s7r = s1r + s4r
-            let s7i = s1i + s4i
-            let s10r = s1r - s4r
-            let s10i = s1i - s4i
-            let s8r = s2r + s3r
-            let s8i = s2i + s3i
-            let s9r = s2r - s3r
-            let s9i = s2i - s3i
-            let s5r = a0r + s7r * yar + s8r * ybr
-            let s5i = a0i + s7i * yar + s8i * ybr
-            let s6r = -s10i * yai - s9i * ybi
-            let s6i = s10r * yai + s9r * ybi
-            let s11r = a0r + s7r * ybr + s8r * yar
-            let s11i = a0i + s7i * ybr + s8i * yar
-            let s12r = s10i * ybi - s9i * yai
-            let s12i = -s10r * ybi + s9r * yai
-            f[2 * p0] = a0r + s7r + s8r
-            f[2 * p0 + 1] = a0i + s7i + s8i
-            f[2 * p1] = s5r - s6r
-            f[2 * p1 + 1] = s5i - s6i
-            f[2 * p4] = s5r + s6r
-            f[2 * p4 + 1] = s5i + s6i
-            f[2 * p2] = s11r + s12r
-            f[2 * p2 + 1] = s11i + s12i
-            f[2 * p3] = s11r - s12r
-            f[2 * p3 + 1] = s11i - s12i
+            let a = celt_quad_load(re, im, p0)
+            let s1 = celt_quad_twiddle(re, im, tw, p0 + m, w1)
+            let s2 = celt_quad_twiddle(re, im, tw, p0 + 2 * m, 2 * w1)
+            let s3 = celt_quad_twiddle(re, im, tw, p0 + 3 * m, 3 * w1)
+            let s4 = celt_quad_twiddle(re, im, tw, p0 + 4 * m, 4 * w1)
+            let s7 = celt_quad_add(s1, s4)
+            let s10 = celt_quad_sub(s1, s4)
+            let s8 = celt_quad_add(s2, s3)
+            let s9 = celt_quad_sub(s2, s3)
+            let s5r = a.r + s7.r * yar + s8.r * ybr
+            let s5i = a.i + s7.i * yar + s8.i * ybr
+            let s6r = std.simd.f32x4.neg(s10.i) * yai - s9.i * ybi
+            let s6i = s10.r * yai + s9.r * ybi
+            let s11r = a.r + s7.r * ybr + s8.r * yar
+            let s11i = a.i + s7.i * ybr + s8.i * yar
+            let s12r = s10.i * ybi - s9.i * yai
+            let s12i = std.simd.f32x4.neg(s10.r) * ybi + s9.r * yai
+            celt_quad_store(mut re, mut im, p0, CeltQuad { r: a.r + s7.r + s8.r, i: a.i + s7.i + s8.i })
+            celt_quad_store(mut re, mut im, p0 + m, CeltQuad { r: s5r - s6r, i: s5i - s6i })
+            celt_quad_store(mut re, mut im, p0 + 4 * m, CeltQuad { r: s5r + s6r, i: s5i + s6i })
+            celt_quad_store(mut re, mut im, p0 + 2 * m, CeltQuad { r: s11r + s12r, i: s11i + s12i })
+            celt_quad_store(mut re, mut im, p0 + 3 * m, CeltQuad { r: s11r - s12r, i: s11i - s12i })
         }
+    }
+}
+
+/// The last radix-4 step, which joins the four transforms of `m` points into one in `out`.
+priv fn celt_ifft_join(re: [f32], im: [f32], tw: [f32], mut out: [f32], fstride: u64, m: u64) {
+    for j in 0..m {
+        let w1 = j * fstride
+        let wr = std.simd.f32x4.from_array([1.0, tw[2 * w1], tw[4 * w1], tw[6 * w1]])
+        let wi = std.simd.f32x4.from_array([0.0, tw[2 * w1 + 1], tw[4 * w1 + 1], tw[6 * w1 + 1]])
+        let q = celt_quad_load(re, im, j)
+        let tr = std.simd.f32x4.to_array(q.r * wr + q.i * wi)
+        let ti = std.simd.f32x4.to_array(q.i * wr - q.r * wi)
+        let s5r = tr[0] - tr[2]
+        let s5i = ti[0] - ti[2]
+        let foutr = tr[0] + tr[2]
+        let fouti = ti[0] + ti[2]
+        let s3r = tr[1] + tr[3]
+        let s3i = ti[1] + ti[3]
+        let s4r = tr[1] - tr[3]
+        let s4i = ti[1] - ti[3]
+        out[2 * j] = foutr + s3r
+        out[2 * j + 1] = fouti + s3i
+        out[2 * (j + m)] = s5r - s4i
+        out[2 * (j + m) + 1] = s5i + s4r
+        out[2 * (j + 2 * m)] = foutr - s3r
+        out[2 * (j + 2 * m) + 1] = fouti - s3i
+        out[2 * (j + 3 * m)] = s5r + s4i
+        out[2 * (j + 3 * m) + 1] = s5i - s4r
     }
 }
 
 /// The inverse complex FFT of `input` with `CELT_FFT_SIZES[size]` points, real and imaginary parts in
-/// turn.
+/// turn. Every size starts with a factor of 4: the four transforms of a quarter of the points run
+/// side by side, one in each lane, and `celt_ifft_join` puts them together.
 priv fn celt_ifft(tables: CeltTables, input: [f32], mut out: [f32], size: u64) {
     let n_fft = CELT_FFT_SIZES[size]
     let rev_base = CELT_FFT_BASES[size]
-    for i in 0..n_fft {
-        let dst = 2 * tables.bitrev[rev_base + i]
-        out[dst] = input[2 * i]
-        out[dst + 1] = input[2 * i + 1]
+    let quarter = n_fft / 4
+    let re: [f32; 480] = [0.0; 480]
+    let im: [f32; 480] = [0.0; 480]
+    for k in 0..quarter {
+        let dst = 4 * tables.bitrev[rev_base + 4 * k]
+        for lane in 0..4u64 {
+            re[dst + lane] = input[8 * k + 2 * lane]
+            im[dst + lane] = input[8 * k + 2 * lane + 1]
+        }
     }
     let factors = CELT_FFT_FACTORS[size]
     let l_stages = CELT_FFT_STAGES[size]
@@ -279,20 +261,23 @@ priv fn celt_ifft(tables: CeltTables, input: [f32], mut out: [f32], size: u64) {
     let fstride: [u64; 6] = [0; 6]
     fstride[0] = 1
     for i in 0..l_stages { fstride[i + 1] = fstride[i] * p_stage[i] }
+    let step = CELT_FFT_POINTS / n_fft
     let m = m_stage[l_stages - 1]
-    let stage = l_stages
+    let stage = l_stages - 1
     while stage > 0 {
-        stage -= 1
-        let m2 = if stage != 0 { m_stage[stage - 1] } else { 1 }
-        let sf = fstride[stage] * (CELT_FFT_POINTS / n_fft)
+        let m2 = m_stage[stage - 1]
+        let sf = fstride[stage] * step
+        let blocks = fstride[stage] / 4
         match p_stage[stage] {
-            2 => celt_ifft_bfly2(mut out, tables.twiddles, sf, m, fstride[stage], m2),
-            4 => celt_ifft_bfly4(mut out, tables.twiddles, sf, m, fstride[stage], m2),
-            3 => celt_ifft_bfly3(mut out, tables.twiddles, sf, m, fstride[stage], m2),
-            _ => celt_ifft_bfly5(mut out, tables.twiddles, sf, m, fstride[stage], m2),
+            2 => celt_ifft_bfly2(mut re, mut im, tables.twiddles, sf, m, blocks, m2),
+            4 => celt_ifft_bfly4(mut re, mut im, tables.twiddles, sf, m, blocks, m2),
+            3 => celt_ifft_bfly3(mut re, mut im, tables.twiddles, sf, m, blocks, m2),
+            _ => celt_ifft_bfly5(mut re, mut im, tables.twiddles, sf, m, blocks, m2),
         }
         m = m2
+        stage -= 1
     }
+    celt_ifft_join(re, im, tables.twiddles, mut out, step, quarter)
 }
 
 /// The inverse MDCT of one subframe, added into `imdct_x` with `window` (RFC 6716, section 4.3.7).
