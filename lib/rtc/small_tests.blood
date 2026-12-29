@@ -1,0 +1,30 @@
+namespace rtc
+
+test "the HMAC gives the tags of std.crypto.hmac_sha1 for keys and texts of every length, whole or in two parts" {
+    let bytes: Vec<u8> = []
+    for n in 0..200u64 { bytes.push((7 * n + 1).to_u8()) }
+    for key_len in [0u64, 1, 20, 63, 64, 65, 200] {
+        let key = bytes[0..key_len]
+        let keyed = HmacSha1.new(key)
+        for n in 0..200u64 {
+            let want = std.crypto.hmac_sha1(key, bytes[0..n])
+            for at in [0u64, n / 2, n] { assert keyed.sign(bytes[0..at], bytes[at..n]) == want }
+        }
+    }
+}
+
+test "a text splits into one part more than it has marks" {
+    for text in ["", " ", "one", "one two", " one  two ", "\u{e9} \u{65e5}\u{672c}"] { assert split(text, ' ') == std.text.split(text, " ") }
+}
+
+test "a text splits in two at its first mark only" {
+    assert split_at("a:b:c", ':') == ("a", "b:c")
+    assert split_at(":b", ':') == ("", "b")
+    assert split_at("abc", ':') == ("abc", "")
+}
+
+test "a list has what is in it" {
+    assert has<u16>([1, 2, 3], 3)
+    assert !has<u16>([1, 2, 3], 4)
+    assert !has<u16>([], 0)
+}

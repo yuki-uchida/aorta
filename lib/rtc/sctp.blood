@@ -93,7 +93,7 @@ pub fn Sctp.push(mut s: Sctp, now: u64, stream: u16, kind: u32, ordered: bool, l
 
 /// Asks the other side to start our `stream` over once everything on it has arrived.
 pub fn Sctp.reset(mut s: Sctp, stream: u16) {
-    if s.to_reset.contains(stream) || (s.request is .Some(request) && request.streams.contains(stream)) { return }
+    if has(s.to_reset, stream) || (s.request is .Some(request) && has(request.streams, stream)) { return }
     s.to_reset.push(stream)
 }
 
@@ -103,7 +103,7 @@ pub fn Sctp.refuse(mut s: Sctp, stream: u16) { if s.to_reset.len() < MAX_RESETS 
 /// The other side uses `stream` again, so it has reset it even if its answer is not here yet.
 pub fn Sctp.was_reset(mut s: Sctp, stream: u16) {
     let .Some(request) = std.mem.replace<Option<ResetRequest>>(mut s.request, .None) else { return }
-    if request.streams.contains(stream) { s.outbox.start_over(stream) }
+    if has(request.streams, stream) { s.outbox.start_over(stream) }
     request.streams.retain(|x| x != stream)
     if !request.streams.is_empty() { s.request = .Some(request) }
 }
@@ -151,7 +151,7 @@ priv fn Sctp.ask_for_resets(mut s: Sctp, now: u64, mut packer: Packer) {
         let streams: Vec<u16> = []
         for stream in s.to_reset { if streams.len() < MAX_RESETS && !s.outbox.holds(stream) { streams.push(stream) } }
         if streams.is_empty() { return }
-        s.to_reset.retain(|x| !streams.contains(x))
+        s.to_reset.retain(|x| !has(streams, x))
         s.request = .Some(ResetRequest { number: s.next_request, after: s.outbox.acked(), streams, retry: Retry { at: now, wait: RTO_FIRST_NS } })
         s.next_request = s.next_request.wrapping_add(1)
     }

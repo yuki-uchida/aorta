@@ -53,7 +53,7 @@ priv enum ClientState {
 /// certificate) and derives its secrets from `entropy`.
 pub fn DtlsClient.new(peer_fingerprint: [u8; 32], entropy: [u8; 32], now: u64) -> DtlsClient {
     let client_random: [u8; 32] = [0u8; 32]
-    dtls_derive(entropy, "rtc/dtls/client-random", mut client_random)
+    prf_sha256(entropy, "rtc/dtls/client-random", [], mut client_random)
     DtlsClient {
         peer_fingerprint, entropy, started_at: now, alive: true, state: .Start,
         reassembler: Reassembler.new(), transcript: Transcript.new(),
@@ -242,7 +242,7 @@ priv fn dtls_client_step_hello(
         SRTP_AES128_CM_HMAC_SHA1_80 => .Aes128CmHmacSha1_80,
         _ => fail Alert { code: ALERT_ILLEGAL_PARAMETER },
     }
-    if sh.ec_point_formats.len() > 0u64 && !sh.ec_point_formats.contains(0u8) {
+    if sh.ec_point_formats.len() > 0u64 && !has(sh.ec_point_formats, 0u8) {
         fail Alert { code: ALERT_ILLEGAL_PARAMETER }
     }
     c.server_random = sh.random
@@ -273,7 +273,7 @@ priv fn dtls_client_step_key_exchange(
     if message.kind != SERVER_KEY_EXCHANGE { fail Alert { code: ALERT_UNEXPECTED_MESSAGE } }
     let ske = read_server_key_exchange(message.body.view_of())?
     let group = EcdhePublicKey.group(ske.public_key)
-    if !c.groups.contains(group.code()) { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+    if !has(c.groups, group.code()) { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
     let signed = server_key_exchange_signed_data(c.client_random, c.server_random, ske.public_key)
     let digest = std.crypto.sha256(signed.view_of())
     if !p256_verify(c.peer_public, digest, ske.signature.view_of()) {
@@ -291,8 +291,8 @@ priv fn dtls_client_step_certificate_request(
     if message.kind == SERVER_HELLO_DONE { fail Alert { code: ALERT_HANDSHAKE_FAILURE } }
     if message.kind != CERTIFICATE_REQUEST { fail Alert { code: ALERT_UNEXPECTED_MESSAGE } }
     let req = read_certificate_request(message.body.view_of())?
-    if !req.certificate_types.contains(CERT_TYPE_ECDSA_SIGN)
-        || !req.signature_algorithms.contains(SIGNATURE_ECDSA_SECP256R1_SHA256) {
+    if !has(req.certificate_types, CERT_TYPE_ECDSA_SIGN)
+        || !has(req.signature_algorithms, SIGNATURE_ECDSA_SECP256R1_SHA256) {
         fail Alert { code: ALERT_HANDSHAKE_FAILURE }
     }
     c.transcript.add(message)
@@ -307,8 +307,8 @@ priv fn dtls_client_build_flight(
     let seed: [u8; 32] = [0u8; 32]
     defer std.mem.volatile_zero(mut seed)
     match c.group {
-        .X25519 => dtls_derive(c.entropy, "rtc/dtls/client-ephemeral-x25519", mut seed),
-        .P256 => dtls_derive(c.entropy, "rtc/dtls/client-ephemeral-p256", mut seed),
+        .X25519 => prf_sha256(c.entropy, "rtc/dtls/client-ephemeral-x25519", [], mut seed),
+        .P256 => prf_sha256(c.entropy, "rtc/dtls/client-ephemeral-p256", [], mut seed),
     }
     c.private = ecdhe_key_generate(c.group, seed)
     std.mem.volatile_zero(mut c.entropy)

@@ -478,7 +478,7 @@ pub fn read_client_hello(body: [u8]) -> ClientHello fails { Alert } {
             let elen_bytes = er.take(2) ?? fail Alert { code: ALERT_DECODE_ERROR }
             let elen = std.bytes.load_u16_be(elen_bytes, 0).to_u64()
             let .Some(data) = er.take(elen) else { fail Alert { code: ALERT_DECODE_ERROR } }
-            if seen.contains(etype) { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+            if has(seen, etype) { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
             seen.push(etype)
             match etype {
                 EXT_SUPPORTED_GROUPS => { supported_groups = parse_u16_vector(data)? },
@@ -614,7 +614,7 @@ pub fn read_server_hello(body: [u8]) -> ServerHello fails { Alert } {
             let etype = r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }
             let elen = (r.u16_be() ?? fail Alert { code: ALERT_DECODE_ERROR }).to_u64()
             let .Some(data) = r.take(elen) else { fail Alert { code: ALERT_DECODE_ERROR } }
-            if extensions.contains(etype) { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
+            if has(extensions, etype) { fail Alert { code: ALERT_ILLEGAL_PARAMETER } }
             extensions.push(etype)
             match etype {
                 EXT_EXTENDED_MASTER_SECRET => {

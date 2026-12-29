@@ -1,0 +1,63 @@
+/// What `std` also has, made for long inputs with many times the code. Ours are short, and there are few of them.
+namespace rtc
+
+priv fn has<T: Eq>(list: [T], wanted: T) -> bool {
+    for one in list { if one == wanted { return true } }
+    false
+}
+
+/// The text before and after the first `mark`.
+priv fn split_at(text: str, mark: u8) -> (str, str) {
+    let bytes: [u8] = text
+    let at: u64 = 0
+    while at < bytes.len && bytes[at] != mark { at += 1 }
+    if at == bytes.len { return (text.clone(), "") }
+    (text[0..at].clone(), text[at + 1..text.len()].clone())
+}
+
+/// The parts of `text` between each `mark`, one more than there are marks.
+priv fn split(text: str, mark: u8) -> Vec<str> {
+    let bytes: [u8] = text
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    for at in 0..=bytes.len {
+        if at < bytes.len && bytes[at] != mark { continue }
+        parts.push(text[start..at].clone())
+        start = at + 1
+    }
+    parts
+}
+
+/// HMAC-SHA1 (RFC 2104), with what depends on the key alone computed once.
+pub struct HmacSha1 {
+    priv inner: std.crypto.Sha1,
+    priv outer: std.crypto.Sha1,
+}
+
+pub fn HmacSha1.new(key: [u8]) -> HmacSha1 {
+    let short: [u8; 20] = [0; 20]
+    if key.len > 64 { short = std.crypto.sha1(key) }
+    let used: [u8] = if key.len > 64 { short } else { key }
+    let pad: [u8; 64] = [0x36; 64]
+    for i in 0..used.len { pad[i] ^= used[i] }
+    let inner = std.crypto.Sha1.new()
+    inner.update(pad)
+    for i in 0..64 { pad[i] ^= 0x36 ^ 0x5c }
+    let outer = std.crypto.Sha1.new()
+    outer.update(pad)
+    std.mem.volatile_zero(mut pad)
+    HmacSha1 { inner, outer }
+}
+
+/// The tag over `first` followed by `second`.
+pub fn HmacSha1.sign(key: HmacSha1, first: [u8], second: [u8]) -> [u8; 20] {
+    let tag: [u8; 20] = [0; 20]
+    let inner = key.inner
+    inner.update(first)
+    inner.update(second)
+    inner.finish_into_wipe(mut tag)
+    let outer = key.outer
+    outer.update(tag)
+    outer.finish_into_wipe(mut tag)
+    tag
+}

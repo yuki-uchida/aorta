@@ -349,10 +349,8 @@ priv fn p256_sc_mod_n(bytes: [u8; 32]) -> [u64; 4] {
 
 @overflow(wrap)
 priv fn p256_key_scalar(entropy: [u8; 32]) -> [u8; 32] {
-    let prk: [u8; 32] = std.crypto.hkdf_sha256_extract(b"rtc/p256/derive", entropy)
     let okm: [u8; 48] = [0u8; 48]
-    let _ = std.crypto.hkdf_sha256_expand_into(prk, b"rtc/p256/scalar", mut okm) ?? ()
-    std.mem.volatile_zero(mut prk)
+    prf_sha256(entropy, "rtc/p256/scalar", [], mut okm)
     let r: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
     for i in 0..48 {
         let byte: u64 = okm[i].to_u64()

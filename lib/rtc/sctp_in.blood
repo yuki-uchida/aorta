@@ -234,8 +234,8 @@ priv fn Inbox.drop_parts(mut i: Inbox, end: u64) {
 /// The other side starts `streams` over, or all of them if there are none (RFC 6525, section 5.2.2).
 pub fn Inbox.start_over(mut i: Inbox, streams: Vec<u16>) {
     let all = streams.is_empty()
-    for e in i.early { if all || streams.contains(e.message.stream) { i.bytes -= e.message.bytes.len() + CHUNK_OVERHEAD } }
-    i.early.retain(|e| !all && !streams.contains(e.message.stream))
+    for e in i.early { if all || has(streams, e.message.stream) { i.bytes -= e.message.bytes.len() + CHUNK_OVERHEAD } }
+    i.early.retain(|e| !all && !has(streams, e.message.stream))
     if all { i.turns.clear() }
     for stream in streams { if stream.to_u64() < i.turns.len() { i.turns[stream.to_u64()] = 0 } }
 }

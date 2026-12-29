@@ -1,8 +1,8 @@
 namespace rtc
 
-priv const X509T_OURS_B64: str = "MIIBFjCBvqADAgECAhBAvqRgcHQYnOu/vFDi7qdFMAoGCCqGSM49BAMCMA4xDDAKBgNVBAMMA3J0YzAeFw0yMzExMTMyMjEzMjBaFw0yMzEyMTQyMjEzMjBaMA4xDDAKBgNVBAMMA3J0YzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABMV8URoKF97kJFYnsiZRIIoIzj0DWUPxEZixvW4C+BUrNOgqEbek4y91XdZBmGk1L+ubeCeKzSK0yqDRFwaJUeEwCgYIKoZIzj0EAwIDRwAwRAIgEhdIvRuJQtlBSLLNV2VOmUeS9lx6v5YymVCPofkCeH0CIA0gc+ZFLII5PzVYaLScrF/9dWeAydKFWkjQYH6LTjR0"
-priv const X509T_OURS_PUB: str = "04C57C511A0A17DEE4245627B22651208A08CE3D035943F11198B1BD6E02F8152B34E82A11B7A4E32F755DD6419869352FEB9B78278ACD22B4CAA0D117068951E1"
-priv const X509T_OURS_FP: str = "8F:5E:1B:8D:E1:7D:18:31:DC:1C:BF:94:94:1E:8F:2C:EF:CF:22:83:9B:FA:9C:BA:48:6A:E5:DF:C9:68:56:FC"
+priv const X509T_OURS_B64: str = "MIIBGDCBvqADAgECAhB3wLMx0jJ/IuyN4GdPH5ieMAoGCCqGSM49BAMCMA4xDDAKBgNVBAMMA3J0YzAeFw0yMzExMTMyMjEzMjBaFw0yMzEyMTQyMjEzMjBaMA4xDDAKBgNVBAMMA3J0YzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABLGV8ifE6SaUOoC1VfN7sYy/A+u2c0unAfNLjF/i/p8OQQ8ZHpk+OEAFmq9eXJt2/k8YcbYFdBiZSrHXVMZjQCcwCgYIKoZIzj0EAwIDSQAwRgIhAM1OcpF4xUENJyUnh9jsFJO2BP+Ar+ag+qLXsfkblAXlAiEA6vtVgBEzr5Qxiw77pGc051D3ilkJLVtPmc7tQVd00Uo="
+priv const X509T_OURS_PUB: str = "04B195F227C4E926943A80B555F37BB18CBF03EBB6734BA701F34B8C5FE2FE9F0E410F191E993E3840059AAF5E5C9B76FE4F1871B6057418994AB1D754C6634027"
+priv const X509T_OURS_FP: str = "48:18:AC:5A:B3:B0:8F:BF:FD:2D:29:41:3D:06:82:81:42:20:1F:8D:04:72:32:85:5A:6E:5F:22:A9:EC:1F:81"
 priv const X509T_EC_B64: str = "MIIBcDCCARegAwIBAgIUQgGKQDpk8A/qjrkY4nqGTAjCPewwCgYIKoZIzj0EAwIwDjEMMAoGA1UEAwwDcnRjMB4XDTI2MTIyNzE5NDIxN1oXDTI3MDEyNjE5NDIxN1owDjEMMAoGA1UEAwwDcnRjMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/yx734pIZ8eV3kHTSyORhkgNlxe6U+NbQeCQCLvGoXXmUmSQQm3kOpv27aLj8ZspECH7QVFVI65K9tceB9Hsx6NTMFEwHQYDVR0OBBYEFLtOgJtJAxRvo3ahAMBjuOSMixUoMB8GA1UdIwQYMBaAFLtOgJtJAxRvo3ahAMBjuOSMixUoMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDRwAwRAIgZS0hINXw3cStkndJqk0YqZ3MZV53g20pR0R/onVgmP0CIDlZCa6Rp8t9csK9E1DM/AFi8VRDZ5t9X7fX47JELUSO"
 priv const X509T_EC_PUB: str = "04FF2C7BDF8A4867C795DE41D34B239186480D9717BA53E35B41E09008BBC6A175E6526490426DE43A9BF6EDA2E3F19B291021FB41515523AE4AF6D71E07D1ECC7"
 priv const X509T_RSA_B64: str = "MIIC/TCCAeWgAwIBAgIUYh6b7JrPkOd1DLQSh5I4i38F5RkwDQYJKoZIhvcNAQELBQAwDjEMMAoGA1UEAwwDcnRjMB4XDTI2MTIyNzE5NDIxOFoXDTI3MDEyNjE5NDIxOFowDjEMMAoGA1UEAwwDcnRjMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsY5uHiJ2OErJtXTwqOOSxFQlN/y7+AW33gKOYoFVK8Q69mspRrmqoe5wlPtuU8QwvQCE+ErwIU644EA4EYE5NpS0KuiWR13avZ2+V5TkXityqrIlJmhFKPhE+l94JmOD9WPMpF+5Q1fPM3JxyKF0LJh4EdQu12MFUJiVD/5dCsahdv8o/UGQXITHoShpGN8u4RvWCtnelMLBVER3MjxhnX6C/X2o1qRZE21NdV8bfX4WoKeu54O/smBnme+2QFhfq+SHo3wpbqSYB9dY1kTNSxrRs4Y/1oOg6rzj21QTEQugKYDic+x27N67SquqdnS95uobbXmyRjS1nHhc8nSIzwIDAQABo1MwUTAdBgNVHQ4EFgQUJPanLmwqmoxHqfkKCnXrSuAXODgwHwYDVR0jBBgwFoAUJPanLmwqmoxHqfkKCnXrSuAXODgwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAa1v1sktNvFARDfmN+XubGR8wmYMl9t78663rKEJNJHXLpYnQ0s+KK9YWgAktDLRdxuF9bVZo7fpFEp9UsikHGFu44AgTBdPRn3AnJihexa2KztzyJSidB59K0+1mc8SKqqSH5yipRZVL553R+G1wsBaMIlqbMIAmCGdgkJJPFG33hppUMRTm8Wd3B1w40UOfVj3Alp5gvYJ3vsF/cJOGdsR8Z+IGvrLs9OnYalK7q/SbHloNcEq+wTYIng2UMcj3RVCmZEwZxiJn20SJRzxHYKSOy1hjB668qV2S9qxEritWe2xSKHUBtbQzsP7TEymO6eH9XL0VUKhN4G+/lvz5SQ=="
@@ -84,22 +84,21 @@ test "fingerprints are uppercase SHA-256 hex pairs joined by colons" {
     assert fingerprint(x509t_ours().view_of()) == X509T_OURS_FP
 }
 
-test "validity times are encoded in UTC before 2050 and GeneralizedTime after" {
-    let (tag0, text0) = x509_format_time(0u64)
-    assert tag0 == 0x17u8
-    assert text0 == "700101000000Z"
-    let (tag1, text1) = x509_format_time(1_700_000_000u64)
-    assert tag1 == 0x17u8
-    assert text1 == "231114221320Z"
-    let (tag2, text2) = x509_format_time(1_709_210_096u64)
-    assert tag2 == 0x17u8
-    assert text2 == "240229123456Z"
-    let (tag3, text3) = x509_format_time(2_524_521_600u64)
-    assert tag3 == 0x17u8
-    assert text3 == "491231000000Z"
-    let (tag4, text4) = x509_format_time(2_524_608_000u64)
-    assert tag4 == 0x18u8
-    assert text4 == "20500101000000Z"
+test "validity times are encoded in UTC before 2050 and GeneralizedTime after, up to the year 9999" {
+    assert der_time(0) == der(0x17, b"700101000000Z")
+    assert der_time(1_700_000_000) == der(0x17, b"231114221320Z")
+    assert der_time(1_709_210_096) == der(0x17, b"240229123456Z")
+    assert der_time(2_524_521_600) == der(0x17, b"491231000000Z")
+    assert der_time(2_524_608_000) == der(0x18, b"20500101000000Z")
+    for unix in [253_402_300_799u64, 253_402_300_800, u64.MAX] { assert der_time(unix) == der(0x18, b"99991231235959Z") }
+}
+
+test "a DER length takes as few bytes as it can" {
+    let content: Vec<u8> = Vec.filled(300, 7u8)
+    for (count, head) in [(0u64, b"\x04\x00"), (127, b"\x04\x7f")] { assert der(4, content[0..count])[0..2] == head }
+    for (count, head) in [(128u64, b"\x04\x81\x80"), (255, b"\x04\x81\xff")] { assert der(4, content[0..count])[0..3] == head }
+    assert der(4, content[0..256])[0..4] == b"\x04\x82\x01\x00"
+    assert der(4, content[0..300]).len() == 304
 }
 
 test "certificate_key reads an OpenSSL P-256 certificate and rejects an RSA certificate" {

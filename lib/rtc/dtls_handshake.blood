@@ -125,17 +125,6 @@ priv fn ecdhe_key_wipe(mut key: EcdhePrivateKey) {
     std.mem.volatile_zero(mut key.p256_scalar)
 }
 
-/// Derives 32 bytes into `out` from `entropy` and a label with HKDF-SHA256.
-priv fn dtls_derive(entropy: [u8; 32], label: str, mut out: [u8]) {
-    let prk: [u8; 32] = [0u8; 32]
-    defer std.mem.volatile_zero(mut prk)
-    std.crypto.hkdf_sha256_extract_into(b"", entropy, mut prk)
-    let info = std.bytes.of_str(label)
-    std.crypto.hkdf_sha256_expand_into(prk, info.view_of(), mut out) catch {
-        std.crypto.HkdfError.OutputTooLong => std.mem.volatile_zero(mut out),
-    }
-}
-
 /// Writes a flight's records and returns the next record sequence number, or `.None` before any
 /// record sequence number would wrap.
 priv fn dtls_write_flight(f: Flight, epoch: u16, first_record_seq: u64, mut out: Vec<Vec<u8>>) -> Option<u64> {

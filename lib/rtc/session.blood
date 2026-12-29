@@ -144,7 +144,7 @@ pub fn Session.offer(mut s: Session) -> str {
         mid_extension = .Some(agreed.mid_extension ?? OUR_MID_EXTENSION)
         if !s.restarting { login = .Some(agreed.local.clone()) }
     }
-    for line in lines { if !mids.contains(line.mid) { mids.push(line.mid.clone()) } }
+    for line in lines { if !has(mids, line.mid) { mids.push(line.mid.clone()) } }
     let login = login ?? s.new_login()
     let sdp = s.write(lines, used_mids(lines, mids), login, .ActPass, ice, mid_extension)
     s.open = .Some(OpenOffer { sdp: sdp.clone(), lines, login, restarts: true })
@@ -205,7 +205,7 @@ priv fn Session.choose(s: Session, theirs: Description) -> Vec<bool> {
         let section = theirs.sections[i]
         let is_new = section.kind == "audio" && s.track_at(i) is .None
         let is_data = section.kind == "application"
-        let together = if theirs.bundle.is_empty() { !used.contains(true) } else { theirs.bundle.contains(section.mid) }
+        let together = if theirs.bundle.is_empty() { !has(used, true) } else { has(theirs.bundle, section.mid) }
         let fits = together && section.flaw() is .None && !(is_new && room == 0) && !(is_data && has_data)
         if fits && is_new { room -= 1 }
         if fits && is_data { has_data = true }
@@ -231,7 +231,7 @@ priv fn match_answer(ours: [Line], mut theirs: Description) -> Vec<bool> fails {
     }
     let alone = used.filter(|u| u).len() < 2
     for i in 0..ours.len {
-        if used[i] && !alone && !theirs.bundle.contains(ours[i].mid) { fail BadSdp { why: "the answer wants more than one transport" } }
+        if used[i] && !alone && !has(theirs.bundle, ours[i].mid) { fail BadSdp { why: "the answer wants more than one transport" } }
     }
     used
 }

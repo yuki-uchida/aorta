@@ -204,15 +204,6 @@ priv fn turn_text_ok(s: str) -> bool {
     true
 }
 
-priv fn turn_push_attr_text(mut out: std.bytes.Bytes, kind: u16, text: str) {
-    let b: [u8] = text
-    out.push_u16_be(kind)
-    out.push_u16_be(b.len.to_u16())
-    out.push_bytes(b)
-    let padded = ((b.len + 3) >> 2) << 2
-    for _ in b.len..padded { out.push_byte(0) }
-}
-
 priv fn turn_request_type(kind: RequestKind) -> u16 {
     match kind {
         .Allocate => TURN_TYPE_ALLOCATE_REQUEST,
@@ -257,9 +248,9 @@ priv fn Turn.build_request(t: Turn, tx: [u8; 12], kind: RequestKind) -> Vec<u8> 
     if signed {
         let realm = t.realm ?? ""
         let nonce = t.nonce ?? ""
-        turn_push_attr_text(mut out, ATTR_USERNAME, t.login.username)
-        turn_push_attr_text(mut out, ATTR_REALM, realm)
-        turn_push_attr_text(mut out, ATTR_NONCE, nonce)
+        push_attribute(mut out, ATTR_USERNAME, t.login.username)
+        push_attribute(mut out, ATTR_REALM, realm)
+        push_attribute(mut out, ATTR_NONCE, nonce)
     }
     match kind {
         .Allocate => {

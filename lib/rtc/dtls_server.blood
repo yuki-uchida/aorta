@@ -50,7 +50,7 @@ priv const COOKIE_LEN: u64 = 32
 /// certificate) and derives its secrets from `entropy`.
 pub fn DtlsServer.new(peer_fingerprint: [u8; 32], entropy: [u8; 32], now: u64) -> DtlsServer {
     let cookie_key: [u8; 32] = [0u8; 32]
-    dtls_derive(entropy, "rtc/dtls/cookie", mut cookie_key)
+    prf_sha256(entropy, "rtc/dtls/cookie", [], mut cookie_key)
     DtlsServer {
         peer_fingerprint, entropy, cookie_key, started_at: now, alive: true,
         reassembler: Reassembler.new(), flight: Flight.new(), record_seq: 0,
@@ -139,24 +139,24 @@ priv fn dtls_cookie_ok(cookie_key: [u8; 32], from: Addr, ch: ClientHello) -> boo
 }
 
 priv fn dtls_choose_group(ch: ClientHello) -> Option<EcdheGroup> {
-    if ch.supported_groups.contains(CURVE_X25519) { return .Some(.X25519) }
-    if ch.supported_groups.contains(CURVE_P256) { return .Some(.P256) }
+    if has(ch.supported_groups, CURVE_X25519) { return .Some(.X25519) }
+    if has(ch.supported_groups, CURVE_P256) { return .Some(.P256) }
     .None
 }
 
 /// GCM whenever the client offers it, because it costs less.
 priv fn dtls_choose_srtp(ch: ClientHello) -> Option<SrtpProfile> {
-    if ch.srtp_profiles.contains(SRTP_AEAD_AES_128_GCM) { return .Some(.AeadAes128Gcm) }
-    if ch.srtp_profiles.contains(SRTP_AES128_CM_HMAC_SHA1_80) { return .Some(.Aes128CmHmacSha1_80) }
+    if has(ch.srtp_profiles, SRTP_AEAD_AES_128_GCM) { return .Some(.AeadAes128Gcm) }
+    if has(ch.srtp_profiles, SRTP_AES128_CM_HMAC_SHA1_80) { return .Some(.Aes128CmHmacSha1_80) }
     .None
 }
 
 priv fn dtls_accepts(ch: ClientHello) -> bool {
-    ch.cipher_suites.contains(CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256)
+    has(ch.cipher_suites, CIPHER_ECDHE_ECDSA_AES128_GCM_SHA256)
         && (dtls_choose_group(ch) is .Some(_))
-        && ch.signature_algorithms.contains(SIGNATURE_ECDSA_SECP256R1_SHA256)
+        && has(ch.signature_algorithms, SIGNATURE_ECDSA_SECP256R1_SHA256)
         && ch.extended_master_secret && ch.use_srtp && (dtls_choose_srtp(ch) is .Some(_))
-        && ch.compression_methods.contains(0u8)
+        && has(ch.compression_methods, 0u8)
 }
 
 priv fn dtls_state_hello(state: State) -> bool { match state { .Hello => true, _ => false } }
@@ -191,12 +191,12 @@ priv fn dtls_build_flight(
     mut s: DtlsServer, now: u64, identity: Identity, ch: ClientHello, message: Message,
     group: EcdheGroup, mut out: Vec<Vec<u8>>,
 ) -> bool {
-    dtls_derive(s.entropy, "rtc/dtls/server-random", mut s.server_random)
+    prf_sha256(s.entropy, "rtc/dtls/server-random", [], mut s.server_random)
     let seed: [u8; 32] = [0u8; 32]
     defer std.mem.volatile_zero(mut seed)
     match group {
-        .X25519 => dtls_derive(s.entropy, "rtc/dtls/ephemeral-x25519", mut seed),
-        .P256 => dtls_derive(s.entropy, "rtc/dtls/ephemeral-p256", mut seed),
+        .X25519 => prf_sha256(s.entropy, "rtc/dtls/ephemeral-x25519", [], mut seed),
+        .P256 => prf_sha256(s.entropy, "rtc/dtls/ephemeral-p256", [], mut seed),
     }
     s.private = ecdhe_key_generate(group, seed)
     s.group = group
@@ -209,7 +209,7 @@ priv fn dtls_build_flight(
     let flight = Flight.starting_at(1)
     let exts = ServerHelloExtensions {
         extended_master_secret: true, srtp: .Some(s.srtp),
-        renegotiation_info: ch.renegotiation_info || ch.cipher_suites.contains(0x00ffu16),
+        renegotiation_info: ch.renegotiation_info || has(ch.cipher_suites, 0x00ffu16),
         ec_point_formats: ch.ec_point_formats.len() > 0,
     }
     let body = server_hello(s.server_random, b"", exts)
@@ -256,7 +256,7 @@ priv fn dtls_handle_hello(
         dtls_hvr(mut s, dtls_cookie(cookie_key, from, ch), mut out)
         return
     }
-    let offers_1_2 = ch.supported_versions.is_empty() || ch.supported_versions.contains(VERSION_DTLS12)
+    let offers_1_2 = ch.supported_versions.is_empty() || has(ch.supported_versions, VERSION_DTLS12)
     if ch.version != VERSION_DTLS12 || !offers_1_2 { fail Alert { code: ALERT_PROTOCOL_VERSION } }
     if !dtls_accepts(ch) { fail Alert { code: ALERT_HANDSHAKE_FAILURE } }
     let group_opt = dtls_choose_group(ch)

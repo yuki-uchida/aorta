@@ -152,12 +152,12 @@ priv fn Track.codec_of(t: Track, payload_type: u8) -> Option<Codec> {
 }
 
 priv fn Track.is_silent(t: Track, payload_type: u8) -> bool {
-    !t.agreed.receive.is_empty() && (payload_type == COMFORT_NOISE || t.agreed.silent.contains(payload_type))
+    !t.agreed.receive.is_empty() && (payload_type == COMFORT_NOISE || has(t.agreed.silent, payload_type))
 }
 
 /// Whether the track has taken audio from this source, or its SDP announces it.
 pub fn Track.knows(t: Track, ssrc: u32) -> bool {
-    t.source == .Some(ssrc) || t.left.any(|left| left.ssrc == ssrc) || t.agreed.sources.contains(ssrc)
+    t.source == .Some(ssrc) || t.left.any(|left| left.ssrc == ssrc) || has(t.agreed.sources, ssrc)
 }
 
 /// Takes one packet that belongs to this track. A packet from a new source with audio in it makes that

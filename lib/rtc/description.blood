@@ -155,27 +155,19 @@ priv fn read_description(sdp: str) -> Description fails { BadSdp } {
     Description { lite, bundle: bundle ?? [], sections }
 }
 
-/// The text before and after the first `mark`.
-priv fn split_at(text: str, mark: u8) -> (str, str) {
-    let bytes: [u8] = text
-    let at = std.bytes.find_byte(bytes, 0, bytes.len, mark)
-    if at == bytes.len { return (text.clone(), "") }
-    (text[0..at].clone(), text[at + 1..text.len()].clone())
-}
-
 priv fn read_bundle(value: str) -> Option<Vec<str>> fails { BadSdp } {
-    let words = value.split(" ")
+    let words = split(value, ' ')
     if words[0] != "BUNDLE" { return .None }
     if words.len() > MAX_SECTIONS + 1 || !words.all(|w| is_token(w)) { fail BadSdp { why: "the SDP has a malformed a=group" } }
     .Some(std.slice.to_vec(words[1..]))
 }
 
 priv fn Section.read_media(mut s: Section, value: str) fails { BadSdp } {
-    let words = value.split(" ")
+    let words = split(value, ' ')
     if words.len() < 4 { fail BadSdp { why: "the SDP has a malformed m= line" } }
     if words.len() - 3 > MAX_FORMATS { fail BadSdp { why: "the SDP has more than 128 formats" } }
     if !is_token(words[0]) { fail BadSdp { why: "the SDP has a malformed media kind" } }
-    if !words[2].split("/").all(|part| is_token(part)) { fail BadSdp { why: "the SDP has a malformed protocol" } }
+    if !split(words[2], '/').all(|part| is_token(part)) { fail BadSdp { why: "the SDP has a malformed protocol" } }
     let port = number_in(words[1], 65535) ?? fail BadSdp { why: "the SDP has a malformed m= port" }
     let formats = std.slice.to_vec(words[3..])
     if !formats.all(|f| is_token(f)) { fail BadSdp { why: "the SDP has a malformed format" } }
@@ -211,7 +203,7 @@ priv fn Section.read_attribute(mut s: Section, name: str, value: str) fails { Ba
         "ssrc" => {
             let source = number_in(split_at(value, ' ').0, 0xffff_ffff) ?? fail BadSdp { why: "the SDP has a malformed a=ssrc" }
             let source = source.to_u32()
-            if !s.sources.contains(source) && s.sources.len() < MAX_SDP_SOURCES { s.sources.push(source) }
+            if !has(s.sources, source) && s.sources.len() < MAX_SDP_SOURCES { s.sources.push(source) }
         },
         "msid" => s.stream = split_at(value, ' ').0,
         "sctp-port" => {
@@ -231,7 +223,7 @@ priv fn Section.read_attribute(mut s: Section, name: str, value: str) fails { Ba
 /// IPv4 and IPv6 are counted apart, because a call uses only one of them.
 priv fn Section.add_candidate(mut s: Section, one: Candidate) {
     let family = s.candidates.filter(|c| c.addr.is_v6 == one.addr.is_v6)
-    if family.len() < MAX_SDP_CANDIDATES && !family.contains(one) { s.candidates.push(one) }
+    if family.len() < MAX_SDP_CANDIDATES && !has(family, one) { s.candidates.push(one) }
 }
 
 /// The audio codecs of the section that we know, in the order of its formats.
@@ -255,7 +247,7 @@ pub fn Section.telephone_event(s: Section, codec: Codec) -> Option<u8> {
     let clock = clock_of(codec).to_u64()
     let i = s.mappings.find_index(|m| m.encoding == .TelephoneEvent && m.clock == clock) ?? return .None
     let number = s.mappings[i].number
-    if s.formats.contains("${number}") { .Some(number) } else { .None }
+    if has(s.formats, "${number}") { .Some(number) } else { .None }
 }
 
 /// What makes the section useless to us.
@@ -291,7 +283,7 @@ pub fn Section.has_transport(s: Section) -> bool {
 pub fn Description.link(d: Description, used: [bool]) -> Option<Link> fails { BadSdp } {
     let first = used.find_index(|u| u) ?? return .None
     let group: Vec<u64> = [first]
-    if d.bundle.contains(d.sections[first].mid) {
+    if has(d.bundle, d.sections[first].mid) {
         group = []
         for mid in d.bundle { if d.sections.find_index(|s| s.mid == mid) is .Some(i) { group.push(i) } }
     }
@@ -307,7 +299,7 @@ pub fn Description.link(d: Description, used: [bool]) -> Option<Link> fails { Ba
     let candidates = speaker.candidates.clone()
     for i in group {
         if d.sections[i].ufrag != speaker.ufrag { continue }
-        for one in d.sections[i].candidates { if !candidates.contains(one) { candidates.push(one) } }
+        for one in d.sections[i].candidates { if !has(candidates, one) { candidates.push(one) } }
     }
     .Some(Link {
         remote: Remote { login: IceLogin { ufrag: ufrag.clone(), password: password.clone() }, fingerprint, lite: d.lite, candidates },
@@ -376,7 +368,7 @@ priv fn read_fingerprint(value: str) -> Option<[u8; 32]> fails { BadSdp } {
 priv fn read_mapping(value: str) -> Option<Mapping> {
     let (number, encoding) = split_at(value, ' ')
     let number = number_in(number, 127) ?? return .None
-    let parts = encoding.split("/")
+    let parts = split(encoding, '/')
     if parts.len() < 2 || parts.len() > 3 || !is_token(parts[0]) { return .None }
     let clock = number_in(parts[1], u64.MAX) ?? return .None
     let channels = if parts.len() == 3 { number_in(parts[2], u64.MAX) ?? return .None } else { 1 }
@@ -395,7 +387,7 @@ priv fn read_mapping(value: str) -> Option<Mapping> {
 /// The number of the header extension with the mid, if this is it (RFC 8285, section 5). We can write
 /// numbers up to 14.
 priv fn read_mid_extension(value: str) -> Option<u8> {
-    let words = value.split(" ")
+    let words = split(value, ' ')
     if words.len() < 2 || !std.text.eq_ignore_ascii_case(words[1], MID_EXTENSION) { return .None }
     let number = number_in(split_at(words[0], '/').0, 14) ?? return .None
     if number == 0 { .None } else { .Some(number.to_u8()) }
@@ -404,7 +396,7 @@ priv fn read_mid_extension(value: str) -> Option<u8> {
 /// The address in an `a=candidate` value, if we can use it: component 1, over UDP or to a port that takes
 /// TCP connections (RFC 6544, section 4.5), and not a host name such as the `.local` ones of RFC 8828.
 pub fn read_candidate(value: str) -> Option<Candidate> {
-    let words = value.split(" ")
+    let words = split(value, ' ')
     if words.len() < 8 || words[1] != "1" { return .None }
     let via: Via = match std.text.ascii_lower_str(words[2]) {
         "udp" => .Udp,

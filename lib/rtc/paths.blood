@@ -156,15 +156,15 @@ priv fn Paths.agent_for(p: Paths, from: Addr, datagram: [u8]) -> Option<u64> {
 /// The login a STUN binding request asks for: the part before the colon in its USERNAME.
 priv fn asked_ufrag(datagram: [u8]) -> Option<str> {
     let user = stun_username(datagram) ?? return .None
-    let colon = user.find(":") ?? return .None
-    .Some(user[0..colon].clone())
+    let (ours, theirs) = split_at(user, ':')
+    if theirs.is_empty() { .None } else { .Some(ours) }
 }
 
 priv fn routed_via(addr: Addr, via: Via) -> Addr { Addr { via, is_v6: addr.is_v6, ip: addr.ip, port: addr.port } }
 
 /// Reads `candidate:...`, with or without `a=` (RFC 8840, section 4.1).
 priv fn read_trickled(text: str) -> Option<Trickled> {
-    let words = text.split(" ")
+    let words = split(text, ' ')
     let line: view str = text.strip_prefix("a=") ?? text
     let value: view str = line.strip_prefix("candidate:") ?? return .None
     let candidate = read_candidate(value) ?? return .None

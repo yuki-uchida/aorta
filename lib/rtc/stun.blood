@@ -191,7 +191,7 @@ priv fn collect_unknown(d: [u8], end: u64) -> Vec<u16> {
         let len: u64 = std.bytes.load_u16_be(d, at + 2).to_u64()
         let padded: u64 = ((len + 3) >> 2) << 2
         if padded > end - at - 4 { break }
-        if kind < 0x8000 && !is_known_required(kind) && !unknown.contains(kind) {
+        if kind < 0x8000 && !is_known_required(kind) && !has(unknown, kind) {
             unknown.push(kind)
         }
         at = at + 4 + padded
@@ -228,11 +228,7 @@ pub fn write_binding_request(mut out: std.bytes.Bytes, check: Check, username: s
     requires username.len() <= 513 {
     let start = out.len()
     push_header(mut out, TYPE_BINDING_REQUEST, check.transaction)
-    let name: [u8] = username
-    out.push_u16_be(ATTR_USERNAME)
-    out.push_u16_be(name.len.to_u16())
-    out.push_bytes(name)
-    while (out.len() - start) % 4 != 0 { out.push_byte(0) }
+    push_attribute(mut out, ATTR_USERNAME, username)
     out.push_u16_be(ATTR_PRIORITY)
     out.push_u16_be(4)
     out.push_u32_be(check.priority)
@@ -328,23 +324,15 @@ pub fn write_binding_error_unknown(mut out: std.bytes.Bytes, transaction: [u8; 1
 priv fn write_error_with(mut out: std.bytes.Bytes, transaction: [u8; 12], code: u16, reason: str, unknown: [u16], password: Option<str>) {
     let start = out.len()
     push_header(mut out, TYPE_BINDING_ERROR, transaction)
-    let reason_bytes: [u8] = reason
-    let attr_len: u64 = 4 + reason_bytes.len
-    let padded: u64 = ((attr_len + 3) >> 2) << 2
-    out.push_u16_be(ATTR_ERROR_CODE)
-    out.push_u16_be(attr_len.to_u16())
-    out.push_u16_be(0)
-    out.push_byte((code / 100).to_u8())
-    out.push_byte((code % 100).to_u8())
-    out.push_bytes(reason_bytes)
-    for _ in 0..padded - attr_len { out.push_byte(0) }
+    let value = std.bytes.Bytes.new()
+    value.push_u16_be(0)
+    value.push_u16_be(code / 100 << 8 | code % 100)
+    value.push_str(reason)
+    push_attribute(mut out, ATTR_ERROR_CODE, value.view_of())
     if unknown.len() > 0 {
-        let list_len: u64 = unknown.len() * 2
-        let list_padded: u64 = ((list_len + 3) >> 2) << 2
-        out.push_u16_be(ATTR_UNKNOWN_ATTRIBUTES)
-        out.push_u16_be(list_len.to_u16())
-        for kind in unknown { out.push_u16_be(kind) }
-        for _ in 0..list_padded - list_len { out.push_byte(0) }
+        value.clear()
+        for kind in unknown { value.push_u16_be(kind) }
+        push_attribute(mut out, ATTR_UNKNOWN_ATTRIBUTES, value.view_of())
     }
     match password {
         .Some(p) => write_integrity_and_fingerprint(mut out, start, p),
@@ -356,7 +344,15 @@ priv fn push_header(mut out: std.bytes.Bytes, msg_type: u16, transaction: [u8; 1
     out.push_u16_be(msg_type)
     out.push_u16_be(0)
     out.push_u32_be(MAGIC_COOKIE)
-    for i in 0..12 { out.push_byte(transaction[i]) }
+    out.push_bytes(transaction)
+}
+
+/// An attribute with zeros behind it up to the next multiple of four bytes (RFC 8489, section 14).
+priv fn push_attribute(mut out: std.bytes.Bytes, kind: u16, value: [u8]) requires value.len <= 0xffff {
+    out.push_u16_be(kind)
+    out.push_u16_be(value.len.to_u16())
+    out.push_bytes(value)
+    out.push_bytes([0u8; 3][0..(4 - value.len % 4) % 4])
 }
 
 priv fn push_xor_mapped(mut out: std.bytes.Bytes, transaction: [u8; 12], mapped: Addr) {
@@ -364,28 +360,15 @@ priv fn push_xor_mapped(mut out: std.bytes.Bytes, transaction: [u8; 12], mapped:
 }
 
 priv fn push_xor_address(mut out: std.bytes.Bytes, kind: u16, transaction: [u8; 12], mapped: Addr) {
+    let size: u64 = if mapped.is_v6 { 16 } else { 4 }
     out.push_u16_be(kind)
-    if mapped.is_v6 {
-        out.push_u16_be(20)
-        out.push_byte(0)
-        out.push_byte(2)
-    } else {
-        out.push_u16_be(8)
-        out.push_byte(0)
-        out.push_byte(1)
-    }
+    out.push_u16_be((4 + size).to_u16())
+    out.push_u16_be(if mapped.is_v6 { 2 } else { 1 })
     out.push_u16_be(mapped.port ^ 0x2112)
-    let mask: [u8; 16] = [
-        0x21, 0x12, 0xa4, 0x42,
-        transaction[0], transaction[1], transaction[2], transaction[3],
-        transaction[4], transaction[5], transaction[6], transaction[7],
-        transaction[8], transaction[9], transaction[10], transaction[11],
-    ]
-    if mapped.is_v6 {
-        for i in 0..16 { out.push_byte(mapped.ip[i] ^ mask[i]) }
-    } else {
-        for i in 0..4 { out.push_byte(mapped.ip[i] ^ mask[i]) }
-    }
+    let ip: [u8; 16] = [0x21, 0x12, 0xa4, 0x42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let _ = std.slice.copy_bytes(mut ip[4..16], transaction)
+    for i in 0..16 { ip[i] ^= mapped.ip[i] }
+    out.push_bytes(ip[0..size])
 }
 
 priv fn write_integrity_and_fingerprint(mut out: std.bytes.Bytes, start: u64, password: str) {
@@ -397,7 +380,7 @@ priv fn write_integrity_and_fingerprint_key(mut out: std.bytes.Bytes, start: u64
     let integrity_at = out.len()
     let integrity_len: u64 = (integrity_at + 24) - (start + 20)
     out.put_u16_be(start + 2, integrity_len.to_u16())
-    let tag: [u8; 20] = std.crypto.hmac_sha1(key, out.view_of()[start..integrity_at])
+    let tag = HmacSha1.new(key).sign(out.view_of()[start..integrity_at], [])
     out.push_u16_be(ATTR_MESSAGE_INTEGRITY)
     out.push_u16_be(20)
     out.push_bytes(tag)
@@ -425,11 +408,10 @@ priv fn verify_integrity_key(d: [u8], integrity_at: u64, key: [u8]) -> bool {
     if integrity_at < 20 || integrity_at + 24 > d.len { return false }
     let adjusted: u64 = integrity_at + 4
     if adjusted > 0xffff { return false }
-    let prefix = std.bytes.Bytes.with_capacity(integrity_at)
-    prefix.push_bytes(d[0..20])
-    prefix.put_u16_be(2, adjusted.to_u16())
-    prefix.push_bytes(d[20..integrity_at])
-    std.crypto.hmac_sha1_verify(key, prefix.view_of(), d[integrity_at + 4..integrity_at + 24])
+    let head: [u8; 20] = [0; 20]
+    let _ = std.slice.copy_bytes(mut head, d[0..20])
+    std.bytes.store_u16_be_slice(mut head, 2, adjusted.to_u16())
+    std.crypto.ct_eq_fixed(HmacSha1.new(key).sign(head, d[20..integrity_at]), d[integrity_at + 4..integrity_at + 24])
 }
 
 /// Validates FINGERPRINT at `fingerprint_at`, which must be the last attribute (RFC 8489,

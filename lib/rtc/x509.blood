@@ -8,7 +8,6 @@ namespace rtc
 priv const X509_MAX_CERT: u64 = 65_536u64
 
 priv const X509_HEX: [u8; 16] = b"0123456789ABCDEF"
-priv const X509_DIGITS: [u8; 10] = b"0123456789"
 
 priv const X509_VERSION_V3: [u8; 5] = b"\xa0\x03\x02\x01\x02"
 priv const X509_NAME_CN_RTC: [u8; 16] = b"\x30\x0e\x31\x0c\x30\x0a\x06\x03\x55\x04\x03\x0c\x03rtc"
@@ -24,151 +23,76 @@ pub struct Identity {
 }
 
 priv fn x509_serial(entropy: [u8; 32]) -> [u8; 16] {
-    let prk: [u8; 32] = std.crypto.hkdf_sha256_extract(b"rtc/x509/serial", entropy)
     let serial: [u8; 16] = [0u8; 16]
-    let _ = std.crypto.hkdf_sha256_expand_into(prk, b"rtc/x509/serial-number", mut serial) ?? ()
-    std.mem.volatile_zero(mut prk)
+    prf_sha256(entropy, "rtc/x509/serial-number", [], mut serial)
     serial[0] = (serial[0] & 0x7fu8) | 0x40u8
     serial
 }
 
-priv fn x509_push_len(mut out: std.bytes.Bytes, n: u64) {
-    if n < 128u64 {
-        out.push_byte(n.to_u8())
-    } else if n < 256u64 {
-        out.push_byte(0x81u8)
-        out.push_byte(n.to_u8())
-    } else if n < 65_536u64 {
-        out.push_byte(0x82u8)
-        out.push_byte((n >> 8u64).to_u8())
-        out.push_byte((n & 0xffu64).to_u8())
-    } else if n < 16_777_216u64 {
-        out.push_byte(0x83u8)
-        out.push_byte((n >> 16u64).to_u8())
-        out.push_byte(((n >> 8u64) & 0xffu64).to_u8())
-        out.push_byte((n & 0xffu64).to_u8())
+/// One DER value: a tag, the length and the content.
+priv fn der(tag: u8, content: [u8]) -> Vec<u8> requires content.len <= 0xffff {
+    let out: Vec<u8> = [tag]
+    let len = content.len.to_u16()
+    if len < 128 {
+        out.push(len.to_u8())
+    } else if len < 256 {
+        out.push_u16_be(0x8100 | len)
     } else {
-        out.push_byte(0x84u8)
-        out.push_byte((n >> 24u64).to_u8())
-        out.push_byte(((n >> 16u64) & 0xffu64).to_u8())
-        out.push_byte(((n >> 8u64) & 0xffu64).to_u8())
-        out.push_byte((n & 0xffu64).to_u8())
+        out.push(0x82)
+        out.push_u16_be(len)
     }
+    out.push_bytes(content)
+    out
 }
 
-priv fn x509_pow10(width: u64) -> u64 {
-    let p: u64 = 1u64
-    let i: u64 = 0u64
-    while i < width {
-        p = p * 10u64
-        i = i + 1u64
+/// A Unix time in DER: UTCTime before 2050 and GeneralizedTime from then on, with the end of the year 9999 for
+/// all that comes later (RFC 5280, section 4.1.2.5). The date comes from the days by Howard Hinnant's
+/// public-domain `civil_from_days`.
+priv fn der_time(unix: u64) -> Vec<u8> {
+    let at = std.num.min<u64>(unix, 253_402_300_799)
+    let z: u64 = at / 86_400 + 719_468
+    let era: u64 = z / 146_097
+    let doe: u64 = z - era * 146_097
+    let yoe: u64 = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365
+    let doy: u64 = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp: u64 = (5 * doy + 2) / 153
+    let day: u64 = doy - (153 * mp + 2) / 5 + 1
+    let month: u64 = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year: u64 = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+    let second = at % 86_400
+    let digits = ((year * 100 + month) * 100 + day) * 1_000_000 + second / 3_600 * 10_000 + second % 3_600 / 60 * 100 + second % 60
+    let (tag, count): (u8, u64) = if year < 2050 { (0x17, 12) } else { (0x18, 14) }
+    let text: [u8; 15] = ['Z'; 15]
+    for i in 0..count {
+        text[count - 1 - i] = '0' + (digits % 10).to_u8()
+        digits /= 10
     }
-    p
+    der(tag, text[0..count + 1])
 }
 
-priv fn x509_push_digits(mut out: std.bytes.Bytes, value: u64, width: u64) {
-    let p: u64 = x509_pow10(width)
-    let i: u64 = 0u64
-    while i < width {
-        p = p / 10u64
-        let digit: u64 = (value / p) % 10u64
-        out.push_byte(X509_DIGITS[digit])
-        i = i + 1u64
-    }
-}
-
-priv fn x509_digit_count(value: u64) -> u64 {
-    let v: u64 = value
-    let n: u64 = 1u64
-    while v >= 10u64 {
-        v = v / 10u64
-        n = n + 1u64
-    }
-    n
-}
-
-/// Formats a Unix timestamp as the ASN.1 time value (tag, text): UTCTime before 2050 and
-/// GeneralizedTime from then on (RFC 5280 section 4.1.2.5). The date comes from the days by Howard
-/// Hinnant's public-domain `civil_from_days`.
-priv fn x509_format_time(unix: u64) -> (u8, str) {
-    let days: u64 = unix / 86_400u64
-    let day_secs: u64 = unix % 86_400u64
-    let hour: u64 = day_secs / 3_600u64
-    let minute: u64 = (day_secs % 3_600u64) / 60u64
-    let second: u64 = day_secs % 60u64
-    let z: u64 = days + 719_468u64
-    let era: u64 = z / 146_097u64
-    let doe: u64 = z - era * 146_097u64
-    let yoe: u64 = (doe - doe / 1_460u64 + doe / 36_524u64 - doe / 146_096u64) / 365u64
-    let y: u64 = yoe + era * 400u64
-    let doy: u64 = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
-    let mp: u64 = (5u64 * doy + 2u64) / 153u64
-    let day: u64 = doy - (153u64 * mp + 2u64) / 5u64 + 1u64
-    let month: u64 = if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }
-    let year: u64 = if month <= 2u64 { y + 1u64 } else { y }
-    let b = std.bytes.Bytes.new()
-    let tag: u8 = if year < 2050u64 { 0x17u8 } else { 0x18u8 }
-    if tag == 0x17u8 {
-        x509_push_digits(mut b, year % 100u64, 2u64)
-    } else if year < 10_000u64 {
-        x509_push_digits(mut b, year, 4u64)
-    } else {
-        x509_push_digits(mut b, year, x509_digit_count(year))
-    }
-    x509_push_digits(mut b, month, 2u64)
-    x509_push_digits(mut b, day, 2u64)
-    x509_push_digits(mut b, hour, 2u64)
-    x509_push_digits(mut b, minute, 2u64)
-    x509_push_digits(mut b, second, 2u64)
-    b.push_byte('Z')
-    (tag, std.bytes.Bytes.into_str_lossy(move b))
-}
-
-priv fn x509_push_time(mut out: std.bytes.Bytes, unix: u64) {
-    let (tag, text) = x509_format_time(unix)
-    out.push_byte(tag)
-    x509_push_len(mut out, text.len())
-    out.push_str(text)
-}
-
+/// The part of the certificate that is signed.
 priv fn x509_build_tbs(key: P256Key, serial: [u8; 16], not_before: u64, not_after: u64) -> Vec<u8> {
-    let tbs = std.bytes.Bytes.with_capacity(256u64)
+    let times = der_time(not_before)
+    times.push_bytes(der_time(not_after))
+    let tbs: Vec<u8> = []
     tbs.push_bytes(X509_VERSION_V3)
-    tbs.push_byte(0x02u8)
-    tbs.push_byte(16u8)
-    tbs.push_bytes(serial)
+    tbs.push_bytes(der(0x02, serial))
     tbs.push_bytes(X509_ALG_ECDSA_SHA256)
     tbs.push_bytes(X509_NAME_CN_RTC)
-    let times = std.bytes.Bytes.with_capacity(40u64)
-    x509_push_time(mut times, not_before)
-    x509_push_time(mut times, not_after)
-    tbs.push_byte(0x30u8)
-    x509_push_len(mut tbs, times.len())
-    tbs.push_bytes(times.view_of())
+    tbs.push_bytes(der(0x30, times))
     tbs.push_bytes(X509_NAME_CN_RTC)
     tbs.push_bytes(X509_SPKI_PREFIX)
-    let point = P256Key.public(key)
-    tbs.push_bytes(point)
-    let out = std.bytes.Bytes.with_capacity(256u64)
-    out.push_byte(0x30u8)
-    x509_push_len(mut out, tbs.len())
-    out.push_bytes(tbs.view_of())
-    std.bytes.Bytes.into_vec(move out)
+    tbs.push_bytes(P256Key.public(key))
+    der(0x30, tbs)
 }
 
 priv fn x509_build_certificate(tbs: [u8], sig: [u8]) -> Vec<u8> {
-    let body = std.bytes.Bytes.with_capacity(320u64)
-    body.push_bytes(tbs)
+    let bits: Vec<u8> = [0]
+    bits.push_bytes(sig)
+    let body = std.slice.to_vec(tbs)
     body.push_bytes(X509_ALG_ECDSA_SHA256)
-    body.push_byte(0x03u8)
-    x509_push_len(mut body, 1u64 + sig.len())
-    body.push_byte(0x00u8)
-    body.push_bytes(sig)
-    let out = std.bytes.Bytes.with_capacity(384u64)
-    out.push_byte(0x30u8)
-    x509_push_len(mut out, body.len())
-    out.push_bytes(body.view_of())
-    std.bytes.Bytes.into_vec(move out)
+    body.push_bytes(der(0x03, bits))
+    der(0x30, body)
 }
 
 /// Creates a P-256 key and a self-signed X.509 v3 certificate valid from one day before
