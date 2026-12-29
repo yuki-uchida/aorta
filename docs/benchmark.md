@@ -77,21 +77,25 @@ For each 20 ms of a call over WebRTC, on one core of a quiet computer: 11 µs to
 
 ## Repeat it
 
-You need Windows 11 with Git Bash, Node 24, [uv](https://docs.astral.sh/uv/), Blood 0.0.25 and the English voice "Microsoft Zira Desktop". `setup.sh` downloads about 1 GB into `tools/bench/work`. Set `BENCH_WORK` to put it elsewhere.
+You need Windows 11 with Git Bash, Node 24, [uv](https://docs.astral.sh/uv/), Blood 0.0.25 and the English voice "Microsoft Zira Desktop". The three frameworks in three versions each take about 4 GB in `tools/bench/work`. Set `BENCH_WORK` to put it elsewhere.
 
 ```sh
-sh tools/bench/setup.sh
 cd tools/bench
-node trial.mjs aorta_rtc 5                                    # one trial of one contestant
-node suite.mjs calls.jsonl 5 5 aorta pipecat ten aorta_rtc pipecat_rtc livekit   # five calls, five rounds
-node suite.mjs start.jsonl start 10 aorta pipecat ten livekit  # only how fast they start, ten rounds
-node summary.mjs calls.jsonl                                  # the table
+work=${BENCH_WORK:-$PWD/work}
+export BENCH_PYTHON=$(uv python find 3.12)
+for v in 0.0.98 1.4.0 1.19.0; do sh agents/pipecat/build.sh $work/agent/work/pipecat $v; done
+for v in 1.3.6 1.6.5 1.9.7; do sh agents/livekit/build.sh $work/agent/work/livekit $v; done
+for v in 0.11.44 0.11.66 0.11.77; do sh agents/ten/build.sh $work/agent/work/ten $v; done
+"$BENCH_PYTHON" raised.py node track.mjs run agent  # measures and draws, see benchmark/tracking.md
+node agents/bench.mjs calls.jsonl webrtc 5 1 pipecat@1.19.0 livekit@1.9.7     # one trial of each, without the history
 ```
 
-`contestants.mjs` names all contestants and shows how each one is started. `suite.mjs` waits until the computer is quiet before each trial, and repeats a trial that other programs disturbed. `BENCH_QUIET` and `BENCH_DISTURBED` say how many processors they may use before and during a trial. It never repeats a trial in which a call failed or nothing was answered: the table counts those and leaves them out of the medians. Started again with the same file, it goes on where it was stopped. Our numbers come from `BENCH_QUIET=99 BENCH_DISTURBED=99 python raised.py node suite.mjs ...`, which takes the computer as it is. `meter.py` starts a contestant in a Windows job object and counts the processor cycles and the memory of all its processes. Other systems need another `meter.py`.
+`agents/bench.mjs` gives the contestants their calls in turn, and each folder of `agents` says how one of them is built and started. Each trial starts a contestant, lets it wait, and then makes the calls, so that one line has the start, the waiting and the talking. A trial that left a question without an answer is `failed` and not repeated. `raised.py` runs everything at the priority "above normal". `meter.py` starts a contestant in a Windows job object and counts the processor cycles and the memory of all its processes. Other systems need another `meter.py`.
+
+The numbers above are from the first run of this benchmark, whose raw lines `node summary.mjs ../../docs/benchmark/calls.jsonl` prints again.
 
 `stages` times only the audio processing:
 
 ```sh
-blood run --release stages.main -- tools/bench/work/sound/mic.opus_packets
+blood run --release stages.main -- tools/bench/work/agent/sound/mic.opus_packets
 ```
