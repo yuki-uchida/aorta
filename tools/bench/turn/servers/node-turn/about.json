@@ -1,6 +1,6 @@
 { "name": "node-turn", "language": "JavaScript", "license": "MIT", "site": "https://github.com/Atlantis-Software/node-turn",
   "newest": "npm:node-turn",
-  "changed": "Nothing: every version runs with the same server.js.",
+  "changed": "Nothing: every version runs with the same server.js. It fails in all work with channels, because its answer to a ChannelBind has no MESSAGE-INTEGRITY and a client has to ignore that (RFC 8489, section 9.2.5).",
   "releases": {
     "0.0.2": { "date": "2018-09-20" },
     "0.0.4": { "date": "2018-10-11", "notes": "No changelog.", "source": "https://www.npmjs.com/package/node-turn" },

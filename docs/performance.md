@@ -100,3 +100,70 @@ An effect is named where the trials before and after the change don't overlap. W
 | werift 0.29.4 | 2026-12-12 | data +18 %, bulk +13 %, memory −28 % | 0.24.1 removed runtime dependencies, 0.26.0 fixed memory leaks after close(), and 0.29.0 stopped SCTP from flooding the network with small messages. [source](https://github.com/shinyoshiaki/werift-webrtc/releases) |
 
 </details>
+
+## rtc: TURN server
+
+Every server relays between the same clients and peers, over UDP.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/turn-dark.svg"><img alt="rtc: TURN server: our numbers after each change, next to other implementations" src="benchmark/charts/turn-light.svg"></picture>
+
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+
+|  | Audio over channels, 100 clients, µs of CPU per packet | Audio in indications, 100 clients, µs of CPU per packet | As much as goes through, ms of CPU per MB | Lost in that, % of the packets | A new relay, ms of CPU | Memory for one of 1000 relays, KB | Size of the program, MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **aorta** | 13.2 (12.9 to 13.4) | 13.2 (13.2 to 13.2) | 7.05 (6.92 to 7.13) | 2.63 (2.55 to 2.64) | 0.18 (0.18 to 0.18) | 1.08 (1.08 to 1.08) | 0.45 |
+| coturn 4.19.2 | 25.2 (24.9 to 25.5) | 27.3 (27.0 to 27.7) | 7.11 (6.95 to 7.60) | 0.00 | 0.46 (0.45 to 0.46) | 23.7 (23.5 to 23.7) | 7.45 |
+| violet 1.7.6 | 59.1 (58.8 to 60.0) | 59.9 (59.1 to 62.3) | 8.64 (8.59 to 8.75) | 0.00 | 0.26 (0.26 to 0.27) | 6.33 (6.32 to 6.34) | 0.22 |
+| webrtc-rs 0.17.5 | 25.1 (24.3 to 25.2) | 26.7 (26.4 to 28.9) | 8.67 (8.65 to 8.78) | 0.00 | 1.07 (1.07 to 1.08) | 75.1 (75.1 to 75.1) | 1.03 |
+| pion 5.1.5 | 22.1 (21.8 to 23.3) | 26.4 (26.0 to 26.9) | 11.4 (10.6 to 11.9) | 0.00 | 0.40 (0.39 to 0.40) | 25.1 (24.7 to 25.5) | 4.00 |
+| node-turn 0.0.6 |  | 54.8 (54.0 to 56.0) |  |  |  |  |  |
+
+<details><summary>What we changed</summary>
+
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it. [What we tried and dropped](benchmark/attempts-turn.tsv) has the rest.
+
+|  | Date | Commit | Change | Effect |
+| --- | --- | --- | --- | --- |
+| 1 | 2026-12-29 | [4b42102](../../../commit/4b42102) | Add a Sans-I/O TURN server |  |
+| 2 | 2026-12-29 | [b970ef9](../../../commit/b970ef9) | Make the TURN server cheaper per packet and per allocation<br>Test that a channel number that was never bound is dropped | memory −25 % |
+| 3 | 2026-12-29 | [855e004](../../../commit/855e004) | Let a loop with many sockets wait less often on Windows | channel −67 %, indication −66 %, allocate −6 % |
+| 4 | 2026-12-29 | [1fe077e](../../../commit/1fe077e) | Never read more than its share from a connection in one turn<br>Keep strangers from crowding out the clients of the TURN server<br>Let an app say how much one connection may bring in a turn<br>Count the pause of a crowded loop as part of its wait, and refuse port 0<br>Write the TURN server's attributes with the shared helper<br>Add a TURN server program<br>Tell whether a client of the TURN server has an allocation |  |
+| 5 | 2026-12-29 | [fb2da18](../../../commit/fb2da18) | Know the TURN server's own addresses behind a NAT and behind NAT64<br>Finish SCTP messages without a look at everything else that waits<br>Try 16 different ports for a relay instead of some of them twice<br>Hold closing connections to their share of a turn too |  |
+| 6 | 2026-12-30 | [bf2efc4](../../../commit/bf2efc4) | Fill the packet that the end of a long message leaves half empty<br>Fold the checksum of long packets without tables |  |
+| 7 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out<br>Give up a message when it is lost, and offer every packet the SACK<br>Send one packet after a timeout, and control chunks before data |  |
+
+</details>
+
+### The others, version by version
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/turn-versions-dark.svg"><img alt="rtc: TURN server: the measured versions of every other implementation" src="benchmark/charts/turn-versions-light.svg"></picture>
+
+|  | Written in | License | Newest measured | Released |
+| --- | --- | --- | --- | --- |
+| [coturn](https://github.com/coturn/coturn) | C | BSD-3-Clause | 4.19.2 | 2026-11-18 |
+| [violet](https://github.com/paullouisageneau/libjuice) | C | MPL-2.0 | 1.7.6 | 2026-11-29 |
+| [webrtc-rs](https://github.com/webrtc-rs/webrtc) | Rust | MIT OR Apache-2.0 | 0.17.5 | 2026-12-25 |
+| [pion](https://github.com/pion/turn) | Go | MIT | 5.1.5 | 2026-12-24 |
+| [node-turn](https://github.com/Atlantis-Software/node-turn) | JavaScript | MIT | 0.0.6 | 2020-09-25 |
+
+<details><summary>Every version, and what its changelog says about speed, memory and size</summary>
+
+|  | Released | Effect against the version before | Changelog |
+| --- | --- | --- | --- |
+| coturn 4.7.0 | 2025-05-30 |  |  |
+| coturn 4.14.0 | 2026-06-21 | memory −3 % | Since 4.7.0: 4.8.0 checks packets faster, and 4.10.0 and 4.11.0 removed locks, allocations and redundant checks from the relaying path. [source](https://github.com/coturn/coturn/releases/tag/4.11.0) |
+| coturn 4.19.2 | 2026-11-18 | memory +6 %, size +1 % | Since 4.14.0: 4.16.0 bounds memory under floods of unauthenticated requests and 4.17.0 answers Binding requests on a faster path. [source](https://github.com/coturn/coturn/releases/tag/4.17.0) |
+| violet 1.5.9 | 2025-02-14 |  |  |
+| violet 1.7.2 | 2026-05-27 | allocate −2 % | The changelogs since 1.5.9 say nothing about the speed, memory or size of the TURN server. [source](https://github.com/paullouisageneau/libjuice/releases) |
+| violet 1.7.6 | 2026-11-29 | none beyond the noise | Caches the socket family instead of asking for it on every send. [source](https://github.com/paullouisageneau/libjuice/pull/385) |
+| webrtc-rs 0.10.0 | 2025-05-14 |  |  |
+| webrtc-rs 0.17.2 | 2026-07-20 | size −1 % | Its changelog says nothing about speed, memory or size. [source](https://github.com/webrtc-rs/webrtc/blob/v0.17.x/turn/CHANGELOG.md) |
+| webrtc-rs 0.17.5 | 2026-12-25 | allocate +229 %, memory +528 %, size +30 % | The changelog says nothing; in the source the receive buffer of each relay grew from 1500 to 65535 bytes. [source](https://docs.rs/turn/0.17.5/src/turn/allocation/mod.rs.html) |
+| pion 4.0.1 | 2025-04-17 |  |  |
+| pion 5.0.10 | 2026-06-09 | indication +9 %, allocate +21 %, memory +15 %, size +8 % | The changelogs since 4.0.1 say nothing about speed, memory or size. [source](https://github.com/pion/turn/releases/tag/v5.0.0) |
+| pion 5.1.5 | 2026-12-24 | none beyond the noise | The changelogs since 5.0.10 say nothing about the server's speed, memory or size. [source](https://github.com/pion/turn/releases) |
+| node-turn 0.0.2 | 2018-09-20 |  |  |
+| node-turn 0.0.4 | 2018-10-11 | none beyond the noise | No changelog. [source](https://www.npmjs.com/package/node-turn) |
+| node-turn 0.0.6 | 2020-09-25 | none beyond the noise | No changelog. [source](https://www.npmjs.com/package/node-turn) |
+
+</details>
