@@ -6,7 +6,7 @@
 | [webrtc/](webrtc/README.md) | [benchmark-webrtc.md](../benchmark-webrtc.md): `lib/rtc` next to other WebRTC libraries |
 | [turn/](turn/README.md) | [benchmark-turn.md](../benchmark-turn.md): `apps/turn` next to other TURN servers |
 | `history/` and `charts/` | [performance.md](../performance.md): every library after each change, and the others version by version. [tracking.md](tracking.md) says how to add to them |
-| `trials/` | Every trial behind the numbers of `sound`, `web` and `evloop` in performance.md, one line each, and in `sound_quality.jsonl` how good the output of each codec was. `node tools/bench/table.mjs FILE` prints the medians and the ranges |
+| `trials/` | Every trial behind the numbers of `sound`, `web`, `evloop` and the voice agents in performance.md, one line each, and in `sound_quality.jsonl` how good the output of each codec was. `node tools/bench/table.mjs FILE` prints the medians and the ranges, for `agent.jsonl` it is `summary.mjs` |
 | [sound.md](sound.md) | How the codecs are compared, and how good they sound |
 | `attempts-rtc.tsv`, `-turn`, `-web`, `-sound` | What was tried to make each library cheaper, with the numbers before and after, and what was dropped |
 

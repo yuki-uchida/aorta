@@ -399,3 +399,67 @@ An effect is named where the trials before and after the change don't overlap. W
 | uvicorn 0.58.0 | 2026-12-16 | http −6 % | 0.50.0 made sansio the default and stopped copying the payload of single-frame messages. [source](https://github.com/Kludex/uvicorn/blob/master/CHANGELOG.md) |
 
 </details>
+
+## voice and studio: a whole voice agent
+
+Every program takes the same calls, 5 at a time, and answers each question through the same speech recognition, language model and speech synthesis. Pipecat and LiveKit Agents also ran with a light setting, and the cheaper of the two counts. The light Pipecat hears speech by its loudness, as ours does, where the others use a neural network, and the light LiveKit Agents keeps one job waiting for a call instead of one for each processor. The LiveKit server that LiveKit Agents needs is not in its numbers. [The report](benchmark.md) says more, and [here](benchmark/tracking.md#the-voice-agent) is why LiveKit Agents 1.6.5 needs so much memory.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/agent-dark.svg"><img alt="voice and studio: a whole voice agent: our numbers after each change, next to other implementations" src="benchmark/charts/agent-light.svg"></picture>
+
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+
+|  | A call over WebRTC, % of a core | A call over WebSocket, % of a core | Memory in 5 calls, WebRTC, MB | Memory in 5 calls, WebSocket, MB | Memory while it waits, MB | Start, ms | Delay of the answer, WebRTC, ms | Delay of the answer, WebSocket, ms | Size of the program, MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **aorta** | 0.35 (0.31 to 0.38) | 0.25 (0.23 to 0.28) | 3.11 (2.83 to 3.28) | 2.15 (2.07 to 2.19) | 0.61 (0.60 to 0.61) | 24.6 (18.1 to 45.3) | 625 (625 to 627) | 613 (608 to 616) | 2.04 |
+| Pipecat 1.19.0 | 8.13 (8.06 to 8.40) | 3.37 (3.34 to 3.49) | 132 (132 to 133) | 101 (101 to 102) | 87.8 (87.8 to 88.3) | 2071 (2015 to 2301) | 769 (766 to 773) | 628 (627 to 629) |  |
+| LiveKit Agents 1.9.7 | 9.60 (9.46 to 10.8) |  | 486 (485 to 486) |  | 433 (433 to 434) | 3317 (3222 to 4619) | 821 (819 to 860) |  |  |
+| TEN Framework 0.11.77 |  | 3.16 (3.16 to 3.17) |  | 118 (117 to 118) | 110 (109 to 110) | 1621 (1542 to 3114) |  | 631 (628 to 635) |  |
+
+<details><summary>What we changed</summary>
+
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it.
+
+|  | Date | Commit | Change | Effect |
+| --- | --- | --- | --- | --- |
+| 1 | 2026-12-28 | [8ba6ff8](../../../commit/8ba6ff8) | Keep calls that change address late or lose their TCP connection |  |
+| 2 | 2026-12-28 | [f675411](../../../commit/f675411) | Convert sample rates eight samples at a time<br>Keep the slowest WebRTC tests away from the time limit | webrtc −29 %, memory webrtc +8 %, memory websocket +7 % |
+| 3 | 2026-12-28 | [61da215](../../../commit/61da215) | Decode Opus at 16 kHz, which is all that a call hears | webrtc −27 % |
+| 4 | 2026-12-28 | [10e4c8f](../../../commit/10e4c8f) | Encode Opus from 16 kHz, without converting to 48 kHz first<br>Read Opus symbols without dividing, and filter SILK twelve taps at once | webrtc −17 % |
+| 5 | 2026-12-28 | [ebddd3a](../../../commit/ebddd3a) | Search Opus pulses eight lines at once, and number them with one table |  |
+| 6 | 2026-12-28 | [38b4afc](../../../commit/38b4afc) | Read from sockets into a small buffer, and stop after a short read | memory websocket −7 %, idle −6 % |
+| 7 | 2026-12-28 | [8397971](../../../commit/8397971) | Keep a running conversation on the heap instead of moving 4 KB for each packet | idle −8 % |
+| 8 | 2026-12-28 | [583cd58](../../../commit/583cd58) | Let go of a recording once it is transcribed, and of a reply's audio once it is over | memory webrtc −61 %, memory websocket −68 %, delay websocket −1 % |
+| 9 | 2026-12-29 | [6b55b76](../../../commit/6b55b76) | Take 26 KB out of a program with small helpers of our own<br>Hand a datagram to the loop instead of a copy of it<br>Compute the checksum of a full SCTP packet in three parts at once<br>Encrypt SRTP's old profile two AES blocks at a time with byte shuffles<br>Hash the HMAC pads of SRTP's old profile once for each key<br>Add SRTP and SRTCP with AEAD_AES_128_GCM (RFC 7714)<br>Say where P-256's constant-time code ends, and which functions carry RustCrypto's steps<br>Take ECDH's scalar five bits at a time with signed digits<br>Verify P-256 signatures with one joint multiplication that may take its own time<br>Make multiples of the P-256 generator with a signed comb<br>Invert in the P-256 fields with far fewer multiplications<br>Multiply in the P-256 field with a reduction made for its prime, and square with fewer products<br>Keep what SCTP waits for in sorted lists instead of trees and maps<br>Make X25519 public keys without a table of 28 KB<br>Compute the checksums of SCTP and STUN with small tables<br>Open a data channel whose answer has zeros behind it, as Pion sends<br>Let data take the SACK along, and answer packets that came together with one<br>Drop an unused constant and correct a comment in the Opus encoder<br>Decode the seams between Opus modes as libopus does<br>Go on to the next datagram after one that is too long<br>Ask an app for its deadline once a turn, not after everything that happens | size −10 % |
+| 10 | 2026-12-29 | [1fe077e](../../../commit/1fe077e) | Never read more than its share from a connection in one turn<br>Keep strangers from crowding out the clients of the TURN server<br>Let an app say how much one connection may bring in a turn<br>Count the pause of a crowded loop as part of its wait, and refuse port 0<br>Write the TURN server's attributes with the shared helper<br>Add a TURN server program<br>Tell whether a client of the TURN server has an allocation<br>Let a loop with many sockets wait less often on Windows<br>Make the TURN server cheaper per packet and per allocation<br>Test that a channel number that was never bound is dropped<br>Add a Sans-I/O TURN server<br>Open and close UDP sockets while the loop runs<br>Protect no packet that gets too long for the other side to take<br>Take a message in any number of pieces, and keep packets under 1280 bytes |  |
+| 11 | 2026-12-29 | [083f405](../../../commit/083f405) | Look for the end of a header name many bytes at a time<br>Look for the end of a header value 32 bytes at a time<br>Read request heads in one pass and make header strings only when asked<br>Write HTTP answers without formatting strings<br>Rotate and reorder the inverse MDCT in one loop<br>Convert 16 kHz to 48 kHz 2.7 times as fast<br>Decode CELT faster with a four-lane inverse FFT |  |
+| 12 | 2026-12-29 | [c3ba071](../../../commit/c3ba071) | Read the encoder's FFT result where it lies<br>Split the pulse counts of SILK in one loop<br>Limit decoded Opus samples eight at a time<br>Share one scratch buffer among the short blocks of a CELT frame<br>Scale CELT bands in place instead of in a second buffer<br>Divide once per symbol in the Opus range decoder<br>Filter three samples at once when CELT decodes to 16 kHz<br>Run the whole CELT inverse MDCT in vectors<br>Read CELT pulses faster by skipping runs of zeros |  |
+| 13 | 2026-12-29 | [dc8110d](../../../commit/dc8110d) | Move the CELT history along when a lost frame is made of noise<br>Know the TURN server's own addresses behind a NAT and behind NAT64<br>Finish SCTP messages without a look at everything else that waits<br>Hold closing connections to their share of a turn too |  |
+| 14 | 2026-12-30 | [e28fe52](../../../commit/e28fe52) | End recovery with the last chunk that went out, whatever expired behind it<br>End recovery with the last chunk that had gone out<br>Give up a message when it is lost, and offer every packet the SACK<br>Send one packet after a timeout, and control chunks before data<br>Fill the packet that the end of a long message leaves half empty<br>Fold the checksum of long packets without tables |  |
+
+</details>
+
+### The others, version by version
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/agent-versions-dark.svg"><img alt="voice and studio: a whole voice agent: the measured versions of every other implementation" src="benchmark/charts/agent-versions-light.svg"></picture>
+
+|  | Written in | License | Newest measured | Released |
+| --- | --- | --- | --- | --- |
+| [Pipecat](https://github.com/pipecat-ai/pipecat) | Python | BSD-2-Clause | 1.19.0 | 2026-12-18 |
+| [LiveKit Agents](https://github.com/livekit/agents) | Python | Apache-2.0 | 1.9.7 | 2026-12-22 |
+| [TEN Framework](https://github.com/TEN-framework/ten-framework) | C, Python | Apache-2.0 with conditions | 0.11.77 | 2026-11-24 |
+
+<details><summary>Every version, and what its changelog says about speed, memory and size</summary>
+
+|  | Released | Effect against the version before | Changelog |
+| --- | --- | --- | --- |
+| Pipecat 0.0.98 | 2025-12-17 |  |  |
+| Pipecat 1.4.0 | 2026-06-17 | websocket +7 %, memory webrtc +6 %, memory websocket +6 %, idle +3 %, delay webrtc −5 %, delay websocket −7 % | 1.3.0 allocates less per frame in the model that finds the end of a turn and resamples for it with less work. [source](https://github.com/pipecat-ai/pipecat/blob/main/CHANGELOG.md) |
+| Pipecat 1.19.0 | 2026-12-18 | webrtc −17 %, websocket −29 %, memory webrtc −35 %, memory websocket −37 %, idle −30 %, start −29 % | 1.8.0 cut the import time of a voice bot roughly in half and dropped SciPy, 1.11.0 reduced memory work per frame and 1.17.0 stopped building trace messages that nobody reads. [source](https://github.com/pipecat-ai/pipecat/blob/main/CHANGELOG.md) |
+| LiveKit Agents 1.3.6 | 2025-12-03 |  |  |
+| LiveKit Agents 1.6.5 | 2026-07-09 | memory webrtc +2303 %, idle +706 %, start +51 %, delay webrtc +9 % | 1.4.2 fixed memory leaks in the process pool and 1.5.2 buffers less speech before it sends it. [source](https://github.com/livekit/agents/releases) |
+| LiveKit Agents 1.9.7 | 2026-12-22 | webrtc −23 %, memory webrtc −91 %, idle −48 % | 1.8.2 preloads libraries before it forks, which starts up to 800 ms faster where there is fork, and 1.9.5 keeps less of each call in memory. [source](https://github.com/livekit/agents/releases) |
+| TEN Framework 0.11.44 | 2025-12-15 |  |  |
+| TEN Framework 0.11.66 | 2026-05-26 | websocket −10 %, delay websocket −1 % |  |
+| TEN Framework 0.11.77 | 2026-11-24 | memory websocket −6 % | Its release notes since 0.11.66 name no work on speed, memory or size, except one fix that also says optimize, without a number. [source](https://github.com/TEN-framework/ten-framework/releases) |
+
+</details>

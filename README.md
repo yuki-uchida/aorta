@@ -65,6 +65,13 @@ For each library, one chart shows what every change did to our numbers, and one 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/web-versions-dark.svg"><img alt="web: HTTP and WebSocket: the measured versions of every other implementation" src="docs/benchmark/charts/web-versions-light.svg"></picture>
 
 </details>
+<details><summary>voice and studio: a whole voice agent</summary>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/agent-dark.svg"><img alt="voice and studio: a whole voice agent: our numbers after each change, next to other implementations" src="docs/benchmark/charts/agent-light.svg"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/agent-versions-dark.svg"><img alt="voice and studio: a whole voice agent: the measured versions of every other implementation" src="docs/benchmark/charts/agent-versions-light.svg"></picture>
+
+</details>
 <!-- end of performance -->
 
 ## Run it

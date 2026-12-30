@@ -93,6 +93,9 @@ const page = (height, title, body, c) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${WIDTH} ${n(height)}" width="${WIDTH}" height="${n(height)}" role="img" font-family="${FONT}"><title>${escape(title)}</title>`
   + `<rect width="${WIDTH}" height="${n(height)}" rx="8" fill="${c.surface}"/>${body}</svg>\n`;
 
+/** What fits on a line of the list of changes. If a change and its effects have more, the effects get their own line. */
+const MOST_LETTERS = 130;
+
 /** `story` is what `storyOf` of history.mjs gives. */
 export function drawLibrary({ title, metrics }, { points, rivals }, theme) {
   const c = THEMES[theme];
@@ -105,10 +108,11 @@ export function drawLibrary({ title, metrics }, { points, rivals }, theme) {
   points.forEach((point, i) => {
     if (seen.has(point.number)) return;
     seen.add(point.number);
-    parts.push(
-      text(PAD + 16, y, point.number, c.soft, { anchor: 'end' }), text(PAD + 28, y, i ? `${point.change}${point.also.length ? `, and ${point.also.length} more` : ''}` : `Before: ${point.change}`, c.ink),
-      text(WIDTH - PAD, y, effectsOf(point, points[i - 1]).slice(0, 3).join(', '), c.soft, { anchor: 'end' }),
-    );
+    const change = i ? `${point.change}${point.also.length ? `, and ${point.also.length} more` : ''}` : `Before: ${point.change}`;
+    const effects = effectsOf(point, points[i - 1]).slice(0, 3).join(', ');
+    parts.push(text(PAD + 16, y, point.number, c.soft, { anchor: 'end' }), text(PAD + 28, y, change, c.ink));
+    if (change.length + effects.length > MOST_LETTERS) y += LINE;
+    parts.push(text(WIDTH - PAD, y, effects, c.soft, { anchor: 'end' }));
     y += LINE;
   });
   return page(y + 4, `${title}: our numbers after each change, next to other implementations`, parts.join(''), c);
