@@ -18,7 +18,9 @@ It builds our contestant from the commit that was measured last and from the new
 | `node tools/bench/track.mjs draw` | Draws everything again from the histories |
 | `node tools/bench/track.mjs add LIBRARY FILE COMMIT...` | Adds a session from trials that `run` has already written to FILE |
 
-`BENCH_WORK` is the folder for builds and results, `tools/bench/work` if it isn't set. `BENCH_ROUNDS` is the number of trials of each contestant.
+`BENCH_WORK` is the folder for builds and results, `tools/bench/work` if it isn't set. `BENCH_ROUNDS` is the number of trials of each contestant, and `BENCH_PATIENCE_S` how many seconds a run may wait in all for a quiet computer, 1800 if it isn't set.
+
+`node --test tools/bench/metered.test.mjs` checks the rules below about which trials count. Run it after a change to `metered.mjs` or `work.mjs`.
 
 ## What the numbers mean
 

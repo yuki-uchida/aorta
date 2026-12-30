@@ -81,8 +81,8 @@ async function trial(row) {
 const [file, work, ...rest] = process.argv.slice(2);
 const [calls, seconds, rounds] = rest.map(Number);
 const KEYS = { audio: 'us_per_packet', data: 'us_per_packet', bulk: 'ms_per_mb', connect: 'ms_per_connection' };
-const begun = rest.slice(3).map((echo) => ({ echo, build: buildOf(echo, PORT), size_bytes: bytesOf(echo), work, calls, seconds, measured_by: measuredBy(LOAD) }));
-await runRounds(file, rounds, begun, trial, (row) => [
+const begin = (echo) => ({ echo, build: buildOf(echo, PORT), size_bytes: bytesOf(echo), work, calls, seconds, measured_by: measuredBy(LOAD) });
+await runRounds(file, rounds, rest.slice(3), begin, trial, (row) => [
   path.basename(row.echo), row.failed ?? `${row[KEYS[work]].toFixed(3)} ${KEYS[work]}, ${row.busy_mb.toFixed(2)} MB, others ${row.other_cores.toFixed(1)}`,
 ]);
 process.exit(0);

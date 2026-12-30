@@ -2,7 +2,7 @@
 // One table for each kind of work, with the median of the trials that count, see `counted`, and the lowest and the highest
 // in brackets.
 import path from 'node:path';
-import { checkSession, counted, median, readRows } from './work.mjs';
+import { checkSession, counted, median, readTrials } from './work.mjs';
 
 const COSTS = {
   ms_per_mb: 'CPU per MB, ms', us_per_packet: 'CPU per packet, µs', ms_per_connection: 'CPU per connection, ms',
@@ -20,7 +20,7 @@ function cell(trials, value) {
   return `${text(median(values))} (${text(Math.min(...values))} to ${text(Math.max(...values))})`;
 }
 
-const rows = process.argv.slice(2).flatMap(readRows);
+const rows = process.argv.slice(2).flatMap(readTrials);
 checkSession(rows);
 const tables = Map.groupBy(rows, (row) => `${row.work}, ${row.calls ?? row.allocations} at a time`);
 for (const [title, all] of tables) {

@@ -102,11 +102,11 @@ const [file, work, ...rest] = process.argv.slice(2);
 const [connections, seconds, rounds] = rest.map(Number);
 const names = rest.slice(3);
 if (!KEYS[work] || !connections || !seconds || !rounds || !names.length) throw new Error('node bench.mjs FILE tcp|flood|udp|idle CONNECTIONS SECONDS ROUNDS NAME...');
-const begun = names.map((name) => ({
+const begin = (name) => ({
   server: name, build: buildOf(name, PORT), size_bytes: bytesOf(name), work, calls: connections, seconds,
   loaders: work === 'flood' ? FLOOD_LOADERS : 1, measured_by: measuredBy(LOAD),
-}));
-await runRounds(file, rounds, begun, trial, (row) => [
+});
+await runRounds(file, rounds, names, begin, trial, (row) => [
   row.server,
   row.failed ?? `${row[KEYS[work]].toFixed(2)} ${KEYS[work]}, ${row.cpu_percent.toFixed(1)} % CPU, ${row.busy_mb.toFixed(2)} MB`
     + `${row.median_us === undefined ? '' : `, ${row.median_us}/${row.p99_us} us`}${row.msgs_per_s ? `, ${row.msgs_per_s.toFixed(0)} msg/s, load ${row.load_percent} %` : ''}`

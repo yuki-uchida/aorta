@@ -17,7 +17,7 @@ import { aboutOf, addSession, MACHINE, readHistory } from './track/history.mjs';
 import { LIBRARIES } from './track/libraries.mjs';
 import { reportNewest } from './track/newest.mjs';
 import { writePages } from './track/page.mjs';
-import { HERE, inWork, readRows } from './work.mjs';
+import { HERE, inWork, readTrials } from './work.mjs';
 
 const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 5);
 const USAGE = `node track.mjs run|add|build ${Object.keys(LIBRARIES).join('|')} ..., or node track.mjs draw|newest`;
@@ -89,7 +89,7 @@ if (command === 'newest') {
   writePages();
 } else if (command === 'add' && LIBRARIES[library]) {
   const [file, ...commits] = rest;
-  addSession(library, readRows(file), commits.map((commit) => lastChange(commit, library)));
+  addSession(library, readTrials(file), commits.map((commit) => lastChange(commit, library)));
   writePages();
 } else if (command === 'run' && LIBRARIES[library]) {
   const history = readHistory(library);
@@ -100,7 +100,7 @@ if (command === 'newest') {
   }
   const file = measure(library, ours.commits, others.names);
   console.log(`the trials are in ${file}`);
-  addSession(library, readRows(file), ours.commits);
+  addSession(library, readTrials(file), ours.commits);
   writePages();
 } else {
   throw new Error(USAGE);

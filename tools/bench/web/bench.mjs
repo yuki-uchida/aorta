@@ -129,8 +129,8 @@ if (work === 'inside') {
   for (let round = 0; round < Number(count); round++) for (const server of servers) timeInside(file, server, round);
   process.exit(0);
 }
-const begun = servers.map((server) => ({ ...rowOf(server, work, Number(connections), Number(seconds)), measured_by: measuredBy(LOAD) }));
-await runRounds(file, Number(count), begun, trial, (row) => [
+const begin = (server) => ({ ...rowOf(server, work, Number(connections), Number(seconds)), measured_by: measuredBy(LOAD) });
+await runRounds(file, Number(count), servers, begin, trial, (row) => [
   work, row.server,
   row.failed ?? `${row[KEYS[work]].toFixed(2)} ${KEYS[work]}, ${row.busy_mb.toFixed(2)} MB${row.p99_us ? `, p99 ${row.p99_us} us` : ''}, others ${row.other_cores.toFixed(1)}`,
 ]);

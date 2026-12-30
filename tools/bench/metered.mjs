@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { busySeconds } from './trial.mjs';
-import { checkSession, HERE, nameOf, readRows, sleep } from './work.mjs';
+import { checkSession, gapIn, HERE, nameOf, readTrials, sleep } from './work.mjs';
 
 const START_LIMIT_MS = 60_000;
 const IDLE_MS = 1500;
@@ -16,8 +16,8 @@ const IDLE_MS = 1500;
 const MOST_OTHERS = os.cpus().length / 4;
 /** A computer that is never quiet gets this many times the trials, and no more. */
 const PATIENCE = 3;
-/** How much longer this process waits for other programs to come to rest. */
-let patience = 30 * 60_000;
+/** How many more milliseconds this process waits for other programs to come to rest. */
+let patience = Number(process.env.BENCH_PATIENCE_S ?? 1800) * 1000;
 const GLANCE_MS = 250;
 /** Steps of this part of a circle never come close to an earlier one. */
 const GOLDEN = 0.618;
@@ -57,9 +57,10 @@ export function skewed(time, seconds, began) {
   return undefined;
 }
 
+/** The first digits of a hash of what is in `files`. */
+export const hashOf = (...files) => files.reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex').slice(0, 12);
 /** Tells apart what gives the work and measures it: the `files` of the load, and the meter. */
-export const measuredBy = (...files) => [...files, path.join(HERE, 'meter.py')]
-  .reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex').slice(0, 12);
+export const measuredBy = (...files) => hashOf(...files, path.join(HERE, 'meter.py'));
 
 /** How many processors were busy between two looks with neither the contestant nor what gave it work. */
 export const otherCores = (before, after) => {
@@ -107,30 +108,35 @@ export async function untilFree(port, isFree) {
 
 /** Waits until few other processors are busy, for `limit` ms at most, and says how long that took. */
 async function forQuiet(limit) {
+  if (limit <= 0) return 0;
   const began = Date.now();
   for (;;) {
     const [busy, at] = [busySeconds(), Date.now()];
-    await sleep(GLANCE_MS);
+    await sleep(Math.min(GLANCE_MS, limit));
     const waited = Date.now() - began;
     if ((busySeconds() - busy) / ((Date.now() - at) / 1000) <= MOST_OTHERS || waited >= limit) return waited;
   }
 }
 
-/** Why the numbers of `row` can't be used, if they can't. */
-const gapIn = (row) => {
-  const gap = Object.keys({ other_cores: 0, ...row }).find((key) => (key === 'other_cores' || row[key] === null || typeof row[key] === 'number') && !Number.isFinite(row[key]));
-  return gap && `no number for ${gap}`;
-};
+/** Drops the line that a run was writing when it was stopped. Its trial is made again. */
+function mend(file) {
+  if (!fs.existsSync(file)) return;
+  const bytes = fs.readFileSync(file);
+  const end = bytes.lastIndexOf('\n') + 1;
+  if (end < bytes.length) fs.truncateSync(file, end);
+}
 
 /**
- * Gives each contestant trials in turn, until `file` has `count` from each that did their work while other programs left
- * it alone. `begun` are the rows that they begin with: who it is, which build, what work, and `measured_by`. `trial` adds
- * the rest. Trials that are there already count, so a run that was stopped goes on where it was, but not with another
- * program or other work. The place in the turn changes a lot from round to round, or the same few would meet every busy
- * hour.
+ * Gives the contestants `names` trials in turn, until `file` has `count` from each that did their work while other
+ * programs left it alone. `begin(name)` is the row that one begins with: who it is, which build, what work,
+ * `measured_by`, and `wanted` if that isn't `count`. `trial` adds the rest. Trials that are there already count, so a
+ * run that was stopped goes on where it was, but not with another program or other work. The place in the turn changes
+ * a lot from round to round, or the same few would meet every busy hour.
  */
-export async function rounds(file, count, begun, trial, summary) {
-  const rows = readRows(file);
+export async function rounds(file, count, names, begin, trial, summary) {
+  mend(file);
+  const rows = readTrials(file);
+  const begun = names.map(begin);
   checkSession([...rows, ...begun]);
   const of = (one) => rows.filter((row) => row.work === one.work && nameOf(row) === nameOf(one));
   const quiet = (one) => of(one).filter((row) => !row.failed && row.other_cores <= MOST_OTHERS);
@@ -142,8 +148,10 @@ export async function rounds(file, count, begun, trial, summary) {
     for (let i = 0; i < wanting.length; i++) {
       const one = wanting[(first + i) % wanting.length];
       patience -= await forQuiet(patience);
+      // Someone may have built it again since the run began.
+      checkSession([one, begin(nameOf(one))]);
       const row = await trial({ round: of(one).length, wanted: count, ...one });
-      row.failed ??= gapIn(row);
+      row.failed ??= gapIn({ ...row, other_cores: row.other_cores ?? null });
       rows.push(row);
       fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
       console.log(row.round, ...summary(row));

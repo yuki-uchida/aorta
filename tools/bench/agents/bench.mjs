@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { measuredBy, rounds as runRounds, untilFree } from '../metered.mjs';
+import { hashOf, measuredBy, rounds as runRounds, untilFree } from '../metered.mjs';
 import { contestantsOf } from '../rivals.mjs';
 import { accepts, QUESTIONS_PER_CALL, trial } from '../trial.mjs';
 import { HERE, inWork } from '../work.mjs';
@@ -37,6 +37,7 @@ function serverConfig(key, secret) {
 }
 
 /** Binary or JSON messages over one WebSocket for each call, or a `caller` process for each call over WebRTC. */
+const filesIn = (folder) => fs.readdirSync(folder).sort().map((name) => path.join(folder, name));
 const callers = (program, kind, url) => (calls, seconds) => ['node', `callers/${program}.mjs`, kind, url, String(calls), String(seconds)];
 
 // What each contestant needs for each kind of WORK, beside what its command.json says.
@@ -55,12 +56,16 @@ const WAYS = {
       const { LIVEKIT_URL: url, LIVEKIT_API_KEY: key, LIVEKIT_API_SECRET: secret } = command.env;
       // Its callers are LiveKit's own client, from the newest version that is measured.
       const newest = Object.keys(aboutOf('livekit').releases).at(-1);
-      const python = inWork('agent/bin', `livekit@${newest}`, 'venv/Scripts/python.exe');
+      const client = inWork('agent/bin', `livekit@${newest}`, 'venv');
+      const packages = path.join(client, 'Lib/site-packages');
+      const server = inWork('agent/bin/livekit-server.exe');
       return {
+        // A RECORD has the hashes of all files of a package.
+        parts: [server, ...filesIn(packages).filter((name) => /livekit[^\\/]*\.dist-info$/.test(name)).map((name) => path.join(name, 'RECORD'))],
         ready: /registered worker/,
         prepare: () => fs.writeFileSync(config, serverConfig(key, secret)),
-        server: [inWork('agent/bin/livekit-server.exe'), '--config', config],
-        callers: (calls, seconds) => [python, 'callers/livekit_rooms.py', url, String(calls), String(seconds)],
+        server: [server, '--config', config],
+        callers: (calls, seconds) => [path.join(client, 'Scripts/python.exe'), 'callers/livekit_rooms.py', url, String(calls), String(seconds)],
         callerEnv: { LIVEKIT_API_KEY: key, LIVEKIT_API_SECRET: secret, BENCH_SOUND: inWork('agent/sound') },
       };
     },
@@ -133,14 +138,16 @@ if (!(calls >= 1 && calls <= MOST_CALLS)) throw new Error(`CALLS is 1 to ${MOST_
 fs.mkdirSync(inWork('agent/logs'), { recursive: true });
 fs.mkdirSync(inWork('agent/flows'), { recursive: true });
 record();
-const filesIn = (folder) => fs.readdirSync(folder).sort().map((name) => path.join(folder, name));
-const measured_by = measuredBy(
+const load = () => measuredBy(
   path.join(HERE, 'trial.mjs'), ...filesIn(path.join(HERE, 'callers')), ...filesIn(inWork('agent/sound')),
   ...(work === 'webrtc' ? [inWork('agent/bin/load.exe')] : []),
 );
-const begun = names.filter((name) => waysOf(name)[work])
-  .map((label) => ({ server: label, build: buildOf(label, 0), size_bytes: bytesOf(label), work, calls, measured_by }));
-await runRounds(file, rounds, begun, one, (row) => [
+function begin(label) {
+  const { parts } = contestant(label, work);
+  const build = [buildOf(label, 0), ...(parts ? [hashOf(...parts)] : [])].join('+');
+  return { server: label, build, size_bytes: bytesOf(label), work, calls, measured_by: load() };
+}
+await runRounds(file, rounds, names.filter((name) => waysOf(name)[work]), begin, one, (row) => [
   row.server, row.failed ?? `${row.cpu_per_call.toFixed(3)} % per call, ${row.busy_mb.toFixed(1)} MB, ${Math.round(row.startup_ms)} ms start, ${row.answered}/${row.asked}`,
 ]);
 process.exit(0);

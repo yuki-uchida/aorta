@@ -21,13 +21,21 @@ export function readRows(file) {
 }
 export const nameOf = (row) => row.echo ?? row.server;
 
+/** Why the numbers of a trial can't be used, if they can't. JSON has no word for NaN and writes `null`. */
+export const gapIn = (row) => {
+  const gap = Object.keys(row).find((key) => row[key] === null || (typeof row[key] === 'number' && !Number.isFinite(row[key])));
+  return gap && `no number for ${gap}`;
+};
+/** The trials in `file`. One without all its numbers has `failed`. */
+export const readTrials = (file) => readRows(file).map((row) => ({ ...row, failed: row.failed ?? gapIn(row) }));
+
 /** Refuses trials that can't be one session: a program that changed on the way, or work that wasn't the same for all. */
 export function checkSession(rows) {
   for (const [name, own] of Map.groupBy(rows, nameOf)) {
     if (new Set(own.map((row) => row.build)).size > 1) throw new Error(`the trials of ${name} are from more than one build`);
   }
   for (const [work, all] of Map.groupBy(rows, (row) => row.work)) {
-    const settings = new Set(all.map((row) => `${row.calls ?? row.allocations} at a time for ${row.seconds} s from ${row.loaders ?? 1}, given and measured by ${row.measured_by}`));
+    const settings = new Set(all.map((row) => `${row.calls ?? row.allocations} at a time for ${row.seconds} s from ${row.loaders ?? 'an unknown number of'} load programs, given and measured by ${row.measured_by}`));
     if (settings.size > 1) throw new Error(`not all trials of ${work} had the same work: ${[...settings].join(', ')}`);
   }
 }

@@ -90,13 +90,14 @@ const wrong = new Map((fs.existsSync(quality) ? fs.readFileSync(quality, 'utf8')
   .filter((row) => row.wrong).map((row) => [`${row.server} ${row.work}`, row.wrong]));
 const works = chosen === 'all' ? Object.keys(WORKS) : [chosen];
 const takes = (work) => (names.length ? names : Object.keys(CONTESTANTS)).filter((name) => contestantOf(name).works.includes(work));
-const begun = Object.fromEntries(works.map((work) => [work, takes(work).map((name) => ({
-  server: name, build: buildOf(name), size_bytes: fs.statSync(pathOf(name)).size, work, calls: 1, measured_by: measuredBy(inputOf(work)),
-}))]));
+const begin = (work) => (name) => ({
+  server: name, build: buildOf(name), size_bytes: fs.statSync(pathOf(name)).size, work, calls: work === 'memory' ? HELD : 1,
+  wanted: Number(count), measured_by: measuredBy(inputOf(work)),
+});
 // A round goes through every work, so that a change in the load of the computer meets all of them.
 for (let round = 1; round <= Number(count); round++) {
   for (const work of works) {
-    await runRounds(file, round, begun[work], (row) => trial(row, wrong), (row) => [
+    await runRounds(file, round, takes(work), begin(work), (row) => trial(row, wrong), (row) => [
       row.work, row.server, row.failed ?? (row.work === 'memory' ? `${row.kb_per_codec.toFixed(1)} KB` : `${row.us_per_frame.toFixed(3)} us`),
     ]);
   }

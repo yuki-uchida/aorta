@@ -112,10 +112,10 @@ const [file, work, ...rest] = process.argv.slice(2);
 const [allocations, seconds, rounds] = rest.map(Number);
 const servers = rest.slice(3);
 if (!KEYS[work] || !servers.length) throw new Error('node bench.mjs FILE channel|indication|bulk|allocate|idle ALLOCATIONS SECONDS ROUNDS SERVER...');
-const begun = servers.map((server) => ({
+const begin = (server) => ({
   server, build: buildOf(server, PORT), size_bytes: bytesOf(server), work, allocations, seconds, measured_by: measuredBy(LOAD),
-}));
-await runRounds(file, rounds, begun, trial, (row) => [
+});
+await runRounds(file, rounds, servers, begin, trial, (row) => [
   path.basename(row.server), row.failed ?? `${row[KEYS[work]].toFixed(3)} ${KEYS[work]}, ${row.busy_mb.toFixed(2)} MB, p99 ${row.p99_us} us, lost ${row.lost}, others ${row.other_cores.toFixed(1)}`,
 ]);
 process.exit(0);
