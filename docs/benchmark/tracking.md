@@ -71,9 +71,22 @@ All numbers come from one Windows computer. The runners that GitHub hosts change
 `python -I tools/bench/nightly.py WORK 08:00` measures what changed on `public`, the branch that gets published. WORK is `BENCH_WORK`, with the builds of the rivals.
 
 - **When it runs.** The Windows task `aorta-nightly` starts it at 04:00. Nothing starts until nobody has touched the keyboard or the mouse for ten minutes.
-- **How long it takes.** A night without a change takes about a minute. After a change to all libraries it is about three and a half hours: ten minutes for `sound`, 20 for `web`, 30 for `evloop`, 35 for the TURN server, 65 for `rtc` and up to an hour for the voice agents.
+- **How long it takes.** A night without a change takes less than a minute. After a change to all libraries it is about three and a half hours: ten minutes for `sound`, 20 for `web`, 30 for `evloop`, 35 for the TURN server, 65 for `rtc` and up to an hour for the voice agents.
 - **When it stops.** At 08:00, and at the first touch of the keyboard or the mouse. Everything that it started ends with it. After ten minutes without a touch, or in the next night, it goes on with the trials that are there, if neither the libraries nor the benchmarks changed.
 - **What it leaves.** One commit for each session at `refs/bench/nightly`, which `git log refs/bench/nightly` shows. It pushes nothing. Each session is measured in a fresh checkout, `nightly-checkout` in WORK, and all of it gets there or nothing. So a crash or a power cut leaves nothing to repair, and no other checkout is touched. The next session throws `nightly-checkout` away with whatever is in it, so don't work there.
 - **Where it is started from.** Any checkout of this repository whose branch nobody switches at night. Only `nightly.py` itself comes from there.
 - **How the last night went** stands in `nightly.txt` in WORK, and on Mondays which releases of the others we haven't measured. `logs` has the details.
 - **What needs a person.** Merging with `git merge refs/bench/nightly`, a clash of its sessions with some that came from elsewhere, adding a new version of a rival with its notes, and a computer that got slower for good, such as after an update of Windows: then every session is refused until it gets another name in `BENCH_MACHINE`.
+
+This registers the task, in PowerShell and in the checkout that it shall be started from. It needs you to be signed in, but no administrator:
+
+```powershell
+$work = "C:\bench"  # The folder that is BENCH_WORK, from the drive on.
+$run = "--headless `"$(uv python find 3.12)`" -I `"$PWD\tools\bench\nightly.py`" `"$work`" 08:00"
+Register-ScheduledTask aorta-nightly `
+  -Action (New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -Argument $run) `
+  -Trigger (New-ScheduledTaskTrigger -Daily -At 04:00) `
+  -Settings (New-ScheduledTaskSettingsSet -Priority 5 -ExecutionTimeLimit 4:30:00 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
+```
+
+`-Priority 5` is that of a program that you start yourself. Without it a task and all that it starts get a lower one, and the numbers can't be compared with those of other sessions. `--headless` keeps a window from opening. `Disable-ScheduledTask aorta-nightly` ends it for a while and `Unregister-ScheduledTask aorta-nightly` for good.
