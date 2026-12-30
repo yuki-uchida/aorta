@@ -57,10 +57,9 @@ export function skewed(time, seconds, began) {
   return undefined;
 }
 
-/** The first digits of a hash of what is in `files`. */
-export const hashOf = (...files) => files.reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex').slice(0, 12);
 /** Tells apart what gives the work and measures it: the `files` of the load, and the meter. */
-export const measuredBy = (...files) => hashOf(...files, path.join(HERE, 'meter.py'));
+export const measuredBy = (...files) => [...files, path.join(HERE, 'meter.py')]
+  .reduce((hash, file) => hash.update(fs.readFileSync(file)), createHash('sha256')).digest('hex').slice(0, 12);
 
 /** How many processors were busy between two looks with neither the contestant nor what gave it work. */
 export const otherCores = (before, after) => {
@@ -108,14 +107,13 @@ export async function untilFree(port, isFree) {
 
 /** Waits until few other processors are busy, for `limit` ms at most, and says how long that took. */
 async function forQuiet(limit) {
-  if (limit <= 0) return 0;
   const began = Date.now();
-  for (;;) {
+  for (let waited = 0; waited < limit; waited = Date.now() - began) {
     const [busy, at] = [busySeconds(), Date.now()];
-    await sleep(Math.min(GLANCE_MS, limit));
-    const waited = Date.now() - began;
-    if ((busySeconds() - busy) / ((Date.now() - at) / 1000) <= MOST_OTHERS || waited >= limit) return waited;
+    await sleep(Math.min(GLANCE_MS, limit - waited));
+    if ((busySeconds() - busy) / ((Date.now() - at) / 1000) <= MOST_OTHERS) break;
   }
+  return Date.now() - began;
 }
 
 /** Drops the line that a run was writing when it was stopped. Its trial is made again. */
@@ -148,9 +146,9 @@ export async function rounds(file, count, names, begin, trial, summary) {
     for (let i = 0; i < wanting.length; i++) {
       const one = wanting[(first + i) % wanting.length];
       patience -= await forQuiet(patience);
+      const row = await trial({ round: of(one).length, wanted: count, ...one });
       // Someone may have built it again since the run began.
       checkSession([one, begin(nameOf(one))]);
-      const row = await trial({ round: of(one).length, wanted: count, ...one });
       row.failed ??= gapIn({ ...row, other_cores: row.other_cores ?? null });
       rows.push(row);
       fs.appendFileSync(file, `${JSON.stringify(row)}\n`);

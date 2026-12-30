@@ -42,10 +42,10 @@ test('a run goes on only with the same program, work, settings and load', async 
   }
 });
 
-test('a program that is built again during a run ends it', async () => {
+test('a program that is built again during a run ends it, and the trial that it may have changed is not kept', async () => {
   let build = 'b1';
   const from = (name) => ({ ...begin(name), build });
-  const trial = async (row) => { build = 'b2'; return quiet(row); };
+  const trial = async (row) => { if (row.round === 1) build = 'b2'; return quiet(row); };
   await assert.rejects(goOn({ from, trial }), (error) => error.left.trim().split('\n').length === 1);
 });
 
