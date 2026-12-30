@@ -14,7 +14,8 @@ import { LIBRARIES } from './libraries.mjs';
 const fileOf = (library) => path.join(ROOT, 'docs/benchmark/history', `${library}.jsonl`);
 /** Numbers of two computers never share a chart. */
 export const MACHINE = process.env.BENCH_MACHINE ?? `${os.cpus()[0].model.trim()}, ${os.version()}`;
-const round = (x) => Number(x.toPrecision(4));
+/** Finer than any number that is shown, or it would be rounded twice. */
+const round = (x) => Number(x.toPrecision(7));
 /** Fewer trials that did their work say too little. */
 const LEAST_TRIALS = 3;
 
@@ -63,10 +64,12 @@ export function addSession(library, rows, commits) {
   const session = Math.max(0, ...readHistory(library).map((row) => row.session)) + 1;
   const measured = new Set(rows.map(nameOf));
   const alsoIn = (commit, before) => git('log', '--format=%s', `${before}..${commit}^`, '--', ...LIBRARIES[library].paths).split('\n').filter(Boolean);
-  const ours = commits.map((commit, i) => ({
+  const ofCommit = (commit) => valuesOf(library, `aorta@${commit}`, rows);
+  // The changes in a commit without numbers belong to the next one that has some.
+  const ours = commits.filter((commit) => Object.keys(ofCommit(commit)).length).map((commit, i, kept) => ({
     session, machine: MACHINE, commit, date: git('show', '-s', '--format=%cs', commit), change: git('show', '-s', '--format=%s', commit),
-    also: i ? alsoIn(commit, commits[i - 1]) : [],
-    values: valuesOf(library, `aorta@${commit}`, rows),
+    also: i ? alsoIn(commit, kept[i - 1]) : [],
+    values: ofCommit(commit),
   }));
   const others = LIBRARIES[library].rivals.flatMap((rival) => {
     const { builds, releases } = aboutOf(library, rival);

@@ -9,12 +9,12 @@
 | aorta | **11.9** | **14.6** | **9.55** | **0.55** | **2.52** | **0.78** |
 | str0m 0.26.0 | 15.9 | 26.0 | 20.4 | 4.50 | 12.1 | 1.91 |
 | webrtc-rs 0.21.5 | 29.2 | 45.5 | 13.9 | 1.54 | 38.5 | 3.09 |
-| rustrtc 0.6.18 | 21.1 | 33.9 | 10.5 | 1.54 | 16.0 | 2.80 |
+| rustrtc 0.6.18 | 21.0 | 33.9 | 10.5 | 1.54 | 16.0 | 2.80 |
 | rtci 1.6.1 | 21.6 | 26.4 | 17.1 | 1.69 | 18.1 | 6.30 |
 | libpeer, commit 5b849de | 30.3 | 43.9 | 30.1 | 4.80 | 10.3 | 0.84 |
-| libdatachannel 0.25.0 | 38.3 | 64.3 | 42.4 | 2.27 | 15.5 | 1.85 |
-| Pion 4.2.32 | 38.5 | 92.0 | 70.8 | 4.33 | 35.5 | 10.1 |
-| aiortc 1.18.0 | 69.2 | 201 | 156 | 5.27 | 49.9 |  |
+| libdatachannel 0.25.0 | 38.3 | 64.3 | 42.4 | 2.28 | 15.5 | 1.85 |
+| Pion 4.2.32 | 38.5 | 92.0 | 70.9 | 4.33 | 35.5 | 10.1 |
+| aiortc 1.18.0 | 69.2 | 200 | 156 | 5.27 | 49.9 |  |
 | werift 0.29.4 | 106 | 128 | 107 | 10.7 | 129 |  |
 
 - **CPU** is the time that all threads of the program were running, Windows' own work for its sockets included.
@@ -26,28 +26,28 @@ aorta was ahead in every column, also against the older versions, and its ranges
 
 - **Audio** takes a quarter less than with str0m 0.26.0, and a sixth less than with str0m 0.9.0, the cheapest version of any other library.
 - **Short messages** take 44 % less than with str0m.
-- **Long messages** are the closest race: 9.55 ms (9.50 to 9.63) against 10.5 (10.4 to 10.6) with rustrtc, 9 % less. More than half of that is Windows sending packets, which costs everyone the same.
+- **Long messages** are the closest race: 9.55 ms (9.50 to 9.63) against 10.5 (10.4 to 10.6) with rustrtc, 9 % less.
 - **A new call** takes about a third of the time that it takes webrtc-rs and rustrtc.
 - **Memory** is a quarter of what libpeer needs, the next best.
 - **Size** is 7 % less than that of libpeer, which is written in C for microcontrollers.
 
 ## If you need one of the others
 
-Blood is too young for a product, so these numbers are also meant to help you choose among the others. We measured about a year of releases of each. Every change named here is larger than the spread of the trials, and [performance.md](performance.md) has them all.
+Blood is too young for a product, so these numbers are also meant to help you choose among the others. We measured about a year of releases of each. A change is named here if the trials of the two versions don't overlap, and [performance.md](performance.md) has them all.
 
 | | What stands out | What newer versions changed |
 | --- | --- | --- |
-| str0m | Costs the least for audio | From 0.21.0 to 0.26.0 a new call went from 1.9 to 4.5 ms and the program from 1.4 to 1.9 MB. Audio cost the same |
-| rtci | Messages cost as little as with str0m. The program is large, 6 MB even when it is built for size | 1.0.0 took a third off audio and messages. 1.6.1 costs the same |
+| str0m | Costs the least for audio | From 0.21.0 to 0.26.0 a new call went from 1.9 to 4.5 ms and the program from 1.35 to 1.91 MB. Long messages cost 9 % more. For audio the trials overlap |
+| rtci | Short messages cost about as little as with str0m. The program is large, 6 MB even when it is built for size | 1.0.0 took a third off audio and messages. The trials of 1.6.1 overlap with it |
 | rustrtc | Long messages cost the least | Long messages went from 13.8 to 10.5 ms per MB in a year. It needed a patch to ask a client for its certificate, and it can't tell text from binary messages |
 | webrtc-rs | Long messages cost little | 0.20.0, a rewrite, cut long messages from 31 to 11 ms per MB, but memory grew from 17 to 40 MB. 0.21.5 more than halved the cost of a new call, and made audio and messages 11 to 27 % dearer |
-| libpeer | The smallest program | The newest commit is 12 % smaller and needs 11 to 16 % more for messages. It takes a thread for each call, so it suits a device, not a server |
-| libdatachannel | About 20 threads, and more than twice the cost of str0m | 0.25.0 took 10 % off long messages. The rest hardly moved |
-| Pion | Audio costs as much as with libdatachannel, messages more | From 4.1.6 to 4.2.32, short messages went from 77 to 92 µs and long ones from 57 to 71 ms per MB |
+| libpeer | The smallest program | The newest commit is 12 % smaller, and needs 12 to 16 % more for messages and 18 % more for a new call |
+| libdatachannel | About 20 threads, and more than twice the cost of str0m | 0.24.5 needs 16 % more memory than 0.23.1. 0.25.0 took 10 % off long messages |
+| Pion | Audio costs about as much as with libdatachannel, messages more | From 4.1.6 to 4.2.32, short messages went from 77 to 92 µs and long ones from 57 to 71 ms per MB |
 | aiortc | One core is full with 5000 short messages a second | 1.18.0 needs 21 % more for long messages than 1.15.0 |
-| werift | Audio costs nearly 7 times as much as with str0m | Memory halved from 0.22.2 to 0.29.4, and short messages cost 17 % more than in 0.24.0 |
+| werift | Audio costs nearly 7 times as much as with str0m | Memory halved from 0.22.2 to 0.29.4, and short messages cost 18 % more than in 0.24.0 |
 
-What follows is our opinion and not a measurement. A server that handles many calls is well served by str0m if you can live with moving its bytes yourself, as you would with ours. If your product is in Go, C++, Python or TypeScript, stay with the library of that language: with a hundred calls, processor time is rarely what decides. Before all of this comes what we didn't measure: which features you need, who looks after the library, and whose cryptography it uses.
+What follows is our opinion and not a measurement. A server that handles many calls is well served by str0m if you can live with moving its bytes yourself, as you would with ours. libpeer is made for a device with a call of its own, not for a server. If your product is in Go, C++, Python or TypeScript, stay with the library of that language: with a hundred calls, processor time is rarely what decides. Before all of this comes what we didn't measure: which features you need, who looks after the library, and whose cryptography it uses.
 
 ## The same work for everyone
 
@@ -66,12 +66,12 @@ Audio is encrypted with AES-GCM by all but rustrtc, libpeer and the small libdat
 
 | | Version | Built with | Good to know |
 | --- | --- | --- | --- |
-| aorta | this commit | Blood 0.0.25, `--opt s --lto full` | one thread |
+| aorta | commit `49cb7a4` | Blood 0.0.25, `--opt s --lto full` | one thread |
 | str0m | 0.26.0 | Rust 1.96, Windows' own cryptography | Sans-I/O as we are, one thread |
 | webrtc-rs | 0.21.5 | Rust 1.96, Tokio, `ring` | one thread, which was cheaper than several. A UDP socket for each call |
 | rustrtc | 0.6.18 | Rust 1.96, Tokio | one thread, which was cheaper than several. One patch, see below |
 | rtci | 1.6.1 | Rust 1.96, `ring` | |
-| libpeer | commit `5b849de` | clang 21, Mbed TLS 4.1.0, libsrtp 2.4.2 | made for microcontrollers: one thread and one socket for each call. Four patches, see below |
+| libpeer | commit `5b849de` | clang 21, Mbed TLS 4.1.0, libsrtp 2.4.2 | made for microcontrollers. Each call has a socket of its own, and a thread of our echo program. Four patches, see below |
 | libdatachannel | 0.25.0 | MSVC 14.44, OpenSSL 3.6.5, the small one with Mbed TLS 3.6.8 | one UDP port for all calls, about 20 threads |
 | Pion | 4.2.32 | Go 1.27.5, `GOAMD64=v3` | without interceptors, so without RTCP reports and NACK, which an echo doesn't need |
 | aiortc | 1.18.0 | Python 3.12 | needs a whole core for the short messages |
@@ -109,6 +109,7 @@ You need Windows 11 with Git Bash, Node 24, Python 3.12, [uv](https://docs.astra
 ```sh
 cd tools/bench
 export BENCH_WORK=$PWD/work
+export BENCH_MACHINE="my computer"   # a new name, so that every version is measured and not only what is new
 node track.mjs build rtc      # downloads and builds every version of the others
 node track.mjs run rtc        # measures, and writes docs/performance.md
 node table.mjs ../../docs/benchmark/webrtc/trials.jsonl   # the medians and ranges of our trials again

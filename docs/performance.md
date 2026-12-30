@@ -16,16 +16,16 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 |  | Audio, 100 calls, µs of CPU per packet | Short messages, 100 calls, µs of CPU per message | Long messages, ms of CPU per MB | A new call, ms of CPU | Memory in 100 calls, MB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **aorta** | 11.9 (11.8 to 12.3) | 14.6 (14.1 to 14.8) | 9.55 (9.50 to 9.63) | 0.55 (0.55 to 0.56) | 2.52 (2.51 to 2.52) | 0.78 |
+| **aorta** | 11.9 (11.8 to 12.3) | 14.6 (14.1 to 14.7) | 9.55 (9.50 to 9.63) | 0.55 (0.55 to 0.56) | 2.52 (2.51 to 2.52) | 0.78 |
 | str0m 0.26.0 | 15.9 (14.9 to 16.8) | 26.0 (25.5 to 27.2) | 20.4 (20.0 to 20.7) | 4.50 (4.43 to 4.53) | 12.1 (11.8 to 12.2) | 1.91 |
-| webrtc-rs 0.21.5 | 29.2 (28.1 to 34.1) | 45.5 (44.9 to 46.4) | 13.9 (13.6 to 14.0) | 1.54 (1.50 to 1.58) | 38.5 (38.5 to 38.7) | 3.09 |
-| rustrtc 0.6.18 | 21.1 (19.7 to 22.4) | 33.9 (32.9 to 34.5) | 10.5 (10.4 to 10.6) | 1.54 (1.50 to 1.66) | 16.0 (16.0 to 16.1) | 2.80 |
-| rtci 1.6.1 | 21.6 (21.3 to 22.2) | 26.4 (25.7 to 26.6) | 17.1 (16.8 to 17.6) | 1.69 (1.68 to 1.83) | 18.1 (18.0 to 18.3) | 6.30 |
+| webrtc-rs 0.21.5 | 29.2 (28.1 to 34.1) | 45.5 (44.9 to 46.4) | 13.9 (13.6 to 14.0) | 1.54 (1.50 to 1.58) | 38.5 (38.4 to 38.7) | 3.09 |
+| rustrtc 0.6.18 | 21.0 (19.7 to 22.4) | 33.9 (32.9 to 34.5) | 10.5 (10.4 to 10.6) | 1.54 (1.50 to 1.66) | 16.0 (16.0 to 16.1) | 2.80 |
+| rtci 1.6.1 | 21.6 (21.3 to 22.2) | 26.4 (25.7 to 26.6) | 17.1 (16.8 to 17.5) | 1.69 (1.68 to 1.83) | 18.1 (18.0 to 18.3) | 6.30 |
 | libpeer 2026-08-23-5b849de | 30.3 (30.2 to 32.5) | 43.9 (43.7 to 45.2) | 30.1 (30.0 to 30.2) | 4.80 (4.73 to 4.88) | 10.3 (10.2 to 10.4) | 0.84 |
-| libdatachannel 0.25.0 | 38.3 (37.0 to 41.7) | 64.3 (62.7 to 64.6) | 42.4 (41.9 to 42.9) | 2.27 (2.15 to 2.44) | 15.5 (15.4 to 15.6) | 1.85 |
-| pion 4.2.32 | 38.5 (36.6 to 42.4) | 92.0 (89.2 to 96.7) | 70.8 (69.8 to 75.2) | 4.33 (4.16 to 4.39) | 35.5 (35.1 to 67.4) | 10.1 |
-| aiortc 1.18.0 | 69.2 (68.4 to 72.3) | 201 (200 to 201) | 156 (154 to 167) | 5.27 (5.16 to 6.02) | 49.9 (49.5 to 50.1) |  |
-| werift 0.29.4 | 106 (104 to 107) | 128 (127 to 131) | 107 (104 to 109) | 10.7 (10.5 to 11.2) | 129 (128 to 129) |  |
+| libdatachannel 0.25.0 | 38.3 (37.0 to 41.7) | 64.3 (62.7 to 64.6) | 42.4 (41.9 to 42.9) | 2.28 (2.15 to 2.44) | 15.5 (15.4 to 15.6) | 1.85 |
+| pion 4.2.32 | 38.5 (36.6 to 42.3) | 92.0 (89.2 to 96.7) | 70.9 (69.8 to 75.2) | 4.33 (4.16 to 4.39) | 35.5 (35.1 to 67.4) | 10.1 |
+| aiortc 1.18.0 | 69.2 (68.4 to 72.3) | 200 (200 to 201) | 156 (154 to 167) | 5.27 (5.16 to 6.02) | 49.9 (49.5 to 50.1) |  |
+| werift 0.29.4 | 106 (104 to 107) | 128 (127 to 130) | 107 (103 to 109) | 10.7 (10.5 to 11.2) | 129 (128 to 129) |  |
 
 <details><summary>What we changed</summary>
 
@@ -37,7 +37,7 @@ An effect is named where the trials before and after the change don't overlap. W
 | 2 | 2026-12-29 | [f10b675](../../../commit/f10b675) | Let data take the SACK along, and answer packets that came together with one | data −18 %, bulk −30 % |
 | 3 | 2026-12-29 | [294ff6d](../../../commit/294ff6d) | Compute the checksums of SCTP and STUN with small tables<br>Open a data channel whose answer has zeros behind it, as Pion sends | bulk +4 %, size −3 % |
 | 4 | 2026-12-29 | [f8addde](../../../commit/f8addde) | Make X25519 public keys without a table of 28 KB | connect +3 %, size −4 % |
-| 5 | 2026-12-29 | [839f839](../../../commit/839f839) | Keep what SCTP waits for in sorted lists instead of trees and maps | memory −3 %, size −7 % |
+| 5 | 2026-12-29 | [839f839](../../../commit/839f839) | Keep what SCTP waits for in sorted lists instead of trees and maps | memory −2 %, size −7 % |
 | 6 | 2026-12-29 | [55f3b28](../../../commit/55f3b28) | Take ECDH's scalar five bits at a time with signed digits<br>Verify P-256 signatures with one joint multiplication that may take its own time<br>Make multiples of the P-256 generator with a signed comb<br>Invert in the P-256 fields with far fewer multiplications<br>Multiply in the P-256 field with a reduction made for its prime, and square with fewer products | connect −30 %, size −10 % |
 | 7 | 2026-12-29 | [050cfac](../../../commit/050cfac) | Encrypt SRTP's old profile two AES blocks at a time with byte shuffles<br>Hash the HMAC pads of SRTP's old profile once for each key<br>Add SRTP and SRTCP with AEAD_AES_128_GCM (RFC 7714)<br>Say where P-256's constant-time code ends, and which functions carry RustCrypto's steps | audio −28 %, memory +10 %, size +2 % |
 | 8 | 2026-12-29 | [f25829b](../../../commit/f25829b) | Compute the checksum of a full SCTP packet in three parts at once |  |
@@ -81,7 +81,7 @@ An effect is named where the trials before and after the change don't overlap. W
 | rustrtc 0.3.80 | 2026-06-20 | audio −18 %, data +11 %, bulk −6 %, connect −30 %, memory −21 %, size +71 % |  |
 | rustrtc 0.6.18 | 2026-12-18 | data −3 %, bulk −19 %, memory +19 %, size +14 % | Faster SRTP and a leaner SCTP send path (0.6.6), and fewer allocations and no blocking reception reports on the RTP relay path (0.6.11). [source](https://github.com/restsend/rustrtc/blob/main/CHANGELOG.md) |
 | rtci 0.5.0 | 2026-11-30 |  |  |
-| rtci 1.0.0 | 2026-12-14 | audio −34 %, data −32 %, bulk −35 %, connect −9 %, memory −23 %, size +19 % | Names zero-allocation RTP header parsing and writing (0.7.0), higher SCTP throughput over wide-area paths, and a faster TURN server. [source](https://github.com/rtci-dev/rtci/blob/master/CHANGELOG.md) |
+| rtci 1.0.0 | 2026-12-14 | audio −34 %, data −32 %, bulk −35 %, connect −10 %, memory −23 %, size +19 % | Names zero-allocation RTP header parsing and writing (0.7.0), higher SCTP throughput over wide-area paths, and a faster TURN server. [source](https://github.com/rtci-dev/rtci/blob/master/CHANGELOG.md) |
 | rtci 1.6.1 | 2026-12-29 | none beyond the noise |  |
 | libpeer 2025-08-22-db70286 | 2025-08-22 |  |  |
 | libpeer 2025-09-29-9319aa4 | 2025-09-29 | none beyond the noise | libpeer has no changelog; the commits since the one before are fixes. [source](https://github.com/sepfy/libpeer/commits/9319aa4) |
@@ -111,11 +111,11 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 |  | Audio over channels, 100 clients, µs of CPU per packet | Audio in indications, 100 clients, µs of CPU per packet | As much as goes through, ms of CPU per MB | Lost in that, % of the packets | A new relay, ms of CPU | Memory for one of 1000 relays, KB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **aorta** | 13.2 (12.9 to 13.4) | 13.2 (13.2 to 13.2) | 7.05 (6.92 to 7.13) | 2.63 (2.55 to 2.64) | 0.18 (0.18 to 0.18) | 1.08 (1.08 to 1.08) | 0.45 |
+| **aorta** | 13.2 (12.9 to 13.4) | 13.2 (13.2 to 13.2) | 7.05 (6.92 to 7.14) | 2.63 (2.55 to 2.64) | 0.18 (0.18 to 0.18) | 1.08 (1.08 to 1.08) | 0.45 |
 | coturn 4.19.2 | 25.2 (24.9 to 25.5) | 27.3 (27.0 to 27.7) | 7.11 (6.95 to 7.60) | 0.00 | 0.46 (0.45 to 0.46) | 23.7 (23.5 to 23.7) | 7.45 |
-| violet 1.7.6 | 59.1 (58.8 to 60.0) | 59.9 (59.1 to 62.3) | 8.64 (8.59 to 8.75) | 0.00 | 0.26 (0.26 to 0.27) | 6.33 (6.32 to 6.34) | 0.22 |
-| webrtc-rs 0.17.5 | 25.1 (24.3 to 25.2) | 26.7 (26.4 to 28.9) | 8.67 (8.65 to 8.78) | 0.00 | 1.07 (1.07 to 1.08) | 75.1 (75.1 to 75.1) | 1.03 |
-| pion 5.1.5 | 22.1 (21.8 to 23.3) | 26.4 (26.0 to 26.9) | 11.4 (10.6 to 11.9) | 0.00 | 0.40 (0.39 to 0.40) | 25.1 (24.7 to 25.5) | 4.00 |
+| libjuice 1.7.6 | 59.1 (58.8 to 59.9) | 59.9 (59.1 to 62.3) | 8.64 (8.59 to 8.75) | 0.00 | 0.26 (0.26 to 0.27) | 6.33 (6.32 to 6.34) | 0.22 |
+| webrtc-rs 0.17.5 | 25.0 (24.3 to 25.2) | 26.7 (26.4 to 29.0) | 8.67 (8.65 to 8.78) | 0.00 | 1.07 (1.07 to 1.08) | 75.1 (75.1 to 75.1) | 1.03 |
+| pion 5.1.5 | 22.1 (21.8 to 23.3) | 26.4 (26.0 to 26.8) | 11.4 (10.6 to 11.9) | 0.00 | 0.40 (0.39 to 0.40) | 25.0 (24.7 to 25.5) | 4.00 |
 | node-turn 0.0.6 |  | 54.8 (54.0 to 56.0) |  |  |  |  |  |
 
 <details><summary>What we changed</summary>
@@ -141,7 +141,7 @@ An effect is named where the trials before and after the change don't overlap. W
 |  | Written in | License | Newest measured | Released |
 | --- | --- | --- | --- | --- |
 | [coturn](https://github.com/coturn/coturn) | C | BSD-3-Clause | 4.19.2 | 2026-11-18 |
-| [violet](https://github.com/paullouisageneau/libjuice) | C | MPL-2.0 | 1.7.6 | 2026-11-29 |
+| [libjuice](https://github.com/paullouisageneau/libjuice) | C | MPL-2.0 | 1.7.6 | 2026-11-29 |
 | [webrtc-rs](https://github.com/webrtc-rs/webrtc) | Rust | MIT OR Apache-2.0 | 0.17.5 | 2026-12-25 |
 | [pion](https://github.com/pion/turn) | Go | MIT | 5.1.5 | 2026-12-24 |
 | [node-turn](https://github.com/Atlantis-Software/node-turn) | JavaScript | MIT | 0.0.6 | 2020-09-25 |
@@ -153,12 +153,12 @@ An effect is named where the trials before and after the change don't overlap. W
 | coturn 4.7.0 | 2025-05-30 |  |  |
 | coturn 4.14.0 | 2026-06-21 | memory −3 % | Since 4.7.0: 4.8.0 checks packets faster, and 4.10.0 and 4.11.0 removed locks, allocations and redundant checks from the relaying path. [source](https://github.com/coturn/coturn/releases/tag/4.11.0) |
 | coturn 4.19.2 | 2026-11-18 | memory +6 %, size +1 % | Since 4.14.0: 4.16.0 bounds memory under floods of unauthenticated requests and 4.17.0 answers Binding requests on a faster path. [source](https://github.com/coturn/coturn/releases/tag/4.17.0) |
-| violet 1.5.9 | 2025-02-14 |  |  |
-| violet 1.7.2 | 2026-05-27 | allocate −2 % | The changelogs since 1.5.9 say nothing about the speed, memory or size of the TURN server. [source](https://github.com/paullouisageneau/libjuice/releases) |
-| violet 1.7.6 | 2026-11-29 | none beyond the noise | Caches the socket family instead of asking for it on every send. [source](https://github.com/paullouisageneau/libjuice/pull/385) |
+| libjuice 1.5.9 | 2025-02-14 |  |  |
+| libjuice 1.7.2 | 2026-05-27 | allocate −2 % | The changelogs since 1.5.9 say nothing about the speed, memory or size of the TURN server. [source](https://github.com/paullouisageneau/libjuice/releases) |
+| libjuice 1.7.6 | 2026-11-29 | none beyond the noise | Caches the socket family instead of asking for it on every send. [source](https://github.com/paullouisageneau/libjuice/pull/385) |
 | webrtc-rs 0.10.0 | 2025-05-14 |  |  |
 | webrtc-rs 0.17.2 | 2026-07-20 | size −1 % | Its changelog says nothing about speed, memory or size. [source](https://github.com/webrtc-rs/webrtc/blob/v0.17.x/turn/CHANGELOG.md) |
-| webrtc-rs 0.17.5 | 2026-12-25 | allocate +229 %, memory +528 %, size +30 % | The changelog says nothing; in the source the receive buffer of each relay grew from 1500 to 65535 bytes. [source](https://docs.rs/turn/0.17.5/src/turn/allocation/mod.rs.html) |
+| webrtc-rs 0.17.5 | 2026-12-25 | allocate +229 %, memory +527 %, size +30 % | The changelog says nothing; in the source the receive buffer of each relay grew from 1500 to 65535 bytes. [source](https://docs.rs/turn/0.17.5/src/turn/allocation/mod.rs.html) |
 | pion 4.0.1 | 2025-04-17 |  |  |
 | pion 5.0.10 | 2026-06-09 | indication +9 %, allocate +21 %, memory +15 %, size +8 % | The changelogs since 4.0.1 say nothing about speed, memory or size. [source](https://github.com/pion/turn/releases/tag/v5.0.0) |
 | pion 5.1.5 | 2026-12-24 | none beyond the noise | The changelogs since 5.0.10 say nothing about the server's speed, memory or size. [source](https://github.com/pion/turn/releases) |

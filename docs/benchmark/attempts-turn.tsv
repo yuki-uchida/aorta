@@ -1,5 +1,5 @@
 n	change	metric	before	after	kept	note
-1	Pause of 0.5 ms between waits with 32 sockets or more on Windows	channel, 100 allocations, us/packet	69.5	28.3	yes	-59%; 1 ms gave 26.7 but a longer delay; round trip p99 0.36 -> 1.4 ms
+1	Pause of 0.5 ms between waits with 32 sockets or more on Windows	channel, 100 allocations, us/packet	69.5	28.3	yes	-59%; 1 ms gave 26.7 but a longer delay; 99 % delay through the server 0.36 -> 1.4 ms
 2	Read the shared UDP socket again after every 16 datagrams of the others	bulk, packets lost in 3 s	6170	5100	no	the loss comes from bursts larger than the 64 KB that Windows holds for a socket; std has no way to ask for more without FFI
 3	At most 2 KB from one TCP client in a turn, 64 new connections in a turn, requests of the app taken all at once	answers over UDP while 1 and 8 strangers flood over TCP, %	61 to 84 and 8 to 11	100 and 100	yes	for safety; adds 1.5 KB to the program
 -	A larger receive buffer for the shared UDP socket	bulk, lost packets	-	-	not tried	Windows gives 64 KB, and changing it needs FFI, which the libraries don't use

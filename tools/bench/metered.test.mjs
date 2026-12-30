@@ -18,11 +18,11 @@ const done = (more) => ({ ...begin('a'), wanted: 3, us: 1, other_cores: 0, ...mo
 const linesOf = (rows) => rows.map((row) => `${JSON.stringify(row)}\n`).join('');
 
 /** Goes on with a file that holds `text`, and returns its trials after that. */
-async function goOn({ text = '', count = 3, names = ['a'], from = begin, trial = quiet }) {
+async function goOn({ text = '', count = 3, names = ['a'], from = begin, trial = quiet, summary = () => [] }) {
   const file = path.join(folder, `${Math.random()}.jsonl`);
   fs.writeFileSync(file, text);
   try {
-    await rounds(file, count, names, from, trial, () => []);
+    await rounds(file, count, names, from, trial, summary);
   } catch (error) {
     error.left = fs.readFileSync(file, 'utf8');
     throw error;
@@ -47,6 +47,14 @@ test('a program that is built again during a run ends it, and the trial that it 
   const from = (name) => ({ ...begin(name), build });
   const trial = async (row) => { if (row.round === 1) build = 'b2'; return quiet(row); };
   await assert.rejects(goOn({ from, trial }), (error) => error.left.trim().split('\n').length === 1);
+});
+
+test('a program that is another one only while a trial begins ends the run, too', async () => {
+  let build = 'b1';
+  const from = (name) => ({ ...begin(name), build });
+  const trial = async (row) => { build = 'b1'; return quiet(row); };
+  const summary = () => { build = 'b2'; return []; };
+  await assert.rejects(goOn({ from, trial, summary }), (error) => error.left.trim().split('\n').length === 1);
 });
 
 test('trials that do not say how many programs gave the work go only with their like', () => {

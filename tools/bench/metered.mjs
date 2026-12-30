@@ -146,9 +146,11 @@ export async function rounds(file, count, names, begin, trial, summary) {
     for (let i = 0; i < wanting.length; i++) {
       const one = wanting[(first + i) % wanting.length];
       patience -= await forQuiet(patience);
+      // Someone may have built it again since the run began, or may do so during the trial.
+      const checkSame = () => checkSession([one, begin(nameOf(one))]);
+      checkSame();
       const row = await trial({ round: of(one).length, wanted: count, ...one });
-      // Someone may have built it again since the run began.
-      checkSession([one, begin(nameOf(one))]);
+      checkSame();
       row.failed ??= gapIn({ ...row, other_cores: row.other_cores ?? null });
       rows.push(row);
       fs.appendFileSync(file, `${JSON.stringify(row)}\n`);

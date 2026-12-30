@@ -1,4 +1,4 @@
-{ "name": "violet", "language": "C", "license": "MPL-2.0", "site": "https://github.com/paullouisageneau/libjuice",
+{ "name": "libjuice", "language": "C", "license": "MPL-2.0", "site": "https://github.com/paullouisageneau/libjuice",
   "newest": "tags:paullouisageneau/libjuice", "builds": ["violet", "violet_small"],
   "changed": "Nothing: every version is built as published, with the same main.c. When many relays come and go it sometimes answers a release with error 437, seen in 1.5.9 and 1.7.6.",
   "releases": {
