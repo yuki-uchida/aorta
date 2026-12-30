@@ -1,0 +1,183 @@
+namespace rtc
+
+@derive(Copy, Eq, Hash)
+priv enum CallStage { Waiting, Checked, Handshaking, Up, Closed }
+
+@derive(Copy, Eq, Hash)
+priv struct CallView {
+    stage: CallStage,
+    connections: u64 = 0,
+    audio: u64 = 0,
+    reason: Option<CloseReason> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum CallInput { Check, Hello, Cookie, Finish, Audio, Expire }
+
+@derive(Copy)
+priv struct CallModel {}
+
+impl verify.Model<CallView, CallInput> for CallModel {
+    fn init(_m: Self, mut out: Vec<CallView>) {
+        out.push(CallView { stage: .Waiting })
+    }
+
+    fn actions(_m: Self, _s: CallView, mut out: Vec<CallInput>) {
+        out.push(.Check)
+        out.push(.Hello)
+        out.push(.Cookie)
+        out.push(.Finish)
+        out.push(.Audio)
+        out.push(.Expire)
+    }
+
+    fn step(_m: Self, s: CallView, a: CallInput) -> Option<CallView> {
+        let next = s
+        if s.stage == .Closed { return .Some(next) }
+        match a {
+            .Check => if s.stage == .Waiting { next.stage = .Checked },
+            .Hello => {},
+            .Cookie => if s.stage == .Checked { next.stage = .Handshaking },
+            .Finish => if s.stage == .Handshaking {
+                next.stage = .Up
+                next.connections += 1
+            },
+            .Audio => if s.stage == .Up { next.audio = 1 },
+            .Expire => {
+                next.reason = .Some(if s.stage == .Up { CloseReason.StunTimeout } else { CloseReason.HandshakeTimeout })
+                next.stage = .Closed
+            },
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: CallView, mut broken: Vec<verify.FailureId>) {
+        if s.audio > s.connections || s.connections > 1 {
+            broken.push(verify.FailureId.invariant("media", .Custom("audio requires a single connection")))
+        }
+        if s.stage != .Closed && (s.stage == .Up) != (s.connections == 1) {
+            broken.push(verify.FailureId.invariant("connect", .Custom("only a completed handshake connects")))
+        }
+        if (s.stage == .Closed) != (s.reason is .Some(_)) {
+            broken.push(verify.FailureId.invariant("close", .Custom("only closed calls have a reason")))
+        }
+    }
+}
+
+impl verify.Named<CallInput> for CallModel {
+    fn action_name(_m: Self, a: CallInput) -> str {
+        match a {
+            .Check => "stun",
+            .Hello => "client_hello",
+            .Cookie => "client_hello_with_cookie",
+            .Finish => "client_finish",
+            .Audio => "audio",
+            .Expire => "expire",
+        }
+    }
+}
+
+priv struct CallReplay {
+    initial: Peer,
+    peer: Peer,
+    identity: Identity,
+    from: Addr,
+    flights: Vec<Vec<Transmit>>,
+    now: u64,
+    view: CallView,
+}
+
+// Keep one deterministic exchange so the same valid audio can arrive before
+// or after the handshake. The two ClientHellos include the cookie round trip.
+priv fn call_replay() -> CallReplay fails { BadSdp } {
+    let identity = pt_identity(2)
+    let b = FakeBrowser.new(pt_bytes32(42), pt_browser_addr(40000))
+    let answered = pt_answer(identity, b.offer(), pt_entropy(2), 0)?
+    b.accept(answered.sdp)?
+    let p = answered.peer.clone()
+    let flights: Vec<Vec<Transmit>> = []
+    let outgoing: Vec<Transmit> = []
+    b.start(0, mut outgoing)
+    for _ in 0..4 {
+        let replies: Vec<Transmit> = []
+        let events: Vec<PeerEvent> = []
+        for tx in outgoing { p.receive(0, identity, b.addr(), tx.bytes.view_of(), mut replies, mut events) }
+        flights.push(std.mem.replace<Vec<Transmit>>(mut outgoing, []))
+        for tx in replies { b.receive(0, tx.bytes.view_of(), mut outgoing) }
+    }
+    b.send(b"voice", mut outgoing)
+    flights.push(outgoing)
+    CallReplay {
+        initial: answered.peer.clone(), peer: answered.peer, identity, from: b.addr(), flights,
+        now: 0, view: CallView { stage: .Waiting },
+    }
+}
+
+impl verify.Sut<CallView, CallInput> for CallReplay {
+    fn reset(mut r: Self) {
+        r.peer = r.initial.clone()
+        r.now = 0
+        r.view = CallView { stage: .Waiting }
+    }
+
+    fn apply(mut r: Self, a: CallInput) fails { verify.Refused } {
+        let out: Vec<Transmit> = []
+        let events: Vec<PeerEvent> = []
+        let closed = r.peer.closed
+        if a == .Expire {
+            r.now = 30 * PT_SEC
+            r.peer.tick(r.now, mut out, mut events)
+        } else {
+            let index: u64 = match a {
+                .Check => 0,
+                .Hello => 1,
+                .Cookie => 2,
+                .Finish => 3,
+                .Audio => 4,
+                .Expire => fail verify.Refused {},
+            }
+            for tx in r.flights[index] {
+                r.peer.receive(r.now, r.identity, r.from, tx.bytes.view_of(), mut out, mut events)
+            }
+        }
+        if closed && (!out.is_empty() || !events.is_empty()) { fail verify.Refused {} }
+        if !closed && a == .Hello && r.peer.paths.has(r.from) && r.peer.associations[0].dtls.awaits_hello() {
+            if out.len() != 1 || out[0].bytes.len() > r.flights[1][0].bytes.len() { fail verify.Refused {} }
+        }
+        if !r.peer.paths.has(r.from) && !out.is_empty() { fail verify.Refused {} }
+        for event in events {
+            match event {
+                .Connected => r.view.connections += 1,
+                .Audio { payload, .. } => {
+                    if !std.bytes.eq(payload.view_of(), b"voice") { fail verify.Refused {} }
+                    r.view.audio += 1
+                },
+                .Closed { why } => {
+                    if r.view.reason is .Some(_) { fail verify.Refused {} }
+                    r.view.reason = .Some(why)
+                },
+                _ => fail verify.Refused {},
+            }
+        }
+    }
+
+    fn observe(r: Self) -> CallView {
+        let v = r.view
+        v.stage = if r.peer.closed { .Closed }
+            else if r.peer.associations[0].media is .Some(_) { .Up }
+            else if !r.peer.associations[0].dtls.awaits_hello() { .Handshaking }
+            else if r.peer.paths.has(r.from) { .Checked }
+            else { .Waiting }
+        v
+    }
+}
+
+test "one call connects before delivering audio and stays silent after expiry" {
+    let sp = verify.spec<CallModel, CallView, CallInput>(CallModel {})
+    let space = sp.explore(.{ name: "peer_call", deadlock: true })
+    assert space.states_len() == 8
+    assert space.generated_edges() == 48
+    let replay = call_replay()?
+    for flight in replay.flights { assert !flight.is_empty() }
+    sp.conform(space, mut replay, .{ name: "peer_call" })
+}
