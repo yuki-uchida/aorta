@@ -1,0 +1,249 @@
+/// Proves how a lite `rtc.Ice` picks the peer's address, over every order of events in a small
+/// scope: two addresses, checks with and without a nomination, a nomination under a wrong
+/// password, media, a lost address, and time in steps of 10 seconds up to the end of consent.
+/// Each state holds the reply to the last event, so conformance compares what is sent as well.
+namespace rtc
+
+priv const PICK_UNIT_NS: u64 = 10_000_000_000
+/// Consent lasts 30 seconds (RFC 7675, section 5.1).
+priv const PICK_CONSENT_UNITS: u64 = 3
+priv const PICK_ADDRS: u64 = 2
+
+@derive(Copy, Eq, Hash)
+priv enum PickPeer {
+    Unknown,
+    Checked,
+    Nominated,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum PickSent {
+    Nothing,
+    Success { to: u64, nominated: bool },
+    Unexpected,
+}
+
+/// `unused` is true once the address in use has not asked for 10 seconds, and `left` counts the
+/// steps until consent ends.
+@derive(Eq, Hash)
+priv struct PickState {
+    priv peers: Vec<PickPeer>,
+    priv selected: Option<u64>,
+    priv unused: bool,
+    priv left: u64,
+    priv sent: PickSent,
+}
+
+@derive(Copy, Eq)
+priv enum PickAct {
+    Request { from: u64, nominates: bool },
+    WrongKey { from: u64 },
+    Media { from: u64 },
+    Forget { addr: u64 },
+    Wait,
+}
+
+@derive(Copy)
+priv struct PickModel {
+    priv forget_keeps_selected: bool = false,
+}
+
+priv fn pick_start() -> PickState {
+    PickState { peers: [.Unknown, .Unknown], selected: .None, unused: false, left: PICK_CONSENT_UNITS, sent: .Nothing }
+}
+
+priv fn pick_request(mut s: PickState, from: u64, nominates: bool) {
+    if s.left == 0 { return }
+    if nominates {
+        s.peers[from] = .Nominated
+    } else if s.peers[from] == .Unknown {
+        s.peers[from] = .Checked
+    }
+    let has_moved = s.peers[from] == .Nominated && (s.selected is .None || s.unused)
+    if nominates || has_moved { s.selected = .Some(from) }
+    if s.selected == .Some(from) { s.unused = false }
+    if s.selected is .None || s.selected == .Some(from) { s.left = PICK_CONSENT_UNITS }
+    s.sent = .Success { to: from, nominated: nominates }
+}
+
+priv fn pick_step(m: PickModel, before: PickState, a: PickAct) -> PickState {
+    let s = before.clone()
+    s.sent = .Nothing
+    match a {
+        .Request { from, nominates } => pick_request(mut s, from, nominates),
+        .WrongKey { .. } | .Media { .. } => {},
+        .Forget { addr } => {
+            s.peers[addr] = .Unknown
+            if s.selected == .Some(addr) && !m.forget_keeps_selected {
+                s.selected = .None
+                s.unused = false
+            }
+        },
+        .Wait => {
+            s.left = s.left.saturating_sub(1)
+            s.unused = s.selected is .Some(_)
+        },
+    }
+    s
+}
+
+impl verify.Model<PickState, PickAct> for PickModel {
+    fn init(_m: PickModel, mut out: Vec<PickState>) {
+        out.push(pick_start())
+    }
+
+    fn actions(_m: PickModel, _s: PickState, mut out: Vec<PickAct>) {
+        for addr in 0..PICK_ADDRS {
+            out.push(.Request { from: addr, nominates: false })
+            out.push(.Request { from: addr, nominates: true })
+            out.push(.WrongKey { from: addr })
+            out.push(.Media { from: addr })
+            out.push(.Forget { addr })
+        }
+        out.push(.Wait)
+    }
+
+    fn step(m: PickModel, s: PickState, a: PickAct) -> Option<PickState> {
+        .Some(pick_step(m, s, a))
+    }
+
+    fn check(_m: PickModel, s: PickState, mut broken: Vec<verify.FailureId>) {
+        if s.selected is .Some(i) && s.peers[i] != .Nominated {
+            broken.push(verify.FailureId.invariant("selected", .Custom("only a nominated address that is still known is used")))
+        }
+        if s.unused && s.selected is .None {
+            broken.push(verify.FailureId.invariant("unused", .Custom("only an address in use can be unused")))
+        }
+        let .Success { to, nominated } = s.sent else { return }
+        if s.left == 0 || s.peers[to] == .Unknown {
+            broken.push(verify.FailureId.invariant("reply", .Custom("only a live agent answers, and it then knows the address")))
+        }
+        if nominated && s.selected != .Some(to) {
+            broken.push(verify.FailureId.invariant("nomination", .Custom("a nomination is followed at once")))
+        }
+        let is_in_hand = s.selected is .None || s.selected == .Some(to)
+        if is_in_hand && (s.left != PICK_CONSENT_UNITS || s.unused) {
+            broken.push(verify.FailureId.invariant("consent", .Custom("a check of the address in use renews consent")))
+        }
+    }
+}
+
+impl verify.Named<PickAct> for PickModel {
+    fn action_name(_m: PickModel, a: PickAct) -> str {
+        match a {
+            .Request { from, nominates } => "request ${from} ${nominates}",
+            .WrongKey { from } => "wrong key ${from}",
+            .Media { from } => "media ${from}",
+            .Forget { addr } => "forget ${addr}",
+            .Wait => "wait",
+        }
+    }
+}
+
+/// The real agent. `signs_wrong_key_right` is a broken caller whose forged nomination carries the
+/// right password.
+priv struct PickSut {
+    priv signs_wrong_key_right: bool,
+    priv ice: Ice,
+    priv now: u64,
+    priv sent: PickSent,
+}
+
+priv fn pick_addr(i: u64) -> Addr {
+    Addr { ip: [192, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], port: 5000 + i.to_u16() }
+}
+
+priv fn pick_ours() -> IceLogin { IceLogin { ufrag: "lite", password: "password-of-the-lite-side" } }
+
+priv fn pick_theirs() -> IceLogin { IceLogin { ufrag: "full", password: "password-of-the-full-side" } }
+
+priv fn pick_agent() -> Ice { Ice.new(.Lite, pick_ours(), pick_theirs(), [], [0; 32], 0) }
+
+priv fn PickSut.request(mut sut: PickSut, from: u64, nominates: bool, password: str) {
+    let check = Check {
+        transaction: [from.to_u8(); 12], priority: 1, tie_breaker: 1, controlling: true, use_candidate: nominates,
+    }
+    let request = std.bytes.Bytes.new()
+    write_binding_request(mut request, check, "lite:full", password)
+    let out: Vec<Transmit> = []
+    sut.ice.receive(sut.now, pick_addr(from), request.view_of(), mut out)
+    if out.is_empty() { return }
+    sut.sent = .Unexpected
+    if out.len() != 1 || out[0].to != pick_addr(from) { return }
+    let .Some(reply) = read_binding_response(out[0].bytes, pick_ours().password) else { return }
+    if reply.error is .None && reply.transaction == check.transaction {
+        sut.sent = .Success { to: from, nominated: nominates }
+    }
+}
+
+impl verify.Sut<PickState, PickAct> for PickSut {
+    fn reset(mut sut: PickSut) {
+        sut.ice = pick_agent()
+        sut.now = 0
+        sut.sent = .Nothing
+    }
+
+    fn apply(mut sut: PickSut, a: PickAct) fails { verify.Refused } {
+        sut.sent = .Nothing
+        match a {
+            .Request { from, nominates } => sut.request(from, nominates, pick_ours().password),
+            .WrongKey { from } => {
+                let password = if sut.signs_wrong_key_right { pick_ours().password } else { pick_theirs().password }
+                sut.request(from, true, password)
+            },
+            .Media { from } => sut.ice.heard_from(sut.now, pick_addr(from)),
+            .Forget { addr } => sut.ice.forget(sut.now, pick_addr(addr)),
+            .Wait => {
+                sut.now += PICK_UNIT_NS
+                let out: Vec<Transmit> = []
+                sut.ice.tick(sut.now, mut out)
+                if !out.is_empty() { sut.sent = .Unexpected }
+            },
+        }
+    }
+
+    fn observe(sut: PickSut) -> PickState {
+        let ice = sut.ice
+        let peers: Vec<PickPeer> = []
+        let selected: Option<u64> = .None
+        for i in 0..PICK_ADDRS {
+            let addr = pick_addr(i)
+            let peer: PickPeer = if !ice.has(addr) {
+                .Unknown
+            } else if ice.valid.any(|v| v.addr == addr && v.usable) {
+                .Nominated
+            } else {
+                .Checked
+            }
+            peers.push(peer)
+            if ice.selected() == .Some(addr) { selected = .Some(i) }
+        }
+        let unused = selected is .Some(_) && ice.used_at is .Some(at) && sut.now >= at + PICK_UNIT_NS
+        let left: u64 = if ice.deadline() is .Some(at) { at.saturating_sub(sut.now) / PICK_UNIT_NS } else { 0 }
+        let is_off = ice.expired(sut.now) != (left == 0) || (selected is .None && ice.selected() is .Some(_))
+        let sent: PickSent = if is_off { .Unexpected } else { sut.sent }
+        PickState { peers, selected, unused, left, sent }
+    }
+}
+
+priv fn pick_sut(signs_wrong_key_right: bool) -> PickSut {
+    PickSut { signs_wrong_key_right, ice: pick_agent(), now: 0, sent: .Nothing }
+}
+
+test "a lite agent picks only a nominated address in every order of events" {
+    let sp = verify.spec<PickModel, PickState, PickAct>(PickModel {})
+    let space = sp.explore(.{ name: "ice_lite_pick", deadlock: true })
+    let sut = pick_sut(false)
+    sp.conform(space, mut sut, .{ name: "ice_lite_pick" })
+}
+
+test "the proof catches a lost address that stays in use and a forged nomination that counts" {
+    let sp = verify.spec<PickModel, PickState, PickAct>(PickModel {})
+    let space = sp.explore(.{ name: "ice_lite_pick" })
+    let forged = pick_sut(true)
+    let kept = verify.spec<PickModel, PickState, PickAct>(PickModel { forget_keeps_selected: true })
+    verify.assert_all_break([
+        verify.breaks("kept_after_forget", kept.try_explore(.{ name: "ice_lite_pick" }).verdict, .{ op: .Some("selected") }),
+        verify.breaks("forged_nomination", sp.try_conform(space, mut forged, .{ name: "ice_lite_pick" }), .{}),
+    ])
+}
