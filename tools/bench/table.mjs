@@ -1,4 +1,4 @@
-// node table.mjs FILE... : the tables of a benchmark that runs a server under a load program (rtc/bench.mjs, turn/bench.mjs).
+// node table.mjs FILE... : the tables of a benchmark that runs a server under a load program (rtc/bench.mjs, turn/bench.mjs) or gives it calls.
 // One table for each kind of work, with the median of the trials that count, see `counted`, and the lowest and the highest
 // in brackets.
 import path from 'node:path';
@@ -8,7 +8,7 @@ const COSTS = {
   ms_per_mb: 'CPU per MB, ms', us_per_packet: 'CPU per packet, µs', ms_per_connection: 'CPU per connection, ms',
   ms_per_allocation: 'CPU per allocation, ms', kb_per_allocation: 'Memory per allocation, KB',
   us_per_request: 'CPU per request, µs', us_per_message: 'CPU per message, µs', kb_per_connection: 'Memory per connection, KB',
-  size_kb: 'Program, KB', ns_per_op: 'Time per operation, ns',
+  cpu_per_call: 'CPU per call, %', size_kb: 'Program, KB', ns_per_op: 'Time per operation, ns',
   us_per_frame: 'Time per 20 ms of audio, fastest round, µs', kb_per_codec: 'Memory per decoder and encoder, KB',
 };
 
@@ -35,7 +35,7 @@ for (const [title, all] of tables) {
   console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const { name, trials, failed } of names) {
     console.log(`| ${[
-      name, cell(trials, (row) => row[key]), cell(trials, (row) => row.busy_mb), cell(trials, (row) => (row.median_us || undefined) / 1000),
+      name, cell(trials, (row) => row[key]), cell(trials, (row) => row.busy_mb), cell(trials, (row) => row.late_ms ?? (row.median_us || undefined) / 1000),
       cell(trials, (row) => (row.p99_us || undefined) / 1000), cell(trials, (row) => (row.sent ? (1 - row.back / row.sent) * 100 : undefined)),
       failed ? `${trials.length}, and ${failed} failed` : trials.length,
     ].join(' | ')} |`);

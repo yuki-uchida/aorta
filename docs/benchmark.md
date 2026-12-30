@@ -92,7 +92,7 @@ for v in 0.11.44 0.11.66 0.11.77; do sh agents/ten/build.sh $work/agent/work/ten
 node agents/bench.mjs calls.jsonl webrtc 5 1 pipecat@1.19.0 livekit@1.9.7     # one trial of each, without the history
 ```
 
-`agents/bench.mjs` gives the contestants their calls in turn, and each folder of `agents` says how one of them is built and started. Each trial starts a contestant, lets it wait, and then makes the calls, so that one line has the start, the waiting and the talking. A trial that left a question without an answer is `failed` and not repeated. `raised.py` runs everything at the priority "above normal". `meter.py` starts a contestant in a Windows job object and counts the processor cycles and the memory of all its processes. Other systems need another `meter.py`.
+`agents/bench.mjs` gives the contestants their calls in turn, and each folder of `agents` says how one of them is built and started. Each trial starts a contestant, lets it wait, and then makes the calls, so that one line has the start, the waiting and the talking. A trial that left a question without an answer is `failed` and made again. `raised.py` runs everything at the priority "above normal". `meter.py` starts a contestant in a Windows job object and counts the processor cycles and the memory of all its processes. Other systems need another `meter.py`.
 
 The numbers above are from the first run of this benchmark, whose raw lines `node summary.mjs ../../docs/benchmark/calls.jsonl` prints again.
 
