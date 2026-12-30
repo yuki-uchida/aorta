@@ -102,12 +102,12 @@ if (command === 'newest') {
     console.log(`nothing is new in ${library}`);
     process.exit(0);
   }
-  const file = measure(library, ours.commits, others.names);
-  addSession(library, readTrials(file), ours.commits);
-  writePages();
-  const ended = `${path.dirname(file)}_${new Date().toISOString().replace(/[:.]/g, '-')}`;
-  fs.renameSync(path.dirname(file), ended);
+  const folder = path.dirname(measure(library, ours.commits, others.names));
+  const ended = `${folder}_${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  fs.renameSync(folder, ended);
   console.log(`the trials are in ${ended}`);
+  addSession(library, readTrials(path.join(ended, 'trials.jsonl')), ours.commits);
+  writePages();
 } else {
   throw new Error(USAGE);
 }

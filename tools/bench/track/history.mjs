@@ -18,6 +18,10 @@ export const MACHINE = process.env.BENCH_MACHINE ?? `${os.cpus()[0].model.trim()
 const round = (x) => Number(x.toPrecision(7));
 /** Fewer trials that did their work say too little. */
 const LEAST_TRIALS = 3;
+/** If the same programs cost this many times what they did last time, it was the computer. */
+const MOST_SLOWDOWN = 1.15;
+/** Fewer programs than this may have changed by themselves. */
+const LEAST_REPEATED = 3;
 
 export const readHistory = (library) => readRows(fileOf(library));
 
@@ -53,6 +57,21 @@ function bestOf(library, builds) {
 }
 
 /**
+ * What cost more in the session `now` than in `before` for the programs that are in both. A busy computer can make all
+ * of them slower even in trials in which it looked quiet.
+ */
+export function slowdowns(before, now, metrics) {
+  const isSame = (a, b) => ['machine', 'commit', 'rival', 'version'].every((key) => a[key] === b[key]);
+  return metrics.flatMap(({ key, title }) => {
+    const times = now.filter((row) => row.values[key]).map((row) => {
+      const last = before.findLast((old) => isSame(old, row) && old.values[key]);
+      return last ? row.values[key][1] / last.values[key][1] : NaN;
+    }).filter(Number.isFinite);
+    return times.length >= LEAST_REPEATED && median(times) > MOST_SLOWDOWN ? [`${title}: ${median(times).toFixed(2)} times`] : [];
+  });
+}
+
+/**
  * Turns the raw rows of a run into a session at the end of the history. The newest commit has to have a number for
  * everything, or the next run would take it for measured.
  */
@@ -61,7 +80,8 @@ export function addSession(library, rows, commits) {
   const newest = valuesOf(library, `aorta@${commits.at(-1)}`, rows);
   const missing = LIBRARIES[library].metrics.filter(({ key }) => !newest[key]).map(({ title }) => title);
   if (missing.length) throw new Error(`too few good trials of ${commits.at(-1)} for: ${missing.join(', ')}`);
-  const session = Math.max(0, ...readHistory(library).map((row) => row.session)) + 1;
+  const history = readHistory(library);
+  const session = Math.max(0, ...history.map((row) => row.session)) + 1;
   const measured = new Set(rows.map(nameOf));
   const alsoIn = (commit, before) => git('log', '--format=%s', `${before}..${commit}^`, '--', ...LIBRARIES[library].paths).split('\n').filter(Boolean);
   const ofCommit = (commit) => valuesOf(library, `aorta@${commit}`, rows);
@@ -78,9 +98,14 @@ export function addSession(library, rows, commits) {
       .filter(({ present }) => present.length)
       .map(({ version, present }) => ({ session, machine: MACHINE, rival, version, values: bestOf(library, present.map((one) => valuesOf(library, one, rows))) }));
   });
-  const lines = [...ours, ...others].filter((row) => Object.keys(row.values).length).map((row) => `${JSON.stringify(row)}\n`);
+  const found = [...ours, ...others].filter((row) => Object.keys(row.values).length);
+  const slower = slowdowns(history, found, LIBRARIES[library].metrics);
+  if (slower.length) {
+    throw new Error(`the same programs cost more than last time, so the computer was busy (${slower.join(', ')}). `
+      + 'Measure again when it is quiet, or give it another name in BENCH_MACHINE if it has changed for good');
+  }
   fs.mkdirSync(path.dirname(fileOf(library)), { recursive: true });
-  fs.appendFileSync(fileOf(library), lines.join(''));
+  fs.appendFileSync(fileOf(library), found.map((row) => `${JSON.stringify(row)}\n`).join(''));
 }
 
 /**

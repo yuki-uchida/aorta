@@ -1,0 +1,34 @@
+// node --test history.test.mjs : which sessions may stand next to the earlier ones.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { slowdowns } from './history.mjs';
+
+const METRICS = [{ key: 'cpu', title: 'CPU' }, { key: 'memory', title: 'Memory' }];
+const row = (rival, cpu, more) => ({ machine: 'm', rival, version: '1', values: { cpu: [cpu, cpu, cpu, 5], memory: [1, 1, 1, 5] }, ...more });
+const session = (...costs) => costs.map((cpu, i) => row(`r${i}`, cpu));
+
+test('a session in which the same programs cost much more is noticed, with what cost more', () => {
+  assert.deepEqual(slowdowns(session(10, 20, 30), session(14, 28, 42), METRICS), ['CPU: 1.40 times']);
+});
+
+test('one program that got slower, a little noise and a faster computer are no reason to refuse a session', () => {
+  for (const now of [session(20, 20, 30), session(11, 22, 33), session(5, 10, 15)]) {
+    assert.deepEqual(slowdowns(session(10, 20, 30), now, METRICS), []);
+  }
+});
+
+test('only the same version on the same computer is compared, with its latest numbers', () => {
+  const before = session(10, 20, 30);
+  for (const more of [{ version: '2' }, { machine: 'n' }]) {
+    assert.deepEqual(slowdowns(before, session(20, 40, 60).map((one) => ({ ...one, ...more })), METRICS), []);
+  }
+  assert.deepEqual(slowdowns([...before, ...session(20, 40, 60)], session(20, 40, 60), METRICS), []);
+});
+
+test('two programs are too few to blame the computer', () => {
+  assert.deepEqual(slowdowns(session(10, 20), session(20, 40), METRICS), []);
+});
+
+test('a number that was zero last time says nothing', () => {
+  assert.deepEqual(slowdowns(session(0, 0, 0), session(1, 1, 1), METRICS), []);
+});
