@@ -1,6 +1,7 @@
 // The history of a library is `docs/benchmark/history/LIBRARY.jsonl`: one line for each contestant of each session.
 // A session is one run in which all contestants took turns, so only its own numbers can be compared exactly.
-//   ours:   {"session", "machine", "commit", "date", "change", "values": {METRIC: [lowest, median, highest, trials]}}
+//   ours:   {"session", "machine", "commit", "date", "change", "also", "values": {METRIC: [lowest, median, highest, trials]}}
+//           `also` are the other changes to the library since the commit before in the same session.
 //   others: {"session", "machine", "rival", "version", "values"}
 import fs from 'node:fs';
 import os from 'node:os';
@@ -61,8 +62,10 @@ export function addSession(library, rows, commits) {
   if (missing.length) throw new Error(`too few good trials of ${commits.at(-1)} for: ${missing.join(', ')}`);
   const session = Math.max(0, ...readHistory(library).map((row) => row.session)) + 1;
   const measured = new Set(rows.map(nameOf));
-  const ours = commits.map((commit) => ({
+  const alsoIn = (commit, before) => git('log', '--format=%s', `${before}..${commit}^`, '--', ...LIBRARIES[library].paths).split('\n').filter(Boolean);
+  const ours = commits.map((commit, i) => ({
     session, machine: MACHINE, commit, date: git('show', '-s', '--format=%cs', commit), change: git('show', '-s', '--format=%s', commit),
+    also: i ? alsoIn(commit, commits[i - 1]) : [],
     values: valuesOf(library, `aorta@${commit}`, rows),
   }));
   const others = LIBRARIES[library].rivals.flatMap((rival) => {

@@ -106,7 +106,7 @@ export function drawLibrary({ title, metrics }, { points, rivals }, theme) {
     if (seen.has(point.number)) return;
     seen.add(point.number);
     parts.push(
-      text(PAD + 16, y, point.number, c.soft, { anchor: 'end' }), text(PAD + 28, y, i ? point.change : `Before: ${point.change}`, c.ink),
+      text(PAD + 16, y, point.number, c.soft, { anchor: 'end' }), text(PAD + 28, y, i ? `${point.change}${point.also.length ? `, and ${point.also.length} more` : ''}` : `Before: ${point.change}`, c.ink),
       text(WIDTH - PAD, y, effectsOf(point, points[i - 1]).slice(0, 3).join(', '), c.soft, { anchor: 'end' }),
     );
     y += LINE;

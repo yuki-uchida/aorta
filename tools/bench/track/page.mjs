@@ -13,7 +13,8 @@ const write = (file, text) => { fs.mkdirSync(path.dirname(path.join(ROOT, file))
 const picture = (folder, name, words) => `<picture><source media="(prefers-color-scheme: dark)" srcset="${folder}/${name}-dark.svg"><img alt="${words}" src="${folder}/${name}-light.svg"></picture>`;
 const range = (value) => (!value ? '' : value[0] === value[2] ? figure(value[1]) : `${figure(value[1])} (${figure(value[0])} to ${figure(value[2])})`);
 const cell = (text) => text.replaceAll('|', '\\|');
-const table = (head, rows) => [`| ${head.join(' | ')} |`, `| ${head.map((_, i) => (i ? '---:' : '---')).join(' | ')} |`, ...rows.map((row) => `| ${row.join(' | ')} |`)].join('\n');
+/** `align` is that of all columns but the first. */
+const table = (head, rows, align = '---') => [`| ${head.join(' | ')} |`, `| ${head.map((_, i) => (i ? align : '---')).join(' | ')} |`, ...rows.map((row) => `| ${row.join(' | ')} |`)].join('\n');
 
 /** Our newest numbers in percent of the best rival's. */
 function compared({ metrics }, { points, rivals }) {
@@ -27,7 +28,7 @@ function compared({ metrics }, { points, rivals }) {
 }
 
 function changesOf(points) {
-  return points.map((point, i) => [point.number, point.date, `[${point.commit}](../../../commit/${point.commit})`, cell(point.change), effectsOf(point, points[i - 1]).join(', ')]);
+  return points.map((point, i) => [point.number, point.date, `[${point.commit}](../../../commit/${point.commit})`, cell([point.change, ...point.also].join('<br>')), effectsOf(point, points[i - 1]).join(', ')]);
 }
 
 function versionsOf(rivals) {
@@ -48,11 +49,11 @@ ${picture('benchmark/charts', name, `${title}: our numbers after each change, ne
 
 The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on ${machine}.
 
-${table(['', ...heads], [['**aorta**', ...metrics.map(({ key }) => range(points.at(-1).values[key]))], ...newest])}
+${table(['', ...heads], [['**aorta**', ...metrics.map(({ key }) => range(points.at(-1).values[key]))], ...newest], '---:')}
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. A commit that comes twice was measured again in a later session, to compare the next change with it.${attempts ? ` [What we tried and dropped](${attempts}) has the rest.` : ''}
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it.${attempts ? ` [What we tried and dropped](${attempts}) has the rest.` : ''}
 
 ${table(['', 'Date', 'Commit', 'Change', 'Effect'], changesOf(points))}
 
