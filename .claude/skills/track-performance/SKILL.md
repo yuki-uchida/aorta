@@ -13,7 +13,8 @@ Read `docs/benchmark/tracking.md` first. It has the commands and says what the n
 ## After a change
 
 1. Commit it. The subject of the commit is the name of the change in the chart, so say what changed, not "fix".
-2. `node tools/bench/track.mjs run LIBRARY` with `BENCH_WORK` set to the folder that holds the rivals' builds.
+2. `node tools/bench/track.mjs run LIBRARY` with `BENCH_WORK` set to the folder that holds the rivals' builds. If nothing depends on the numbers
+   today, leave it to the nightly run (`tools/bench/nightly.py`), which measures whatever is on `public`, and look at its commit then.
 3. Look at the chart and at the effect that `docs/performance.md` names. If it says nothing, the change had no effect beyond the noise.
 4. A change that brings nothing goes out again, unless it makes the code simpler. Write it into `docs/benchmark/attempts-LIBRARY.tsv` with
    the numbers and the reason, so that nobody tries it again.

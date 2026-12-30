@@ -6,13 +6,25 @@ aorta is an experiment in a young language, and nobody has audited its cryptogra
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/overview-dark.svg"><img alt="aorta in percent of the best other implementation, for each library and measure" src="benchmark/charts/overview-light.svg"></picture>
 
+## The computer
+
+All numbers of a chart are from one computer. Each session notes what it is made of, and a change gets a column of its own. A program on another processor or system, such as Linux, may do better or worse against the others.
+
+|  | Since 2026-12-29 |
+| --- | --- |
+| Processor | Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, 8 cores, 16 threads, 16 MB of L3 cache |
+| Memory | 2 × 16 GB DDR4 at 2933 MT/s |
+| System | Microsoft Windows 11 Pro 26H2, build 26300.10251 |
+| Power plan | High performance |
+| Real-time protection of Microsoft Defender | on |
+
 ## rtc: WebRTC calls
 
 Every program answers calls and sends back all audio and messages that they bring, over real sockets.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/rtc-dark.svg"><img alt="rtc: WebRTC calls: our numbers after each change, next to other implementations" src="benchmark/charts/rtc-light.svg"></picture>
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro](#the-computer).
 
 |  | Audio, 100 calls, µs of CPU per packet | Short messages, 100 calls, µs of CPU per message | Long messages, ms of CPU per MB | A new call, ms of CPU | Memory in 100 calls, MB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -109,7 +121,7 @@ Every server relays between the same clients and peers, over UDP.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/turn-dark.svg"><img alt="rtc: TURN server: our numbers after each change, next to other implementations" src="benchmark/charts/turn-light.svg"></picture>
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro](#the-computer).
 
 |  | Audio over channels, 100 clients, µs of CPU per packet | Audio in indications, 100 clients, µs of CPU per packet | As much as goes through, ms of CPU per MB | Lost in that, % of the packets | A new relay, ms of CPU | Memory for one of 1000 relays, KB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -178,7 +190,7 @@ Every program does the same work on the same speech, 20 ms at a time, on one thr
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/sound-dark.svg"><img alt="sound: codecs and sample rates: our numbers after each change, next to other implementations" src="benchmark/charts/sound-light.svg"></picture>
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro](#the-computer).
 
 |  | Encode Opus, µs per 20 ms | Decode Opus, CELT, µs per 20 ms | Decode Opus, SILK, µs per 20 ms | Encode G.722, µs per 20 ms | Decode G.722, µs per 20 ms | 48 kHz to 16 kHz, µs per 20 ms | 16 kHz to 48 kHz, µs per 20 ms | Memory for Opus both ways, KB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -259,7 +271,7 @@ Every program is an echo server on 127.0.0.1 over TCP and UDP, under the same cl
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/evloop-dark.svg"><img alt="evloop: the event loop: our numbers after each change, next to other implementations" src="benchmark/charts/evloop-light.svg"></picture>
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro](#the-computer).
 
 |  | Short messages, 100 connections, µs of CPU per message | Their delay, median, µs | Their delay, 99 %, µs | As fast as they come back, 50 connections, µs of CPU per message | Datagrams, 100 senders, µs of CPU per datagram | Memory for one of 1000 idle connections, KB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -336,7 +348,7 @@ Every server answers the same requests with 1 KB and echoes the same WebSocket m
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/web-dark.svg"><img alt="web: HTTP and WebSocket: our numbers after each change, next to other implementations" src="benchmark/charts/web-light.svg"></picture>
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro](#the-computer).
 
 |  | A request on a kept connection, µs of CPU | A request on a new connection, µs of CPU | A WebSocket message of 640 bytes, µs of CPU | Its delay, median, µs | Memory for one of 1000 idle WebSockets, KB | Memory with 100 busy WebSockets, MB | From start to the first answer, ms | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -406,7 +418,7 @@ Every program takes the same calls, 5 at a time, and answers each question throu
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/agent-dark.svg"><img alt="voice and studio: a whole voice agent: our numbers after each change, next to other implementations" src="benchmark/charts/agent-light.svg"></picture>
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro](#the-computer).
 
 |  | A call over WebRTC, % of a core | A call over WebSocket, % of a core | Memory in 5 calls, WebRTC, MB | Memory in 5 calls, WebSocket, MB | Memory while it waits, MB | Start, ms | Delay of the answer, WebRTC, ms | Delay of the answer, WebSocket, ms | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

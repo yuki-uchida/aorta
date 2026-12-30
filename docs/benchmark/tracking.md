@@ -20,7 +20,7 @@ It builds our contestant from the commit that was measured last and from the new
 
 `BENCH_WORK` is the folder for builds and results, `tools/bench/work` if it isn't set. `BENCH_ROUNDS` is the number of trials of each contestant, and `BENCH_PATIENCE_S` how many seconds a run may wait in all for a quiet computer, 1800 if it isn't set.
 
-`node --test tools/bench/metered.test.mjs tools/bench/track/history.test.mjs` checks the rules below about which trials and sessions count. Run it after a change to `metered.mjs`, `work.mjs` or `history.mjs`.
+`node --test tools/bench/metered.test.mjs tools/bench/track/history.test.mjs tools/bench/track/computer.test.mjs` checks the rules below about which trials and sessions count. Run it after a change to `metered.mjs`, `work.mjs` or `history.mjs`, and `python tools/bench/nightly_test.py` after one to `nightly.py`.
 
 ## What the numbers mean
 
@@ -31,7 +31,7 @@ It builds our contestant from the commit that was measured last and from the new
 - **A trial that didn't do its work doesn't count.** The load programs check every byte and every number of a message. A trial fails if something comes back wrong or twice, if more gets lost than the benchmark allows (nothing on a TCP connection or a data channel), if less work was done than planned, or if the meter looked at another time than the work took. Trials with different settings, builds, load programs or versions of the meter can't become one session, and the benchmark refuses to add them to one file.
 - **Ours is always one program**, built with `--opt s --lto full`. If a rival has a build for speed and one for size, each number is from the better one. Two numbers that belong together, such as the CPU of a trial and its delay or loss, are from the same one.
 - **An old library may need an old contestant.** `variants` next to ours has the few lines that were different for an earlier API, and in `before` the commit that ended it. Trying which source builds isn't enough: an Opus encoder that wants 48 kHz has the same types as one that wants 16. The studio is tracked itself, so each commit runs its own.
-- **Two computers never share a chart.** The charts show the one that measured last. A computer that has never measured a library measures all commits of its history first.
+- **Two computers never share a chart.** The charts show the one that measured last. A computer that has never measured a library measures all commits of its history first. Each session notes the processor, the memory, the build of Windows and the power plan in [computers.json](computers.json) if one of them changed.
 
 ## The rivals
 
@@ -64,10 +64,16 @@ What differs between the versions, beside the framework itself:
 - **LiveKit Agents 1.6.5** needed 5.4 GB for five calls with the light setting and 5.9 GB with the full one, where 1.9.7 needed 0.5. We think that much of it is its own speech detector, not our settings. We called the detector it brings (`livekit-local-inference` 0.2.6) from one thread after another, without the rest of LiveKit: the program had 532 MB before and 1173 MB after 20 more threads, 32 MB for each. LiveKit 1.6.5 hands every 32 ms of sound to a pool of threads, which may grow to 20 for each call on this computer. We didn't count how many it used in the trials, and all 20 would explain about two thirds of the growth. With 1.9.7, which gives each call one thread for that, the same test (0.3.2) went from 17 to 19 MB. We didn't look for the version that changed it.
 - **WebRTC sound stays on 127.0.0.1** for us and for Pipecat, whose library would offer the addresses of the network cards. LiveKit's needs one.
 
-## In CI
+## Every night, on one computer
 
-The command is the same: `track.mjs run` for each library on every push to `main`, then a commit of `docs/` and the README. `track.mjs newest` once a week tells of new releases of the others. No step needs a person, except adding a version with its notes. What to know before:
+All numbers come from one Windows computer. The runners that GitHub hosts change their processor from run to run, so their numbers can't be compared with those of the day before. We don't let GitHub start anything on our computer either: the repository is public, and a pull request could then run its code there.
 
-- The first run measures the whole history and all versions on that computer, which takes one to two hours for `rtc`.
-- Runners that a service hosts change their processor from run to run. Set `BENCH_MACHINE` to a fixed name for them, and trust the comparison inside a session more than the line across sessions. A computer of one's own is better.
-- The sizes don't depend on the computer.
+`python -I tools/bench/nightly.py WORK 08:00` measures what changed on `public`, the branch that gets published. WORK is `BENCH_WORK`, with the builds of the rivals.
+
+- **When it runs.** The Windows task `aorta-nightly` starts it at 04:00. Nothing starts until nobody has touched the keyboard or the mouse for ten minutes.
+- **How long it takes.** A night without a change takes about a minute. After a change to all libraries it is about three and a half hours: ten minutes for `sound`, 20 for `web`, 30 for `evloop`, 35 for the TURN server, 65 for `rtc` and up to an hour for the voice agents.
+- **When it stops.** At 08:00, and at the first touch of the keyboard or the mouse. Everything that it started ends with it. After ten minutes without a touch, or in the next night, it goes on with the trials that are there, if neither the libraries nor the benchmarks changed.
+- **What it leaves.** One commit for each session at `refs/bench/nightly`, which `git log refs/bench/nightly` shows. It pushes nothing. Each session is measured in a fresh checkout, `nightly-checkout` in WORK, and all of it gets there or nothing. So a crash or a power cut leaves nothing to repair, and no other checkout is touched. The next session throws `nightly-checkout` away with whatever is in it, so don't work there.
+- **Where it is started from.** Any checkout of this repository whose branch nobody switches at night. Only `nightly.py` itself comes from there.
+- **How the last night went** stands in `nightly.txt` in WORK, and on Mondays which releases of the others we haven't measured. `logs` has the details.
+- **What needs a person.** Merging with `git merge refs/bench/nightly`, a clash of its sessions with some that came from elsewhere, adding a new version of a rival with its notes, and a computer that got slower for good, such as after an update of Windows: then every session is refused until it gets another name in `BENCH_MACHINE`.
