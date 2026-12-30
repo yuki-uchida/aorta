@@ -19,7 +19,7 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 | `lib/voice` | Turns, interruptions, history, and the format of requests to language models, speech recognition and speech synthesis |
 | `lib/studio` | The format of a conversation flow, and its checks, runner and editor |
 
-[docs/design.md](docs/design.md) explains the ideas and the APIs, [docs/benchmark.md](docs/benchmark.md) measures its speed and memory against Pipecat, LiveKit Agents and TEN Framework, [docs/todo.md](docs/todo.md) lists what is left to improve, and [AGENTS.md](AGENTS.md) says how to work in this repository.
+[docs/design.md](docs/design.md) explains the ideas and the APIs, [docs/benchmark.md](docs/benchmark.md) measures its speed and memory against Pipecat, LiveKit Agents and TEN Framework, [docs/benchmark-webrtc.md](docs/benchmark-webrtc.md) compares its WebRTC with nine other libraries, [docs/todo.md](docs/todo.md) lists what is left to improve, and [AGENTS.md](AGENTS.md) says how to work in this repository.
 
 ## How fast it is
 
@@ -30,11 +30,11 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 
 For each library, one chart shows what every change did to our numbers, and one shows the versions of the others.
 
-<details><summary>evloop: the event loop</summary>
+<details><summary>rtc: WebRTC calls</summary>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/evloop-dark.svg"><img alt="evloop: the event loop: our numbers after each change, next to other implementations" src="docs/benchmark/charts/evloop-light.svg"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/rtc-dark.svg"><img alt="rtc: WebRTC calls: our numbers after each change, next to other implementations" src="docs/benchmark/charts/rtc-light.svg"></picture>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/evloop-versions-dark.svg"><img alt="evloop: the event loop: the measured versions of every other implementation" src="docs/benchmark/charts/evloop-versions-light.svg"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/rtc-versions-dark.svg"><img alt="rtc: WebRTC calls: the measured versions of every other implementation" src="docs/benchmark/charts/rtc-versions-light.svg"></picture>
 
 </details>
 <!-- end of performance -->

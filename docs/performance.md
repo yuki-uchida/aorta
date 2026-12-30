@@ -6,79 +6,97 @@ aorta is an experiment in a young language, and nobody has audited its cryptogra
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/overview-dark.svg"><img alt="aorta in percent of the best other implementation, for each library and measure" src="benchmark/charts/overview-light.svg"></picture>
 
-## evloop: the event loop
+## rtc: WebRTC calls
 
-Every program is an echo server on 127.0.0.1 over TCP and UDP, under the same clients, and the CPU of all its threads counts. On Windows ours waits with WSAPoll, all that the standard library of Blood has, which looks at every socket each time. With 32 sockets or more it therefore pauses for up to half a millisecond between two waits: less CPU for more delay, so read the two together.
+Every program answers calls and sends back all audio and messages that they bring, over real sockets.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/evloop-dark.svg"><img alt="evloop: the event loop: our numbers after each change, next to other implementations" src="benchmark/charts/evloop-light.svg"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/rtc-dark.svg"><img alt="rtc: WebRTC calls: our numbers after each change, next to other implementations" src="benchmark/charts/rtc-light.svg"></picture>
 
-The median of all trials, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
 
-|  | Short messages, 100 connections, µs of CPU per message | Their delay, median, µs | Their delay, 99 %, µs | As fast as they come back, 50 connections, µs of CPU per message | Datagrams, 100 senders, µs of CPU per datagram | Memory for one of 1000 idle connections, KB | Size of the program, MB |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **aorta** | 45.0 (26.8 to 55.3) | 709 (665 to 735) | 1408 (1264 to 1487) | 20.0 (18.3 to 20.1) | 33.4 (26.0 to 38.3) | 0.62 (0.62 to 0.63) | 0.28 |
-| libuv 1.53.0 | 37.2 (28.8 to 42.9) | 78.0 (47.0 to 83.0) | 144 (110 to 497) | 18.2 (16.9 to 18.9) | 29.6 (21.0 to 33.4) | 0.82 (0.82 to 0.82) | 0.22 |
-| tokio 1.55.1 | 52.1 (48.1 to 54.9) | 78.0 (76.0 to 80.0) | 194 (162 to 268) | 21.2 (16.8 to 27.1) | 40.8 (25.8 to 43.9) | 1.60 (1.60 to 1.61) | 0.31 |
-| tokio-multi 1.55.1 | 50.7 (35.6 to 58.1) | 78.0 (41.0 to 80.0) | 113 (107 to 195) | 45.4 (41.3 to 49.5) | 36.5 (25.7 to 43.7) | 1.64 (1.58 to 1.65) | 0.37 |
-| mio 1.2.6 | 39.2 (22.8 to 44.4) | 77.0 (39.0 to 79.0) | 145 (94.0 to 195) | 17.1 (16.2 to 22.9) | 30.5 (25.5 to 33.1) | 0.70 | 0.24 |
-| go 1.27.5 | 41.6 (36.0 to 52.5) | 74.0 (65.0 to 79.0) | 117 (111 to 134) | 36.7 (29.0 to 40.0) | 33.4 (28.6 to 35.2) | 15.5 (15.3 to 15.6) | 1.88 |
-| node 26.15.1 | 46.4 (36.5 to 50.7) | 76.0 (55.0 to 78.0) | 123 (109 to 254) | 22.3 (16.2 to 28.6) | 43.4 (40.0 to 56.2) | 4.17 (4.01 to 4.26) |  |
-| asyncio 3.15.3 | 87.0 (54.7 to 98.7) | 114 (62.0 to 119) | 269 (129 to 391) | 39.8 (30.6 to 50.4) | 75.2 (71.3 to 90.4) | 66.4 (66.4 to 66.5) |  |
+|  | Audio, 100 calls, µs of CPU per packet | Short messages, 100 calls, µs of CPU per message | Long messages, ms of CPU per MB | A new call, ms of CPU | Memory in 100 calls, MB | Size of the program, MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **aorta** | 11.9 (11.8 to 12.3) | 14.6 (14.1 to 14.8) | 9.55 (9.50 to 9.63) | 0.55 (0.55 to 0.56) | 2.52 (2.51 to 2.52) | 0.78 |
+| str0m 0.26.0 | 15.9 (14.9 to 16.8) | 26.0 (25.5 to 27.2) | 20.4 (20.0 to 20.7) | 4.50 (4.43 to 4.53) | 12.1 (11.8 to 12.2) | 1.91 |
+| webrtc-rs 0.21.5 | 29.2 (28.1 to 34.1) | 45.5 (44.9 to 46.4) | 13.9 (13.6 to 14.0) | 1.54 (1.50 to 1.58) | 38.5 (38.5 to 38.7) | 3.09 |
+| rustrtc 0.6.18 | 21.1 (19.7 to 22.4) | 33.9 (32.9 to 34.5) | 10.5 (10.4 to 10.6) | 1.54 (1.50 to 1.66) | 16.0 (16.0 to 16.1) | 2.80 |
+| rtci 1.6.1 | 21.6 (21.3 to 22.2) | 26.4 (25.7 to 26.6) | 17.1 (16.8 to 17.6) | 1.69 (1.68 to 1.83) | 18.1 (18.0 to 18.3) | 6.30 |
+| libpeer 2026-08-23-5b849de | 30.3 (30.2 to 32.5) | 43.9 (43.7 to 45.2) | 30.1 (30.0 to 30.2) | 4.80 (4.73 to 4.88) | 10.3 (10.2 to 10.4) | 0.84 |
+| libdatachannel 0.25.0 | 38.3 (37.0 to 41.7) | 64.3 (62.7 to 64.6) | 42.4 (41.9 to 42.9) | 2.27 (2.15 to 2.44) | 15.5 (15.4 to 15.6) | 1.85 |
+| pion 4.2.32 | 38.5 (36.6 to 42.4) | 92.0 (89.2 to 96.7) | 70.8 (69.8 to 75.2) | 4.33 (4.16 to 4.39) | 35.5 (35.1 to 67.4) | 10.1 |
+| aiortc 1.18.0 | 69.2 (68.4 to 72.3) | 201 (200 to 201) | 156 (154 to 167) | 5.27 (5.16 to 6.02) | 49.9 (49.5 to 50.1) |  |
+| werift 0.29.4 | 106 (104 to 107) | 128 (127 to 131) | 107 (104 to 109) | 10.7 (10.5 to 11.2) | 129 (128 to 129) |  |
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. A commit that comes twice was measured again in a later session, to compare the next change with it.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it. [What we tried and dropped](benchmark/attempts-rtc.tsv) has the rest.
 
 |  | Date | Commit | Change | Effect |
-| --- | ---: | ---: | ---: | ---: |
-| 1 | 2026-12-28 | [abd5bc2](../../../commit/abd5bc2) | Let a loop listen on more than one address |  |
-| 2 | 2026-12-28 | [38b4afc](../../../commit/38b4afc) | Read from sockets into a small buffer, and stop after a short read |  |
-| 3 | 2026-12-28 | [616019c](../../../commit/616019c) | Ask an app for its deadline once a turn, not after everything that happens |  |
-| 4 | 2026-12-29 | [6433f14](../../../commit/6433f14) | Hand a datagram to the loop instead of a copy of it |  |
-| 5 | 2026-12-29 | [b925af8](../../../commit/b925af8) | Open and close UDP sockets while the loop runs | size +1 % |
-| 6 | 2026-12-29 | [855e004](../../../commit/855e004) | Let a loop with many sockets wait less often on Windows | tcp −40 %, tcp delay +907 %, tcp delay 99 +1106 %, size +1 % |
-| 7 | 2026-12-29 | [e03bad8](../../../commit/e03bad8) | Count the pause of a crowded loop as part of its wait, and refuse port 0 |  |
-| 8 | 2026-12-29 | [32f3b6f](../../../commit/32f3b6f) | Let an app say how much one connection may bring in a turn |  |
-| 9 | 2026-12-29 | [1fe077e](../../../commit/1fe077e) | Never read more than its share from a connection in one turn |  |
-| 10 | 2026-12-29 | [b798507](../../../commit/b798507) | Hold closing connections to their share of a turn too |  |
+| --- | --- | --- | --- | --- |
+| 1 | 2026-12-29 | [0bf9813](../../../commit/0bf9813) | Go on to the next datagram after one that is too long |  |
+| 2 | 2026-12-29 | [f10b675](../../../commit/f10b675) | Let data take the SACK along, and answer packets that came together with one | data −18 %, bulk −30 % |
+| 3 | 2026-12-29 | [294ff6d](../../../commit/294ff6d) | Compute the checksums of SCTP and STUN with small tables<br>Open a data channel whose answer has zeros behind it, as Pion sends | bulk +4 %, size −3 % |
+| 4 | 2026-12-29 | [f8addde](../../../commit/f8addde) | Make X25519 public keys without a table of 28 KB | connect +3 %, size −4 % |
+| 5 | 2026-12-29 | [839f839](../../../commit/839f839) | Keep what SCTP waits for in sorted lists instead of trees and maps | memory −3 %, size −7 % |
+| 6 | 2026-12-29 | [55f3b28](../../../commit/55f3b28) | Take ECDH's scalar five bits at a time with signed digits<br>Verify P-256 signatures with one joint multiplication that may take its own time<br>Make multiples of the P-256 generator with a signed comb<br>Invert in the P-256 fields with far fewer multiplications<br>Multiply in the P-256 field with a reduction made for its prime, and square with fewer products | connect −30 %, size −10 % |
+| 7 | 2026-12-29 | [050cfac](../../../commit/050cfac) | Encrypt SRTP's old profile two AES blocks at a time with byte shuffles<br>Hash the HMAC pads of SRTP's old profile once for each key<br>Add SRTP and SRTCP with AEAD_AES_128_GCM (RFC 7714)<br>Say where P-256's constant-time code ends, and which functions carry RustCrypto's steps | audio −28 %, memory +10 %, size +2 % |
+| 8 | 2026-12-29 | [f25829b](../../../commit/f25829b) | Compute the checksum of a full SCTP packet in three parts at once |  |
+| 9 | 2026-12-29 | [6b55b76](../../../commit/6b55b76) | Take 26 KB out of a program with small helpers of our own<br>Hand a datagram to the loop instead of a copy of it | size −3 % |
+| 10 | 2026-12-29 | [1fe077e](../../../commit/1fe077e) | Never read more than its share from a connection in one turn<br>Keep strangers from crowding out the clients of the TURN server<br>Let an app say how much one connection may bring in a turn<br>Count the pause of a crowded loop as part of its wait, and refuse port 0<br>Write the TURN server's attributes with the shared helper<br>Tell whether a client of the TURN server has an allocation<br>Let a loop with many sockets wait less often on Windows<br>Make the TURN server cheaper per packet and per allocation<br>Test that a channel number that was never bound is dropped<br>Add a Sans-I/O TURN server<br>Open and close UDP sockets while the loop runs<br>Protect no packet that gets too long for the other side to take<br>Take a message in any number of pieces, and keep packets under 1280 bytes | bulk +4 %, size +1 % |
+| 11 | 2026-12-29 | [083f405](../../../commit/083f405) | Look for the end of a header name many bytes at a time<br>Look for the end of a header value 32 bytes at a time<br>Read request heads in one pass and make header strings only when asked<br>Write HTTP answers without formatting strings | data −3 %, size +1 % |
+| 12 | 2026-12-29 | [fb2da18](../../../commit/fb2da18) | Know the TURN server's own addresses behind a NAT and behind NAT64<br>Finish SCTP messages without a look at everything else that waits<br>Hold closing connections to their share of a turn too |  |
+| 13 | 2026-12-30 | [eead548](../../../commit/eead548) | Fold the checksum of long packets without tables | bulk −3 % |
+| 14 | 2026-12-30 | [bf2efc4](../../../commit/bf2efc4) | Fill the packet that the end of a long message leaves half empty | bulk −4 % |
+| 15 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out<br>Give up a message when it is lost, and offer every packet the SACK<br>Send one packet after a timeout, and control chunks before data |  |
 
 </details>
 
 ### The others, version by version
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/evloop-versions-dark.svg"><img alt="evloop: the event loop: the measured versions of every other implementation" src="benchmark/charts/evloop-versions-light.svg"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/rtc-versions-dark.svg"><img alt="rtc: WebRTC calls: the measured versions of every other implementation" src="benchmark/charts/rtc-versions-light.svg"></picture>
 
 |  | Written in | License | Newest measured | Released |
-| --- | ---: | ---: | ---: | ---: |
-| [libuv](https://github.com/libuv/libuv) | C | MIT | 1.53.0 | 2026-09-24 |
-| [tokio](https://github.com/tokio-rs/tokio) | Rust | MIT | 1.55.1 | 2026-12-27 |
-| [tokio-multi](https://github.com/tokio-rs/tokio) | Rust | MIT | 1.55.1 | 2026-12-27 |
-| [mio](https://github.com/tokio-rs/mio) | Rust | MIT | 1.2.6 | 2026-12-11 |
-| [go](https://go.dev) | Go | BSD-3-Clause | 1.27.5 | 2026-12-08 |
-| [node](https://nodejs.org) | JavaScript | MIT | 26.15.1 | 2026-12-17 |
-| [asyncio](https://www.python.org) | Python | PSF-2.0 | 3.15.3 | 2026-12-08 |
+| --- | --- | --- | --- | --- |
+| [str0m](https://github.com/algesten/str0m) | Rust | MIT OR Apache-2.0 | 0.26.0 | 2026-11-22 |
+| [webrtc-rs](https://github.com/webrtc-rs/webrtc) | Rust | MIT OR Apache-2.0 | 0.21.5 | 2026-12-22 |
+| [rustrtc](https://github.com/restsend/rustrtc) | Rust | MIT | 0.6.18 | 2026-12-18 |
+| [rtci](https://github.com/rtci-dev/rtci) | Rust | MIT OR Apache-2.0 | 1.6.1 | 2026-12-29 |
+| [libpeer](https://github.com/sepfy/libpeer) | C | MIT | 2026-08-23-5b849de | 2026-08-23 |
+| [libdatachannel](https://github.com/paullouisageneau/libdatachannel) | C++ | MPL-2.0 | 0.25.0 | 2026-11-29 |
+| [pion](https://github.com/pion/webrtc) | Go | MIT | 4.2.32 | 2026-12-27 |
+| [aiortc](https://github.com/aiortc/aiortc) | Python | BSD-3-Clause | 1.18.0 | 2026-12-21 |
+| [werift](https://github.com/shinyoshiaki/werift-webrtc) | TypeScript | MIT | 0.29.4 | 2026-12-12 |
 
 <details><summary>Every version, and what its changelog says about speed, memory and size</summary>
 
 |  | Released | Effect against the version before | Changelog |
-| --- | ---: | ---: | ---: |
-| libuv 1.51.0 | 2025-04-25 |  |  |
-| libuv 1.52.1 | 2026-03-06 | memory −1 %, size +1 % | 1.52.0 shrank the table of file descriptors on Windows from 2592 KB to 162 KB; nothing about the speed of sockets. [source](https://github.com/libuv/libuv/blob/v1.53.0/ChangeLog) |
-| libuv 1.53.0 | 2026-09-24 | size +1 % | Nothing about the speed, memory or size of sockets on Windows. [source](https://github.com/libuv/libuv/blob/v1.53.0/ChangeLog) |
-| tokio 1.46.0 | 2025-07-02 |  |  |
-| tokio 1.53.0 | 2026-07-17 | none beyond the noise | Faster AtomicWaker wake (1.47.0), less code for Timeout (1.48.0); 1.52.0 sharded the queue of spawn_blocking and 1.52.1 took that back. [source](https://github.com/tokio-rs/tokio/blob/tokio-1.55.1/tokio/CHANGELOG.md) |
-| tokio 1.55.1 | 2026-12-27 | size +2 % | 1.54.0 added an opt-in sharded queue for spawn_blocking; nothing about the speed of sockets. [source](https://github.com/tokio-rs/tokio/blob/tokio-1.55.1/tokio/CHANGELOG.md) |
-| tokio-multi 1.46.0 | 2025-07-02 |  |  |
-| tokio-multi 1.53.0 | 2026-07-17 | none beyond the noise | Faster AtomicWaker wake (1.47.0), less code for Timeout (1.48.0); 1.52.0 sharded the queue of spawn_blocking and 1.52.1 took that back. [source](https://github.com/tokio-rs/tokio/blob/tokio-1.55.1/tokio/CHANGELOG.md) |
-| tokio-multi 1.55.1 | 2026-12-27 | size +2 % | 1.54.0 added an opt-in sharded queue for spawn_blocking; nothing about the speed of sockets. [source](https://github.com/tokio-rs/tokio/blob/tokio-1.55.1/tokio/CHANGELOG.md) |
-| mio 1.0.3 | 2024-11-29 |  |  |
-| mio 1.2.2 | 2026-07-13 | none beyond the noise | Nothing about the speed, memory or size of sockets. [source](https://github.com/tokio-rs/mio/blob/master/CHANGELOG.md) |
-| mio 1.2.6 | 2026-12-11 | none beyond the noise | 1.2.5 rewrote named pipes on Windows, a little faster; nothing about sockets. [source](https://github.com/tokio-rs/mio/blob/master/CHANGELOG.md) |
-| go 1.24.13 | 2026-02-04 |  |  |
-| go 1.27.5 | 2026-12-08 | size +9 % | 1.26 made the Green Tea garbage collector the default (10 to 40 % less collection work); 1.27 allocates small objects faster and its programs are about 60 KB larger. [source](https://go.dev/doc/go1.27) |
-| node 22.12.0 | 2024-12-02 |  |  |
-| node 26.15.1 | 2026-12-17 | memory +11 % | V8 went from 12.4 to 14.6 and libuv from 1.49.1 to 1.52.1. [source](https://nodejs.org/dist/index.json) |
-| asyncio 3.13.1 | 2024-12-03 |  |  |
-| asyncio 3.15.3 | 2026-12-08 | memory −1 % | 3.14 made asyncio 10 to 20 % faster on its standard benchmarks, with less memory. [source](https://docs.python.org/3/whatsnew/3.14.html) |
+| --- | --- | --- | --- |
+| str0m 0.9.0 | 2025-06-02 |  |  |
+| str0m 0.21.0 | 2026-06-27 | data +4 %, bulk −22 %, memory +12 %, size +18 % | Allocates less when depacketizing and in the AV1 and aws-lc-rs code paths, and is faster with Apple crypto; none of it is on the path this benchmark uses on Windows. [source](https://github.com/algesten/str0m/blob/main/CHANGELOG.md) |
+| str0m 0.26.0 | 2026-11-22 | bulk +9 %, connect +139 %, memory +17 %, size +42 % | Parses SDP about 6 times faster, keeps less RTX receive memory, and builds Mid and Rid from text without allocating. [source](https://github.com/algesten/str0m/blob/main/CHANGELOG.md) |
+| webrtc-rs 0.14.0 | 2025-09-20 |  |  |
+| webrtc-rs 0.20.0 | 2026-07-31 | data −15 %, bulk −64 %, connect +90 %, memory +130 %, size −12 % | A rewrite of the async crate on top of a sans-I/O core; its changelog says nothing about speed, memory or size. [source](https://github.com/webrtc-rs/webrtc/blob/master/CHANGELOG.md) |
+| webrtc-rs 0.21.5 | 2026-12-22 | audio +11 %, data +12 %, bulk +27 %, connect −58 %, memory −3 %, size +13 % |  |
+| rustrtc 0.3.0 | 2026-01-12 |  |  |
+| rustrtc 0.3.80 | 2026-06-20 | audio −18 %, data +11 %, bulk −6 %, connect −30 %, memory −21 %, size +71 % |  |
+| rustrtc 0.6.18 | 2026-12-18 | data −3 %, bulk −19 %, memory +19 %, size +14 % | Faster SRTP and a leaner SCTP send path (0.6.6), and fewer allocations and no blocking reception reports on the RTP relay path (0.6.11). [source](https://github.com/restsend/rustrtc/blob/main/CHANGELOG.md) |
+| rtci 0.5.0 | 2026-11-30 |  |  |
+| rtci 1.0.0 | 2026-12-14 | audio −34 %, data −32 %, bulk −35 %, connect −9 %, memory −23 %, size +19 % | Names zero-allocation RTP header parsing and writing (0.7.0), higher SCTP throughput over wide-area paths, and a faster TURN server. [source](https://github.com/rtci-dev/rtci/blob/master/CHANGELOG.md) |
+| rtci 1.6.1 | 2026-12-29 | none beyond the noise |  |
+| libpeer 2025-08-22-db70286 | 2025-08-22 |  |  |
+| libpeer 2025-09-29-9319aa4 | 2025-09-29 | none beyond the noise | libpeer has no changelog; the commits since the one before are fixes. [source](https://github.com/sepfy/libpeer/commits/9319aa4) |
+| libpeer 2026-08-23-5b849de | 2026-08-23 | data +12 %, bulk +16 %, connect +18 %, size −12 % | libpeer has no changelog; the commits since move to Mbed TLS 4.1 and add a Zephyr port, and none names speed, memory or size. [source](https://github.com/sepfy/libpeer/commits/5b849de) |
+| libdatachannel 0.23.1 | 2025-06-26 |  |  |
+| libdatachannel 0.24.5 | 2026-06-12 | memory +16 % | Its release notes name no work on speed, memory or size since 0.23.1. [source](https://github.com/paullouisageneau/libdatachannel/releases) |
+| libdatachannel 0.25.0 | 2026-11-29 | bulk −10 %, size +1 % | "Reduce internal message handoff overhead". [source](https://github.com/paullouisageneau/libdatachannel/releases/tag/v0.25.0) |
+| pion 4.1.6 | 2025-10-15 |  |  |
+| pion 4.2.16 | 2026-06-29 | data +8 %, size +7 % | 4.2.0 turned on RACK in SCTP and lists allocation and atomics work in ice, rtp, interceptor and srtp. [source](https://github.com/pion/webrtc/releases/tag/v4.2.0) |
+| pion 4.2.32 | 2026-12-27 | bulk +22 %, size +6 % | Its release notes name no work on speed, memory or size since 4.2.16. [source](https://github.com/pion/webrtc/releases) |
+| aiortc 1.10.1 | 2025-02-02 |  |  |
+| aiortc 1.15.0 | 2026-07-13 | none beyond the noise | Its changelog names no work on speed or size since 1.10.1; 1.15.0 allows PyAV 17, which fixes a per-frame memory leak. [source](https://github.com/aiortc/aiortc/blob/main/docs/changelog.rst) |
+| aiortc 1.18.0 | 2026-12-21 | bulk +21 %, connect +14 %, memory +7 % | Its changelog names no work on speed, memory or size since 1.15.0. [source](https://github.com/aiortc/aiortc/blob/main/docs/changelog.rst) |
+| werift 0.22.2 | 2025-06-29 |  | In our trials with several calls its messages came back about a second late and some were missing at the end, so it has no number for them. |
+| werift 0.24.0 | 2026-07-24 | bulk +7 %, memory −32 % | 0.22.3 removed dependencies, and 0.23.0 names performance work and new CRC32 and CRC32C code. [source](https://github.com/shinyoshiaki/werift-webrtc/releases/tag/v0.23.0) |
+| werift 0.29.4 | 2026-12-12 | data +18 %, bulk +13 %, memory −28 % | 0.24.1 removed runtime dependencies, 0.26.0 fixed memory leaks after close(), and 0.29.0 stopped SCTP from flooding the network with small messages. [source](https://github.com/shinyoshiaki/werift-webrtc/releases) |
 
 </details>
