@@ -16,16 +16,16 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 |  | Audio, 100 calls, µs of CPU per packet | Short messages, 100 calls, µs of CPU per message | Long messages, ms of CPU per MB | A new call, ms of CPU | Memory in 100 calls, MB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **aorta** | 11.9 (11.8 to 12.3) | 14.6 (14.1 to 14.7) | 9.55 (9.50 to 9.63) | 0.55 (0.55 to 0.56) | 2.52 (2.51 to 2.52) | 0.78 |
-| str0m 0.26.0 | 15.9 (14.9 to 16.8) | 26.0 (25.5 to 27.2) | 20.4 (20.0 to 20.7) | 4.50 (4.43 to 4.53) | 12.1 (11.8 to 12.2) | 1.91 |
-| webrtc-rs 0.21.5 | 29.2 (28.1 to 34.1) | 45.5 (44.9 to 46.4) | 13.9 (13.6 to 14.0) | 1.54 (1.50 to 1.58) | 38.5 (38.4 to 38.7) | 3.09 |
-| rustrtc 0.6.18 | 21.0 (19.7 to 22.4) | 33.9 (32.9 to 34.5) | 10.5 (10.4 to 10.6) | 1.54 (1.50 to 1.66) | 16.0 (16.0 to 16.1) | 2.80 |
-| rtci 1.6.1 | 21.6 (21.3 to 22.2) | 26.4 (25.7 to 26.6) | 17.1 (16.8 to 17.5) | 1.69 (1.68 to 1.83) | 18.1 (18.0 to 18.3) | 6.30 |
-| libpeer 2026-08-23-5b849de | 30.3 (30.2 to 32.5) | 43.9 (43.7 to 45.2) | 30.1 (30.0 to 30.2) | 4.80 (4.73 to 4.88) | 10.3 (10.2 to 10.4) | 0.84 |
-| libdatachannel 0.25.0 | 38.3 (37.0 to 41.7) | 64.3 (62.7 to 64.6) | 42.4 (41.9 to 42.9) | 2.28 (2.15 to 2.44) | 15.5 (15.4 to 15.6) | 1.85 |
-| pion 4.2.32 | 38.5 (36.6 to 42.3) | 92.0 (89.2 to 96.7) | 70.9 (69.8 to 75.2) | 4.33 (4.16 to 4.39) | 35.5 (35.1 to 67.4) | 10.1 |
-| aiortc 1.18.0 | 69.2 (68.4 to 72.3) | 200 (200 to 201) | 156 (154 to 167) | 5.27 (5.16 to 6.02) | 49.9 (49.5 to 50.1) |  |
-| werift 0.29.4 | 106 (104 to 107) | 128 (127 to 130) | 107 (103 to 109) | 10.7 (10.5 to 11.2) | 129 (128 to 129) |  |
+| **aorta** | 12.1 (11.9 to 12.5) | 14.5 (14.5 to 15.3) | 9.72 (9.71 to 9.84) | 0.56 (0.56 to 0.57) | 2.52 (2.51 to 2.54) | 0.78 |
+| str0m 0.26.0 | 15.3 (14.9 to 15.4) | 26.0 (25.4 to 26.8) | 20.1 (19.9 to 21.1) | 4.46 (4.38 to 4.53) | 12.1 (11.9 to 12.3) | 1.91 |
+| webrtc-rs 0.21.5 | 28.5 (28.1 to 29.9) | 44.8 (44.0 to 47.8) | 14.0 (13.5 to 14.5) | 1.55 (1.51 to 1.58) | 38.6 (38.5 to 38.7) | 3.09 |
+| rustrtc 0.6.18 | 19.8 (19.7 to 20.7) | 34.0 (32.8 to 34.3) | 10.3 (10.2 to 10.4) | 1.58 (1.54 to 1.62) | 16.1 (15.9 to 16.1) | 2.80 |
+| rtci 1.6.1 | 21.0 (20.5 to 22.0) | 26.4 (26.3 to 27.9) | 17.9 (17.3 to 19.0) | 1.74 (1.70 to 1.76) | 18.3 (18.1 to 18.6) | 6.30 |
+| libpeer 2026-08-23-5b849de | 30.2 (29.6 to 31.0) | 44.6 (44.1 to 45.0) | 29.7 (29.3 to 30.9) | 4.74 (4.72 to 4.89) | 10.3 (10.2 to 10.3) | 0.84 |
+| libdatachannel 0.25.0 | 36.8 (36.5 to 37.5) | 62.7 (62.4 to 64.1) | 42.1 (40.9 to 42.9) | 2.15 (2.13 to 2.19) | 15.5 (15.3 to 15.5) | 1.85 |
+| pion 4.2.32 | 37.3 (36.6 to 41.2) | 92.9 (89.3 to 94.2) | 70.0 (69.0 to 71.6) | 4.20 (4.05 to 4.29) | 35.1 (35.1 to 67.7) | 10.1 |
+| aiortc 1.18.0 | 68.8 (67.5 to 70.2) | 200 (200 to 201) | 153 (152 to 155) | 5.32 (5.11 to 5.34) | 49.9 (49.7 to 50.1) |  |
+| werift 0.29.4 | 104 (103 to 107) | 128 (127 to 130) | 99.3 (98.7 to 101) | 10.6 (10.4 to 11.1) | 128 (126 to 130) |  |
 
 <details><summary>What we changed</summary>
 
@@ -48,6 +48,8 @@ An effect is named where the trials before and after the change don't overlap. W
 | 13 | 2026-12-30 | [eead548](../../../commit/eead548) | Fold the checksum of long packets without tables | bulk −3 % |
 | 14 | 2026-12-30 | [bf2efc4](../../../commit/bf2efc4) | Fill the packet that the end of a long message leaves half empty | bulk −4 % |
 | 15 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out<br>Give up a message when it is lost, and offer every packet the SACK<br>Send one packet after a timeout, and control chunks before data |  |
+| 15 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out |  |
+| 16 | 2026-12-30 | [e28fe52](../../../commit/e28fe52) | End recovery with the last chunk that went out, whatever expired behind it |  |
 
 </details>
 
@@ -111,12 +113,12 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 |  | Audio over channels, 100 clients, µs of CPU per packet | Audio in indications, 100 clients, µs of CPU per packet | As much as goes through, ms of CPU per MB | Lost in that, % of the packets | A new relay, ms of CPU | Memory for one of 1000 relays, KB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **aorta** | 13.2 (12.9 to 13.4) | 13.2 (13.2 to 13.2) | 7.05 (6.92 to 7.14) | 2.63 (2.55 to 2.64) | 0.18 (0.18 to 0.18) | 1.08 (1.08 to 1.08) | 0.45 |
-| coturn 4.19.2 | 25.2 (24.9 to 25.5) | 27.3 (27.0 to 27.7) | 7.11 (6.95 to 7.60) | 0.00 | 0.46 (0.45 to 0.46) | 23.7 (23.5 to 23.7) | 7.45 |
-| libjuice 1.7.6 | 59.1 (58.8 to 59.9) | 59.9 (59.1 to 62.3) | 8.64 (8.59 to 8.75) | 0.00 | 0.26 (0.26 to 0.27) | 6.33 (6.32 to 6.34) | 0.22 |
-| webrtc-rs 0.17.5 | 25.0 (24.3 to 25.2) | 26.7 (26.4 to 29.0) | 8.67 (8.65 to 8.78) | 0.00 | 1.07 (1.07 to 1.08) | 75.1 (75.1 to 75.1) | 1.03 |
-| pion 5.1.5 | 22.1 (21.8 to 23.3) | 26.4 (26.0 to 26.8) | 11.4 (10.6 to 11.9) | 0.00 | 0.40 (0.39 to 0.40) | 25.0 (24.7 to 25.5) | 4.00 |
-| node-turn 0.0.6 |  | 54.8 (54.0 to 56.0) |  |  |  |  |  |
+| **aorta** | 12.5 (12.4 to 13.1) | 12.8 (12.7 to 13.2) | 7.04 (6.97 to 7.19) | 2.79 (2.77 to 2.85) | 0.18 (0.18 to 0.18) | 1.08 (1.07 to 1.09) | 0.45 |
+| coturn 4.19.2 | 25.4 (25.2 to 26.0) | 27.3 (27.1 to 28.5) | 7.38 (7.19 to 8.40) | 0.00 | 0.47 (0.46 to 0.47) | 23.7 (23.6 to 23.7) | 7.45 |
+| libjuice 1.7.6 | 59.4 (58.6 to 60.9) | 59.9 (59.7 to 64.3) | 8.91 (8.86 to 9.00) | 0.00 | 0.26 (0.26 to 0.27) | 6.33 (6.32 to 6.34) | 0.22 |
+| webrtc-rs 0.17.5 | 25.9 (25.4 to 26.6) | 27.7 (27.4 to 28.7) | 8.93 (8.87 to 9.25) | 0.00 | 1.10 (1.08 to 1.12) | 75.1 (75.0 to 75.2) | 1.03 |
+| pion 5.1.5 | 22.3 (21.9 to 22.6) | 26.6 (26.3 to 27.1) | 11.7 (11.4 to 11.8) | 0.00 | 0.41 (0.39 to 0.44) | 25.0 (24.3 to 25.3) | 4.00 |
+| node-turn 0.0.6 |  | 54.3 (53.9 to 55.5) |  |  |  |  |  |
 
 <details><summary>What we changed</summary>
 
@@ -131,6 +133,8 @@ An effect is named where the trials before and after the change don't overlap. W
 | 5 | 2026-12-29 | [fb2da18](../../../commit/fb2da18) | Know the TURN server's own addresses behind a NAT and behind NAT64<br>Finish SCTP messages without a look at everything else that waits<br>Try 16 different ports for a relay instead of some of them twice<br>Hold closing connections to their share of a turn too |  |
 | 6 | 2026-12-30 | [bf2efc4](../../../commit/bf2efc4) | Fill the packet that the end of a long message leaves half empty<br>Fold the checksum of long packets without tables |  |
 | 7 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out<br>Give up a message when it is lost, and offer every packet the SACK<br>Send one packet after a timeout, and control chunks before data |  |
+| 7 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out |  |
+| 8 | 2026-12-30 | [e28fe52](../../../commit/e28fe52) | End recovery with the last chunk that went out, whatever expired behind it |  |
 
 </details>
 

@@ -1,6 +1,6 @@
 # TURN server benchmark
 
-`apps/turn`, a TURN server on `lib/rtc`, against five others, on 29 and 30 December 2026: how much processor time and memory a relay needs, and how large the program is. The computer has an Intel Core i7-10700F, 32 GB of memory and Windows 11. [performance.md](performance.md) has the range of every number, the older versions of every server, and what each of our changes did. [turn/](benchmark/turn/README.md) has every trial and how it was checked.
+`apps/turn`, a TURN server on `lib/rtc`, against five others, on 29 and 30 December 2026: how much processor time and memory a relay needs, and how large the program is. The computer has an Intel Core i7-10700F, 32 GB of memory and Windows 11. [performance.md](performance.md) has the older versions of every server, what each of our changes did, and the ranges of the newest measurement. [turn/](benchmark/turn/README.md) has every trial and how it was checked.
 
 ## Results
 
@@ -25,6 +25,8 @@ aorta needed the least for audio, for a new relay and in memory. For bulk data i
 - **A new relay** costs 31 % less than with libjuice and less than half of what it costs the others.
 - **Memory for a relay** is a sixth of what libjuice needs. Before the first client, ours has 0.6 MB, libjuice 1.1, webrtc-rs 1.3, Pion 2.2, coturn 8.9 and node-turn 16.
 - **Size** is twice that of libjuice, which is written in C. A Blood program that does nothing has 0.11 MB already.
+
+**Measured again.** After a later fix in `lib/rtc` our server took turns with the newest version of each of the others once more, on the evening of 30 December. Our numbers were 12.5, 12.8, 7.04, 2.79, 0.18, 1.08 and 0.45, in the order of the table, and nothing above changed: bulk data was level with coturn again, 7.04 ms (6.97 to 7.19) against 7.38 (7.19 to 8.40).
 
 ## If you need one of the others
 

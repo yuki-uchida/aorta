@@ -4,7 +4,8 @@ What [benchmark-turn.md](../../benchmark-turn.md) says comes from these files. E
 
 | File | What it holds |
 | --- | --- |
-| `trials.jsonl` | Every trial of the session, one line each: ours after each change, and all versions of the others |
+| `trials.jsonl` | Every trial of the first session, one line each: ours after each change up to `49cb7a4`, and all versions of the others |
+| `trials_again.jsonl` | The second session: ours before and after the last fix, `e28fe52`, and the newest version of each of the others |
 | [attempts-turn.tsv](../attempts-turn.tsv) | What was tried, with the numbers before and after, and what was dropped |
 
 `node tools/bench/table.mjs docs/benchmark/turn/trials.jsonl` prints the medians and the ranges again. What the checks printed is [with the WebRTC records](../webrtc/README.md), because the server is part of the same library.

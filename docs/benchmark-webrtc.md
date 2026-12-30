@@ -1,6 +1,6 @@
 # WebRTC benchmark
 
-`lib/rtc` against nine other WebRTC libraries, on 29 and 30 December 2026: how much processor time and memory a server needs for its calls, and how large its program is. The computer has an Intel Core i7-10700F, 32 GB of memory and Windows 11. [performance.md](performance.md) has the range of every number, the older versions of every library, and what each of our changes did. [webrtc/](benchmark/webrtc/README.md) has every trial and how it was checked.
+`lib/rtc` against nine other WebRTC libraries, on 29 and 30 December 2026: how much processor time and memory a server needs for its calls, and how large its program is. The computer has an Intel Core i7-10700F, 32 GB of memory and Windows 11. [performance.md](performance.md) has the older versions of every library, what each of our changes did, and the ranges of the newest measurement. [webrtc/](benchmark/webrtc/README.md) has every trial and how it was checked.
 
 ## Results
 
@@ -30,6 +30,8 @@ aorta was ahead in every column, also against the older versions, and its ranges
 - **A new call** takes about a third of the time that it takes webrtc-rs and rustrtc.
 - **Memory** is a quarter of what libpeer needs, the next best.
 - **Size** is 7 % less than that of libpeer, which is written in C for microcontrollers.
+
+**Measured again.** After these trials we mended one more defect in our library, so on the evening of 30 December it took turns with the newest version of each of the others once more. Our numbers were 12.1, 14.5, 9.72, 0.56, 2.52 and 0.78, in the order of the table. We were ahead in every column again, and no ranges overlapped. rustrtc came closer in long messages, with 10.3 ms (10.2 to 10.4) against our 9.72 (9.71 to 9.84), 6 % less.
 
 ## If you need one of the others
 
