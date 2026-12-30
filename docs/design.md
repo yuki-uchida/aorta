@@ -17,10 +17,13 @@ Six parts of a voice AI agent, written in Blood, and the apps that join them.
 
 ## What the model checks cover
 
-`blood test lib/voice` and `blood test lib/studio` use Blood's `verify` to explore every reachable state of two finite models. Each test also replays every model transition against the real implementation and compares the observed state and output. Both checks require `Proved`. The guarantees cover the inputs and distinctions in each model. The randomized tests still exercise longer conversations and a wider range of inputs.
+`blood test lib/voice`, `blood test lib/studio` and `blood test lib/rtc` use Blood's `verify` to explore every reachable state of the finite models below. Each test also replays every model transition against the real implementation and compares the observed state and output. Both checks require `Proved`. The guarantees cover the inputs and distinctions in each model. The randomized tests still exercise longer conversations and a wider range of inputs.
 
 - [Agent](../lib/voice/agent_verify_tests.blood) starts up to two replies of at most one sentence each. It checks interruptions, late reports, audio acceptance and whether each reply ends exactly once. Eventual completion assumes that time continues to advance and the caller supplies ticks.
 - [Runner](../lib/studio/runner_verify_tests.blood) uses a model node with two exits and a limit of two turns. It checks when a choice and its value take effect, including interruptions, late completion and choosing again. A [separate test](../lib/studio/runner_limit_tests.blood) sends silence at each of the 20 positions in a cycle of failing model and call nodes and checks when the runner stops.
+- [Ice](../lib/rtc/ice_verify_tests.blood) follows two addresses in ICE-lite mode. It checks selection, replies and consent as checks, nominations, requests with the wrong password, media and address loss alternate with 10-second ticks.
+- [Peer](../lib/rtc/peer_verify_tests.blood) replays one browser's STUN request, three DTLS flights and one audio packet in any order, with repeats and a timeout at 30 seconds. It checks that the call connects once before delivering audio, delivers that packet at most once and stays silent after closing.
+- [Inbox](../lib/rtc/sctp_verify_tests.blood) receives three ordered SCTP messages on one stream. The middle message spans two chunks and the chunk numbers wrap through zero. It checks delivery order, duplicates and the cumulative and gap acknowledgements after each arrival.
 
 ## Overview
 
