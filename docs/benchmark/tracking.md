@@ -61,6 +61,7 @@ What differs between the versions, beside the framework itself:
 - **Dependencies** of Pipecat and LiveKit Agents are those of the day of the version's release. TEN's Python base library `ten_ai_base` (0.7.67) and its detector `ten-vad` (1.0.6.10) are the same for all three versions, and so are its Python packages' names.
 - **Pipecat 0.0.98** has no turn strategies. A turn ends 50 ms after the detector's silence: with no wait at all it keeps a processor busy while it waits.
 - **LiveKit Agents 1.3.6** has no built-in detector, so it gets the Silero plugin, which a job loads ahead.
+- **LiveKit Agents 1.6.5** needs several GB for five calls, and that is not our setting. Its own speech detector (`livekit-local-inference` 0.2.6) took 32 MB more for each thread that called it in a test of ours, and 1.6.5 calls it from a pool of up to 20 threads for each call here. The pool grows with the number of processors. In 1.9.7 (0.3.2) each call has one thread for that, and 20 threads together took 2 MB. We didn't look for the version in between that changed it.
 - **WebRTC sound stays on 127.0.0.1** for us and for Pipecat, whose library would offer the addresses of the network cards. LiveKit's needs one.
 
 ## In CI
