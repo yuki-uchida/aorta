@@ -167,3 +167,73 @@ An effect is named where the trials before and after the change don't overlap. W
 | node-turn 0.0.6 | 2020-09-25 | none beyond the noise | No changelog. [source](https://www.npmjs.com/package/node-turn) |
 
 </details>
+
+## web: HTTP and WebSocket
+
+Every server answers the same requests with 1 KB and echoes the same WebSocket messages, over real sockets. Go serves on all processors, as does hyper in one of its settings, the others on one thread, and CPU is the sum of all threads. With 32 connections or more ours answers up to half a millisecond later to save CPU on Windows, see evloop.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/web-dark.svg"><img alt="web: HTTP and WebSocket: our numbers after each change, next to other implementations" src="benchmark/charts/web-light.svg"></picture>
+
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+
+|  | A request on a kept connection, µs of CPU | A request on a new connection, µs of CPU | A WebSocket message of 640 bytes, µs of CPU | Its delay, median, µs | Memory for one of 1000 idle WebSockets, KB | Memory with 100 busy WebSockets, MB | From start to the first answer, ms | Size of the program, MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **aorta** | 13.5 (13.3 to 13.7) | 61.9 (61.3 to 73.0) | 21.7 (21.4 to 22.4) | 628 (604 to 637) | 0.90 (0.90 to 0.90) | 0.74 (0.74 to 0.74) | 18.9 (17.5 to 30.8) | 0.38 |
+| hyper 1.13.1 | 16.6 (16.4 to 17.3) | 63.7 (60.0 to 66.1) | 26.3 (25.9 to 27.6) | 40.0 (40.0 to 41.0) | 6.78 (6.77 to 6.81) | 1.60 (1.40 to 1.60) | 15.7 (9.69 to 18.5) | 0.52 |
+| Go net/http 1.27.5 | 89.6 (89.3 to 94.2) | 197 (195 to 204) | 29.4 (29.0 to 30.5) | 41.0 (40.0 to 41.0) | 31.1 (30.9 to 31.2) | 10.3 (10.2 to 11.0) | 20.7 (14.4 to 242) | 6.28 |
+| Node.js with ws 26.15.1 | 23.7 (23.2 to 26.0) | 88.0 (85.2 to 89.9) | 33.7 (33.3 to 36.9) | 40.0 (40.0 to 42.0) | 9.53 (9.21 to 9.73) | 28.7 (28.4 to 29.1) | 85.4 (80.2 to 595) |  |
+| uWebSockets 20.81.0 | 14.0 (13.8 to 14.2) | 58.8 (57.1 to 62.8) | 19.3 (18.7 to 22.4) | 40.0 (40.0 to 41.0) | 1.18 (1.18 to 1.19) | 1.02 (1.00 to 1.04) | 21.0 (16.8 to 60.5) | 0.42 |
+| uvicorn 0.58.0 | 82.7 (79.5 to 85.0) | 274 (271 to 284) | 82.3 (79.1 to 89.0) | 83.0 (83.0 to 85.0) | 82.3 (82.2 to 82.4) | 26.6 (26.4 to 26.7) | 275 (267 to 902) |  |
+
+<details><summary>What we changed</summary>
+
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it. [What we tried and dropped](benchmark/attempts-web.tsv) has the rest.
+
+|  | Date | Commit | Change | Effect |
+| --- | --- | --- | --- | --- |
+| 1 | 2026-12-28 | [de46cc9](../../../commit/de46cc9) | Add web, which reads and writes HTTP/1.1, WebSocket and SSE |  |
+| 2 | 2026-12-28 | [38b4afc](../../../commit/38b4afc) | Read from sockets into a small buffer, and stop after a short read<br>Let a loop listen on more than one address | http −15 %, ws −9 %, memory −6 % |
+| 3 | 2026-12-28 | [616019c](../../../commit/616019c) | Ask an app for its deadline once a turn, not after everything that happens |  |
+| 4 | 2026-12-29 | [855e004](../../../commit/855e004) | Let a loop with many sockets wait less often on Windows<br>Open and close UDP sockets while the loop runs<br>Hand a datagram to the loop instead of a copy of it<br>Go on to the next datagram after one that is too long | ws −51 %, ws delay +1425 %, size +1 % |
+| 5 | 2026-12-29 | [32f3b6f](../../../commit/32f3b6f) | Let an app say how much one connection may bring in a turn<br>Count the pause of a crowded loop as part of its wait, and refuse port 0 |  |
+| 6 | 2026-12-29 | [1fe077e](../../../commit/1fe077e) | Never read more than its share from a connection in one turn |  |
+| 7 | 2026-12-29 | [9659f2a](../../../commit/9659f2a) | Write HTTP answers without formatting strings | size +1 % |
+| 8 | 2026-12-29 | [e971a8a](../../../commit/e971a8a) | Read request heads in one pass and make header strings only when asked | http −5 %, size −2 % |
+| 9 | 2026-12-29 | [083f405](../../../commit/083f405) | Look for the end of a header name many bytes at a time<br>Look for the end of a header value 32 bytes at a time | size +1 % |
+| 10 | 2026-12-29 | [b798507](../../../commit/b798507) | Hold closing connections to their share of a turn too |  |
+
+</details>
+
+### The others, version by version
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/web-versions-dark.svg"><img alt="web: HTTP and WebSocket: the measured versions of every other implementation" src="benchmark/charts/web-versions-light.svg"></picture>
+
+|  | Written in | License | Newest measured | Released |
+| --- | --- | --- | --- | --- |
+| [hyper](https://github.com/hyperium/hyper) | Rust | MIT | 1.13.1 | 2026-12-07 |
+| [Go net/http](https://github.com/golang/go) | Go | BSD-3-Clause (github.com/coder/websocket: ISC) | 1.27.5 | 2026-12-08 |
+| [Node.js with ws](https://github.com/nodejs/node) | JavaScript | MIT (ws: MIT) | 26.15.1 | 2026-12-17 |
+| [uWebSockets](https://github.com/uNetworking/uWebSockets) | C++ | Apache-2.0 | 20.81.0 | 2026-10-26 |
+| [uvicorn](https://github.com/Kludex/uvicorn) | Python | BSD-3-Clause | 0.58.0 | 2026-12-16 |
+
+<details><summary>Every version, and what its changelog says about speed, memory and size</summary>
+
+|  | Released | Effect against the version before | Changelog |
+| --- | --- | --- | --- |
+| hyper 1.5.0 | 2024-10-15 |  |  |
+| hyper 1.10.1 | 2026-05-29 | idle −39 %, memory −19 % | hyper 1.5.1 made parsing of messages that arrive in parts faster, and the paired tungstenite includes the faster message reading of 0.25. [source](https://github.com/hyperium/hyper/blob/master/CHANGELOG.md) |
+| hyper 1.13.1 | 2026-12-07 | http new −6 % |  |
+| Go net/http 1.24.0 | 2025-02-11 |  |  |
+| Go net/http 1.26.0 | 2026-02-10 | idle −5 %, memory −14 %, size +5 % | The Green Tea garbage collector became the default, with 10 to 40 % less collection overhead expected. [source](https://go.dev/doc/go1.26) |
+| Go net/http 1.27.5 | 2026-12-08 | size +3 % | 1.27 made small allocations up to 30 % cheaper (about 1 % overall) and the binary about 60 KB larger. [source](https://go.dev/doc/go1.27) |
+| Node.js with ws 22.12.0 | 2024-12-03 |  |  |
+| Node.js with ws 24.18.0 | 2026-06-23 | ws delay +46 %, memory +25 % |  |
+| Node.js with ws 26.15.1 | 2026-12-17 | http −36 %, http new −21 %, ws −19 %, ws delay −33 %, idle +6 % |  |
+| uWebSockets 20.72.0 | 2025-01-28 |  |  |
+| uWebSockets 20.78.0 | 2026-05-31 | none beyond the noise | 20.76.0 added preallocation for request bodies and a cache of the remote address, neither used here. [source](https://github.com/uNetworking/uWebSockets/releases) |
+| uWebSockets 20.81.0 | 2026-10-26 | size +1 % |  |
+| uvicorn 0.34.0 | 2024-12-15 |  |  |
+| uvicorn 0.49.0 | 2026-06-03 | ws −23 %, ws delay −20 %, idle −9 %, memory −2 % | 0.35.0 added the websockets-sansio implementation and 0.46.0 collects incoming messages in a bytearray there. [source](https://github.com/Kludex/uvicorn/blob/master/CHANGELOG.md) |
+| uvicorn 0.58.0 | 2026-12-16 | http −6 % | 0.50.0 made sansio the default and stopped copying the payload of single-frame messages. [source](https://github.com/Kludex/uvicorn/blob/master/CHANGELOG.md) |
+
+</details>

@@ -44,6 +44,13 @@ For each library, one chart shows what every change did to our numbers, and one 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/turn-versions-dark.svg"><img alt="rtc: TURN server: the measured versions of every other implementation" src="docs/benchmark/charts/turn-versions-light.svg"></picture>
 
 </details>
+<details><summary>web: HTTP and WebSocket</summary>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/web-dark.svg"><img alt="web: HTTP and WebSocket: our numbers after each change, next to other implementations" src="docs/benchmark/charts/web-light.svg"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/web-versions-dark.svg"><img alt="web: HTTP and WebSocket: the measured versions of every other implementation" src="docs/benchmark/charts/web-versions-light.svg"></picture>
+
+</details>
 <!-- end of performance -->
 
 ## Run it
