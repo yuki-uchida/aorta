@@ -1,0 +1,217 @@
+/// Proves ordered delivery of `Inbox` over every order of arrival, with repeats, in a small scope:
+/// three messages on one stream, the second in two fragments, and chunk numbers that wrap.
+namespace rtc
+
+priv const ARRIVAL_FIRST: u32 = 0xffff_fffe
+priv const ARRIVAL_CHUNKS: u64 = 4
+priv const ARRIVAL_MESSAGES: u64 = 3
+priv const ARRIVAL_STREAM: u16 = 1
+
+/// What has arrived, what was handed on, and what the other side is told. `now` is what the last
+/// chunk completed. `gaps` holds both ends of each gap block, as a SACK counts them.
+@derive(Eq, Hash)
+priv struct ArrivalState {
+    priv got: Vec<bool>,
+    priv log: Vec<u64>,
+    priv now: Vec<u64>,
+    priv cumulative: u32,
+    priv gaps: Vec<u16>,
+}
+
+/// `unordered` is a broken receiver that hands a message on as soon as it is whole.
+@derive(Copy)
+priv struct ArrivalModel {
+    priv unordered: bool = false,
+}
+
+priv fn arrival_message(chunk: u64) -> u64 {
+    if chunk < 2 { chunk } else { chunk - 1 }
+}
+
+priv fn arrival_whole(got: [bool], message: u64) -> bool {
+    for c in 0..ARRIVAL_CHUNKS {
+        if arrival_message(c) == message && !got[c] { return false }
+    }
+    true
+}
+
+priv fn arrival_prefix(got: [bool]) -> u64 {
+    let n: u64 = 0
+    while n < got.len() && got[n] { n += 1 }
+    n
+}
+
+/// RFC 9260, section 3.3.4: blocks are distances from the cumulative number.
+priv fn arrival_gaps(got: [bool]) -> Vec<u16> {
+    let base = arrival_prefix(got)
+    let gaps: Vec<u16> = []
+    for c in base..ARRIVAL_CHUNKS {
+        if !got[c] { continue }
+        let distance = (c + 1 - base).to_u16()
+        if c > base && got[c - 1] { gaps[gaps.len() - 1] = distance } else {
+            gaps.push(distance)
+            gaps.push(distance)
+        }
+    }
+    gaps
+}
+
+priv fn arrival_start() -> ArrivalState {
+    ArrivalState {
+        got: Vec.filled(ARRIVAL_CHUNKS, false), log: [], now: [], cumulative: ARRIVAL_FIRST.wrapping_sub(1), gaps: [],
+    }
+}
+
+priv fn arrival_step(m: ArrivalModel, before: ArrivalState, chunk: u64) -> ArrivalState {
+    let s = before.clone()
+    let fresh = !s.got[chunk]
+    s.got[chunk] = true
+    s.now.clear()
+    if m.unordered {
+        let message = arrival_message(chunk)
+        if fresh && arrival_whole(s.got, message) { s.now.push(message) }
+    } else {
+        let next = s.log.len()
+        while next < ARRIVAL_MESSAGES && arrival_whole(s.got, next) {
+            s.now.push(next)
+            next += 1
+        }
+    }
+    for message in s.now { s.log.push(message) }
+    s.cumulative = ARRIVAL_FIRST.wrapping_sub(1).wrapping_add(arrival_prefix(s.got).to_u32())
+    s.gaps = arrival_gaps(s.got)
+    s
+}
+
+impl verify.Model<ArrivalState, u64> for ArrivalModel {
+    fn init(_m: ArrivalModel, mut out: Vec<ArrivalState>) {
+        out.push(arrival_start())
+    }
+
+    fn actions(_m: ArrivalModel, _s: ArrivalState, mut out: Vec<u64>) {
+        for chunk in 0..ARRIVAL_CHUNKS { out.push(chunk) }
+    }
+
+    fn step(m: ArrivalModel, s: ArrivalState, chunk: u64) -> Option<ArrivalState> {
+        .Some(arrival_step(m, s, chunk))
+    }
+
+    fn check(_m: ArrivalModel, s: ArrivalState, mut broken: Vec<verify.FailureId>) {
+        for i in 0..s.log.len() {
+            if s.log[i] != i {
+                broken.push(verify.FailureId.invariant("order", .Custom("each message once, in the order sent")))
+                return
+            }
+        }
+        for message in 0..ARRIVAL_MESSAGES {
+            let due = message < s.log.len()
+            let ready = true
+            for earlier in 0..=message { ready = ready && arrival_whole(s.got, earlier) }
+            if due != ready {
+                broken.push(verify.FailureId.invariant("due", .Custom("handed on exactly when it and all before are whole")))
+            }
+        }
+    }
+}
+
+impl verify.Named<u64> for ArrivalModel {
+    fn action_name(_m: ArrivalModel, chunk: u64) -> str { "chunk ${chunk}" }
+}
+
+priv fn arrival_chunk(chunk: u64) -> DataChunk {
+    let texts = ["a", "b1", "b2", "c"]
+    DataChunk {
+        tsn: ARRIVAL_FIRST.wrapping_add(chunk.to_u32()), stream: ARRIVAL_STREAM,
+        number: arrival_message(chunk).to_u16(), kind: 51, ordered: true, first: chunk != 2, last: chunk != 1,
+        bytes: std.bytes.of_str(texts[chunk]),
+    }
+}
+
+/// The message that was sent with these bytes, or one past the last if none was.
+priv fn arrival_known(message: SctpMessage) -> u64 {
+    if message.stream != ARRIVAL_STREAM || message.kind != 51 { return ARRIVAL_MESSAGES }
+    let texts = ["a", "b1b2", "c"]
+    for i in 0..ARRIVAL_MESSAGES {
+        if message.bytes == std.bytes.of_str(texts[i]) { return i }
+    }
+    ARRIVAL_MESSAGES
+}
+
+/// The real inbox. `renumbers` is a broken caller that gives a repeated fragmented message the
+/// next chunk and message numbers, so that it arrives as a new one.
+priv struct ArrivalSut {
+    priv renumbers: bool,
+    priv inbox: Inbox,
+    priv sent: Vec<bool>,
+    priv log: Vec<u64>,
+    priv now: Vec<u64>,
+}
+
+priv fn arrival_sut(renumbers: bool) -> ArrivalSut {
+    ArrivalSut { renumbers, inbox: Inbox.new(ARRIVAL_FIRST), sent: Vec.filled(ARRIVAL_CHUNKS, false), log: [], now: [] }
+}
+
+impl verify.Sut<ArrivalState, u64> for ArrivalSut {
+    fn reset(mut sut: ArrivalSut) {
+        sut.inbox = Inbox.new(ARRIVAL_FIRST)
+        sut.sent = Vec.filled(ARRIVAL_CHUNKS, false)
+        sut.log = []
+        sut.now = []
+    }
+
+    fn apply(mut sut: ArrivalSut, chunk: u64) fails { verify.Refused } {
+        let data = arrival_chunk(chunk)
+        if sut.renumbers && sut.sent[chunk] && (chunk == 1 || chunk == 2) {
+            data.tsn = data.tsn.wrapping_add(3)
+            data.number = 3
+        }
+        sut.sent[chunk] = true
+        let messages: Vec<SctpMessage> = []
+        if !sut.inbox.take(0, data, mut messages) { fail verify.Refused {} }
+        sut.inbox.packet_ends()
+        sut.now.clear()
+        for message in messages {
+            let known = arrival_known(message)
+            sut.now.push(known)
+            sut.log.push(known)
+        }
+    }
+
+    fn observe(sut: ArrivalSut) -> ArrivalState {
+        let i = sut.inbox
+        let before = ARRIVAL_FIRST.to_u64() + 0xffff_ffff
+        let got: Vec<bool> = Vec.filled(ARRIVAL_CHUNKS, false)
+        for c in 0..ARRIVAL_CHUNKS {
+            let at = before + 1 + c
+            got[c] = at <= i.have || i.islands.any(|s| s.first <= at && at <= s.last)
+        }
+        let cumulative = ARRIVAL_FIRST.wrapping_sub(1)
+        let gaps: Vec<u16> = []
+        if i.sack() is .Some(.Sack { cumulative: acked, gaps: blocks, .. }) {
+            cumulative = acked
+            for gap in blocks {
+                gaps.push(gap.first)
+                gaps.push(gap.last)
+            }
+        }
+        ArrivalState { got, log: sut.log.clone(), now: sut.now.clone(), cumulative, gaps }
+    }
+}
+
+test "every order of arrival hands each message on once and in order and the inbox does as the model says" {
+    let sp = verify.spec<ArrivalModel, ArrivalState, u64>(ArrivalModel {})
+    let space = sp.explore(.{ name: "sctp_ordered", deadlock: true })
+    let sut = arrival_sut(false)
+    sp.conform(space, mut sut, .{ name: "sctp_ordered" })
+}
+
+test "the proof catches delivery out of turn and a message that arrives twice" {
+    let sp = verify.spec<ArrivalModel, ArrivalState, u64>(ArrivalModel {})
+    let space = sp.explore(.{ name: "sctp_ordered" })
+    let sut = arrival_sut(true)
+    let early = verify.spec<ArrivalModel, ArrivalState, u64>(ArrivalModel { unordered: true })
+    verify.assert_all_break([
+        verify.breaks("out_of_turn", early.try_explore(.{ name: "sctp_ordered" }).verdict, .{ op: .Some("order") }),
+        verify.breaks("twice", sp.try_conform(space, mut sut, .{ name: "sctp_ordered" }), .{}),
+    ])
+}
