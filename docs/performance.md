@@ -168,6 +168,87 @@ An effect is named where the trials before and after the change don't overlap. W
 
 </details>
 
+## sound: codecs and sample rates
+
+Every program does the same work on the same speech, 20 ms at a time. Opus is encoded at 32 kbit/s from 16 kHz. libopus takes part with its cheapest setting, which writes what ours does. Its voice mode sounds better and costs several times as much, see [the quality](benchmark/sound.md).
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/sound-dark.svg"><img alt="sound: codecs and sample rates: our numbers after each change, next to other implementations" src="benchmark/charts/sound-light.svg"></picture>
+
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+
+|  | Encode Opus, µs of CPU per 20 ms | Decode Opus, CELT, µs of CPU per 20 ms | Decode Opus, SILK, µs of CPU per 20 ms | Encode G.722, µs of CPU per 20 ms | Decode G.722, µs of CPU per 20 ms | 48 kHz to 16 kHz, µs of CPU per 20 ms | 16 kHz to 48 kHz, µs of CPU per 20 ms | Memory for Opus both ways, KB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **aorta** | 20.0 (19.3 to 20.1) | 15.2 (14.9 to 15.3) | 11.9 (11.9 to 12.2) | 19.7 (19.6 to 20.1) | 16.6 (16.5 to 16.9) | 4.67 (4.65 to 4.77) | 2.83 (2.83 to 2.89) | 9.48 (9.44 to 9.60) |
+| libopus 1.6.1 | 17.4 (17.1 to 17.5) | 13.0 (13.0 to 13.4) | 10.5 (10.5 to 10.7) |  |  |  |  | 49.2 (49.1 to 49.2) |
+| pion 0.2.0 |  | 25.4 (25.4 to 25.4) | 20.9 (20.9 to 20.9) |  |  |  |  |  |
+| soxr 0.1.3 |  |  |  |  |  | 2.92 (2.91 to 2.92) | 2.94 (2.89 to 2.97) |  |
+| speexdsp 1.2.1 |  |  |  |  |  | 9.88 (9.67 to 9.94) | 8.32 (8.31 to 8.50) |  |
+| rubato 5.2.0 |  |  |  |  |  | 7.62 (7.47 to 7.71) | 3.19 (3.16 to 3.21) |  |
+| spandsp 3.1.2 |  |  |  | 15.3 (15.1 to 15.6) | 13.6 (13.3 to 13.6) |  |  |  |
+
+<details><summary>What we changed</summary>
+
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it. [What we tried and dropped](benchmark/attempts-sound.tsv) has the rest.
+
+|  | Date | Commit | Change | Effect |
+| --- | --- | --- | --- | --- |
+| 1 | 2026-12-28 | [b7399af](../../../commit/b7399af) | Write the Opus trim only where the decoder reads it |  |
+| 2 | 2026-12-28 | [f675411](../../../commit/f675411) | Convert sample rates eight samples at a time | encode −46 %, celt −50 %, silk −49 %, down −90 %, up −87 %, memory +26 % |
+| 3 | 2026-12-28 | [61da215](../../../commit/61da215) | Decode Opus at 16 kHz, which is all that a call hears | celt −15 %, silk −37 %, g722 encode +3 %, memory −4 % |
+| 4 | 2026-12-28 | [d76fddf](../../../commit/d76fddf) | Read Opus symbols without dividing, and filter SILK twelve taps at once | silk −41 %, g722 encode −3 % |
+| 5 | 2026-12-28 | [10e4c8f](../../../commit/10e4c8f) | Encode Opus from 16 kHz, without converting to 48 kHz first | encode −38 %, down +24 %, up +41 %, memory −21 % |
+| 6 | 2026-12-28 | [ebddd3a](../../../commit/ebddd3a) | Search Opus pulses eight lines at once, and number them with one table | encode −20 %, celt −3 % |
+| 7 | 2026-12-29 | [33cca6d](../../../commit/33cca6d) | Decode the seams between Opus modes as libopus does |  |
+| 8 | 2026-12-29 | [abc54c9](../../../commit/abc54c9) | Drop an unused constant and correct a comment in the Opus encoder |  |
+| 9 | 2026-12-29 | [e12e3ff](../../../commit/e12e3ff) | Decode CELT faster with a four-lane inverse FFT | encode −2 %, celt −11 % |
+| 10 | 2026-12-29 | [bd4131d](../../../commit/bd4131d) | Convert 16 kHz to 48 kHz 2.7 times as fast | up −62 % |
+| 11 | 2026-12-29 | [d73bb20](../../../commit/d73bb20) | Rotate and reorder the inverse MDCT in one loop |  |
+| 12 | 2026-12-29 | [24409e0](../../../commit/24409e0) | Read CELT pulses faster by skipping runs of zeros | celt −6 % |
+| 13 | 2026-12-29 | [c768f40](../../../commit/c768f40) | Run the whole CELT inverse MDCT in vectors | celt −11 %, memory +20 % |
+| 14 | 2026-12-29 | [99255a1](../../../commit/99255a1) | Filter three samples at once when CELT decodes to 16 kHz | celt −12 % |
+| 15 | 2026-12-29 | [1b65410](../../../commit/1b65410) | Divide once per symbol in the Opus range decoder | celt −6 % |
+| 16 | 2026-12-29 | [41d3d38](../../../commit/41d3d38) | Share one scratch buffer among the short blocks of a CELT frame<br>Scale CELT bands in place instead of in a second buffer | celt −7 %, memory +5 % |
+| 17 | 2026-12-29 | [c3ba071](../../../commit/c3ba071) | Read the encoder's FFT result where it lies<br>Split the pulse counts of SILK in one loop<br>Limit decoded Opus samples eight at a time | encode −3 %, celt −5 %, silk −6 %, memory +14 % |
+| 18 | 2026-12-29 | [dc8110d](../../../commit/dc8110d) | Move the CELT history along when a lost frame is made of noise |  |
+
+</details>
+
+### The others, version by version
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/sound-versions-dark.svg"><img alt="sound: codecs and sample rates: the measured versions of every other implementation" src="benchmark/charts/sound-versions-light.svg"></picture>
+
+|  | Written in | License | Newest measured | Released |
+| --- | --- | --- | --- | --- |
+| [libopus](https://opus-codec.org) | C | BSD-3-Clause | 1.6.1 | 2026-01-13 |
+| [pion](https://github.com/pion/opus) | Go | MIT | 0.2.0 | 2026-12-14 |
+| [soxr](https://sourceforge.net/projects/soxr/) | C | LGPL-2.1 | 0.1.3 | 2018-02-24 |
+| [speexdsp](https://gitlab.xiph.org/xiph/speexdsp) | C | BSD-3-Clause | 1.2.1 | 2022-06-24 |
+| [rubato](https://github.com/HEnquist/rubato) | Rust | MIT | 5.2.0 | 2026-12-28 |
+| [spandsp](https://github.com/freeswitch/spandsp) | C | LGPL-2.1 | 3.1.2 | 2026-12-03 |
+
+<details><summary>Every version, and what its changelog says about speed, memory and size</summary>
+
+|  | Released | Effect against the version before | Changelog |
+| --- | --- | --- | --- |
+| libopus 1.4 | 2023-04-19 |  | [source](https://github.com/xiph/opus/releases/tag/v1.4) |
+| libopus 1.5.2 | 2024-04-10 | none beyond the noise | 1.5, in between, improved the x86 (AVX2) and ARM (Neon) optimizations and added machine learning features; 1.5.2 fixes build problems and an AVX2 crash on Windows. [source](https://github.com/xiph/opus/releases/tag/v1.5) |
+| libopus 1.6.1 | 2026-01-13 | encode +28 %, memory −19 % | 1.6 added bandwidth extension, 96 kHz and a 24-bit API, and its notes name no work on speed; 1.6.1 fixes minor issues. [source](https://gitlab.xiph.org/xiph/opus/-/tags/v1.6) |
+| pion 0.1.0 | 2026-06-08 |  | [source](https://github.com/pion/opus/releases/tag/v0.1.0) |
+| pion 0.2.0 | 2026-12-14 | celt −25 %, silk −1 % | Speeds up CELT stereo synthesis, parses packet frames without allocating and looks up pulse counts for small bit budgets. [source](https://github.com/pion/opus/releases/tag/v0.2.0) |
+| soxr 0.1.1 | 2013-03-03 |  | [source](https://sourceforge.net/projects/soxr/files/) |
+| soxr 0.1.2 | 2015-09-05 | none beyond the noise | [source](https://sourceforge.net/projects/soxr/files/) |
+| soxr 0.1.3 | 2018-02-24 | none beyond the noise | SIMD enhancements: SSE, AVX, Neon. [source](https://sourceforge.net/projects/soxr/files/) |
+| speexdsp 1.2rc3 | 2015-01-03 |  | [source](https://downloads.xiph.org/releases/speex/speexdsp-1.2rc3.tar.gz) |
+| speexdsp 1.2.0 | 2019-06-07 | none beyond the noise | [source](https://downloads.xiph.org/releases/speex/speexdsp-1.2.0.tar.gz) |
+| speexdsp 1.2.1 | 2022-06-24 | none beyond the noise | [source](https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz) |
+| rubato 0.16.2 | 2025-03-31 |  | [source](https://crates.io/crates/rubato/0.16.2) |
+| rubato 3.0.0 | 2026-05-20 | none beyond the noise | Better sinc and SIMD performance: smarter dot products, several accumulators, more inlining. [source](https://github.com/HEnquist/rubato#changelog) |
+| rubato 5.2.0 | 2026-12-28 | none beyond the noise | Faster asynchronous sinc resampling with cubic, quadratic and linear interpolation; 4.0 and 5.0, in between, changed the API and sped up polynomial interpolation. [source](https://github.com/HEnquist/rubato#changelog) |
+| spandsp 3.1.0 | 2026-07-31 |  | [source](https://github.com/freeswitch/spandsp/releases/tag/v3.1.0) |
+| spandsp 3.1.2 | 2026-12-03 | none beyond the noise | [source](https://github.com/freeswitch/spandsp/releases/tag/v3.1.2) |
+
+</details>
+
 ## evloop: the event loop
 
 Every program is an echo server on 127.0.0.1 over TCP and UDP, under the same clients, and the CPU of all its threads counts. On Windows ours waits with WSAPoll, all that the standard library of Blood has, which looks at every socket each time. With 32 sockets or more it therefore pauses for up to half a millisecond between two waits: less CPU for more delay, so read the two together.

@@ -44,6 +44,13 @@ For each library, one chart shows what every change did to our numbers, and one 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/turn-versions-dark.svg"><img alt="rtc: TURN server: the measured versions of every other implementation" src="docs/benchmark/charts/turn-versions-light.svg"></picture>
 
 </details>
+<details><summary>sound: codecs and sample rates</summary>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/sound-dark.svg"><img alt="sound: codecs and sample rates: our numbers after each change, next to other implementations" src="docs/benchmark/charts/sound-light.svg"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/sound-versions-dark.svg"><img alt="sound: codecs and sample rates: the measured versions of every other implementation" src="docs/benchmark/charts/sound-versions-light.svg"></picture>
+
+</details>
 <details><summary>evloop: the event loop</summary>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/evloop-dark.svg"><img alt="evloop: the event loop: our numbers after each change, next to other implementations" src="docs/benchmark/charts/evloop-light.svg"></picture>
