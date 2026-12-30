@@ -647,6 +647,16 @@ test "recovery from a loss ends with the last chunk that had gone out, even if m
     assert o.congestion.recovery is .None
 }
 
+test "recovery from a loss doesn't wait for chunks that expired before they went out" {
+    let o = outbox_of(4, 1_000_000)
+    assert o.push(0, 0, KIND_BINARY, true, .Lifetime(1), Vec.filled(3 * FRAGMENT, 1u8))
+    assert sent_at(mut o, 1) == [1, 2, 3, 4] && o.sent == 7
+    for last in 2..5u16 { o.acknowledge(1, 0, 1_000_000, [Gap { first: 2, last }]) }
+    assert o.congestion.recovery is .Some(_)
+    o.acknowledge(1, 4, 1_000_000, [])
+    assert o.congestion.recovery is .None
+}
+
 test "the timer follows the round trip" {
     let o = outbox_of(3, 1_000_000)
     let _ = sent_at(mut o, 0)
