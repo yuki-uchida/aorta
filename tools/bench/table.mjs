@@ -9,7 +9,7 @@ const COSTS = {
   ms_per_allocation: 'CPU per allocation, ms', kb_per_allocation: 'Memory per allocation, KB',
   us_per_request: 'CPU per request, µs', us_per_message: 'CPU per message, µs', kb_per_connection: 'Memory per connection, KB',
   size_kb: 'Program, KB', ns_per_op: 'Time per operation, ns',
-  us_per_frame: 'CPU per 20 ms of audio, µs', kb_per_codec: 'Memory per decoder and encoder, KB',
+  us_per_frame: 'Time per 20 ms of audio, fastest round, µs', kb_per_codec: 'Memory per decoder and encoder, KB',
 };
 
 const text = (x) => (x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2));

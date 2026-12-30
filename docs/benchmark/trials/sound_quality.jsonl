@@ -1,0 +1,170 @@
+{"server": "aorta@b7399af", "work": "opus_decode_celt", "build": "d5df5a3b800b", "snr_db": 58.32, "segmental_snr_db": 34.99, "pesq_wb": 4.629, "delay_samples": 17.67, "same_bytes": false}
+{"server": "aorta@b7399af", "work": "opus_decode_silk", "build": "d5df5a3b800b", "snr_db": 22.63, "segmental_snr_db": 24.57, "pesq_wb": 4.635, "delay_samples": 17.17, "same_bytes": false}
+{"server": "aorta@b7399af", "work": "opus_encode", "build": "d5df5a3b800b", "snr_db": 17.18, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@b7399af", "work": "resample_down", "build": "d5df5a3b800b", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@b7399af", "work": "resample_up", "build": "d5df5a3b800b", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@b7399af", "work": "g722_encode", "build": "d5df5a3b800b", "same_bytes": true}
+{"server": "aorta@b7399af", "work": "g722_decode", "build": "d5df5a3b800b", "same_bytes": true}
+{"server": "aorta@f675411", "work": "opus_decode_celt", "build": "3f705f02bb1d", "snr_db": 58.32, "segmental_snr_db": 34.99, "pesq_wb": 4.629, "delay_samples": 17.67, "same_bytes": false}
+{"server": "aorta@f675411", "work": "opus_decode_silk", "build": "3f705f02bb1d", "snr_db": 22.63, "segmental_snr_db": 24.57, "pesq_wb": 4.635, "delay_samples": 17.17, "same_bytes": false}
+{"server": "aorta@f675411", "work": "opus_encode", "build": "3f705f02bb1d", "snr_db": 17.18, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@f675411", "work": "resample_down", "build": "3f705f02bb1d", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@f675411", "work": "resample_up", "build": "3f705f02bb1d", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@f675411", "work": "g722_encode", "build": "3f705f02bb1d", "same_bytes": true}
+{"server": "aorta@f675411", "work": "g722_decode", "build": "3f705f02bb1d", "same_bytes": true}
+{"server": "aorta@61da215", "work": "opus_decode_celt", "build": "6163283528b4", "snr_db": 107.69, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@61da215", "work": "opus_decode_silk", "build": "6163283528b4", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@61da215", "work": "opus_encode", "build": "6163283528b4", "snr_db": 17.18, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@61da215", "work": "resample_down", "build": "6163283528b4", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@61da215", "work": "resample_up", "build": "6163283528b4", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@61da215", "work": "g722_encode", "build": "6163283528b4", "same_bytes": true}
+{"server": "aorta@61da215", "work": "g722_decode", "build": "6163283528b4", "same_bytes": true}
+{"server": "aorta@d76fddf", "work": "opus_decode_celt", "build": "6025cded6317", "snr_db": 107.69, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@d76fddf", "work": "opus_decode_silk", "build": "6025cded6317", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@d76fddf", "work": "opus_encode", "build": "6025cded6317", "snr_db": 17.18, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@d76fddf", "work": "resample_down", "build": "6025cded6317", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@d76fddf", "work": "resample_up", "build": "6025cded6317", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@d76fddf", "work": "g722_encode", "build": "6025cded6317", "same_bytes": true}
+{"server": "aorta@d76fddf", "work": "g722_decode", "build": "6025cded6317", "same_bytes": true}
+{"server": "aorta@10e4c8f", "work": "opus_decode_celt", "build": "b229aa07bc06", "snr_db": 107.69, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@10e4c8f", "work": "opus_decode_silk", "build": "b229aa07bc06", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@10e4c8f", "work": "opus_encode", "build": "b229aa07bc06", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@10e4c8f", "work": "resample_down", "build": "b229aa07bc06", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@10e4c8f", "work": "resample_up", "build": "b229aa07bc06", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@10e4c8f", "work": "g722_encode", "build": "b229aa07bc06", "same_bytes": true}
+{"server": "aorta@10e4c8f", "work": "g722_decode", "build": "b229aa07bc06", "same_bytes": true}
+{"server": "aorta@ebddd3a", "work": "opus_decode_celt", "build": "30c790cf820b", "snr_db": 107.69, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@ebddd3a", "work": "opus_decode_silk", "build": "30c790cf820b", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@ebddd3a", "work": "opus_encode", "build": "30c790cf820b", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@ebddd3a", "work": "resample_down", "build": "30c790cf820b", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@ebddd3a", "work": "resample_up", "build": "30c790cf820b", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@ebddd3a", "work": "g722_encode", "build": "30c790cf820b", "same_bytes": true}
+{"server": "aorta@ebddd3a", "work": "g722_decode", "build": "30c790cf820b", "same_bytes": true}
+{"server": "aorta@33cca6d", "work": "opus_decode_celt", "build": "c062d26e2055", "snr_db": 107.69, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@33cca6d", "work": "opus_decode_silk", "build": "c062d26e2055", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@33cca6d", "work": "opus_encode", "build": "c062d26e2055", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@33cca6d", "work": "resample_down", "build": "c062d26e2055", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@33cca6d", "work": "resample_up", "build": "c062d26e2055", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@33cca6d", "work": "g722_encode", "build": "c062d26e2055", "same_bytes": true}
+{"server": "aorta@33cca6d", "work": "g722_decode", "build": "c062d26e2055", "same_bytes": true}
+{"server": "aorta@abc54c9", "work": "opus_decode_celt", "build": "918fa62389f4", "snr_db": 107.69, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@abc54c9", "work": "opus_decode_silk", "build": "918fa62389f4", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@abc54c9", "work": "opus_encode", "build": "918fa62389f4", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@abc54c9", "work": "resample_down", "build": "918fa62389f4", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@abc54c9", "work": "resample_up", "build": "918fa62389f4", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@abc54c9", "work": "g722_encode", "build": "918fa62389f4", "same_bytes": true}
+{"server": "aorta@abc54c9", "work": "g722_decode", "build": "918fa62389f4", "same_bytes": true}
+{"server": "aorta@e12e3ff", "work": "opus_decode_celt", "build": "20615ed08bcf", "snr_db": 107.69, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@e12e3ff", "work": "opus_decode_silk", "build": "20615ed08bcf", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@e12e3ff", "work": "opus_encode", "build": "20615ed08bcf", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@e12e3ff", "work": "resample_down", "build": "20615ed08bcf", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@e12e3ff", "work": "resample_up", "build": "20615ed08bcf", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@e12e3ff", "work": "g722_encode", "build": "20615ed08bcf", "same_bytes": true}
+{"server": "aorta@e12e3ff", "work": "g722_decode", "build": "20615ed08bcf", "same_bytes": true}
+{"server": "aorta@bd4131d", "work": "opus_decode_celt", "build": "55fb4c7a5ab4", "snr_db": 107.69, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@bd4131d", "work": "opus_decode_silk", "build": "55fb4c7a5ab4", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@bd4131d", "work": "opus_encode", "build": "55fb4c7a5ab4", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@bd4131d", "work": "resample_down", "build": "55fb4c7a5ab4", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@bd4131d", "work": "resample_up", "build": "55fb4c7a5ab4", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@bd4131d", "work": "g722_encode", "build": "55fb4c7a5ab4", "same_bytes": true}
+{"server": "aorta@bd4131d", "work": "g722_decode", "build": "55fb4c7a5ab4", "same_bytes": true}
+{"server": "aorta@d73bb20", "work": "opus_decode_celt", "build": "54a3de9bb7d6", "snr_db": 107.69, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@d73bb20", "work": "opus_decode_silk", "build": "54a3de9bb7d6", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@d73bb20", "work": "opus_encode", "build": "54a3de9bb7d6", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@d73bb20", "work": "resample_down", "build": "54a3de9bb7d6", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@d73bb20", "work": "resample_up", "build": "54a3de9bb7d6", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@d73bb20", "work": "g722_encode", "build": "54a3de9bb7d6", "same_bytes": true}
+{"server": "aorta@d73bb20", "work": "g722_decode", "build": "54a3de9bb7d6", "same_bytes": true}
+{"server": "aorta@24409e0", "work": "opus_decode_celt", "build": "a404fda9c5e9", "snr_db": 107.69, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@24409e0", "work": "opus_decode_silk", "build": "a404fda9c5e9", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@24409e0", "work": "opus_encode", "build": "a404fda9c5e9", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@24409e0", "work": "resample_down", "build": "a404fda9c5e9", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@24409e0", "work": "resample_up", "build": "a404fda9c5e9", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@24409e0", "work": "g722_encode", "build": "a404fda9c5e9", "same_bytes": true}
+{"server": "aorta@24409e0", "work": "g722_decode", "build": "a404fda9c5e9", "same_bytes": true}
+{"server": "aorta@c768f40", "work": "opus_decode_celt", "build": "ed836f8b79e6", "snr_db": 138.6, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@c768f40", "work": "opus_decode_silk", "build": "ed836f8b79e6", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@c768f40", "work": "opus_encode", "build": "ed836f8b79e6", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@c768f40", "work": "resample_down", "build": "ed836f8b79e6", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@c768f40", "work": "resample_up", "build": "ed836f8b79e6", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@c768f40", "work": "g722_encode", "build": "ed836f8b79e6", "same_bytes": true}
+{"server": "aorta@c768f40", "work": "g722_decode", "build": "ed836f8b79e6", "same_bytes": true}
+{"server": "aorta@99255a1", "work": "opus_decode_celt", "build": "288ab9d09e45", "snr_db": 137.4, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@99255a1", "work": "opus_decode_silk", "build": "288ab9d09e45", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@99255a1", "work": "opus_encode", "build": "288ab9d09e45", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@99255a1", "work": "resample_down", "build": "288ab9d09e45", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@99255a1", "work": "resample_up", "build": "288ab9d09e45", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@99255a1", "work": "g722_encode", "build": "288ab9d09e45", "same_bytes": true}
+{"server": "aorta@99255a1", "work": "g722_decode", "build": "288ab9d09e45", "same_bytes": true}
+{"server": "aorta@1b65410", "work": "opus_decode_celt", "build": "f2ce0e4cf0b5", "snr_db": 137.4, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@1b65410", "work": "opus_decode_silk", "build": "f2ce0e4cf0b5", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@1b65410", "work": "opus_encode", "build": "f2ce0e4cf0b5", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@1b65410", "work": "resample_down", "build": "f2ce0e4cf0b5", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@1b65410", "work": "resample_up", "build": "f2ce0e4cf0b5", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@1b65410", "work": "g722_encode", "build": "f2ce0e4cf0b5", "same_bytes": true}
+{"server": "aorta@1b65410", "work": "g722_decode", "build": "f2ce0e4cf0b5", "same_bytes": true}
+{"server": "aorta@41d3d38", "work": "opus_decode_celt", "build": "9f949c328c27", "snr_db": 137.4, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@41d3d38", "work": "opus_decode_silk", "build": "9f949c328c27", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@41d3d38", "work": "opus_encode", "build": "9f949c328c27", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@41d3d38", "work": "resample_down", "build": "9f949c328c27", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@41d3d38", "work": "resample_up", "build": "9f949c328c27", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@41d3d38", "work": "g722_encode", "build": "9f949c328c27", "same_bytes": true}
+{"server": "aorta@41d3d38", "work": "g722_decode", "build": "9f949c328c27", "same_bytes": true}
+{"server": "aorta@c3ba071", "work": "opus_decode_celt", "build": "3936e11375a5", "snr_db": 137.4, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@c3ba071", "work": "opus_decode_silk", "build": "3936e11375a5", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@c3ba071", "work": "opus_encode", "build": "3936e11375a5", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@c3ba071", "work": "resample_down", "build": "3936e11375a5", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@c3ba071", "work": "resample_up", "build": "3936e11375a5", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@c3ba071", "work": "g722_encode", "build": "3936e11375a5", "same_bytes": true}
+{"server": "aorta@c3ba071", "work": "g722_decode", "build": "3936e11375a5", "same_bytes": true}
+{"server": "aorta@dc8110d", "work": "opus_decode_celt", "build": "51ad71af80e7", "snr_db": 137.4, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "aorta@dc8110d", "work": "opus_decode_silk", "build": "51ad71af80e7", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "aorta@dc8110d", "work": "opus_encode", "build": "51ad71af80e7", "snr_db": 17.17, "segmental_snr_db": 15.39, "pesq_wb": 3.445, "delay_samples": 58.0, "packet_bytes": 80.0}
+{"server": "aorta@dc8110d", "work": "resample_down", "build": "51ad71af80e7", "ripple_db": 1.9248, "gain_7000_db": -1.923, "alias_db": -83.4}
+{"server": "aorta@dc8110d", "work": "resample_up", "build": "51ad71af80e7", "ripple_db": 1.8757, "gain_7000_db": -1.874, "alias_db": -78.0}
+{"server": "aorta@dc8110d", "work": "g722_encode", "build": "51ad71af80e7", "same_bytes": true}
+{"server": "aorta@dc8110d", "work": "g722_decode", "build": "51ad71af80e7", "same_bytes": true}
+{"server": "libopus@1.4", "work": "opus_decode_celt", "build": "720316568bf9", "snr_db": 140.63, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "libopus@1.4", "work": "opus_decode_silk", "build": "720316568bf9", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "libopus_celt_c0@1.4", "work": "opus_encode", "build": "720316568bf9", "snr_db": 11.5, "segmental_snr_db": 8.95, "pesq_wb": 3.524, "delay_samples": 40.0, "packet_bytes": 80.0}
+{"server": "libopus_voip_c10@1.4", "work": "opus_encode", "build": "720316568bf9", "snr_db": 7.24, "segmental_snr_db": 6.91, "pesq_wb": 4.513, "delay_samples": 103.83, "packet_bytes": 80.0}
+{"server": "libopus@1.5.2", "work": "opus_decode_celt", "build": "0fd745b33cdc", "snr_db": 140.63, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "libopus@1.5.2", "work": "opus_decode_silk", "build": "0fd745b33cdc", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "libopus_celt_c0@1.5.2", "work": "opus_encode", "build": "0fd745b33cdc", "snr_db": 11.5, "segmental_snr_db": 8.95, "pesq_wb": 3.524, "delay_samples": 40.0, "packet_bytes": 80.0}
+{"server": "libopus_voip_c10@1.5.2", "work": "opus_encode", "build": "0fd745b33cdc", "snr_db": 7.25, "segmental_snr_db": 6.93, "pesq_wb": 4.512, "delay_samples": 103.83, "packet_bytes": 80.0}
+{"server": "libopus@1.6.1", "work": "opus_decode_celt", "build": "158151ca1b96", "snr_db": 151.33, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "libopus@1.6.1", "work": "opus_decode_silk", "build": "158151ca1b96", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "libopus_celt_c0@1.6.1", "work": "opus_encode", "build": "158151ca1b96", "snr_db": 11.5, "segmental_snr_db": 8.95, "pesq_wb": 3.524, "delay_samples": 40.0, "packet_bytes": 80.0}
+{"server": "libopus_voip_c10@1.6.1", "work": "opus_encode", "build": "158151ca1b96", "snr_db": 7.25, "segmental_snr_db": 6.93, "pesq_wb": 4.512, "delay_samples": 103.83, "packet_bytes": 80.0}
+{"server": "pion@0.1.0", "work": "opus_decode_celt", "build": "ebef622848d2", "snr_db": 107.69, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "pion@0.1.0", "work": "opus_decode_silk", "build": "ebef622848d2", "snr_db": 54.85, "segmental_snr_db": 34.99, "pesq_wb": 4.642, "delay_samples": 0.0, "same_bytes": false}
+{"server": "pion@0.2.0", "work": "opus_decode_celt", "build": "2c9fb9d18a2d", "snr_db": 139.12, "segmental_snr_db": 35.0, "pesq_wb": 4.643, "delay_samples": 0.0, "same_bytes": false}
+{"server": "pion@0.2.0", "work": "opus_decode_silk", "build": "2c9fb9d18a2d", "snr_db": 235.35, "segmental_snr_db": 35.0, "pesq_wb": 4.644, "delay_samples": 0.0, "same_bytes": true}
+{"server": "soxr_hq@0.1.1", "work": "resample_down", "build": "15ac04fcdf6c", "ripple_db": 0.0, "gain_7000_db": 0.0, "alias_db": -137.9}
+{"server": "soxr_hq@0.1.1", "work": "resample_up", "build": "15ac04fcdf6c", "ripple_db": 0.0, "gain_7000_db": 0.0, "alias_db": -132.9}
+{"server": "soxr_hq@0.1.2", "work": "resample_down", "build": "98979c5ae7b7", "ripple_db": 0.0, "gain_7000_db": 0.0, "alias_db": -137.9}
+{"server": "soxr_hq@0.1.2", "work": "resample_up", "build": "98979c5ae7b7", "ripple_db": 0.0, "gain_7000_db": 0.0, "alias_db": -132.9}
+{"server": "soxr_hq@0.1.3", "work": "resample_down", "build": "04ccb9546795", "ripple_db": 0.0, "gain_7000_db": 0.0, "alias_db": -136.8}
+{"server": "soxr_hq@0.1.3", "work": "resample_up", "build": "04ccb9546795", "ripple_db": 0.0, "gain_7000_db": 0.0, "alias_db": -132.9}
+{"server": "speexdsp_q4@1.2rc3", "work": "resample_down", "build": "dc1a2b8d9a6e", "ripple_db": 0.4086, "gain_7000_db": -0.408, "alias_db": -88.4}
+{"server": "speexdsp_q4@1.2rc3", "work": "resample_up", "build": "dc1a2b8d9a6e", "ripple_db": 0.047, "gain_7000_db": -0.047, "alias_db": -93.0}
+{"server": "speexdsp_q4@1.2.0", "work": "resample_down", "build": "aa4492dfbfba", "ripple_db": 0.4086, "gain_7000_db": -0.408, "alias_db": -88.4}
+{"server": "speexdsp_q4@1.2.0", "work": "resample_up", "build": "aa4492dfbfba", "ripple_db": 0.047, "gain_7000_db": -0.047, "alias_db": -93.0}
+{"server": "speexdsp_q4@1.2.1", "work": "resample_down", "build": "3a9eaea15976", "ripple_db": 0.4086, "gain_7000_db": -0.408, "alias_db": -88.4}
+{"server": "speexdsp_q4@1.2.1", "work": "resample_up", "build": "3a9eaea15976", "ripple_db": 0.047, "gain_7000_db": -0.047, "alias_db": -93.0}
+{"server": "rubato_fft@0.16.2", "work": "resample_down", "build": "6b1e428c4f09", "ripple_db": 6.2248, "gain_7000_db": -6.225, "alias_db": -139.0}
+{"server": "rubato_fft@0.16.2", "work": "resample_up", "build": "6b1e428c4f09", "ripple_db": 0.0, "gain_7000_db": -0.0, "alias_db": -134.7}
+{"server": "rubato_sinc@0.16.2", "work": "resample_down", "build": "6b1e428c4f09", "ripple_db": 0.185, "gain_7000_db": -0.185, "alias_db": -137.6}
+{"server": "rubato_sinc@0.16.2", "work": "resample_up", "build": "6b1e428c4f09", "ripple_db": 0.0, "gain_7000_db": -0.0, "alias_db": -131.2}
+{"server": "rubato_fft@3.0.0", "work": "resample_down", "build": "9b86de38d82c", "ripple_db": 6.2248, "gain_7000_db": -6.225, "alias_db": -139.0}
+{"server": "rubato_fft@3.0.0", "work": "resample_up", "build": "9b86de38d82c", "ripple_db": 0.0, "gain_7000_db": -0.0, "alias_db": -134.8}
+{"server": "rubato_sinc@3.0.0", "work": "resample_down", "build": "9b86de38d82c", "ripple_db": 0.185, "gain_7000_db": -0.185, "alias_db": -138.0}
+{"server": "rubato_sinc@3.0.0", "work": "resample_up", "build": "9b86de38d82c", "ripple_db": 0.0, "gain_7000_db": -0.0, "alias_db": -132.7}
+{"server": "rubato_fft@5.2.0", "work": "resample_down", "build": "49cffad62855", "ripple_db": 6.2248, "gain_7000_db": -6.225, "alias_db": -139.0}
+{"server": "rubato_fft@5.2.0", "work": "resample_up", "build": "49cffad62855", "ripple_db": 0.0, "gain_7000_db": -0.0, "alias_db": -134.8}
+{"server": "rubato_sinc@5.2.0", "work": "resample_down", "build": "49cffad62855", "ripple_db": 0.185, "gain_7000_db": -0.185, "alias_db": -135.5}
+{"server": "rubato_sinc@5.2.0", "work": "resample_up", "build": "49cffad62855", "ripple_db": 0.0, "gain_7000_db": -0.0, "alias_db": -132.2}
+{"server": "spandsp@3.1.0", "work": "g722_encode", "build": "fdc1b1d59792", "same_bytes": true}
+{"server": "spandsp@3.1.0", "work": "g722_decode", "build": "fdc1b1d59792", "same_bytes": true}
+{"server": "spandsp@3.1.2", "work": "g722_encode", "build": "b153ae5a106d", "same_bytes": true}
+{"server": "spandsp@3.1.2", "work": "g722_decode", "build": "b153ae5a106d", "same_bytes": true}

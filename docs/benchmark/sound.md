@@ -1,8 +1,8 @@
 # How the codecs are compared
 
-The costs are in [performance.md](../performance.md). This page says what each program did for them, and how good the result was. `tools/bench/codec` has all of it.
+The costs are in [performance.md](../performance.md), and every trial behind them in [trials/sound.jsonl](trials/sound.jsonl). This page says what each program did for them, and how good the result was. `tools/bench/codec` has all of it.
 
-Every contestant is a small program around one library. It works on the same 5 seconds of an English voice from Windows, in pieces of 20 ms, again and again for 1.5 seconds, and tells the time of its fastest round. That round met the fewest interruptions by other programs. Memory is what 200 encoders and decoders add, divided by 200.
+Every contestant is a small program around one library. It works on the same 5 seconds of an English voice from Windows, in pieces of 20 ms, again and again for 1.5 seconds, and tells how long its fastest round took by the clock. That isn't processor time, but all of them use one thread, and the fastest round met the fewest interruptions by other programs. Memory is what 200 encoders and decoders add, divided by 200.
 
 ## Quality
 
@@ -13,7 +13,7 @@ Every contestant is a small program around one library. It works on the same 5 s
 | libopus 1.6.1, CELT, complexity 0, 5 and 10 | 3.52, 3.46, 3.49 |
 | **aorta** | **3.44** |
 
-- **libopus is the better encoder.** Its voice mode uses SILK or both halves of Opus, which suits speech. Ours only writes CELT. The charts compare us with libopus's cheapest CELT, which is about as good. Its voice mode costs four times as much at complexity 0 and 17 times as much at 10.
+- **libopus is the better encoder.** Its voice mode uses SILK or both halves of Opus, which suits speech. Ours only writes CELT. The charts compare us with libopus's cheapest CELT, which is about as good. Its voice mode at complexity 10 takes 300 µs for 20 ms (300 to 301), against 17.4 (17.1 to 17.5) for the cheapest CELT and 20.0 (19.3 to 20.0) for ours.
 - PESQ predicts how people rate speech. It was measured on one voice, so small differences mean nothing.
 
 | Change the sample rate | At 7 kHz, down | Folded back, down | At 7 kHz, up | Images, up |

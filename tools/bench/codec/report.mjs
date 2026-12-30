@@ -34,7 +34,7 @@ for (const work of Object.keys(WORKS)) {
   const columns = QUALITY[work] ?? [];
   const head = work === 'memory'
     ? ['', 'KB per decoder and encoder', 'Private memory with 200, MB', 'Program, KB', 'Trials']
-    : ['', 'CPU per 20 ms, fastest round, µs', 'Median round, µs', ...columns.map(([title]) => title), 'Trials'];
+    : ['', 'Time per 20 ms, fastest round, µs', 'Median round, µs', ...columns.map(([title]) => title), 'Trials'];
   const rows = names.map((name) => {
     const [all, good] = [results.get(`${work} ${name}`), goodOf(work, name)];
     const count = all.length > good.length ? `${good.length}, ${all.length - good.length} failed: ${all.find((row) => row.failed).failed}` : good.length;

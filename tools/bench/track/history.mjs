@@ -22,6 +22,8 @@ const LEAST_TRIALS = 3;
 const MOST_SLOWDOWN = 1.15;
 /** Fewer programs than this may have changed by themselves. */
 const LEAST_REPEATED = 3;
+/** Memory and size don't depend on how busy the computer is. */
+const isTime = ({ unit }) => /^(µs|ms|% of a core)/.test(unit);
 
 export const readHistory = (library) => readRows(fileOf(library));
 
@@ -57,18 +59,23 @@ function bestOf(library, builds) {
 }
 
 /**
- * What cost more in the session `now` than in `before` for the programs that are in both. A busy computer can make all
- * of them slower even in trials in which it looked quiet.
+ * What took longer in the session `now` than in `before` for the programs that are in both. A busy computer can make all
+ * of them slower even in trials in which it looked quiet. Few programs may have a number, so all numbers together count too.
  */
 export function slowdowns(before, now, metrics) {
   const isSame = (a, b) => ['machine', 'commit', 'rival', 'version'].every((key) => a[key] === b[key]);
-  return metrics.flatMap(({ key, title }) => {
-    const times = now.filter((row) => row.values[key]).map((row) => {
-      const last = before.findLast((old) => isSame(old, row) && old.values[key]);
-      return last ? row.values[key][1] / last.values[key][1] : NaN;
-    }).filter(Number.isFinite);
-    return times.length >= LEAST_REPEATED && median(times) > MOST_SLOWDOWN ? [`${title}: ${median(times).toFixed(2)} times`] : [];
-  });
+  const timesOf = (row, { key }) => {
+    const last = row.values[key] && before.findLast((old) => isSame(old, row) && old.values[key]);
+    const times = last ? row.values[key][1] / last.values[key][1] : NaN;
+    return Number.isFinite(times) ? [times] : [];
+  };
+  const judge = (title, chosen) => {
+    const programs = now.map((row) => chosen.flatMap((metric) => timesOf(row, metric))).filter((times) => times.length);
+    const middle = median(programs.flat());
+    return programs.length >= LEAST_REPEATED && middle > MOST_SLOWDOWN ? [`${title}: ${middle.toFixed(2)} times`] : [];
+  };
+  const timed = metrics.filter(isTime);
+  return [...timed.flatMap((metric) => judge(metric.title, [metric])), ...judge('all together', timed)];
 }
 
 /**
@@ -83,12 +90,14 @@ export function addSession(library, rows, commits) {
   const history = readHistory(library);
   const session = Math.max(0, ...history.map((row) => row.session)) + 1;
   const measured = new Set(rows.map(nameOf));
+  const subjectOf = (commit) => git('show', '-s', '--format=%s', commit);
   const alsoIn = (commit, before) => git('log', '--format=%s', `${before}..${commit}^`, '--', ...LIBRARIES[library].paths).split('\n').filter(Boolean);
+  const sinceFirst = (commit) => (commit === commits[0] ? [] : [...alsoIn(commit, commits[0]), subjectOf(commits[0])]);
   const ofCommit = (commit) => valuesOf(library, `aorta@${commit}`, rows);
   // The changes in a commit without numbers belong to the next one that has some.
   const ours = commits.filter((commit) => Object.keys(ofCommit(commit)).length).map((commit, i, kept) => ({
-    session, machine: MACHINE, commit, date: git('show', '-s', '--format=%cs', commit), change: git('show', '-s', '--format=%s', commit),
-    also: i ? alsoIn(commit, kept[i - 1]) : [],
+    session, machine: MACHINE, commit, date: git('show', '-s', '--format=%cs', commit), change: subjectOf(commit),
+    also: i ? alsoIn(commit, kept[i - 1]) : sinceFirst(commit),
     values: ofCommit(commit),
   }));
   const others = LIBRARIES[library].rivals.flatMap((rival) => {

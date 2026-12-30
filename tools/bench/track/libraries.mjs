@@ -12,7 +12,7 @@
 // A rival may have several `builds` in its about.json, such as one for speed and one for size. Each metric takes the
 // better one. A metric `with` another one takes the build that was better at that one, because the two belong together.
 
-const PER_20_MS = 'µs of CPU per 20 ms';
+const PER_20_MS = 'µs per 20 ms';
 const size = { key: 'size', title: 'Size of the program', unit: 'MB' };
 
 export const LIBRARIES = {
@@ -53,7 +53,7 @@ export const LIBRARIES = {
   },
   sound: {
     title: 'sound: codecs and sample rates',
-    about: 'Every program does the same work on the same speech, 20 ms at a time. Opus is encoded at 32 kbit/s from 16 kHz. libopus takes part with its cheapest setting, which writes what ours does. Its voice mode sounds better and costs several times as much, see [the quality](benchmark/sound.md).',
+    about: 'Every program does the same work on the same speech, 20 ms at a time, on one thread. The time is that of its fastest round by the clock, not processor time. Opus is encoded at 32 kbit/s from 16 kHz. libopus takes part with its cheapest setting, which writes what ours does. Its voice mode sounds better and costs several times as much, see [the quality](benchmark/sound.md).',
     attempts: 'benchmark/attempts-sound.tsv',
     own: 'tools/bench/codec/own', paths: ['lib/sound'],
     prepare: 'codec/prepare.mjs', bench: 'codec/bench.mjs', home: 'codec/rivals', bin: 'codec/bin',
@@ -72,7 +72,7 @@ export const LIBRARIES = {
   },
   evloop: {
     title: 'evloop: the event loop',
-    about: 'Every program is an echo server on 127.0.0.1 over TCP and UDP, under the same clients, and the CPU of all its threads counts. On Windows ours waits with WSAPoll, all that the standard library of Blood has, which looks at every socket each time. With 32 sockets or more it therefore pauses for up to half a millisecond between two waits: less CPU for more delay, so read the two together.',
+    about: 'Every program is an echo server on 127.0.0.1 over TCP and UDP, under the same clients, and the CPU of all its threads counts. On Windows ours waits with WSAPoll, all that the standard library of Blood has, which looks at every socket each time. With 32 sockets or more it therefore asks for a pause of half a millisecond between two waits. That saves CPU, but the delay grows by a little more than the pause, so read the two together.',
     own: 'tools/bench/evloop/own', paths: ['lib/evloop'],
     load: 'tools/bench/evloop/load', bench: 'evloop/bench.mjs', home: 'evloop/rivals', bin: 'evloop/bin',
     runs: [['tcp', 100, 2], ['flood', 50, 2], ['udp', 100, 2], ['idle', 1000, 2]],
@@ -89,7 +89,7 @@ export const LIBRARIES = {
   },
   web: {
     title: 'web: HTTP and WebSocket',
-    about: 'Every server answers the same requests with 1 KB and echoes the same WebSocket messages, over real sockets. Go serves on all processors, as does hyper in one of its settings, the others on one thread, and CPU is the sum of all threads. With 32 connections or more ours answers up to half a millisecond later to save CPU on Windows, see evloop.',
+    about: 'Every server answers the same requests with 1 KB and echoes the same WebSocket messages, over real sockets. Go serves on all processors, as does hyper in one of its settings, the others on one thread, and CPU is the sum of all threads. With 32 connections or more ours pauses for half a millisecond between two looks at them to save CPU on Windows, see evloop. That makes its answers later than those of the others, by more than the pause itself: read the CPU of a message together with its delay.',
     own: 'tools/bench/web/own', paths: ['lib/web', 'lib/evloop'],
     load: 'tools/bench/web/load', bench: 'web/bench.mjs', home: 'web/rivals', bin: 'web/bin',
     attempts: 'benchmark/attempts-web.tsv',

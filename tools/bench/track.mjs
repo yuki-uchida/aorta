@@ -2,7 +2,7 @@
 //   history and draws everything again. Without a COMMIT it takes the one that this computer measured last and the
 //   newest one. Of each rival it takes the version measured last and those that were never measured. It does nothing if
 //   there is nothing new. A computer that has never measured the library takes all commits of its history and all versions.
-//   If it is stopped, the same command goes on where it was.
+//   If it is stopped, the same command goes on where it was, unless something about the run is different now.
 // node track.mjs add LIBRARY FILE COMMIT... : the same with the trials in FILE, which is what `run` leaves in the work folder.
 // node track.mjs build LIBRARY [RIVAL...] : builds all versions of the rivals that aren't there yet, one after the other.
 // node track.mjs draw : only draws again.
@@ -10,6 +10,7 @@
 // LIBRARY is a name in track/libraries.mjs. BENCH_ROUNDS is the number of trials of each contestant, 5 if it isn't set.
 // A rival takes part if it has been built.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { contestantsOf } from './rivals.mjs';
@@ -33,7 +34,10 @@ function commitsFor(library, history, rest) {
   return { commits, isNew: rest.length > 0 || commits.some((commit) => commit !== last) };
 }
 
-/** The contestants of the others: of each the version that was measured last, for comparison, and all that never were. */
+/**
+ * The contestants of the others: of each the version that was measured last, for comparison, and all that never were.
+ * A version of which a build is missing doesn't take part: its numbers would be those of the worse build.
+ */
 function rivalsFor(library, history) {
   const { home, bin, rivals } = LIBRARIES[library];
   const { isBuilt } = contestantsOf(home, bin);
@@ -43,13 +47,15 @@ function rivalsFor(library, history) {
     const { builds, releases } = aboutOf(library, rival);
     const measured = Object.keys(releases).filter((version) => history.some((row) => row.rival === rival && row.version === version && row.machine === MACHINE));
     return Object.keys(releases).filter((version) => !measured.includes(version) || version === measured.at(-1)).flatMap((version) => {
-      const [built, others] = [true, false].map((is) => builds.map((build) => `${build}@${version}`).filter((one) => isBuilt(one) === is));
-      missing.push(...others);
-      if (built.length && !measured.includes(version)) isNew = true;
-      return built;
+      const wanted = builds.map((build) => `${build}@${version}`);
+      const absent = wanted.filter((one) => !isBuilt(one));
+      missing.push(...absent);
+      if (absent.length) return [];
+      if (!measured.includes(version)) isNew = true;
+      return wanted;
     });
   });
-  if (missing.length) console.log('not built, so left out:', missing.join(', '));
+  if (missing.length) console.log('not built, so their versions are left out:', missing.join(', '));
   return { names, isNew };
 }
 
@@ -67,11 +73,12 @@ function buildRivals(library, chosen) {
   }
 }
 
-/** Leaves the trials in a folder with the name of the commits. If they are there, a run was stopped, and this one goes on with them. */
+/** Leaves the trials in a folder of their own. If some are there, a run of the same kind was stopped, and this one goes on with them. */
 function measure(library, commits, others) {
   const { own, paths, load, bench, bin, runs, prepare } = LIBRARIES[library];
-  const file = inWork('results', `${library}_${commits[0]}_${commits.at(-1)}`, 'trials.jsonl');
   const names = [...commits.map((commit) => `aorta@${commit}`), ...others];
+  const kind = createHash('sha256').update(JSON.stringify([MACHINE, names, runs, ROUNDS])).digest('hex').slice(0, 8);
+  const file = inWork('results', `${library}_${commits[0]}_${commits.at(-1)}_${kind}`, 'trials.jsonl');
   if (!fs.existsSync(file)) {
     for (const commit of commits) buildAt(commit, own, bin, paths);
     if (load) execFileSync('blood', ['build', load, '--release', '-o', inWork(bin, 'load.exe')], { cwd: ROOT, stdio: 'ignore' });

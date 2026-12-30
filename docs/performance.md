@@ -170,13 +170,13 @@ An effect is named where the trials before and after the change don't overlap. W
 
 ## sound: codecs and sample rates
 
-Every program does the same work on the same speech, 20 ms at a time. Opus is encoded at 32 kbit/s from 16 kHz. libopus takes part with its cheapest setting, which writes what ours does. Its voice mode sounds better and costs several times as much, see [the quality](benchmark/sound.md).
+Every program does the same work on the same speech, 20 ms at a time, on one thread. The time is that of its fastest round by the clock, not processor time. Opus is encoded at 32 kbit/s from 16 kHz. libopus takes part with its cheapest setting, which writes what ours does. Its voice mode sounds better and costs several times as much, see [the quality](benchmark/sound.md).
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/sound-dark.svg"><img alt="sound: codecs and sample rates: our numbers after each change, next to other implementations" src="benchmark/charts/sound-light.svg"></picture>
 
 The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
 
-|  | Encode Opus, µs of CPU per 20 ms | Decode Opus, CELT, µs of CPU per 20 ms | Decode Opus, SILK, µs of CPU per 20 ms | Encode G.722, µs of CPU per 20 ms | Decode G.722, µs of CPU per 20 ms | 48 kHz to 16 kHz, µs of CPU per 20 ms | 16 kHz to 48 kHz, µs of CPU per 20 ms | Memory for Opus both ways, KB |
+|  | Encode Opus, µs per 20 ms | Decode Opus, CELT, µs per 20 ms | Decode Opus, SILK, µs per 20 ms | Encode G.722, µs per 20 ms | Decode G.722, µs per 20 ms | 48 kHz to 16 kHz, µs per 20 ms | 16 kHz to 48 kHz, µs per 20 ms | Memory for Opus both ways, KB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **aorta** | 20.0 (19.3 to 20.1) | 15.2 (14.9 to 15.3) | 11.9 (11.9 to 12.2) | 19.7 (19.6 to 20.1) | 16.6 (16.5 to 16.9) | 4.67 (4.65 to 4.77) | 2.83 (2.83 to 2.89) | 9.48 (9.44 to 9.60) |
 | libopus 1.6.1 | 17.4 (17.1 to 17.5) | 13.0 (13.0 to 13.4) | 10.5 (10.5 to 10.7) |  |  |  |  | 49.2 (49.1 to 49.2) |
@@ -251,7 +251,7 @@ An effect is named where the trials before and after the change don't overlap. W
 
 ## evloop: the event loop
 
-Every program is an echo server on 127.0.0.1 over TCP and UDP, under the same clients, and the CPU of all its threads counts. On Windows ours waits with WSAPoll, all that the standard library of Blood has, which looks at every socket each time. With 32 sockets or more it therefore pauses for up to half a millisecond between two waits: less CPU for more delay, so read the two together.
+Every program is an echo server on 127.0.0.1 over TCP and UDP, under the same clients, and the CPU of all its threads counts. On Windows ours waits with WSAPoll, all that the standard library of Blood has, which looks at every socket each time. With 32 sockets or more it therefore asks for a pause of half a millisecond between two waits. That saves CPU, but the delay grows by a little more than the pause, so read the two together.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/evloop-dark.svg"><img alt="evloop: the event loop: our numbers after each change, next to other implementations" src="benchmark/charts/evloop-light.svg"></picture>
 
@@ -328,7 +328,7 @@ An effect is named where the trials before and after the change don't overlap. W
 
 ## web: HTTP and WebSocket
 
-Every server answers the same requests with 1 KB and echoes the same WebSocket messages, over real sockets. Go serves on all processors, as does hyper in one of its settings, the others on one thread, and CPU is the sum of all threads. With 32 connections or more ours answers up to half a millisecond later to save CPU on Windows, see evloop.
+Every server answers the same requests with 1 KB and echoes the same WebSocket messages, over real sockets. Go serves on all processors, as does hyper in one of its settings, the others on one thread, and CPU is the sum of all threads. With 32 connections or more ours pauses for half a millisecond between two looks at them to save CPU on Windows, see evloop. That makes its answers later than those of the others, by more than the pause itself: read the CPU of a message together with its delay.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/web-dark.svg"><img alt="web: HTTP and WebSocket: our numbers after each change, next to other implementations" src="benchmark/charts/web-light.svg"></picture>
 

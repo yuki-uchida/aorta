@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { slowdowns } from './history.mjs';
 
-const METRICS = [{ key: 'cpu', title: 'CPU' }, { key: 'memory', title: 'Memory' }];
-const row = (rival, cpu, more) => ({ machine: 'm', rival, version: '1', values: { cpu: [cpu, cpu, cpu, 5], memory: [1, 1, 1, 5] }, ...more });
+const METRICS = [{ key: 'cpu', title: 'CPU', unit: 'µs of CPU' }, { key: 'delay', title: 'Delay', unit: 'ms' }, { key: 'size', title: 'Size', unit: 'MB' }];
+const row = (rival, cpu, more) => ({ machine: 'm', rival, version: '1', values: { cpu: [cpu, cpu, cpu, 5], size: [1, 1, 1, 1] }, ...more });
 const session = (...costs) => costs.map((cpu, i) => row(`r${i}`, cpu));
 
 test('a session in which the same programs cost much more is noticed, with what cost more', () => {
-  assert.deepEqual(slowdowns(session(10, 20, 30), session(14, 28, 42), METRICS), ['CPU: 1.40 times']);
+  assert.deepEqual(slowdowns(session(10, 20, 30), session(14, 28, 42), METRICS), ['CPU: 1.40 times', 'all together: 1.40 times']);
 });
 
 test('one program that got slower, a little noise and a faster computer are no reason to refuse a session', () => {
@@ -31,4 +31,14 @@ test('two programs are too few to blame the computer', () => {
 
 test('a number that was zero last time says nothing', () => {
   assert.deepEqual(slowdowns(session(0, 0, 0), session(1, 1, 1), METRICS), []);
+});
+
+test('programs that take more room are no sign of a busy computer', () => {
+  const larger = session(10, 20, 30).map((one) => ({ ...one, values: { ...one.values, size: [2, 2, 2, 1] } }));
+  assert.deepEqual(slowdowns(session(10, 20, 30), larger, METRICS), []);
+});
+
+test('programs that do different work are judged together when each work has too few of them', () => {
+  const delayed = (times) => ({ ...row('d', 0), values: { delay: [times, times, times, 5] } });
+  assert.deepEqual(slowdowns([...session(10, 20), delayed(1)], [...session(20, 40), delayed(2)], METRICS), ['all together: 2.00 times']);
 });
