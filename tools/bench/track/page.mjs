@@ -16,14 +16,15 @@ const cell = (text) => text.replaceAll('|', '\\|');
 /** `align` is that of all columns but the first. */
 const table = (head, rows, align = '---') => [`| ${head.join(' | ')} |`, `| ${head.map((_, i) => (i ? align : '---')).join(' | ')} |`, ...rows.map((row) => `| ${row.join(' | ')} |`)].join('\n');
 
-/** Our newest numbers in percent of the best rival's. */
+/** Our newest numbers in percent of the best rival's, and whether the trials of the two lie apart. */
 function compared({ metrics }, { points, rivals }) {
   return metrics.filter(({ chart }) => chart !== false).flatMap(({ key, title, unit }) => {
-    const ours = points.findLast((point) => point.values[key])?.values[key][1];
+    const ours = points.findLast((point) => point.values[key])?.values[key];
     const best = rivals.filter(({ values }) => values[key]?.[1] > 0).sort((a, b) => a.values[key][1] - b.values[key][1])[0];
     if (ours === undefined || !best) return [];
-    const theirs = best.values[key][1];
-    return [{ label: title, percent: (ours / theirs) * 100, rival: best.name, ours: figure(ours), theirs: `${figure(theirs)} ${unit.split(' ')[0]}` }];
+    const theirs = best.values[key];
+    const apart = ours[2] < theirs[0] || theirs[2] < ours[0];
+    return [{ label: title, percent: (ours[1] / theirs[1]) * 100, apart, rival: best.name, ours: figure(ours[1]), theirs: `${figure(theirs[1])} ${unit.split(' ')[0]}` }];
   });
 }
 

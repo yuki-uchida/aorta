@@ -184,7 +184,7 @@ export function drawOverview(groups, theme) {
     text(PAD, 32, 'aorta next to the best of the others', c.ink, { size: 17, weight: 600 }),
     text(PAD, 52, `Each number in percent of the best other implementation of its row. Less is better. A cut bar goes on past ${most} %.`, c.soft),
   ];
-  [[c.ours, 'less than the best of the others'], [c.behind, 'more']].forEach(([fill, words], i) => {
+  [[c.ours, 'less than the best of the others'], [c.axis, 'too close to tell apart'], [c.behind, 'more']].forEach(([fill, words], i) => {
     parts.push(`<rect x="${PAD + i * 210}" y="64" width="10" height="10" rx="2" fill="${fill}"/>`, text(PAD + 16 + i * 210, 73, words, c.soft));
   });
   const top = 92;
@@ -193,11 +193,11 @@ export function drawOverview(groups, theme) {
   for (const { title, rows } of groups) {
     bars.push(text(PAD, y + 14, title, c.ink, { size: 13, weight: 600 }));
     y += 24;
-    for (const { label, percent, rival, ours, theirs } of rows) {
+    for (const { label, percent, apart, rival, ours, theirs } of rows) {
       const end = xOf(percent);
       bars.push(
         text(left - 10, y + 12, label, c.soft, { anchor: 'end' }),
-        `<path d="M${left} ${y + 2}H${n(end - 4)}a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4H${left}z" fill="${percent > 100 ? c.behind : c.ours}"/>`,
+        `<path d="M${left} ${y + 2}H${n(end - 4)}a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4H${left}z" fill="${!apart ? c.axis : percent > 100 ? c.behind : c.ours}"/>`,
         // Past the end of the scale the number goes into the bar, or it would run into the words on the right.
         percent > most
           ? text(end - 8, y + 13, `${Math.round(percent)} %`, c.surface, { weight: 600, anchor: 'end' })
