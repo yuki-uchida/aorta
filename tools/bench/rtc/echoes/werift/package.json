@@ -2,5 +2,5 @@
   "name": "echo",
   "private": true,
   "type": "module",
-  "dependencies": { "werift": "0.29.4" }
+  "dependencies": { "werift": "0.29.5" }
 }

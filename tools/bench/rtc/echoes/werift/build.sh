@@ -2,7 +2,7 @@
 # sh build.sh WORK [VERSION]: installs one release of werift into BIN/werift@VERSION, BIN being
 # WORK/../../bin unless set. Needs Node 24 and npm.
 set -eu
-NEWEST=0.29.4
+NEWEST=0.29.5
 version=${2:-$NEWEST}
 src=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1" && work=$(cd "$1" && pwd)
@@ -18,7 +18,7 @@ cd "$files"
 npm ci --omit=dev --cache "$cache" --no-audit --no-fund
 # Before 0.29 werift asks Google's STUN server when it is given none, and only a change of its source stops that
 # (0.29 has iceUseDefaultStunServer). This benchmark must send to nobody else.
-if [ "$version" != "$NEWEST" ]; then
+case $version in 0.2[0-8].*)
   sed -i 's/this\.stunServer = validateAddress(stunServer) ?? \[/this.stunServer = validateAddress(stunServer); void [/' node_modules/werift/lib/index.mjs
   grep -q 'this.stunServer = validateAddress(stunServer); void \[' node_modules/werift/lib/index.mjs
-fi
+esac

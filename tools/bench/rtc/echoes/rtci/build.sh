@@ -3,7 +3,7 @@
 # rtci@VERSION.exe and rtci_small@VERSION.exe in ${BIN:-WORK/../../bin}.
 set -eu
 src=$(cd "$(dirname "$0")" && pwd)
-newest=1.6.1
+newest=1.7.0
 version=${2:-$newest}
 crate=$src
 [ "$version" = "$newest" ] || crate=$src/versions/$version
