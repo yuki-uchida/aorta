@@ -70,8 +70,9 @@ export function slowdowns(before, now, metrics) {
     return Number.isFinite(times) ? [times] : [];
   };
   const judge = (title, chosen) => {
-    // One number for each program, or one that does many kinds of work could outvote the others.
-    const programs = now.map((row) => chosen.flatMap((metric) => timesOf(row, metric))).filter((times) => times.length).map(median);
+    // One number for each program, or one with many versions or kinds of work could outvote the others.
+    const programs = [...Map.groupBy(now, (row) => row.rival ?? 'aorta').values()]
+      .map((rows) => rows.flatMap((row) => chosen.flatMap((metric) => timesOf(row, metric)))).filter((times) => times.length).map(median);
     const middle = median(programs);
     return programs.length >= LEAST_REPEATED && middle > MOST_SLOWDOWN ? [`${title}: ${middle.toFixed(2)} times`] : [];
   };

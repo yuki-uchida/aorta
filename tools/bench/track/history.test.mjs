@@ -43,6 +43,14 @@ test('programs that do different work are judged together when each work has too
   assert.deepEqual(slowdowns([...session(10, 20), delayed(1)], [...session(20, 40), delayed(2)], METRICS), ['all together: 2.00 times']);
 });
 
+test('a program with many versions has one vote among the others', () => {
+  const versions = (ms) => ['1', '2', '3', '4'].map((version) => row('many', ms, { version }));
+  const others = [row('x', 1), row('y', 1)];
+  assert.deepEqual(slowdowns([...versions(1), ...others], [...versions(2), ...others], METRICS), []);
+  const commits = (ms) => ['c1', 'c2', 'c3', 'c4'].map((commit) => row(undefined, ms, { version: undefined, commit }));
+  assert.deepEqual(slowdowns([...commits(1), ...others], [...commits(2), ...others], METRICS), []);
+});
+
 test('a program that does many kinds of work has one vote among the others', () => {
   const works = ['a', 'b', 'c', 'd'].map((key) => ({ key, title: key, unit: 'ms' }));
   const many = (ms) => ({ ...row('many', 0), values: Object.fromEntries(works.map(({ key }) => [key, [ms, ms, ms, 5]])) });
