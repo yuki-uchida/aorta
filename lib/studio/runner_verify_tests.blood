@@ -49,6 +49,7 @@ priv enum ExitAt {
     Choosing { choice: Choice, spoken_over: bool },
     Taken { choice: Choice, pick: Option<Choice> },
     GaveUp,
+    Invalid,
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -128,7 +129,7 @@ impl verify.Model<ExitState, ExitAction> for ExitModel {
                     if spoken_over { next_reply(cut) } else { cut }
                 },
             },
-            .Taken { .. } | .GaveUp => ignored,
+            .Taken { .. } | .GaveUp | .Invalid => ignored,
         }
         .Some(next)
     }
@@ -214,13 +215,15 @@ impl verify.Sut<ExitState, ExitAction> for ExitSut {
             .AwaitModel { .. } => .Talking,
             .AwaitModelSaid { .. } => match choice_of(sut.r.pending_port) {
                 .Some(choice) => .Choosing { choice, spoken_over: !sut.r.kept.is_empty() },
-                .None => .GaveUp,
+                .None => .Invalid,
             },
-            _ => match choice_of(sut.r.node()) {
+            .Ended => match choice_of(sut.r.node()) {
                 .Some(choice) => .Taken { choice, pick: choice_of(sut.r.variable("pick") ?? "") },
-                .None => .GaveUp,
+                .None => if sut.r.node() == "gave_up" { .GaveUp } else { .Invalid },
             },
+            _ => .Invalid,
         }
+        if !(at is .Taken { .. }) && sut.r.variable("pick") is .Some(_) { at = .Invalid }
         ExitState { at, turns, cancelled: sut.cancelled, appended: appended_by(sut.out) }
     }
 }
