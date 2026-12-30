@@ -15,6 +15,13 @@ Six parts of a voice AI agent, written in Blood, and the apps that join them.
 
 `sh tools/check.sh --rules` checks 1 to 3.
 
+## What the model checks cover
+
+`blood test lib/voice` and `blood test lib/studio` use Blood's `verify` to explore every reachable state of two finite models. Each test also replays every model transition against the real implementation and compares the observed state and output. Both checks require `Proved`. The guarantees cover the inputs and distinctions in each model. The randomized tests still exercise longer conversations and a wider range of inputs.
+
+- [Agent](../lib/voice/agent_verify_tests.blood) starts up to two replies of at most one sentence each. It checks interruptions, late reports, audio acceptance and whether each reply ends exactly once. Eventual completion assumes that time continues to advance and the caller supplies ticks.
+- [Runner](../lib/studio/runner_verify_tests.blood) uses a model node with two exits and a limit of two turns. It checks when a choice and its value take effect, including interruptions, late completion and choosing again. A [separate test](../lib/studio/runner_limit_tests.blood) sends silence at each of the 20 positions in a cycle of failing model and call nodes and checks when the runner stops.
+
 ## Overview
 
 ```
