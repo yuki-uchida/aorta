@@ -2,6 +2,7 @@
 //   history and draws everything again. Without a COMMIT it takes the one that this computer measured last and the
 //   newest one. Of each rival it takes the version measured last and those that were never measured. It does nothing if
 //   there is nothing new. A computer that has never measured the library takes all commits of its history and all versions.
+//   If it is stopped, the same command goes on where it was.
 // node track.mjs add LIBRARY FILE COMMIT... : the same with the trials in FILE, which is what `run` leaves in the work folder.
 // node track.mjs build LIBRARY [RIVAL...] : builds all versions of the rivals that aren't there yet, one after the other.
 // node track.mjs draw : only draws again.
@@ -66,14 +67,17 @@ function buildRivals(library, chosen) {
   }
 }
 
+/** Leaves the trials in a folder with the name of the commits. If they are there, a run was stopped, and this one goes on with them. */
 function measure(library, commits, others) {
   const { own, paths, load, bench, bin, runs, prepare } = LIBRARIES[library];
-  for (const commit of commits) buildAt(commit, own, bin, paths);
-  if (load) execFileSync('blood', ['build', load, '--release', '-o', inWork(bin, 'load.exe')], { cwd: ROOT, stdio: 'ignore' });
-  const file = inWork('results', `${library}_${new Date().toISOString().replace(/[:.]/g, '-')}.jsonl`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const file = inWork('results', `${library}_${commits[0]}_${commits.at(-1)}`, 'trials.jsonl');
   const names = [...commits.map((commit) => `aorta@${commit}`), ...others];
-  if (prepare) execFileSync('node', [prepare, file, ...names], { cwd: HERE, stdio: 'inherit' });
+  if (!fs.existsSync(file)) {
+    for (const commit of commits) buildAt(commit, own, bin, paths);
+    if (load) execFileSync('blood', ['build', load, '--release', '-o', inWork(bin, 'load.exe')], { cwd: ROOT, stdio: 'ignore' });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (prepare) execFileSync('node', [prepare, file, ...names], { cwd: HERE, stdio: 'inherit' });
+  }
   for (const run of runs) {
     execFileSync('node', [bench, file, ...run.map(String), String(ROUNDS), ...names], { cwd: HERE, stdio: 'inherit' });
   }
@@ -99,9 +103,11 @@ if (command === 'newest') {
     process.exit(0);
   }
   const file = measure(library, ours.commits, others.names);
-  console.log(`the trials are in ${file}`);
   addSession(library, readTrials(file), ours.commits);
   writePages();
+  const ended = `${path.dirname(file)}_${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  fs.renameSync(path.dirname(file), ended);
+  console.log(`the trials are in ${ended}`);
 } else {
   throw new Error(USAGE);
 }
