@@ -29,8 +29,9 @@ function compared({ metrics }, { points, rivals }) {
   });
 }
 
+/** A commit that a later session measured again is no new change. */
 function changesOf(points) {
-  return points.map((point, i) => [point.number, point.date, `[${point.commit}](../../../commit/${point.commit})`, cell([point.change, ...point.also].join('<br>')), effectsOf(point, points[i - 1]).join(', ')]);
+  return points.flatMap((point, i) => (points.findIndex(({ number }) => number === point.number) < i ? [] : [[point.number, point.date, `[${point.commit}](../../../commit/${point.commit})`, cell([point.change, ...point.also].join('<br>')), effectsOf(point, points[i - 1]).join(', ')]]));
 }
 
 function versionsOf(rivals) {
@@ -55,7 +56,7 @@ ${table(['', ...heads], [['**aorta**', ...metrics.map(({ key }) => range(points.
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it.${attempts ? ` [What we tried and dropped](${attempts}) has the rest.` : ''}
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it.${attempts ? ` [What we tried and dropped](${attempts}) has the rest.` : ''}
 
 ${table(['', 'Date', 'Commit', 'Change', 'Effect'], changesOf(points))}
 

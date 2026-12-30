@@ -41,7 +41,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it. [What we tried and dropped](benchmark/attempts-rtc.tsv) has the rest.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it. [What we tried and dropped](benchmark/attempts-rtc.tsv) has the rest.
 
 |  | Date | Commit | Change | Effect |
 | --- | --- | --- | --- | --- |
@@ -60,8 +60,6 @@ An effect is named where the trials before and after the change don't overlap. W
 | 13 | 2026-12-30 | [eead548](../../../commit/eead548) | Fold the checksum of long packets without tables | bulk −3 % |
 | 14 | 2026-12-30 | [bf2efc4](../../../commit/bf2efc4) | Fill the packet that the end of a long message leaves half empty | bulk −4 % |
 | 15 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out<br>Give up a message when it is lost, and offer every packet the SACK<br>Send one packet after a timeout, and control chunks before data |  |
-| 15 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out |  |
-| 16 | 2026-12-30 | [e28fe52](../../../commit/e28fe52) | End recovery with the last chunk that went out, whatever expired behind it |  |
 | 16 | 2026-12-30 | [e28fe52](../../../commit/e28fe52) | End recovery with the last chunk that went out, whatever expired behind it |  |
 
 </details>
@@ -138,7 +136,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it. [What we tried and dropped](benchmark/attempts-turn.tsv) has the rest.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it. [What we tried and dropped](benchmark/attempts-turn.tsv) has the rest.
 
 |  | Date | Commit | Change | Effect |
 | --- | --- | --- | --- | --- |
@@ -149,7 +147,6 @@ An effect is named where the trials before and after the change don't overlap. W
 | 5 | 2026-12-29 | [fb2da18](../../../commit/fb2da18) | Know the TURN server's own addresses behind a NAT and behind NAT64<br>Finish SCTP messages without a look at everything else that waits<br>Try 16 different ports for a relay instead of some of them twice<br>Hold closing connections to their share of a turn too |  |
 | 6 | 2026-12-30 | [bf2efc4](../../../commit/bf2efc4) | Fill the packet that the end of a long message leaves half empty<br>Fold the checksum of long packets without tables |  |
 | 7 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out<br>Give up a message when it is lost, and offer every packet the SACK<br>Send one packet after a timeout, and control chunks before data |  |
-| 7 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out |  |
 | 8 | 2026-12-30 | [e28fe52](../../../commit/e28fe52) | End recovery with the last chunk that went out, whatever expired behind it |  |
 
 </details>
@@ -208,7 +205,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it. [What we tried and dropped](benchmark/attempts-sound.tsv) has the rest.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it. [What we tried and dropped](benchmark/attempts-sound.tsv) has the rest.
 
 |  | Date | Commit | Change | Effect |
 | --- | --- | --- | --- | --- |
@@ -290,7 +287,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it.
 
 |  | Date | Commit | Change | Effect |
 | --- | --- | --- | --- | --- |
@@ -365,7 +362,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it. [What we tried and dropped](benchmark/attempts-web.tsv) has the rest.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it. [What we tried and dropped](benchmark/attempts-web.tsv) has the rest.
 
 |  | Date | Commit | Change | Effect |
 | --- | --- | --- | --- | --- |
@@ -433,7 +430,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it.
 
 |  | Date | Commit | Change | Effect |
 | --- | --- | --- | --- | --- |
