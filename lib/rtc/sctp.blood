@@ -7,6 +7,8 @@ namespace rtc
 priv const SCTP_STREAMS: u16 = 65_535
 /// Streams in one reset request, so that it fits into a packet.
 priv const MAX_RESETS: u64 = 256
+/// Bytes of a heartbeat whose answer fits into a packet.
+priv const MAX_HEARTBEAT: u64 = SCTP_PACKET - SCTP_HEADER - 4
 
 /// Results of a reset request (RFC 6525, section 4.4).
 priv const RESET_NOTHING: u32 = 0
@@ -129,15 +131,13 @@ priv fn Sctp.send_due(mut s: Sctp, now: u64, all: bool, mut out: Vec<Vec<u8>>) {
 
 priv fn Sctp.send_open(mut s: Sctp, now: u64, all: bool, mut out: Vec<Vec<u8>>) {
     let packer = Packer.new(s.peer_port, s.their_tag())
-    let is_due = all && s.inbox.deadline() is .Some(at) && now >= at
-    let sack: Option<Chunk> = if is_due || s.outbox.is_ready(all) { s.inbox.sack() } else { .None }
-    let has_sack = sack is .Some(_)
-    if sack is .Some(chunk) { packer.add_sack(chunk) }
+    if s.inbox.sack() is .Some(sack) { packer.add_sack(sack) }
     s.ask_for_resets(now, mut packer)
     s.outbox.transmit(now, all, mut packer)
     packer.seal()
+    let is_due = all && s.inbox.deadline() is .Some(at) && now >= at
     // Before it is due, it doesn't get a packet of its own.
-    if !is_due && !packer.sack.is_empty() { packer.sack.clear() } else if has_sack { s.inbox.sacked() }
+    if is_due || packer.sack.is_empty() { s.inbox.sacked() } else { packer.sack.clear() }
     Packer.finish(move packer, mut out)
 }
 
@@ -230,7 +230,7 @@ priv fn Sctp.follow(mut s: Sctp, now: u64, move chunk: Chunk, mut replies: Vec<C
         },
         .Sack { cumulative, window, gaps } => s.outbox.acknowledge(now, cumulative, window, gaps),
         .ForwardTsn { cumulative, skipped } => s.inbox.skip(now, cumulative, skipped, mut messages),
-        .Heartbeat(bytes) => replies.push(.HeartbeatAck(bytes)),
+        .Heartbeat(bytes) => if bytes.len() <= MAX_HEARTBEAT { replies.push(.HeartbeatAck(bytes)) },
         .ResetRequest { number, after, streams, .. } => s.answer_reset(number, after, streams, mut replies, mut events),
         .ResetAnswer { number, result } => s.hear_reset_answer(now, number, result, mut events),
         // Our COOKIE ACK or our INIT ACK was late or got lost. Another tag would be another association.

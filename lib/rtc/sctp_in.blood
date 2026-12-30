@@ -85,7 +85,7 @@ pub fn Inbox.take(mut i: Inbox, now: u64, move chunk: DataChunk, mut messages: V
     if i.bytes + size > 2 * MAX_INBOX || i.early.len() > MAX_WAITING { return false }
     let gap = !i.islands.is_empty() || ahead > 1
     i.note(at)
-    i.sack_at = .Some(if gap || i.owed { now } else { now.saturating_add(SACK_DELAY_NS) })
+    i.sack_at = sooner(i.sack_at, .Some(if gap || i.owed { now } else { now.saturating_add(SACK_DELAY_NS) }))
     i.join(at, chunk, mut messages)
 }
 

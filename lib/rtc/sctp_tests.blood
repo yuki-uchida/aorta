@@ -189,6 +189,20 @@ test "the answers to one packet share packets" {
 /// The chunk `i` after `first`, each a message of stream 0.
 priv fn small(first: u32, i: u32) -> Chunk { .Data(data_of(first.wrapping_add(i), 0, i.to_u16(), "be", b"x")) }
 
+test "a SACK that is due at once stays so when data follows in the same packet" {
+    let (_, b) = sctp_pair()
+    let first = b.inbox.have().wrapping_add(1)
+    let (sent, _) = tell_sctp(mut b, 0, [.ForwardTsn { cumulative: first, skipped: [] }, small(first, 1)])
+    assert sent.len() == 1 && sent[0] is .Sack { .. }
+}
+
+test "a heartbeat that would need a longer packet than ours gets no answer" {
+    let (a, _) = sctp_pair()
+    let most = SCTP_PACKET - SCTP_HEADER - 4
+    assert tell_sctp(mut a, 0, [.Heartbeat(Vec.filled(most, 1u8))]).0.len() == 1
+    assert tell_sctp(mut a, 0, [.Heartbeat(Vec.filled(most + 1, 1u8))]) == ([], [])
+}
+
 test "a SACK waits for a second packet, but not when something is missing or comes twice" {
     let (_, b) = sctp_pair()
     let first = b.inbox.have().wrapping_add(1)
@@ -255,6 +269,21 @@ test "a SACK goes along with what can leave, even if the end of the last message
     assert out.map(|p| p.len()) == [SCTP_PACKET, SCTP_HEADER + 16 + DATA_HEADER + 100] && a.inbox.deadline() is .None
     let .Some((_, chunks)) = read_sctp(out[1], SCTP_PORT) else { assert false; return }
     assert chunks[0] is .Sack { .. }
+}
+
+test "a SACK goes along with what can leave, even if a message before it is over" {
+    let (a, _) = sctp_pair()
+    a.outbox.room = FRAGMENT + 100
+    assert a.push(0, 1, KIND_BINARY, true, .None, Vec.filled(FRAGMENT, 1u8))
+    a.transmit(0, mut [])
+    assert a.push(0, 1, KIND_BINARY, true, .Lifetime(1), Vec.filled(200, 1u8))
+    let out: Vec<Vec<u8>> = []
+    for packet in packets_of(a.us.tag, [small(a.inbox.have().wrapping_add(1), 0)]) { a.receive(0, packet, mut out, mut []) }
+    assert out.is_empty() && a.push(2, 1, KIND_BINARY, true, .None, b"x")
+    a.transmit(2, mut out)
+    assert out.len() > 0 && a.inbox.deadline() is .None
+    let .Some((_, chunks)) = read_sctp(out[0], SCTP_PORT) else { assert false; return }
+    assert chunks.len() == 2 && chunks[0] is .Sack { .. } && chunks[1] is .Data(_)
 }
 
 test "what is given up is told in a packet of its own, because control chunks come before data" {
@@ -582,6 +611,25 @@ test "messages are given up after their limit, and the other side hears it when 
     assert old.push(0, 3, KIND_BINARY, true, .Retransmits(0), b"x") && sent_at(mut old, 0) == [1]
     old.tick(RTO_FIRST_NS)
     assert sent_at(mut old, RTO_FIRST_NS) == [1]
+}
+
+test "a message that has gone out often enough is given up before any of it goes out again" {
+    let o = outbox_of(0, 1_000_000)
+    for (limit, size) in [(Limit.Retransmits(0), 1u64), (.Retransmits(1), 2 * FRAGMENT), (.None, 1)] {
+        assert o.push(0, 0, KIND_BINARY, true, limit, Vec.filled(size, 1u8))
+    }
+    assert sent_at(mut o, 0) == [1, 2, 3, 4]
+    o.acknowledge(0, 0, 1_000_000, [Gap { first: 2, last: 2 }])
+    o.tick(RTO_FIRST_NS)
+    assert sent_at(mut o, RTO_FIRST_NS) == [3]
+    // The other side takes back that chunk 2 has arrived.
+    o.acknowledge(RTO_FIRST_NS, 1, 1_000_000, [])
+    assert sent_at(mut o, RTO_FIRST_NS) == []
+    let due = o.deadline().get()?
+    o.tick(due)
+    let sent = chunks_at(mut o, due)
+    assert sent.len() == 2 && sent[0] is .Data(last) && last.tsn == 4
+    assert sent[1] is .ForwardTsn { cumulative, .. } && cumulative == 3
 }
 
 test "the timer follows the round trip" {
