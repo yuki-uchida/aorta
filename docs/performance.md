@@ -402,7 +402,7 @@ An effect is named where the trials before and after the change don't overlap. W
 
 ## voice and studio: a whole voice agent
 
-Every program takes the same calls, 5 at a time, and answers each question through the same speech recognition, language model and speech synthesis. Pipecat and LiveKit Agents also ran with a light setting, and the cheaper of the two counts. The light Pipecat hears speech by its loudness, as ours does, where the others use a neural network, and the light LiveKit Agents keeps one job waiting for a call instead of one for each processor. The LiveKit server that LiveKit Agents needs is not in its numbers. [The report](benchmark.md) says more, and [here](benchmark/tracking.md#the-voice-agent) is why LiveKit Agents 1.6.5 needs so much memory.
+Every program takes the same calls, 5 at a time, and answers each question through the same speech recognition, language model and speech synthesis. Pipecat and LiveKit Agents also ran with a light setting, and the cheaper of the two counts. The light Pipecat hears speech by its loudness, as ours does, where the others use a neural network, and the light LiveKit Agents keeps one job waiting for a call instead of one for each processor. The LiveKit server that LiveKit Agents needs is not in its numbers. [The report](benchmark.md) says more, and [here](benchmark/tracking.md#the-voice-agent) is what we found out about the memory of LiveKit Agents 1.6.5.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/agent-dark.svg"><img alt="voice and studio: a whole voice agent: our numbers after each change, next to other implementations" src="benchmark/charts/agent-light.svg"></picture>
 

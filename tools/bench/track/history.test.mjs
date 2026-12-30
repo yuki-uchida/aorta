@@ -42,3 +42,10 @@ test('programs that do different work are judged together when each work has too
   const delayed = (times) => ({ ...row('d', 0), values: { delay: [times, times, times, 5] } });
   assert.deepEqual(slowdowns([...session(10, 20), delayed(1)], [...session(20, 40), delayed(2)], METRICS), ['all together: 2.00 times']);
 });
+
+test('a program that does many kinds of work has one vote among the others', () => {
+  const works = ['a', 'b', 'c', 'd'].map((key) => ({ key, title: key, unit: 'ms' }));
+  const many = (ms) => ({ ...row('many', 0), values: Object.fromEntries(works.map(({ key }) => [key, [ms, ms, ms, 5]])) });
+  const few = ['x', 'y'].map((rival) => ({ ...row(rival, 0), values: { a: [1, 1, 1, 5] } }));
+  assert.deepEqual(slowdowns([many(1), ...few], [many(2), ...few], works), []);
+});

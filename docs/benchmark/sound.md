@@ -13,7 +13,8 @@ Every contestant is a small program around one library. It works on the same 5 s
 | libopus 1.6.1, CELT, complexity 0, 5 and 10 | 3.52, 3.46, 3.49 |
 | **aorta** | **3.44** |
 
-- **libopus is the better encoder.** Its voice mode uses SILK or both halves of Opus, which suits speech. Ours only writes CELT. The charts compare us with libopus's cheapest CELT, which is about as good. Its voice mode at complexity 10 takes 300 µs for 20 ms (300 to 301), against 17.4 (17.1 to 17.5) for the cheapest CELT and 20.0 (19.3 to 20.0) for ours.
+- **libopus is the better encoder.** Its voice mode uses SILK or both halves of Opus, which suits speech. Ours only writes CELT. The charts compare us with libopus's cheapest CELT, which is about as good. Its voice mode at complexity 10 takes 300 µs for 20 ms (300 to 301), against 17.4 (17.1 to 17.5) for the cheapest CELT and 20.0 (19.3 to 20.1) for ours.
+- [trials/sound_quality.jsonl](trials/sound_quality.jsonl) has these scores and those of every other output.
 - PESQ predicts how people rate speech. It was measured on one voice, so small differences mean nothing.
 
 | Change the sample rate | At 7 kHz, down | Folded back, down | At 7 kHz, up | Images, up |

@@ -7,7 +7,7 @@ What [benchmark-webrtc.md](../../benchmark-webrtc.md) says comes from these file
 | `trials.jsonl` | Every trial of the first session, one line each: ours after each change up to `49cb7a4`, and all versions of the others |
 | `trials_again.jsonl` | The second session: ours before and after the last fix, `e28fe52`, and the newest version of each of the others |
 | [attempts-rtc.tsv](../attempts-rtc.tsv) | What was tried to make ours cheaper and smaller, with the numbers before and after, and what was dropped |
-| `checks/` | What the checks printed for the last commit that changed the library |
+| `checks/` | What the checks printed on 31 December 2026 at commit `3672acc`, where all libraries are as in `e28fe52`: all rules and the 1088 Blood tests (`check.txt`), the 59 end-to-end tests of the apps and pages (`e2e.txt`), DTLS with OpenSSL in seven ways, shortened (`dtls_openssl.txt`), and the official Opus test vectors (`opus_vectors.txt`) |
 
 `node tools/bench/table.mjs docs/benchmark/webrtc/trials.jsonl` prints the medians and the ranges again.
 

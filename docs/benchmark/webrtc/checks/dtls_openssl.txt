@@ -1,0 +1,15 @@
+openssl OpenSSL 3.1.2 1 Aug 2023 (Library: OpenSSL 3.1.2 1 Aug 2023)
+--- normal (1592 ms) ---
+keys match
+--- gcm (1577 ms) ---
+keys match
+--- mtu-300 (1553 ms) ---
+keys match
+--- p-256 (1539 ms) ---
+keys match
+--- client-no-cookie (394 ms) ---
+keys match
+--- client-cookie (391 ms) ---
+keys match
+--- client-gcm (380 ms) ---
+keys match

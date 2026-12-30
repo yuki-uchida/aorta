@@ -168,3 +168,9 @@
 {"server": "spandsp@3.1.0", "work": "g722_decode", "build": "fdc1b1d59792", "same_bytes": true}
 {"server": "spandsp@3.1.2", "work": "g722_encode", "build": "b153ae5a106d", "same_bytes": true}
 {"server": "spandsp@3.1.2", "work": "g722_decode", "build": "b153ae5a106d", "same_bytes": true}
+{"server": "libopus_voip_c0@1.6.1", "work": "opus_encode", "build": "158151ca1b96", "snr_db": 7.28, "segmental_snr_db": 6.93, "pesq_wb": 4.43, "delay_samples": 103.88, "packet_bytes": 80.0}
+{"server": "libopus_voip_c5@1.6.1", "work": "opus_encode", "build": "158151ca1b96", "snr_db": 7.23, "segmental_snr_db": 6.86, "pesq_wb": 4.51, "delay_samples": 103.85, "packet_bytes": 80.0}
+{"server": "libopus_celt_c5@1.6.1", "work": "opus_encode", "build": "158151ca1b96", "snr_db": 11.42, "segmental_snr_db": 8.89, "pesq_wb": 3.456, "delay_samples": 40.0, "packet_bytes": 80.0}
+{"server": "libopus_celt_c10@1.6.1", "work": "opus_encode", "build": "158151ca1b96", "snr_db": 11.44, "segmental_snr_db": 8.88, "pesq_wb": 3.491, "delay_samples": 40.0, "packet_bytes": 80.0}
+{"server": "libopus_celt_c5@1.4", "work": "opus_encode", "build": "720316568bf9", "snr_db": 11.74, "segmental_snr_db": 9.26, "pesq_wb": 4.006, "delay_samples": 40.0, "packet_bytes": 80.0}
+{"server": "libopus_celt_c10@1.4", "work": "opus_encode", "build": "720316568bf9", "snr_db": 11.7, "segmental_snr_db": 9.2, "pesq_wb": 4.026, "delay_samples": 40.0, "packet_bytes": 80.0}

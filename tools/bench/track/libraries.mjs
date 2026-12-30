@@ -108,7 +108,7 @@ export const LIBRARIES = {
   },
   agent: {
     title: 'voice and studio: a whole voice agent',
-    about: 'Every program takes the same calls, 5 at a time, and answers each question through the same speech recognition, language model and speech synthesis. Pipecat and LiveKit Agents also ran with a light setting, and the cheaper of the two counts. The light Pipecat hears speech by its loudness, as ours does, where the others use a neural network, and the light LiveKit Agents keeps one job waiting for a call instead of one for each processor. The LiveKit server that LiveKit Agents needs is not in its numbers. [The report](benchmark.md) says more, and [here](benchmark/tracking.md#the-voice-agent) is why LiveKit Agents 1.6.5 needs so much memory.',
+    about: 'Every program takes the same calls, 5 at a time, and answers each question through the same speech recognition, language model and speech synthesis. Pipecat and LiveKit Agents also ran with a light setting, and the cheaper of the two counts. The light Pipecat hears speech by its loudness, as ours does, where the others use a neural network, and the light LiveKit Agents keeps one job waiting for a call instead of one for each processor. The LiveKit server that LiveKit Agents needs is not in its numbers. [The report](benchmark.md) says more, and [here](benchmark/tracking.md#the-voice-agent) is what we found out about the memory of LiveKit Agents 1.6.5.',
     own: 'apps/studio', paths: ['lib', 'apps/studio', 'apps/call', 'apps/lines'],
     load: 'tools/bench/caller', bench: 'agents/bench.mjs', home: 'agents', bin: 'agent/bin',
     runs: [['websocket', 5], ['webrtc', 5]],

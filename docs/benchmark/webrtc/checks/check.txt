@@ -1,0 +1,82 @@
+ok: the libraries are independent
+ok: check
+lib/rtc/sctp_in.blood:166:5: advice lint[while_push_grow] (rtc.Inbox.set_turn): `while i.turns.len() ... { i.turns.push(...) }` grows `i.turns` one push at a time without an immediately preceding `reserve` | fix: reserve the extra elements before the loop (`if i.turns.len() < need { i.turns.reserve(need - i.turns.len()); ... }`, using `bound + 1` for `<=` / `>=`), construct with `Vec.with_capacity(need)` or `Vec.filled(need, val)`, or for `Vec<u8>` guard `if need > i.turns.len() { i.turns.resize_u8(need, val) }` so it never shrinks
+lib/evloop/run_tests.blood:1532:1: advice lint[unmarked_copy] (evloop.Alarm): `struct` holds only values that copy, and is not declared `@derive(Copy)` | fix: add `@derive(Copy)` if copying is intended; to keep it move-only, use `linear struct` (must be consumed) or list `evloop.Alarm` under `"affine"` in `blood-lint.json`
+lib/evloop/run_tests.blood:1442:1: advice lint[unmarked_copy] (evloop.Alone): `struct` holds only values that copy, and is not declared `@derive(Copy)` | fix: add `@derive(Copy)` if copying is intended; to keep it move-only, use `linear struct` (must be consumed) or list `evloop.Alone` under `"affine"` in `blood-lint.json`
+lib/evloop/run_tests.blood:1479:1: advice lint[unmarked_copy] (evloop.Early): `struct` holds only values that copy, and is not declared `@derive(Copy)` | fix: add `@derive(Copy)` if copying is intended; to keep it move-only, use `linear struct` (must be consumed) or list `evloop.Early` under `"affine"` in `blood-lint.json`
+lib/evloop/run_tests.blood:1210:1: advice lint[unmarked_copy] (evloop.Order): `enum` holds only values that copy, and is not declared `@derive(Copy)` | fix: add `@derive(Copy)` if copying is intended; to keep it move-only, use `linear enum` (must be consumed) or list `evloop.Order` under `"affine"` in `blood-lint.json`
+lib/evloop/run_tests.blood:1554:1: advice lint[unmarked_copy] (evloop.Tally): `struct` holds only values that copy, and is not declared `@derive(Copy)` | fix: add `@derive(Copy)` if copying is intended; to keep it move-only, use `linear struct` (must be consumed) or list `evloop.Tally` under `"affine"` in `blood-lint.json`
+query-v2 test scope=workspace
+call.Recorder keeps the same last 300 ms however the audio is cut (depth 0, Direct) native
+  pass cases=8
+rtc.a channel closes after its last message, from either side, and its number is used again (depth 0, Direct) native
+  pass cases=8
+rtc.a message that may get lost never holds up another, and keeps its order if it has one (depth 0, Direct) native
+  pass cases=8
+rtc.cutting reassembler input anywhere gives the same messages (depth 0, Direct) native
+  pass cases=8
+rtc.damaged and made up packets never trap and never fill more than the limits (depth 0, Direct) native
+  pass cases=8
+rtc.damaged descriptions never trap, and what is accepted can be read back (depth 0, Direct) native
+  pass cases=8
+rtc.damaged extensions never trap (depth 0, Direct) native
+  pass cases=8
+rtc.damaged message bytes never trap and the reassembler stays within limits (depth 0, Direct) native
+  pass cases=8
+rtc.messages may follow the opening at once, even on a channel without an order (depth 0, Direct) native
+  pass cases=8
+rtc.messages of any size arrive once and in order on a network that loses, doubles and mixes up packets (depth 0, Direct) native
+  pass cases=8
+rtc.pieces in any order make the same messages (depth 0, Direct) native
+  pass cases=8
+rtc.random and damaged datagrams never trap and never connect (depth 0, Direct) native
+  pass cases=8
+rtc.random datagrams in every client state never trap or connect (depth 0, Direct) native
+  pass cases=8
+rtc.the checksums are those of the standard library, wherever the bytes are cut (depth 0, Direct) native
+  pass cases=8
+rtc.two sides that want anything at any time end up with the same call (depth 0, Direct) native
+  pass cases=8
+sound.any vector of pulses comes back from its number (depth 0, Direct) native
+  pass cases=8
+sound.random bytes never trap the packet reader (depth 0, Direct) native
+  pass cases=8
+sound.random input encodes to packets the decoder reads with the same range (depth 0, Direct) native
+  pass cases=8
+sound.random packets of every kind give as much audio as they say, never louder than 1 (depth 0, Direct) native
+  pass cases=8
+sound.the pulse search places every pulse, and moving one pulse never matches much better (depth 0, Direct) native
+  pass cases=8
+studio.random damaged json never traps and a parsed flow round trips (depth 0, Direct) native
+  pass cases=8
+studio.random valid flows with random inputs never trap and always wait or end (depth 0, Direct) native
+  pass cases=8
+studio_app.random messages and fetch events never trap or leave a deadline behind (depth 0, Direct) native
+  pass cases=8
+voice.however text is cut into pushes the pieces are the same (depth 0, Direct) native
+  pass cases=8
+voice.random chat input never traps (depth 0, Direct) native
+  pass cases=8
+voice.random transcript bodies never trap (depth 0, Direct) native
+  pass cases=8
+web.a request cut anywhere gives the same request (depth 0, Direct) native
+  pass cases=8
+web.a response cut anywhere gives the same head, body and end (depth 0, Direct) native
+  pass cases=8
+web.an SSE stream cut anywhere gives the same events (depth 0, Direct) native
+  pass cases=8
+web.arbitrary bytes never trap either WebSocket end (depth 0, Direct) native
+  pass cases=8
+web.arbitrary bytes never trap the SSE reader (depth 0, Direct) native
+  pass cases=8
+web.arbitrary bytes never trap the request reader (depth 0, Direct) native
+  pass cases=8
+web.arbitrary bytes never trap the response reader (depth 0, Direct) native
+  pass cases=8
+web.damaged requests never trap the reader, and what it accepts keeps its Host (depth 0, Direct) native
+  pass cases=8
+web.random client and server messages pass both ways through random chunks (depth 0, Direct) native
+  pass cases=8
+web.random fragmented messages cut into random chunks come back the same (depth 0, Direct) native
+  pass cases=8
+ok listed=0 picked=1088 executed=578 passed=1088 failed=0 skipped=0 refused=0 cached=510
