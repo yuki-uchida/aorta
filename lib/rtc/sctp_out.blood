@@ -243,6 +243,8 @@ pub fn Outbox.acknowledge(mut o: Outbox, now: u64, cumulative: u32, room: u32, g
     if news.bytes > 0 { o.congestion.single = false }
     let recovering = o.congestion.recovery is .Some(_)
     let seen = if recovering && done > 0 { news.last_gap } else { news.last_new }
+    // Giving up what is lost also counts pieces as sent that never went out.
+    let last = o.acked.wrapping_add(o.sent.to_u32())
     let lost = o.count_misses(done, seen)
     for chunk in o.chunks[0..done] { o.bytes -= chunk.data.bytes.len() + CHUNK_OVERHEAD }
     o.chunks.drop_front(done)
@@ -254,7 +256,7 @@ pub fn Outbox.acknowledge(mut o: Outbox, now: u64, cumulative: u32, room: u32, g
         if !recovering { o.congestion.grow(news.bytes, before) }
         o.timer = .None
     }
-    if lost && o.congestion.recovery is .None { o.congestion.shrink(o.acked.wrapping_add(o.sent.to_u32())) }
+    if lost && o.congestion.recovery is .None { o.congestion.shrink(last) }
     if !o.chunks.is_empty() && o.chunks[0].fate == .GivenUp { o.forward = true }
 }
 

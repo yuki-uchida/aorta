@@ -632,6 +632,21 @@ test "a message that has gone out often enough is given up before any of it goes
     assert sent[1] is .ForwardTsn { cumulative, .. } && cumulative == 3
 }
 
+test "recovery from a loss ends with the last chunk that had gone out, even if more was given up" {
+    let o = outbox_of(0, 1_000_000)
+    assert o.push(0, 0, KIND_BINARY, true, .Retransmits(0), Vec.filled(7 * FRAGMENT, 1u8))
+    assert sent_at(mut o, 0) == [1, 2, 3, 4]
+    for last in 2..5u16 {
+        assert o.congestion.recovery is .None
+        o.acknowledge(0, 0, 1_000_000, [Gap { first: 2, last }])
+        let _ = sent_at(mut o, 0)
+    }
+    // Chunk 7 never went out.
+    assert o.sent == 7 && o.congestion.recovery is .Some(_)
+    o.acknowledge(0, 6, 1_000_000, [])
+    assert o.congestion.recovery is .None
+}
+
 test "the timer follows the round trip" {
     let o = outbox_of(3, 1_000_000)
     let _ = sent_at(mut o, 0)
