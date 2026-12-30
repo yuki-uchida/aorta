@@ -12,6 +12,8 @@ priv const ARRIVAL_STREAM: u16 = 1
 @derive(Eq, Hash)
 priv struct ArrivalState {
     priv got: Vec<bool>,
+    // Keep all 24 first-arrival orders distinct when conformance replays a shortest path.
+    priv order: Vec<u64>,
     priv log: Vec<u64>,
     priv now: Vec<u64>,
     priv cumulative: u32,
@@ -58,13 +60,14 @@ priv fn arrival_gaps(got: [bool]) -> Vec<u16> {
 
 priv fn arrival_start() -> ArrivalState {
     ArrivalState {
-        got: Vec.filled(ARRIVAL_CHUNKS, false), log: [], now: [], cumulative: ARRIVAL_FIRST.wrapping_sub(1), gaps: [],
+        got: Vec.filled(ARRIVAL_CHUNKS, false), order: [], log: [], now: [], cumulative: ARRIVAL_FIRST.wrapping_sub(1), gaps: [],
     }
 }
 
 priv fn arrival_step(m: ArrivalModel, before: ArrivalState, chunk: u64) -> ArrivalState {
     let s = before.clone()
     let fresh = !s.got[chunk]
+    if fresh { s.order.push(chunk) }
     s.got[chunk] = true
     s.now.clear()
     if m.unordered {
@@ -137,35 +140,29 @@ priv fn arrival_known(message: SctpMessage) -> u64 {
     ARRIVAL_MESSAGES
 }
 
-/// The real inbox. `renumbers` is a broken caller that gives a repeated fragmented message the
-/// next chunk and message numbers, so that it arrives as a new one.
 priv struct ArrivalSut {
-    priv renumbers: bool,
+    priv duplicates: bool,
     priv inbox: Inbox,
-    priv sent: Vec<bool>,
+    priv order: Vec<u64>,
     priv log: Vec<u64>,
     priv now: Vec<u64>,
 }
 
-priv fn arrival_sut(renumbers: bool) -> ArrivalSut {
-    ArrivalSut { renumbers, inbox: Inbox.new(ARRIVAL_FIRST), sent: Vec.filled(ARRIVAL_CHUNKS, false), log: [], now: [] }
+priv fn arrival_sut(duplicates: bool) -> ArrivalSut {
+    ArrivalSut { duplicates, inbox: Inbox.new(ARRIVAL_FIRST), order: [], log: [], now: [] }
 }
 
 impl verify.Sut<ArrivalState, u64> for ArrivalSut {
     fn reset(mut sut: ArrivalSut) {
         sut.inbox = Inbox.new(ARRIVAL_FIRST)
-        sut.sent = Vec.filled(ARRIVAL_CHUNKS, false)
+        sut.order = []
         sut.log = []
         sut.now = []
     }
 
     fn apply(mut sut: ArrivalSut, chunk: u64) fails { verify.Refused } {
         let data = arrival_chunk(chunk)
-        if sut.renumbers && sut.sent[chunk] && (chunk == 1 || chunk == 2) {
-            data.tsn = data.tsn.wrapping_add(3)
-            data.number = 3
-        }
-        sut.sent[chunk] = true
+        if !sut.order.contains(chunk) { sut.order.push(chunk) }
         let messages: Vec<SctpMessage> = []
         if !sut.inbox.take(0, data, mut messages) { fail verify.Refused {} }
         sut.inbox.packet_ends()
@@ -174,6 +171,10 @@ impl verify.Sut<ArrivalState, u64> for ArrivalSut {
             let known = arrival_known(message)
             sut.now.push(known)
             sut.log.push(known)
+            if sut.duplicates {
+                sut.now.push(known)
+                sut.log.push(known)
+            }
         }
     }
 
@@ -194,7 +195,7 @@ impl verify.Sut<ArrivalState, u64> for ArrivalSut {
                 gaps.push(gap.last)
             }
         }
-        ArrivalState { got, log: sut.log.clone(), now: sut.now.clone(), cumulative, gaps }
+        ArrivalState { got, order: sut.order.clone(), log: sut.log.clone(), now: sut.now.clone(), cumulative, gaps }
     }
 }
 
@@ -205,7 +206,7 @@ test "every order of arrival hands each message on once and in order and the inb
     sp.conform(space, mut sut, .{ name: "sctp_ordered" })
 }
 
-test "the proof catches delivery out of turn and a message that arrives twice" {
+test "the proof catches delivery out of turn and a message delivered twice" {
     let sp = verify.spec<ArrivalModel, ArrivalState, u64>(ArrivalModel {})
     let space = sp.explore(.{ name: "sctp_ordered" })
     let sut = arrival_sut(true)

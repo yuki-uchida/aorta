@@ -181,3 +181,26 @@ test "one call connects before delivering audio and stays silent after expiry" {
     for flight in replay.flights { assert !flight.is_empty() }
     sp.conform(space, mut replay, .{ name: "peer_call" })
 }
+
+// An early flight can leave hidden state even when it produces no event.
+// Continue through a full handshake and play the same audio packet twice.
+test "an early browser flight does not prevent the call or consume its first audio packet" {
+    let replay = call_replay()?
+    let early: Vec<CallInput> = [.Hello, .Cookie, .Finish, .Audio]
+    let normal: Vec<CallInput> = [.Check, .Hello, .Cookie, .Finish, .Audio, .Audio]
+    let model = CallModel {}
+    for extra in early {
+        for position in 0..4 {
+            replay.reset()
+            let expected = CallView { stage: .Waiting }
+            let trace = normal.clone()
+            trace.insert(position, extra)?
+            for action in trace {
+                replay.apply(action)?
+                let .Some(next) = model.step(expected, action) else { assert false; return }
+                expected = next
+                assert replay.observe() == expected
+            }
+        }
+    }
+}

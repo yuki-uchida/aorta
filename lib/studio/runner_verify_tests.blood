@@ -35,6 +35,10 @@ priv fn Choice.port(c: Choice) -> str {
     }
 }
 
+priv fn pick_value(c: Choice) -> str {
+    match c { .Yes => "agreed", .No => "declined" }
+}
+
 priv fn choice_of(port: str) -> Option<Choice> {
     match port {
         "yes" => .Some(.Yes),
@@ -107,7 +111,7 @@ impl verify.Model<ExitState, ExitAction> for ExitModel {
         let next = match s.at {
             .Talking => match a {
                 .Choose { choice } => ExitState {
-                    at: .Choosing { choice, spoken_over: false }, turns: s.turns, cancelled: .None, appended: .Nothing,
+                    at: .Choosing { choice, spoken_over: false }, turns: s.turns, cancelled: s.cancelled, appended: .Nothing,
                 },
                 .UserSpeaks => next_reply(s),
                 .Said { complete } => match s.cancelled {
@@ -123,7 +127,7 @@ impl verify.Model<ExitState, ExitAction> for ExitModel {
                     at: .Choosing { choice, spoken_over: true }, turns: s.turns, cancelled: s.cancelled, appended: .Nothing,
                 },
                 .Said { complete } => if complete {
-                    ExitState { at: .Taken { choice, pick: .Some(choice) }, turns: 0, cancelled: s.cancelled, appended: .End }
+                    ExitState { at: .Taken { choice, pick: .Some(choice) }, turns: 0, cancelled: .None, appended: .End }
                 } else {
                     let cut = ExitState { at: .Talking, turns: s.turns, cancelled: .Some(choice), appended: .Nothing }
                     if spoken_over { next_reply(cut) } else { cut }
@@ -194,12 +198,13 @@ impl verify.Sut<ExitState, ExitAction> for ExitSut {
         match a {
             .Choose { choice } => {
                 let values: Map<str, str> = Map.new()
-                values.insert("pick", choice.port())
-                if sut.r.phase is .AwaitModel { .. } { sut.cancelled = .None }
+                values.insert("pick", pick_value(choice))
                 sut.r.handle(.Exit { port: choice.port(), values }, mut sut.out)
             },
             .Said { complete } => {
-                if !complete && sut.r.phase is .AwaitModelSaid { .. } { sut.cancelled = choice_of(sut.r.pending_port) }
+                if sut.r.phase is .AwaitModelSaid { .. } {
+                    sut.cancelled = if complete { .None } else { choice_of(sut.r.pending_port) }
+                }
                 sut.r.handle(.Said { complete }, mut sut.out)
             },
             .UserSpeaks => sut.r.handle(.UserSaid { text: "wait" }, mut sut.out),
@@ -214,11 +219,16 @@ impl verify.Sut<ExitState, ExitAction> for ExitSut {
         let at: ExitAt = match sut.r.phase {
             .AwaitModel { .. } => .Talking,
             .AwaitModelSaid { .. } => match choice_of(sut.r.pending_port) {
-                .Some(choice) => .Choosing { choice, spoken_over: !sut.r.kept.is_empty() },
+                .Some(choice) => if sut.r.pending_values == [("pick", pick_value(choice))] {
+                    .Choosing { choice, spoken_over: !sut.r.kept.is_empty() }
+                } else { .Invalid },
                 .None => .Invalid,
             },
             .Ended => match choice_of(sut.r.node()) {
-                .Some(choice) => .Taken { choice, pick: choice_of(sut.r.variable("pick") ?? "") },
+                .Some(choice) => {
+                    let matches = sut.r.variable("pick") == .Some(pick_value(choice))
+                    .Taken { choice, pick: if matches { .Some(choice) } else { .None } }
+                },
                 .None => if sut.r.node() == "gave_up" { .GaveUp } else { .Invalid },
             },
             _ => .Invalid,

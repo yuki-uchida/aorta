@@ -202,16 +202,25 @@ priv fn life_apply(mut s: LifeState, report: LifeReport) {
     life_finish_if_done(mut s)
 }
 
+priv fn life_enabled(s: LifeState, a: LifeAct) -> bool {
+    match a {
+        .Say { .. } | .Ask => s.started < LIFE_REPLIES,
+        .Speech | .Wait => true,
+        .Now(report) => s.live is .Some(r) && life_awaits(r, report),
+        .Again(report) => s.live is .Some(r) && life_ignores(r, report),
+        .Old(_) => life_old_reply(s) != 0,
+    }
+}
+
 priv fn life_step(m: LifeModel, before: LifeState, a: LifeAct) -> Option<LifeState> {
+    if !life_enabled(before, a) { return .None }
     let s = before.clone()
     s.out.clear()
     match a {
         .Say { barge_in } => {
-            if s.started >= LIFE_REPLIES { return .None }
             life_begin(m, mut s, false, barge_in)
         },
         .Ask => {
-            if s.started >= LIFE_REPLIES { return .None }
             life_begin(m, mut s, true, true)
         },
         .Speech => {
@@ -228,18 +237,8 @@ priv fn life_step(m: LifeModel, before: LifeState, a: LifeAct) -> Option<LifeSta
                 }
             }
         },
-        .Now(report) => {
-            let .Some(r) = s.live else { return .None }
-            if !life_awaits(r, report) { return .None }
-            life_apply(mut s, report)
-        },
-        .Again(report) => {
-            let .Some(r) = s.live else { return .None }
-            if !life_ignores(r, report) { return .None }
-            if report == .Audio { s.out.push(.Audio { accepted: false }) }
-        },
-        .Old(report) => {
-            if life_old_reply(s) == 0 { return .None }
+        .Now(report) => life_apply(mut s, report),
+        .Again(report) | .Old(report) => {
             if report == .Audio { s.out.push(.Audio { accepted: false }) }
         },
     }
@@ -251,7 +250,7 @@ impl verify.Model<LifeState, LifeAct> for LifeModel {
         out.push(life_start())
     }
 
-    fn actions(m: LifeModel, s: LifeState, mut out: Vec<LifeAct>) {
+    fn actions(_m: LifeModel, s: LifeState, mut out: Vec<LifeAct>) {
         let all: Vec<LifeAct> = [.Say { barge_in: true }, .Say { barge_in: false }, .Ask, .Speech, .Wait]
         for report in life_reports() {
             all.push(.Now(report))
@@ -259,7 +258,7 @@ impl verify.Model<LifeState, LifeAct> for LifeModel {
             all.push(.Old(report))
         }
         for a in all {
-            if life_step(m, s, a) is .Some(_) { out.push(a) }
+            if life_enabled(s, a) { out.push(a) }
         }
     }
 
