@@ -2,9 +2,9 @@
 
 This page is written by `node tools/bench/track.mjs` from [the histories](benchmark/history). Don't edit it by hand. [How it is measured](benchmark/tracking.md) says what the numbers mean and how to add to them.
 
-aorta is an experiment in a young language, and nobody has audited its cryptography. If you are looking for a library for a commercial product, read this page as a comparison of the others: each part has their languages, licenses and releases, and shows whether new versions got cheaper.
+aortum is an experiment in a young language, and nobody has audited its cryptography. If you are looking for a library for a commercial product, read this page as a comparison of the others: each part has their languages, licenses and releases, and shows whether new versions got cheaper.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/overview-dark.svg"><img alt="aorta in percent of the best other implementation, for each library and measure" src="benchmark/charts/overview-light.svg"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/overview-dark.svg"><img alt="aortum in percent of the best other implementation, for each library and measure" src="benchmark/charts/overview-light.svg"></picture>
 
 ## The computer
 
@@ -28,7 +28,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 |  | Audio, 100 calls, µs of CPU per packet | Short messages, 100 calls, µs of CPU per message | Long messages, ms of CPU per MB | A new call, ms of CPU | Memory in 100 calls, MB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **aorta** | 12.1 (12.1 to 12.9) | 14.8 (14.4 to 15.3) | 9.74 (9.69 to 9.86) | 0.56 (0.55 to 0.56) | 2.51 (2.48 to 2.52) | 0.78 |
+| **aortum** | 12.1 (12.1 to 12.9) | 14.8 (14.4 to 15.3) | 9.74 (9.69 to 9.86) | 0.56 (0.55 to 0.56) | 2.51 (2.48 to 2.52) | 0.78 |
 | str0m 0.26.0 | 15.4 (15.1 to 16.0) | 26.5 (25.9 to 26.7) | 20.6 (20.1 to 20.9) | 4.44 (4.41 to 4.52) | 12.0 (11.9 to 12.1) | 1.91 |
 | webrtc-rs 0.21.5 | 29.1 (28.1 to 31.0) | 46.5 (44.9 to 48.8) | 14.1 (13.9 to 14.3) | 1.52 (1.50 to 1.55) | 38.5 (38.4 to 38.5) | 3.09 |
 | rustrtc 0.6.18 | 20.6 (20.2 to 21.1) | 34.7 (34.1 to 36.0) | 10.4 (10.3 to 10.5) | 1.55 (1.52 to 1.60) | 16.0 (16.0 to 16.1) | 2.80 |
@@ -127,7 +127,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 |  | Audio over channels, 100 clients, µs of CPU per packet | Audio in indications, 100 clients, µs of CPU per packet | As much as goes through, ms of CPU per MB | Lost in that, % of the packets | A new relay, ms of CPU | Memory for one of 1000 relays, KB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **aorta** | 12.5 (12.4 to 13.1) | 12.8 (12.7 to 13.2) | 7.04 (6.97 to 7.19) | 2.79 (2.77 to 2.85) | 0.18 (0.18 to 0.18) | 1.08 (1.07 to 1.09) | 0.45 |
+| **aortum** | 12.5 (12.4 to 13.1) | 12.8 (12.7 to 13.2) | 7.04 (6.97 to 7.19) | 2.79 (2.77 to 2.85) | 0.18 (0.18 to 0.18) | 1.08 (1.07 to 1.09) | 0.45 |
 | coturn 4.19.2 | 25.4 (25.2 to 26.0) | 27.3 (27.1 to 28.5) | 7.38 (7.19 to 8.40) | 0.00 | 0.47 (0.46 to 0.47) | 23.7 (23.6 to 23.7) | 7.45 |
 | libjuice 1.7.6 | 59.4 (58.6 to 60.9) | 59.9 (59.7 to 64.3) | 8.91 (8.86 to 9.00) | 0.00 | 0.26 (0.26 to 0.27) | 6.33 (6.32 to 6.34) | 0.22 |
 | webrtc-rs 0.17.5 | 25.9 (25.4 to 26.6) | 27.7 (27.4 to 28.7) | 8.93 (8.87 to 9.25) | 0.00 | 1.10 (1.08 to 1.12) | 75.1 (75.0 to 75.2) | 1.03 |
@@ -195,7 +195,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 |  | Encode Opus, µs per 20 ms | Decode Opus, CELT, µs per 20 ms | Decode Opus, SILK, µs per 20 ms | Encode G.722, µs per 20 ms | Decode G.722, µs per 20 ms | 48 kHz to 16 kHz, µs per 20 ms | 16 kHz to 48 kHz, µs per 20 ms | Memory for Opus both ways, KB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **aorta** | 20.0 (19.3 to 20.1) | 15.2 (14.9 to 15.3) | 11.9 (11.9 to 12.2) | 19.7 (19.6 to 20.1) | 16.6 (16.5 to 16.9) | 4.67 (4.65 to 4.77) | 2.83 (2.83 to 2.89) | 9.48 (9.44 to 9.60) |
+| **aortum** | 20.0 (19.3 to 20.1) | 15.2 (14.9 to 15.3) | 11.9 (11.9 to 12.2) | 19.7 (19.6 to 20.1) | 16.6 (16.5 to 16.9) | 4.67 (4.65 to 4.77) | 2.83 (2.83 to 2.89) | 9.48 (9.44 to 9.60) |
 | libopus 1.6.1 | 17.4 (17.1 to 17.5) | 13.0 (13.0 to 13.4) | 10.5 (10.5 to 10.7) |  |  |  |  | 49.2 (49.1 to 49.2) |
 | pion 0.2.0 |  | 25.4 (25.4 to 25.4) | 20.9 (20.9 to 20.9) |  |  |  |  |  |
 | soxr 0.1.3 |  |  |  |  |  | 2.92 (2.91 to 2.92) | 2.94 (2.89 to 2.97) |  |
@@ -276,7 +276,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 |  | Short messages, 100 connections, µs of CPU per message | Their delay, median, µs | Their delay, 99 %, µs | As fast as they come back, 50 connections, µs of CPU per message | Datagrams, 100 senders, µs of CPU per datagram | Memory for one of 1000 idle connections, KB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **aorta** | 21.2 (21.1 to 21.6) | 604 (603 to 631) | 1183 (1169 to 1193) | 12.2 (12.1 to 12.8) | 17.8 (17.6 to 18.2) | 0.63 (0.62 to 0.63) | 0.28 |
+| **aortum** | 21.2 (21.1 to 21.6) | 604 (603 to 631) | 1183 (1169 to 1193) | 12.2 (12.1 to 12.8) | 17.8 (17.6 to 18.2) | 0.63 (0.62 to 0.63) | 0.28 |
 | libuv 1.53.0 | 17.2 (16.7 to 17.9) | 37.0 (36.0 to 37.0) | 80.0 (78.0 to 81.0) | 11.7 (11.6 to 11.8) | 13.1 (12.7 to 15.7) | 0.82 (0.82 to 0.82) | 0.22 |
 | tokio 1.55.1 | 26.3 (25.5 to 28.2) | 38.0 (37.0 to 39.0) | 81.0 (79.0 to 82.0) | 13.1 (12.8 to 13.3) | 20.9 (19.7 to 22.5) | 1.60 | 0.31 |
 | tokio-multi 1.55.1 | 27.9 (27.2 to 30.2) | 39.0 (38.0 to 39.0) | 83.0 (81.0 to 91.0) | 30.1 (28.7 to 39.2) | 22.8 (21.2 to 23.9) | 1.64 (1.57 to 1.65) | 0.37 |
@@ -353,7 +353,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 |  | A request on a kept connection, µs of CPU | A request on a new connection, µs of CPU | A WebSocket message of 640 bytes, µs of CPU | Its delay, median, µs | Memory for one of 1000 idle WebSockets, KB | Memory with 100 busy WebSockets, MB | From start to the first answer, ms | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **aorta** | 13.5 (13.3 to 13.7) | 61.9 (61.3 to 73.0) | 21.7 (21.4 to 22.4) | 628 (604 to 637) | 0.90 (0.90 to 0.90) | 0.74 (0.74 to 0.74) | 18.9 (17.5 to 30.8) | 0.38 |
+| **aortum** | 13.5 (13.3 to 13.7) | 61.9 (61.3 to 73.0) | 21.7 (21.4 to 22.4) | 628 (604 to 637) | 0.90 (0.90 to 0.90) | 0.74 (0.74 to 0.74) | 18.9 (17.5 to 30.8) | 0.38 |
 | hyper 1.13.1 | 16.6 (16.4 to 17.3) | 63.7 (60.0 to 66.1) | 26.3 (25.9 to 27.6) | 40.0 (40.0 to 41.0) | 6.78 (6.77 to 6.81) | 1.60 (1.40 to 1.60) | 15.7 (9.69 to 18.5) | 0.52 |
 | Go net/http 1.27.5 | 89.6 (89.3 to 94.2) | 197 (195 to 204) | 29.4 (29.0 to 30.5) | 41.0 (40.0 to 41.0) | 31.1 (30.9 to 31.2) | 10.3 (10.2 to 11.0) | 20.7 (14.4 to 242) | 6.28 |
 | Node.js with ws 26.15.1 | 23.7 (23.2 to 26.0) | 88.0 (85.2 to 89.9) | 33.7 (33.3 to 36.9) | 40.0 (40.0 to 42.0) | 9.53 (9.21 to 9.73) | 28.7 (28.4 to 29.1) | 85.4 (80.2 to 595) |  |
@@ -423,7 +423,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 |  | A call over WebRTC, % of a core | A call over WebSocket, % of a core | Memory in 5 calls, WebRTC, MB | Memory in 5 calls, WebSocket, MB | Memory while it waits, MB | Start, ms | Delay of the answer, WebRTC, ms | Delay of the answer, WebSocket, ms | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **aorta** | 0.35 (0.31 to 0.38) | 0.25 (0.23 to 0.28) | 3.11 (2.83 to 3.28) | 2.15 (2.07 to 2.19) | 0.61 (0.60 to 0.61) | 24.6 (18.1 to 45.3) | 625 (625 to 627) | 613 (608 to 616) | 2.04 |
+| **aortum** | 0.35 (0.31 to 0.38) | 0.25 (0.23 to 0.28) | 3.11 (2.83 to 3.28) | 2.15 (2.07 to 2.19) | 0.61 (0.60 to 0.61) | 24.6 (18.1 to 45.3) | 625 (625 to 627) | 613 (608 to 616) | 2.04 |
 | Pipecat 1.19.0 | 8.13 (8.06 to 8.40) | 3.37 (3.34 to 3.49) | 132 (132 to 133) | 101 (101 to 102) | 87.8 (87.8 to 88.3) | 2071 (2015 to 2301) | 769 (766 to 773) | 628 (627 to 629) |  |
 | LiveKit Agents 1.9.7 | 9.60 (9.46 to 10.8) |  | 486 (485 to 486) |  | 433 (433 to 434) | 3317 (3222 to 4619) | 821 (819 to 860) |  |  |
 | TEN Framework 0.11.77 |  | 3.16 (3.16 to 3.17) |  | 118 (117 to 118) | 110 (109 to 110) | 1621 (1542 to 3114) |  | 631 (628 to 635) |  |

@@ -1,4 +1,4 @@
-The event loop benchmark: lib/evloop ("aorta") next to libuv, tokio, mio, Go, Node and asyncio, each as an echo server
+The event loop benchmark: lib/evloop ("aortum") next to libuv, tokio, mio, Go, Node and asyncio, each as an echo server
 over TCP and UDP on 127.0.0.1:46100. `node tools/bench/track.mjs run evloop` measures it, see docs/benchmark/tracking.md.
 
 - `own/`: what a user of the library would write. `variants/`: its two lines as they were for an earlier API of evloop.
@@ -10,5 +10,5 @@ next message when the last is back, two load programs (BENCH_LOADERS). `udp` 100
 second each. `idle` 1000 connections that say nothing. CPU is the cycles of the server process, all threads. A trial in
 which anything is lost or wrong is `failed`.
 
-Read the delay next to the CPU: with 32 sockets or more aorta waits for up to 0.5 ms between two waits on Windows, which
+Read the delay next to the CPU: with 32 sockets or more aortum waits for up to 0.5 ms between two waits on Windows, which
 trades delay for CPU. The load program doesn't run on evloop for that reason.

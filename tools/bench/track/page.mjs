@@ -52,7 +52,7 @@ ${picture('benchmark/charts', name, `${title}: our numbers after each change, ne
 
 The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [${machine}](#the-computer).
 
-${table(['', ...heads], [['**aorta**', ...metrics.map(({ key }) => range(points.at(-1).values[key]))], ...newest], '---:')}
+${table(['', ...heads], [['**aortum**', ...metrics.map(({ key }) => range(points.at(-1).values[key]))], ...newest], '---:')}
 
 <details><summary>What we changed</summary>
 
@@ -95,12 +95,12 @@ export function writePages() {
     }
     write(`${CHARTS}/overview-${theme}.svg`, drawOverview(known.map(({ library, story }) => ({ title: library.title, rows: compared(library, story) })).filter((group) => group.rows.length), theme));
   }
-  const overview = 'aorta in percent of the best other implementation, for each library and measure';
+  const overview = 'aortum in percent of the best other implementation, for each library and measure';
   write('docs/performance.md', `# How fast each library is, how it got there, and how the others develop
 
 This page is written by \`node tools/bench/track.mjs\` from [the histories](benchmark/history). Don't edit it by hand. [How it is measured](benchmark/tracking.md) says what the numbers mean and how to add to them.
 
-aorta is an experiment in a young language, and nobody has audited its cryptography. If you are looking for a library for a commercial product, read this page as a comparison of the others: each part has their languages, licenses and releases, and shows whether new versions got cheaper.
+aortum is an experiment in a young language, and nobody has audited its cryptography. If you are looking for a library for a commercial product, read this page as a comparison of the others: each part has their languages, licenses and releases, and shows whether new versions got cheaper.
 
 ${picture('benchmark/charts', 'overview', overview)}
 

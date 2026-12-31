@@ -10,11 +10,11 @@ Each number is the median, with the lowest and the highest in brackets.
 
 | Over | | CPU per call, % | Memory, MB | Peak commit, MB | Answer after, ms |
 | --- | --- | ---: | ---: | ---: | ---: |
-| WebSocket | aorta | 0.41 (0.34 to 0.44) | 2.1 (2.0 to 2.2) | 4.9 (4.9 to 5.0) | 606 (602 to 608) |
+| WebSocket | aortum | 0.41 (0.34 to 0.44) | 2.1 (2.0 to 2.2) | 4.9 (4.9 to 5.0) | 606 (602 to 608) |
 | WebSocket | Pipecat | 8.07 (7.41 to 8.52) | 172.2 (171.9 to 172.9) | 663.8 (663.5 to 664.7) | 704 (701 to 714) |
 | WebSocket | Pipecat, light | 5.78 (5.02 to 6.62) | 101.6 (101.3 to 101.7) | 585.9 (585.5 to 586.0) | 659 (643 to 666) |
 | WebSocket | TEN Framework | 6.00 (4.85 to 7.07) | 120.2 (119.6 to 120.9) | 610.7 (610.1 to 611.6) | 657 (648 to 666) |
-| WebRTC | aorta | 0.54 (0.41 to 0.56) | 2.8 (2.7 to 2.9) | 5.8 (5.7 to 6.2) | 625 (624 to 629) |
+| WebRTC | aortum | 0.54 (0.41 to 0.56) | 2.8 (2.7 to 2.9) | 5.8 (5.7 to 6.2) | 625 (624 to 629) |
 | WebRTC | Pipecat | 18.09 (17.71 to 20.06) | 206.1 (205.6 to 206.8) | 710.8 (710.3 to 711.6) | 888 (881 to 926) |
 | WebRTC | Pipecat, light | 15.64 (14.74 to 17.68) | 136.1 (135.9 to 136.5) | 633.2 (633.0 to 633.8) | 825 (819 to 871) |
 | WebRTC | LiveKit Agents | 19.04 (18.80 to 20.12) | 492.9 (491.8 to 495.0) | 1023.9 (1022.7 to 1026.6) | 940 (878 to 1103) |
@@ -24,7 +24,7 @@ Each number is the median, with the lowest and the highest in brackets.
 
 | | Start, ms | Memory, MB | CPU, % |
 | --- | ---: | ---: | ---: |
-| aorta | 27 (16 to 570) | 0.6 | 0.001 |
+| aortum | 27 (16 to 570) | 0.6 | 0.001 |
 | Pipecat, WebSocket | 4217 (2628 to 4910) | 88.6 (88.5 to 88.8) | 0.117 (0.112 to 0.133) |
 | Pipecat, WebRTC | 3888 (3004 to 6035) | 99.7 (99.3 to 99.9) | 0.127 (0.124 to 0.133) |
 | TEN Framework | 2808 (2001 to 4446) | 112.3 (111.4 to 112.8) | 0.000 |
@@ -36,7 +36,7 @@ Each number is the median, with the lowest and the highest in brackets.
 - **Start** is the time from starting the program until it accepts a connection, or until LiveKit's agent has registered with its server.
 - **Answer after** is the time from the end of the caller's question until the caller hears the answer. Every contestant waits for 600 ms of silence first, and the AI services answer at once, so what is above 600 ms is the contestant's own delay.
 
-aorta was ahead in every one of these numbers but one: TEN uses no processor time at all while it waits. Ours is the end of the connection that the benchmark opens to see whether it has started. Left alone, aorta uses none either.
+aortum was ahead in every one of these numbers but one: TEN uses no processor time at all while it waits. Ours is the end of the connection that the benchmark opens to see whether it has started. Left alone, aortum uses none either.
 
 - A call over WebSocket took about a fourteenth of the processor time of the next best, "Pipecat, light". A call over WebRTC took about a twenty-ninth of that of "Pipecat, light" and "LiveKit Agents, light".
 - It got by with about a fiftieth of the memory during calls, and with less than a hundredth before.
@@ -44,7 +44,7 @@ aorta was ahead in every one of these numbers but one: TEN uses no processor tim
 
 **Other programs kept the computer busy.** They used 5 to 16 of its 16 logical processors, 13 in the median trial. So the contestants took turns, and everything that belongs to the benchmark ran at the priority "above normal", ahead of those programs. Processor time, starts and answers still take longer than on a quiet computer, where an earlier trial gave 0.25 % for our call over WebSocket instead of 0.41 %. The differences are much larger than that: our worst trial used less than a tenth of the processor time of anybody else's best over the same kind of connection. Memory hardly changed with the load.
 
-**Measured again on a quiet computer**, in the night to 31 December, with older versions of everyone too: [performance.md](performance.md) has those numbers. Everybody took less processor time than above. A call over WebSocket took 0.25 % with aorta, 3.16 % with TEN and 3.37 % with "Pipecat, light". A call over WebRTC took 0.35 % with aorta, 8.13 % with "Pipecat, light" and 9.60 % with "LiveKit Agents, light". So the next best takes 13 times as much over WebSocket and 23 times as much over WebRTC, a little less than the busy computer made it seem. Memory and delay tell the same story as above.
+**Measured again on a quiet computer**, in the night to 31 December, with older versions of everyone too: [performance.md](performance.md) has those numbers. Everybody took less processor time than above. A call over WebSocket took 0.25 % with aortum, 3.16 % with TEN and 3.37 % with "Pipecat, light". A call over WebRTC took 0.35 % with aortum, 8.13 % with "Pipecat, light" and 9.60 % with "LiveKit Agents, light". So the next best takes 13 times as much over WebSocket and 23 times as much over WebRTC, a little less than the busy computer made it seem. Memory and delay tell the same story as above.
 
 ## The same work for everyone
 
@@ -52,7 +52,7 @@ A caller asks "I would like to book a table for two this evening", listens to th
 
 | | Version | Speech detection | Settings |
 | --- | --- | --- | --- |
-| aorta | `apps/studio` of this commit | loudness against the noise of the room | a flow with one `model` node |
+| aortum | `apps/studio` of this commit | loudness against the noise of the room | a flow with one `model` node |
 | Pipecat | 1.19.0, aiortc 1.18.0, Python 3.12 | Silero, a neural network | a turn ends after 600 ms of silence |
 | Pipecat, light | the same | loudness alone, in NumPy | the same |
 | TEN Framework | 0.11.77, Python 3.10 | TEN VAD, a neural network | one thread for all extensions of a call |

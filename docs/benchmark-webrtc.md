@@ -6,7 +6,7 @@
 
 | | Audio, µs per packet | Short messages, µs each | Long messages, ms per MB | A new call, ms | Memory in 100 calls, MB | Size, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| aorta | **11.9** | **14.6** | **9.55** | **0.55** | **2.52** | **0.78** |
+| aortum | **11.9** | **14.6** | **9.55** | **0.55** | **2.52** | **0.78** |
 | str0m 0.26.0 | 15.9 | 26.0 | 20.4 | 4.50 | 12.1 | 1.91 |
 | webrtc-rs 0.21.5 | 29.2 | 45.5 | 13.9 | 1.54 | 38.5 | 3.09 |
 | rustrtc 0.6.18 | 21.0 | 33.9 | 10.5 | 1.54 | 16.0 | 2.80 |
@@ -22,7 +22,7 @@
 - **Size** is one program without anything to install next to it. aiortc and werift need Python and Node, so they have no size here.
 - Six of the others have a program built for speed and one built for size. Each number is from the better one, so no single program of theirs has all numbers of its row. Ours is the same program in every column.
 
-aorta was ahead in every column, also against the older versions, and its ranges never overlap with those of anybody else.
+aortum was ahead in every column, also against the older versions, and its ranges never overlap with those of anybody else.
 
 - **Audio** takes a quarter less than with str0m 0.26.0, and a sixth less than with str0m 0.9.0, the cheapest version of any other library.
 - **Short messages** take 44 % less than with str0m.
@@ -68,7 +68,7 @@ Audio is encrypted with AES-GCM by all but rustrtc, libpeer and the small libdat
 
 | | Version | Built with | Good to know |
 | --- | --- | --- | --- |
-| aorta | commit `49cb7a4` | Blood 0.0.25, `--opt s --lto full` | one thread |
+| aortum | commit `49cb7a4` | Blood 0.0.25, `--opt s --lto full` | one thread |
 | str0m | 0.26.0 | Rust 1.96, Windows' own cryptography | Sans-I/O as we are, one thread |
 | webrtc-rs | 0.21.5 | Rust 1.96, Tokio, `ring` | one thread, which was cheaper than several. A UDP socket for each call |
 | rustrtc | 0.6.18 | Rust 1.96, Tokio | one thread, which was cheaper than several. One patch, see below |
