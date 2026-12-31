@@ -5,8 +5,9 @@ what each one does and what its public API looks like. Read its section before y
 
 ## Rules that never bend
 
-1. **No dependencies.** `lib/*/package.blood` has no `deps`. Use only `std`. `test_deps` may hold
-   `verify` (Blood's own test package) and nothing else. No npm, no CDN, no C code.
+1. **No dependencies.** `lib/*/package.blood` has no `deps`, and an app depends only on our own
+   packages. Else use only `std`. `test_deps` may hold `verify` (Blood's own test package) and nothing
+   else. No npm, no CDN, no C code.
 2. **Sans-I/O.** Every library except `evloop` has `caps: []`. It takes the time as `now: u64`
    (nanoseconds, monotonic) and randomness as bytes in its arguments, and returns what has to be
    sent as data. No sockets, files, clocks, threads or global state.
