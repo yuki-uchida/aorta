@@ -1,4 +1,4 @@
-# aorta
+# <img src="docs/brand/icon.png" width="40" height="40" align="center" alt=""> aorta
 
 The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/blood): a runtime, HTTP and WebSocket, WebRTC, audio processing, a conversation engine and a visual builder.
 

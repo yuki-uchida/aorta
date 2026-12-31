@@ -1,6 +1,6 @@
 # WebRTC benchmark
 
-`lib/rtc` against nine other WebRTC libraries, on 29 and 30 December 2026: how much processor time and memory a server needs for its calls, and how large its program is. The computer has an Intel Core i7-10700F, 32 GB of memory and Windows 11. [performance.md](performance.md) has the older versions of every library, what each of our changes did, and the ranges of the newest measurement. [webrtc/](benchmark/webrtc/README.md) has every trial and how it was checked.
+`lib/rtc` against nine other WebRTC libraries, on 29 and 30 December 2026: how much processor time and memory a server needs for its calls, and how large its program is. The computer has an Intel Core i7-10700F, 32 GB of memory and Windows 11. [performance.md](performance.md) has the older versions of every library, what each of our changes did, and the ranges of the newest measurement. [webrtc/](benchmark/webrtc/README.md) has every trial and how it was checked, except for werift 0.29.5: that is from the nightly session of 31 December, of which only the medians and ranges are kept, in [the history](benchmark/history/rtc.jsonl).
 
 ## Results
 
@@ -47,7 +47,7 @@ Blood is too young for a product, so these numbers are also meant to help you ch
 | libdatachannel | About 20 threads, and more than twice the cost of str0m | 0.24.5 needs 16 % more memory than 0.23.1. 0.25.0 took 10 % off long messages |
 | Pion | Audio costs about as much as with libdatachannel, messages more | From 4.1.6 to 4.2.32, short messages went from 77 to 92 µs and long ones from 57 to 71 ms per MB |
 | aiortc | One core is full with 5000 short messages a second | 1.18.0 needs 21 % more for long messages than 1.15.0 |
-| werift | Audio costs nearly 7 times as much as with str0m | Memory halved from 0.22.2 to 0.29.4, and short messages cost 18 % more than in 0.24.0 |
+| werift | Audio costs 5 times as much with 0.29.5 as with str0m | Memory halved from 0.22.2 to 0.29.4. 0.29.5 took 25 % off audio, 38 % off short messages, 17 % off long ones and 23 % off a new call |
 
 What follows is our opinion and not a measurement. A server that handles many calls is well served by str0m if you can live with moving its bytes yourself, as you would with ours. libpeer is made for a device with a call of its own, not for a server. If your product is in Go, C++, Python or TypeScript, stay with the library of that language: with a hundred calls, processor time is rarely what decides. Before all of this comes what we didn't measure: which features you need, who looks after the library, and whose cryptography it uses.
 

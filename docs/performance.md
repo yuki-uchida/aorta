@@ -6,30 +6,42 @@ aorta is an experiment in a young language, and nobody has audited its cryptogra
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/overview-dark.svg"><img alt="aorta in percent of the best other implementation, for each library and measure" src="benchmark/charts/overview-light.svg"></picture>
 
+## The computer
+
+All numbers of a chart are from one computer. Each session notes what it is made of, and a change gets a column of its own. A program on another processor or system, such as Linux, may do better or worse against the others.
+
+|  | Since 2026-12-29 |
+| --- | --- |
+| Processor | Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, 8 cores, 16 threads, 16 MB of L3 cache |
+| Memory | 2 × 16 GB DDR4 at 2933 MT/s |
+| System | Microsoft Windows 11 Pro 26H2, build 26300.10251 |
+| Power plan | High performance |
+| Real-time protection of Microsoft Defender | on |
+
 ## rtc: WebRTC calls
 
 Every program answers calls and sends back all audio and messages that they bring, over real sockets.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/rtc-dark.svg"><img alt="rtc: WebRTC calls: our numbers after each change, next to other implementations" src="benchmark/charts/rtc-light.svg"></picture>
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro](#the-computer).
 
 |  | Audio, 100 calls, µs of CPU per packet | Short messages, 100 calls, µs of CPU per message | Long messages, ms of CPU per MB | A new call, ms of CPU | Memory in 100 calls, MB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **aorta** | 12.1 (11.9 to 12.5) | 14.5 (14.5 to 15.3) | 9.72 (9.71 to 9.84) | 0.56 (0.56 to 0.57) | 2.52 (2.51 to 2.54) | 0.78 |
-| str0m 0.26.0 | 15.3 (14.9 to 15.4) | 26.0 (25.4 to 26.8) | 20.1 (19.9 to 21.1) | 4.46 (4.38 to 4.53) | 12.1 (11.9 to 12.3) | 1.91 |
-| webrtc-rs 0.21.5 | 28.5 (28.1 to 29.9) | 44.8 (44.0 to 47.8) | 14.0 (13.5 to 14.5) | 1.55 (1.51 to 1.58) | 38.6 (38.5 to 38.7) | 3.09 |
-| rustrtc 0.6.18 | 19.8 (19.7 to 20.7) | 34.0 (32.8 to 34.3) | 10.3 (10.2 to 10.4) | 1.58 (1.54 to 1.62) | 16.1 (15.9 to 16.1) | 2.80 |
-| rtci 1.6.1 | 21.0 (20.5 to 22.0) | 26.4 (26.3 to 27.9) | 17.9 (17.3 to 19.0) | 1.74 (1.70 to 1.76) | 18.3 (18.1 to 18.6) | 6.30 |
-| libpeer 2026-08-23-5b849de | 30.2 (29.6 to 31.0) | 44.6 (44.1 to 45.0) | 29.7 (29.3 to 30.9) | 4.74 (4.72 to 4.89) | 10.3 (10.2 to 10.3) | 0.84 |
-| libdatachannel 0.25.0 | 36.8 (36.5 to 37.5) | 62.7 (62.4 to 64.1) | 42.1 (40.9 to 42.9) | 2.15 (2.13 to 2.19) | 15.5 (15.3 to 15.5) | 1.85 |
-| pion 4.2.32 | 37.3 (36.6 to 41.2) | 92.9 (89.3 to 94.2) | 70.0 (69.0 to 71.6) | 4.20 (4.05 to 4.29) | 35.1 (35.1 to 67.7) | 10.1 |
-| aiortc 1.18.0 | 68.8 (67.5 to 70.2) | 200 (200 to 201) | 153 (152 to 155) | 5.32 (5.11 to 5.34) | 49.9 (49.7 to 50.1) |  |
-| werift 0.29.4 | 104 (103 to 107) | 128 (127 to 130) | 99.3 (98.7 to 101) | 10.6 (10.4 to 11.1) | 128 (126 to 130) |  |
+| **aorta** | 12.1 (12.1 to 12.9) | 14.8 (14.4 to 15.3) | 9.74 (9.69 to 9.86) | 0.56 (0.55 to 0.56) | 2.51 (2.48 to 2.52) | 0.78 |
+| str0m 0.26.0 | 15.4 (15.1 to 16.0) | 26.5 (25.9 to 26.7) | 20.6 (20.1 to 20.9) | 4.44 (4.41 to 4.52) | 12.0 (11.9 to 12.1) | 1.91 |
+| webrtc-rs 0.21.5 | 29.1 (28.1 to 31.0) | 46.5 (44.9 to 48.8) | 14.1 (13.9 to 14.3) | 1.52 (1.50 to 1.55) | 38.5 (38.4 to 38.5) | 3.09 |
+| rustrtc 0.6.18 | 20.6 (20.2 to 21.1) | 34.7 (34.1 to 36.0) | 10.4 (10.3 to 10.5) | 1.55 (1.52 to 1.60) | 16.0 (16.0 to 16.1) | 2.80 |
+| rtci 1.7.0 | 20.6 (20.3 to 21.6) | 26.2 (26.0 to 26.4) | 17.3 (16.9 to 17.7) | 1.71 (1.70 to 1.77) | 18.3 (18.1 to 18.3) | 6.27 |
+| libpeer 2026-08-23-5b849de | 30.2 (30.2 to 32.6) | 45.6 (44.5 to 46.1) | 30.2 (29.9 to 31.5) | 4.81 (4.72 to 4.86) | 10.3 (10.2 to 10.4) | 0.84 |
+| libdatachannel 0.25.0 | 37.4 (37.3 to 38.7) | 63.1 (62.7 to 63.7) | 42.7 (41.5 to 43.1) | 2.15 (2.13 to 2.20) | 15.4 (15.3 to 15.5) | 1.85 |
+| pion 4.2.32 | 40.3 (37.6 to 42.0) | 92.6 (91.8 to 93.4) | 71.2 (70.2 to 71.6) | 4.11 (4.06 to 4.30) | 35.2 (34.7 to 68.6) | 10.1 |
+| aiortc 1.18.1 | 70.3 (69.3 to 72.0) | 200 (200 to 201) | 158 (152 to 160) | 5.16 (5.10 to 5.17) | 49.6 (49.6 to 49.9) |  |
+| werift 0.29.5 | 79.6 (77.8 to 81.8) | 80.6 (80.2 to 81.5) | 82.1 (80.5 to 83.8) | 8.16 (8.08 to 8.44) | 131 (128 to 131) |  |
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it. [What we tried and dropped](benchmark/attempts-rtc.tsv) has the rest.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it. [What we tried and dropped](benchmark/attempts-rtc.tsv) has the rest.
 
 |  | Date | Commit | Change | Effect |
 | --- | --- | --- | --- | --- |
@@ -48,7 +60,6 @@ An effect is named where the trials before and after the change don't overlap. W
 | 13 | 2026-12-30 | [eead548](../../../commit/eead548) | Fold the checksum of long packets without tables | bulk −3 % |
 | 14 | 2026-12-30 | [bf2efc4](../../../commit/bf2efc4) | Fill the packet that the end of a long message leaves half empty | bulk −4 % |
 | 15 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out<br>Give up a message when it is lost, and offer every packet the SACK<br>Send one packet after a timeout, and control chunks before data |  |
-| 15 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out |  |
 | 16 | 2026-12-30 | [e28fe52](../../../commit/e28fe52) | End recovery with the last chunk that went out, whatever expired behind it |  |
 
 </details>
@@ -62,12 +73,12 @@ An effect is named where the trials before and after the change don't overlap. W
 | [str0m](https://github.com/algesten/str0m) | Rust | MIT OR Apache-2.0 | 0.26.0 | 2026-11-22 |
 | [webrtc-rs](https://github.com/webrtc-rs/webrtc) | Rust | MIT OR Apache-2.0 | 0.21.5 | 2026-12-22 |
 | [rustrtc](https://github.com/restsend/rustrtc) | Rust | MIT | 0.6.18 | 2026-12-18 |
-| [rtci](https://github.com/rtci-dev/rtci) | Rust | MIT OR Apache-2.0 | 1.6.1 | 2026-12-29 |
+| [rtci](https://github.com/rtci-dev/rtci) | Rust | MIT OR Apache-2.0 | 1.7.0 | 2026-12-29 |
 | [libpeer](https://github.com/sepfy/libpeer) | C | MIT | 2026-08-23-5b849de | 2026-08-23 |
 | [libdatachannel](https://github.com/paullouisageneau/libdatachannel) | C++ | MPL-2.0 | 0.25.0 | 2026-11-29 |
 | [pion](https://github.com/pion/webrtc) | Go | MIT | 4.2.32 | 2026-12-27 |
-| [aiortc](https://github.com/aiortc/aiortc) | Python | BSD-3-Clause | 1.18.0 | 2026-12-21 |
-| [werift](https://github.com/shinyoshiaki/werift-webrtc) | TypeScript | MIT | 0.29.4 | 2026-12-12 |
+| [aiortc](https://github.com/aiortc/aiortc) | Python | BSD-3-Clause | 1.18.1 | 2026-12-30 |
+| [werift](https://github.com/shinyoshiaki/werift-webrtc) | TypeScript | MIT | 0.29.5 | 2026-12-30 |
 
 <details><summary>Every version, and what its changelog says about speed, memory and size</summary>
 
@@ -85,6 +96,7 @@ An effect is named where the trials before and after the change don't overlap. W
 | rtci 0.5.0 | 2026-11-30 |  |  |
 | rtci 1.0.0 | 2026-12-14 | audio −34 %, data −32 %, bulk −35 %, connect −10 %, memory −23 %, size +19 % | Names zero-allocation RTP header parsing and writing (0.7.0), higher SCTP throughput over wide-area paths, and a faster TURN server. [source](https://github.com/rtci-dev/rtci/blob/master/CHANGELOG.md) |
 | rtci 1.6.1 | 2026-12-29 | none beyond the noise |  |
+| rtci 1.7.0 | 2026-12-29 | none beyond the noise |  |
 | libpeer 2025-08-22-db70286 | 2025-08-22 |  |  |
 | libpeer 2025-09-29-9319aa4 | 2025-09-29 | none beyond the noise | libpeer has no changelog; the commits since the one before are fixes. [source](https://github.com/sepfy/libpeer/commits/9319aa4) |
 | libpeer 2026-08-23-5b849de | 2026-08-23 | data +12 %, bulk +16 %, connect +18 %, size −12 % | libpeer has no changelog; the commits since move to Mbed TLS 4.1 and add a Zephyr port, and none names speed, memory or size. [source](https://github.com/sepfy/libpeer/commits/5b849de) |
@@ -97,9 +109,11 @@ An effect is named where the trials before and after the change don't overlap. W
 | aiortc 1.10.1 | 2025-02-02 |  |  |
 | aiortc 1.15.0 | 2026-07-13 | none beyond the noise | Its changelog names no work on speed or size since 1.10.1; 1.15.0 allows PyAV 17, which fixes a per-frame memory leak. [source](https://github.com/aiortc/aiortc/blob/main/docs/changelog.rst) |
 | aiortc 1.18.0 | 2026-12-21 | bulk +21 %, connect +14 %, memory +7 % | Its changelog names no work on speed, memory or size since 1.15.0. [source](https://github.com/aiortc/aiortc/blob/main/docs/changelog.rst) |
+| aiortc 1.18.1 | 2026-12-30 | none beyond the noise | It limits the time and memory that reassembling SCTP data takes, and respects the receive window of the peer. [source](https://github.com/aiortc/aiortc/blob/main/docs/changelog.rst) |
 | werift 0.22.2 | 2025-06-29 |  | In our trials with several calls its messages came back about a second late and some were missing at the end, so it has no number for them. |
 | werift 0.24.0 | 2026-07-24 | bulk +7 %, memory −32 % | 0.22.3 removed dependencies, and 0.23.0 names performance work and new CRC32 and CRC32C code. [source](https://github.com/shinyoshiaki/werift-webrtc/releases/tag/v0.23.0) |
 | werift 0.29.4 | 2026-12-12 | data +18 %, bulk +13 %, memory −28 % | 0.24.1 removed runtime dependencies, 0.26.0 fixed memory leaks after close(), and 0.29.0 stopped SCTP from flooding the network with small messages. [source](https://github.com/shinyoshiaki/werift-webrtc/releases) |
+| werift 0.29.5 | 2026-12-30 | audio −25 %, data −38 %, bulk −17 %, connect −23 % | Names about 30 % less CPU for each RTP packet, 23 % less for bulk data and 18 to 26 % less for small messages. [source](https://github.com/shinyoshiaki/werift-webrtc/releases/tag/v0.29.5) |
 
 </details>
 
@@ -109,7 +123,7 @@ Every server relays between the same clients and peers, over UDP.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/turn-dark.svg"><img alt="rtc: TURN server: our numbers after each change, next to other implementations" src="benchmark/charts/turn-light.svg"></picture>
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro](#the-computer).
 
 |  | Audio over channels, 100 clients, µs of CPU per packet | Audio in indications, 100 clients, µs of CPU per packet | As much as goes through, ms of CPU per MB | Lost in that, % of the packets | A new relay, ms of CPU | Memory for one of 1000 relays, KB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -122,7 +136,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it. [What we tried and dropped](benchmark/attempts-turn.tsv) has the rest.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it. [What we tried and dropped](benchmark/attempts-turn.tsv) has the rest.
 
 |  | Date | Commit | Change | Effect |
 | --- | --- | --- | --- | --- |
@@ -133,7 +147,6 @@ An effect is named where the trials before and after the change don't overlap. W
 | 5 | 2026-12-29 | [fb2da18](../../../commit/fb2da18) | Know the TURN server's own addresses behind a NAT and behind NAT64<br>Finish SCTP messages without a look at everything else that waits<br>Try 16 different ports for a relay instead of some of them twice<br>Hold closing connections to their share of a turn too |  |
 | 6 | 2026-12-30 | [bf2efc4](../../../commit/bf2efc4) | Fill the packet that the end of a long message leaves half empty<br>Fold the checksum of long packets without tables |  |
 | 7 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out<br>Give up a message when it is lost, and offer every packet the SACK<br>Send one packet after a timeout, and control chunks before data |  |
-| 7 | 2026-12-30 | [49cb7a4](../../../commit/49cb7a4) | End recovery with the last chunk that had gone out |  |
 | 8 | 2026-12-30 | [e28fe52](../../../commit/e28fe52) | End recovery with the last chunk that went out, whatever expired behind it |  |
 
 </details>
@@ -178,7 +191,7 @@ Every program does the same work on the same speech, 20 ms at a time, on one thr
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/sound-dark.svg"><img alt="sound: codecs and sample rates: our numbers after each change, next to other implementations" src="benchmark/charts/sound-light.svg"></picture>
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro](#the-computer).
 
 |  | Encode Opus, µs per 20 ms | Decode Opus, CELT, µs per 20 ms | Decode Opus, SILK, µs per 20 ms | Encode G.722, µs per 20 ms | Decode G.722, µs per 20 ms | 48 kHz to 16 kHz, µs per 20 ms | 16 kHz to 48 kHz, µs per 20 ms | Memory for Opus both ways, KB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -192,7 +205,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it. [What we tried and dropped](benchmark/attempts-sound.tsv) has the rest.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it. [What we tried and dropped](benchmark/attempts-sound.tsv) has the rest.
 
 |  | Date | Commit | Change | Effect |
 | --- | --- | --- | --- | --- |
@@ -259,7 +272,7 @@ Every program is an echo server on 127.0.0.1 over TCP and UDP, under the same cl
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/evloop-dark.svg"><img alt="evloop: the event loop: our numbers after each change, next to other implementations" src="benchmark/charts/evloop-light.svg"></picture>
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro](#the-computer).
 
 |  | Short messages, 100 connections, µs of CPU per message | Their delay, median, µs | Their delay, 99 %, µs | As fast as they come back, 50 connections, µs of CPU per message | Datagrams, 100 senders, µs of CPU per datagram | Memory for one of 1000 idle connections, KB | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -274,7 +287,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it.
 
 |  | Date | Commit | Change | Effect |
 | --- | --- | --- | --- | --- |
@@ -336,7 +349,7 @@ Every server answers the same requests with 1 KB and echoes the same WebSocket m
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/web-dark.svg"><img alt="web: HTTP and WebSocket: our numbers after each change, next to other implementations" src="benchmark/charts/web-light.svg"></picture>
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro](#the-computer).
 
 |  | A request on a kept connection, µs of CPU | A request on a new connection, µs of CPU | A WebSocket message of 640 bytes, µs of CPU | Its delay, median, µs | Memory for one of 1000 idle WebSockets, KB | Memory with 100 busy WebSockets, MB | From start to the first answer, ms | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -349,7 +362,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it. [What we tried and dropped](benchmark/attempts-web.tsv) has the rest.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it. [What we tried and dropped](benchmark/attempts-web.tsv) has the rest.
 
 |  | Date | Commit | Change | Effect |
 | --- | --- | --- | --- | --- |
@@ -406,7 +419,7 @@ Every program takes the same calls, 5 at a time, and answers each question throu
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="benchmark/charts/agent-dark.svg"><img alt="voice and studio: a whole voice agent: our numbers after each change, next to other implementations" src="benchmark/charts/agent-light.svg"></picture>
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro](#the-computer).
 
 |  | A call over WebRTC, % of a core | A call over WebSocket, % of a core | Memory in 5 calls, WebRTC, MB | Memory in 5 calls, WebSocket, MB | Memory while it waits, MB | Start, ms | Delay of the answer, WebRTC, ms | Delay of the answer, WebSocket, ms | Size of the program, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -417,7 +430,7 @@ The median of the five trials that other programs disturbed least, with the lowe
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it.
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it.
 
 |  | Date | Commit | Change | Effect |
 | --- | --- | --- | --- | --- |

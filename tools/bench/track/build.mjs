@@ -11,6 +11,7 @@ import { HERE, inWork } from '../work.mjs';
 export const ROOT = path.resolve(HERE, '../..');
 /** The same for every commit: small and fast at once, as a program is that somebody ships. */
 const FLAGS = ['--opt', 's', '--lto', 'full'];
+const LONGEST_BUILD_MS = 300_000;
 
 const run = (command, args, cwd) => execFileSync(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 export const git = (...args) => run('git', args, ROOT).trim();
@@ -61,7 +62,10 @@ export function buildAt(commit, folder, bin, paths) {
   if (fs.existsSync(program)) return program;
   const tree = inWork('trees', commit);
   fs.mkdirSync(path.dirname(program), { recursive: true });
-  git('worktree', 'add', '--force', '--detach', tree, commit);
+  // Of a build that was stopped, the tree stays. Its program would not be whole, so the new one is moved in place at the end.
+  if (fs.existsSync(tree) && Date.now() - fs.statSync(tree).mtimeMs > LONGEST_BUILD_MS) fs.rmSync(tree, { recursive: true, force: true });
+  git('worktree', 'add', '--force', '--force', '--detach', tree, commit);
+  const built = path.join(tree, path.basename(program));
   try {
     const first = fs.existsSync(path.join(tree, folder)) ? commit : git('log', '--diff-filter=A', '--format=%h', '--', folder).split('\n').at(-1);
     const variant = variantFor(commit, folder);
@@ -76,7 +80,8 @@ export function buildAt(commit, folder, bin, paths) {
     for (const source of sources) {
       try {
         source();
-        run('blood', ['build', folder, ...FLAGS, '-o', program], tree);
+        run('blood', ['build', folder, ...FLAGS, '-o', built], tree);
+        fs.renameSync(built, program);
         return program;
       } catch (error) {
         failures.push(`${error.stdout ?? ''}${error.stderr ?? error.message}`.trim().split('\n').slice(0, 6).join('\n'));

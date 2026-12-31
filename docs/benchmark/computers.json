@@ -1,0 +1,12 @@
+{
+  "Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, Windows 11 Pro": [
+    {
+      "since": "2026-12-29",
+      "Processor": "Intel(R) Core(TM) i7-10700F CPU @ 2.90GHz, 8 cores, 16 threads, 16 MB of L3 cache",
+      "Memory": "2 × 16 GB DDR4 at 2933 MT/s",
+      "System": "Microsoft Windows 11 Pro 26H2, build 26300.10251",
+      "Power plan": "High performance",
+      "Real-time protection of Microsoft Defender": "on"
+    }
+  ]
+}
