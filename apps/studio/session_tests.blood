@@ -1471,3 +1471,106 @@ test "English session refusals, timeouts and tool results are written in English
     assert has_drop(out, second)
     assert tell_has(out, "Speech recognition timed out.")
 }
+
+priv const FLOW_TWO_CALLS: str = r#"{
+  "version": 1, "name": "two calls", "start": "a",
+  "nodes": [
+    { "id": "a", "type": "call", "method": "POST", "url": "http://localhost:9000/first",
+      "headers": [], "body": "{}", "timeout_ms": 60000,
+      "save": [ { "variable": "one", "path": "id" } ] },
+    { "id": "b", "type": "call", "method": "POST", "url": "http://localhost:9000/second",
+      "headers": [], "body": "{}", "timeout_ms": 60000,
+      "save": [ { "variable": "two", "path": "id" } ] },
+    { "id": "end", "type": "end", "text": "two={{two}}" }
+  ],
+  "edges": [
+    { "from": "a", "port": "ok", "to": "b" },
+    { "from": "a", "port": "failed", "to": "b" },
+    { "from": "b", "port": "ok", "to": "end" },
+    { "from": "b", "port": "failed", "to": "end" }
+  ]
+}"#
+
+priv fn call_jobs(out: Vec<Want>) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for w in out {
+        match w {
+            .Fetch { job, service, .. } => if service is .None { found.push(job) },
+            _ => {},
+        }
+    }
+    found
+}
+
+test "a failed transcription does not end a call that is still running" {
+    let s = Session.new(settings_voice(), .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_TWO_CALLS, "{}", true), mut out)
+    let now = feed_audio(mut s, 0, utterance_audio(), mut out)
+    let tr = job_for(out, .Transcribe) ?? 0
+    assert tr > 0
+    s.fetched(now, tr, .Failed { why: "HTTP 500" }, mut out)
+    assert call_jobs(out).len() == 1
+
+    feed_json(mut s, now, call_jobs(out)[0], "{\"id\":\"FIRST\"}", mut out)
+    assert call_jobs(out).len() == 2
+    feed_json(mut s, now, call_jobs(out)[1], "{\"id\":\"SECOND\"}", mut out)
+    assert tell_has(out, "two=SECOND")
+}
+
+priv const FLOW_LISTEN_SAY_LISTEN: str = r#"{
+  "version": 1, "name": "lsl", "start": "l",
+  "nodes": [
+    { "id": "l", "type": "listen", "variable": "x", "silence_ms": 5000 },
+    { "id": "s", "type": "say", "text": "You said {{x}}." },
+    { "id": "l2", "type": "listen", "variable": "y", "silence_ms": 5000 },
+    { "id": "end", "type": "end" }
+  ],
+  "edges": [
+    { "from": "l", "port": "next", "to": "s" }, { "from": "l", "port": "silence", "to": "end" },
+    { "from": "s", "port": "next", "to": "l2" },
+    { "from": "l2", "port": "next", "to": "end" }, { "from": "l2", "port": "silence", "to": "end" }
+  ]
+}"#
+
+test "words that were understood count although the next ones were not" {
+    let s = Session.new(settings_voice(), .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_LISTEN_SAY_LISTEN, "{}", false), mut out)
+    let now = feed_audio(mut s, 0, utterance_audio(), mut out)
+    let first = job_for(out, .Transcribe) ?? 0
+    now = feed_audio(mut s, now, utterance_audio(), mut out)
+    let second = last_job_for(out, .Transcribe) ?? 0
+    assert first > 0 && second != first
+    feed_json(mut s, now, first, "{\"text\":\"hello\"}", mut out)
+    s.fetched(now, second, .Failed { why: "HTTP 500" }, mut out)
+    assert tell_has(out, "You said hello.")
+    assert !has_hangup(out)
+}
+
+priv const FLOW_MODEL_SILENCE_SAY: str = r#"{
+  "version": 1, "name": "mss", "start": "m",
+  "nodes": [
+    { "id": "m", "type": "model", "instructions": "go", "silence_ms": 10000, "max_turns": 5,
+      "exits": [ { "port": "e1", "label": "ok", "description": "done", "variables": [] } ] },
+    { "id": "bye", "type": "say", "text": "Goodbye." },
+    { "id": "end", "type": "end" }
+  ],
+  "edges": [
+    { "from": "m", "port": "e1", "to": "end" }, { "from": "m", "port": "silence", "to": "bye" },
+    { "from": "m", "port": "failed", "to": "end" }, { "from": "bye", "port": "next", "to": "end" }
+  ]
+}"#
+
+test "the end of a reply that was cut is not the end of the next one" {
+    let s = Session.new(settings_voice(), .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_MODEL_SILENCE_SAY, "{}", false), mut out)
+    assert job_for(out, .Chat) is .Some(_)
+    s.receive(10, "{\"type\":\"silence\"}", mut out)
+    assert job_for(out, .Speak) is .Some(_)
+    assert !has_hangup(out)
+}
