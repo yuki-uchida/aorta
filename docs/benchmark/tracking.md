@@ -68,7 +68,7 @@ What differs between the versions, beside the framework itself:
 
 All numbers come from one Windows computer. The runners that GitHub hosts change their processor from run to run, so their numbers can't be compared with those of the day before. We don't let GitHub start anything on our computer either: the repository is public, and a pull request could then run its code there.
 
-`python -I tools/bench/nightly.py WORK 08:00` measures what changed on `public`, the branch that gets published. WORK is `BENCH_WORK`, with the builds of the rivals.
+`python -I tools/bench/nightly.py WORK 08:00` measures what changed on `public`, the branch that gets published. WORK is `BENCH_WORK`, with the builds of the rivals. It and its tests, `python -I tools/bench/nightly_test.py`, need Python 3.12 or later.
 
 - **When it runs.** The Windows task `aorta-nightly` starts it at 04:00. Nothing starts until nobody has touched the keyboard or the mouse for ten minutes.
 - **How long it takes.** A night without a change takes less than a minute. After a change to all libraries it is about three and a half hours: ten minutes for `sound`, 20 for `web`, 30 for `evloop`, 35 for the TURN server, 65 for `rtc` and up to an hour for the voice agents.
