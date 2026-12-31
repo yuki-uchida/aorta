@@ -1064,23 +1064,8 @@ priv fn any_watched(l: Loop) -> bool {
 }
 
 priv fn handle_timers<A: App>(mut l: Loop, mut app: A) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let state: ListenerState = l.listener_state
-    match state {
-        .RetryAt { at } => {
-            if l.now >= at {
-                if io_reserve_can_take(l.io) {
-                    if watch_listeners(mut l) {
-                        l.listener_state = .Watching
-                    } else {
-                        l.listener_state = .RetryAt { at: l.now + ACCEPT_RETRY_NS }
-                    }
-                } else {
-                    l.listener_state = .Full
-                }
-            }
-        },
-        _ => {},
-    };
+    // When every place is taken, `handle_accept` finds out, and first takes one that lingers.
+    if (l.listener_state is .RetryAt { at }) && l.now >= at { resume_listeners(mut l) }
     if l.rest_until is .Some(due) && l.now >= due { watch_rested(mut l) }
     let check: Option<u64> = l.close_check
     match check {
