@@ -26,6 +26,7 @@ Weak points that design discussions and reviews found and that we put off. The o
 - Name resolution. There is no way yet to do it without blocking.
 - A peer that keeps reading a little at a time after a close. Every byte it reads extends the 5-second limit, so add a limit on the whole.
 - `connect` when all connections are in use. Only accepting makes a connection that is closed and waits for its peer give up its place.
+- When the OS has no file left and a connection that is closed and waits for its peer holds one, a new peer waits up to 2 seconds. The loop could close that connection at once, as it does when all places are taken. But when the whole computer is out of files, that may gain nothing.
 
 ## rtc
 - What [webrtc-interop.md](webrtc-interop.md) lists as missing, in its order.

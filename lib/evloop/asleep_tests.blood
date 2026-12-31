@@ -1,0 +1,123 @@
+/// The loop with an app that never asks for a tick, so that nothing but its own timers wakes it. Time jumps to the
+/// moment the loop wants to wake at, on the simulated network of `wires_tests.blood`.
+namespace evloop
+
+/// Sends `reply` to the first peer, or closes that connection, and then only counts.
+@derive(Copy)
+priv struct Sleeper {
+    reply: bool = false,
+    close: bool = false,
+    accepted: u64 = 0,
+    closed: u64 = 0,
+}
+
+impl App for Sleeper {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
+        a.accepted += 1
+        if a.accepted > 1 { return }
+        if a.reply { io.send(conn, [1, 2]) }
+        if a.close { io.close(conn) }
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) { a.closed += 1 }
+}
+
+test "a loop that had no files left wakes by itself to let a peer in, and rests until then" {
+    provide { WiredSim } {
+        fresh_wires()
+        let l = Loop.open(Config { listen: [here(0)] })?
+        defer close_loop(move l)
+        WireCtrl.set(Wires { files_out: true })
+        let peer = std.sys.Net.connect(here(l.ports()[0]), .None)?
+        defer std.sys.Net.close_quiet(move peer)
+        let app = Sleeper {}
+        // Each try takes one turn that waits and one that looks.
+        for _ in 0..20 { let _ = l.turn(mut app)? }
+        assert app.accepted == 0 && std.sys.Clock.now() >= 9 * ACCEPT_RETRY_NS
+        WireCtrl.set(Wires {})
+        for _ in 0..3 { let _ = l.turn(mut app)? }
+        assert app.accepted == 1
+    }
+}
+
+test "a loop wakes by itself to drop a connection that lingers" {
+    provide { WiredSim } {
+        fresh_wires()
+        let l = Loop.open(Config { listen: [here(0)] })?
+        defer close_loop(move l)
+        let peer = std.sys.Net.connect(here(l.ports()[0]), .None)?
+        defer std.sys.Net.close_quiet(move peer)
+        let app = Sleeper { close: true }
+        for _ in 0..4 { let _ = l.turn(mut app)? }
+        assert app.closed == 1 && std.sys.Clock.now() == LINGER_NS
+    }
+}
+
+test "a loop wakes by itself to go on with an answer to a peer that has ended its side" {
+    provide { WiredSim } {
+        fresh_wires()
+        let l = Loop.open(Config { listen: [here(0)] })?
+        defer close_loop(move l)
+        let peer = std.sys.Net.connect(here(l.ports()[0]), .None)?
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.shutdown_write(peer)?
+        let app = Sleeper { reply: true }
+        for _ in 0..8 { let _ = l.turn(mut app)? }
+        assert app.closed == 0
+        WireCtrl.set(Wires { room: 2 })
+        while app.closed == 0 { let _ = l.turn(mut app)? }
+        assert std.sys.Clock.now() < CLOSE_TIMEOUT_NS
+    }
+}
+
+test "a full loop does not look at a peer that waits" {
+    provide { WiredSim } {
+        fresh_wires()
+        let l = Loop.open(Config { listen: [here(0)], max_conns: 1 })?
+        defer close_loop(move l)
+        let peers = Vec.new_linear<std.os.Fd>()
+        defer close_all_quiet(move peers)
+        for _ in 0..2 { peers.push(std.sys.Net.connect(here(l.ports()[0]), .None)?) }
+        let app = Sleeper {}
+        for _ in 0..5 { let _ = l.turn(mut app)? }
+        assert app.accepted == 1 && l.events.is_empty()
+    }
+}
+
+/// Closes its first connection, and dials and gives up again `left` times as soon as one is gone.
+@derive(Copy)
+priv struct Restless {
+    target: std.sys.SocketAddr,
+    left: u64,
+    accepted: u64 = 0,
+}
+
+impl App for Restless {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
+        a.accepted += 1
+        if a.accepted == 1 { io.close(conn) }
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        if a.left == 0 { return }
+        a.left -= 1
+        io.close(io.connect(a.target))
+    }
+}
+
+test "a loop whose app took the place again and again still listens while the last one only lingers" {
+    provide { WiredSim } {
+        fresh_wires()
+        let l = Loop.open(Config { listen: [here(0)], max_conns: 1 })?
+        defer close_loop(move l)
+        let server = std.sys.Net.listen(here(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let app = Restless { target: here(std.sys.Net.local_port(server)?), left: 1 + ROOM_ROUNDS }
+        let peers = Vec.new_linear<std.os.Fd>()
+        defer close_all_quiet(move peers)
+        // The app's dials use up the rounds the second peer waits for, so only the third is let in.
+        for _ in 0..3 {
+            peers.push(std.sys.Net.connect(here(l.ports()[0]), .None)?)
+            let _ = l.turn(mut app)?
+        }
+        assert app.left == 0 && app.accepted == 2 && std.sys.Clock.now() == 0
+    }
+}

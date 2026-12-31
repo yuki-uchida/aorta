@@ -892,7 +892,7 @@ priv fn handle_accept<A: App>(mut l: Loop, mut app: A, listener: u64) needs { st
             .Ok(fd) => {
                 if !make_room(mut l, mut app) {
                     std.sys.Net.close_quiet(move fd)
-                    if !io_reserve_can_take(l.io) { stop_watching_listeners(mut l, .Full) }
+                    if !io_reserve_can_take(l.io) && longest_lingering(l) is .None { stop_watching_listeners(mut l, .Full) }
                     return
                 }
                 let conn: u64 = io_reserve_take(mut l.io)

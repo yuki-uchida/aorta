@@ -1,0 +1,107 @@
+/// A simulated network below the loop, for the tests that try every order of events. The test decides how much
+/// the network takes, how dials end and whether the OS has files left, and time passes only when it says so.
+namespace evloop
+
+/// How a dial ends.
+@derive(Copy, Eq)
+priv enum DialEnd {
+    AtOnce,
+    /// Not yet: the poller tells nothing until the test sets one of the next two.
+    Open,
+    Ready,
+    Refused,
+}
+
+/// What the test decides about the network below the loop.
+@derive(Copy)
+priv struct Wires {
+    room: u64 = 0,
+    dial: DialEnd = .AtOnce,
+    /// The program has as many files open as the OS allows.
+    files_out: bool = false,
+}
+
+priv shareable service WireCtrl {
+    fn get() -> Wires;
+    fn set(wires: Wires);
+}
+
+priv layer WireStore(): WireCtrl {
+    let state: std.sync.Shared<std.sync.Mutex<Wires>> = std.sync.Shared.new_mutex<Wires>(Wires {})
+    fn get() -> Wires { std.sync.Shared.with_mutex<Wires, Wires>(state, |mut w: Wires| -> Wires { w }) }
+    fn set(wires: Wires) { std.sync.Shared.with_mutex<Wires, ()>(state, |mut w: Wires| { w = wires }) }
+}
+
+/// A network that takes only as many bytes as there is room for, and whose dials end when the test says so.
+priv layer WiredNet: std.sys.Net needs { std.sys.Net, WireCtrl } {
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        let wires = WireCtrl.get()
+        let taken = std.num.min(wires.room, tx.len() - from)
+        if taken == 0 { fail std.sys.io(std.sys.IoKind.WouldBlock, "") }
+        std.sys.Net.send(fd, tx.view_of()[from..from + taken])?
+        wires.room -= taken
+        WireCtrl.set(wires)
+        taken
+    }
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        if WireCtrl.get().files_out { fail std.sys.io_of(std.os.EMFILE, "") }
+        let started = std.sys.Net.connect_start(addr)?
+        if WireCtrl.get().dial == .AtOnce { return move started }
+        match move started {
+            .Connected { fd } => std.os.TcpConnectStart.InProgress { fd: move fd },
+            .InProgress { fd } => std.os.TcpConnectStart.InProgress { fd: move fd },
+        }
+    }
+    fn connect_finish(fd: std.os.Fd) fails { std.sys.IoError } {
+        if WireCtrl.get().dial == .Refused { fail std.sys.io_of(std.os.ECONNREFUSED, "") }
+    }
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        if WireCtrl.get().files_out { fail std.sys.io_of(std.os.EMFILE, "") }
+        std.sys.Net.accept_nonblocking(listener)?
+    }
+    ..
+}
+
+/// Tells nothing of a dial until its end is known.
+priv layer WiredPoll: std.sys.Poll needs { std.sys.Poll, WireCtrl } {
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        let _ = std.sys.Poll.wait(mut p, mut out, timeout_ns)?
+        if WireCtrl.get().dial == .Open { out.clear() }
+        out.len()
+    }
+    ..
+}
+
+/// Takes the simulation back to its start.
+priv fn fresh_wires() needs { std.sim.TapeCtrl, std.sim.ClockCtrl, std.sim.NetCtrl, WireCtrl } {
+    std.sim.Env.seed(0)
+    WireCtrl.set(Wires {})
+}
+
+/// The simulated network below the loop, with what the test decides about it.
+priv bundle WiredSim = {
+    std.sim.SimNetStore, std.sim.SimClockStore, std.sim.SimTapeStore, WireStore,
+    std.sim.SimNet, std.sim.SimPoll, std.sim.SimClock, WiredNet, WiredPoll,
+}
+
+/// Plays every step the model can take: a shortest way to the state before it, then the step itself. Returns the
+/// first step after which `play` sees another state than the model, with the state wanted and the one seen.
+/// `verify.Sut` can't be used here, because a trait can't reach the simulated network.
+priv fn first_difference<M: Clone + verify.Model<S, A>, S: Clone + Eq + Hash, A: Clone>(model: M, name: str, play: Vec<A> -> Result<S, std.sys.IoError>) -> Option<(Vec<A>, S, Result<S, std.sys.IoError>)> needs { std.test.Asserts } {
+    let space = verify.spec<M, S, A>(model.clone()).explore(.{ name: name.clone() })
+    let acts: Vec<A> = []
+    for id in 0..space.states_len() {
+        let .Some(from) = space.get_cloned(id) else { continue }
+        acts.clear()
+        model.actions(from, mut acts)
+        for act in acts {
+            let .Some(want) = model.step(from, act) else { continue }
+            let way = space.trace(std.arena.Ordinal.of(id))
+            way.push(act.clone())
+            let seen = play(way)
+            if seen is .Ok(state) && state == want { continue }
+            return .Some((move way, move want, move seen))
+        }
+    }
+    .None
+}

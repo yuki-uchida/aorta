@@ -21,10 +21,9 @@ priv enum LifeAt {
     Closing { heard_end: bool },
     Lingering,
     Gone,
-    Invalid,
 }
 
-@derive(Copy, Eq, Hash, Show)
+@derive(Eq, Hash, Show)
 priv struct LifeState {
     at: LifeAt,
     /// The app has heard `connected`.
@@ -41,6 +40,8 @@ priv struct LifeState {
     heard: u64 = 0,
     /// Steps of time since the close was asked for or last made progress.
     waited: u64 = 0,
+    /// The first rule of `life_fault` that is broken.
+    fault: str = "",
 }
 
 @derive(Copy, Eq, Show)
@@ -67,7 +68,10 @@ priv enum LifeAct {
 }
 
 @derive(Copy)
-priv struct LifeModel {}
+priv struct LifeModel {
+    /// A wrong model, to see that the check can fail.
+    lingers_for_good: bool = false,
+}
 
 priv fn life_gone(mut s: LifeState) {
     s = LifeState { at: .Gone, told: s.told, got: s.got, heard: s.heard }
@@ -180,8 +184,8 @@ impl verify.Model<LifeState, LifeAct> for LifeModel {
         out.push(.Wait)
     }
 
-    fn step(_m: Self, before: LifeState, a: LifeAct) -> Option<LifeState> {
-        let s = before
+    fn step(m: Self, before: LifeState, a: LifeAct) -> Option<LifeState> {
+        let s = before.clone()
         match a {
             .Knock => s.at = .Open,
             .Dial { at_once, and_close } => {
@@ -212,7 +216,7 @@ impl verify.Model<LifeState, LifeAct> for LifeModel {
                 life_flush(mut s)
             },
             .Wait => match s.at {
-                .Lingering => life_gone(mut s),
+                .Lingering => if !m.lingers_for_good { life_gone(mut s) },
                 .Closing { .. } | .DialingClosing => {
                     s.waited += 1
                     if s.waited == 3 { life_gone(mut s) }
@@ -226,69 +230,6 @@ impl verify.Model<LifeState, LifeAct> for LifeModel {
 
 impl verify.Named<LifeAct> for LifeModel {
     fn action_name(_m: Self, a: LifeAct) -> str { std.text.show(a) }
-}
-
-/// What the test decides about the network below the loop.
-@derive(Copy)
-priv struct Wires {
-    room: u64 = 0,
-    /// A dial takes time, and `true` once its end is known.
-    dial_takes_time: bool = false,
-    dial_known: bool = true,
-    refused: bool = false,
-    /// The program has as many files open as the OS allows.
-    files_out: bool = false,
-}
-
-priv shareable service WireCtrl {
-    fn get() -> Wires;
-    fn set(wires: Wires);
-}
-
-priv layer WireStore(): WireCtrl {
-    let state: std.sync.Shared<std.sync.Mutex<Wires>> = std.sync.Shared.new_mutex<Wires>(Wires {})
-    fn get() -> Wires { std.sync.Shared.with_mutex<Wires, Wires>(state, |mut w: Wires| -> Wires { w }) }
-    fn set(wires: Wires) { std.sync.Shared.with_mutex<Wires, ()>(state, |mut w: Wires| { w = wires }) }
-}
-
-/// A network that takes only as many bytes as there is room for, and whose dials end when the test says so.
-priv layer WiredNet: std.sys.Net needs { std.sys.Net, WireCtrl } {
-    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
-        let wires = WireCtrl.get()
-        let taken = std.num.min(wires.room, tx.len() - from)
-        if taken == 0 { fail std.sys.io(std.sys.IoKind.WouldBlock, "") }
-        std.sys.Net.send(fd, tx.view_of()[from..from + taken])?
-        wires.room -= taken
-        WireCtrl.set(wires)
-        taken
-    }
-    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
-        if WireCtrl.get().files_out { fail std.sys.io_of(std.os.EMFILE, "") }
-        let started = std.sys.Net.connect_start(addr)?
-        if !WireCtrl.get().dial_takes_time { return move started }
-        match move started {
-            .Connected { fd } => std.os.TcpConnectStart.InProgress { fd: move fd },
-            .InProgress { fd } => std.os.TcpConnectStart.InProgress { fd: move fd },
-        }
-    }
-    fn connect_finish(fd: std.os.Fd) fails { std.sys.IoError } {
-        if WireCtrl.get().refused { fail std.sys.io_of(std.os.ECONNREFUSED, "") }
-    }
-    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
-        if WireCtrl.get().files_out { fail std.sys.io_of(std.os.EMFILE, "") }
-        std.sys.Net.accept_nonblocking(listener)?
-    }
-    ..
-}
-
-/// Tells nothing of a dial until its end is known.
-priv layer WiredPoll: std.sys.Poll needs { std.sys.Poll, WireCtrl } {
-    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
-        let _ = std.sys.Poll.wait(mut p, mut out, timeout_ns)?
-        if !WireCtrl.get().dial_known { out.clear() }
-        out.len()
-    }
-    ..
 }
 
 /// Does what is in `orders` at its next tick, and notes what it hears of its one connection.
@@ -348,50 +289,38 @@ priv fn life_settle(mut l: Loop, mut app: Puppet) needs { std.sys.Net, std.sys.P
     for _ in 0..4 { let _ = l.turn(mut app)? }
 }
 
-priv fn life_play(acts: Vec<LifeAct>) -> LifeState needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sim.ClockCtrl, std.sim.NetCtrl, WireCtrl } fails { std.sys.IoError } {
-    std.sim.ClockCtrl.advance(LIFE_STEP_NS)
+priv fn life_play(acts: Vec<LifeAct>) -> LifeState needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sim.ClockCtrl, std.sim.TapeCtrl, std.sim.NetCtrl, WireCtrl } fails { std.sys.IoError } {
+    fresh_wires()
     let l = Loop.open(Config { listen: [here(0)], max_conns: 1, max_queued: LIFE_MAX_QUEUED })?
     defer close_loop(move l)
     let server = std.sys.Net.listen(here(0), std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move server)
     let app = Puppet { target: here(std.sys.Net.local_port(server)?) }
-    let peer: std.os.Fd = std.sys.bind_udp(here(0))?
-    defer std.sys.Net.close_quiet(move peer)
+    let peers = Vec.new_linear<std.os.Fd>()
+    defer close_all_quiet(move peers)
     let s = LifeState { at: .Start }
     let cut = false
     for act in acts {
         let wires = WireCtrl.get()
         match act {
-            .Knock => {
-                std.sys.Net.close_quiet(std.mem.replace<std.os.Fd>(mut peer, std.sys.Net.connect(here(l.ports()[0]), .None)?))
-            },
+            .Knock => peers.push(std.sys.Net.connect(here(l.ports()[0]), .None)?),
             .Dial { at_once, .. } => {
-                wires.dial_takes_time = !at_once
-                wires.dial_known = at_once
+                wires.dial = if at_once { .AtOnce } else { .Open }
                 WireCtrl.set(wires)
             },
             .Ready | .Refused => {
-                wires.dial_known = true
-                wires.refused = act == .Refused
+                wires.dial = if act == .Ready { .Ready } else { .Refused }
                 WireCtrl.set(wires)
-                s.said_early = false
-                s.ended_early = false
             },
-            .PeerSays => {
-                std.sys.Net.send(peer, [7])?
-                s.said_early = l.conns[0].state is .Connecting | .ConnectingClosing
-            },
-            .PeerEnds => {
-                std.sys.Net.shutdown_write(peer)?
-                s.ended_early = l.conns[0].state is .Connecting | .ConnectingClosing
-            },
+            .PeerSays => std.sys.Net.send(peers[0], [7])?,
+            .PeerEnds => std.sys.Net.shutdown_write(peers[0])?,
             .PeerAsksAndEnds => {
                 app.answers = true
-                std.sys.Net.send(peer, [7])?
-                std.sys.Net.shutdown_write(peer)?
+                std.sys.Net.send(peers[0], [7])?
+                std.sys.Net.shutdown_write(peers[0])?
             },
             .PeerCuts => {
-                std.sim.NetCtrl.reset_socket(peer.borrow().raw_fd())?
+                std.sim.NetCtrl.reset_socket(peers[0].borrow().raw_fd())?
                 cut = true
             },
             .Room => {
@@ -403,17 +332,15 @@ priv fn life_play(acts: Vec<LifeAct>) -> LifeState needs { std.sys.Net, std.sys.
         }
         app.orders.push(act)
         life_settle(mut l, mut app)?
-        if act is (.Dial { .. }) {
-            std.sys.Net.close_quiet(std.mem.replace<std.os.Fd>(mut peer, std.sys.Net.accept(server)?))
-        }
-        if !cut { s.got += life_drain(peer) }
+        if act is (.Dial { .. }) { peers.push(std.sys.Net.accept(server)?) }
+        if !cut { s.got += life_drain(peers[0]) }
     }
-    if acts.is_empty() { return s }
     s.at = life_at(l.conns[0].state)
-    if s.at == .Gone {
-        s.said_early = false
-        s.ended_early = false
-    } else {
+    if s.at is .Dialing | .DialingClosing {
+        s.said_early = acts.contains(.PeerSays)
+        s.ended_early = acts.contains(.PeerEnds)
+    }
+    if s.at != .Gone {
         s.unsent = l.conns[0].tx.len() - l.conns[0].sent
         s.room = WireCtrl.get().room
     }
@@ -422,7 +349,7 @@ priv fn life_play(acts: Vec<LifeAct>) -> LifeState needs { std.sys.Net, std.sys.
     if s.at is (.Closing { .. } | .DialingClosing) {
         s.waited = (CLOSE_TIMEOUT_NS - (l.conns[0].close_at - l.now)) / LIFE_STEP_NS
     }
-    if !life_fits(l, app, s, cut || life_sees_end(peer)) { s.at = .Invalid }
+    s.fault = life_fault(l, app, s, cut || life_sees_end(peers[0]))
     s
 }
 
@@ -434,7 +361,7 @@ priv fn life_at(state: ConnState) -> LifeAt {
         .ConnectingClosing => .DialingClosing,
         .Closing { heard_end } => .Closing { heard_end },
         .Lingering => .Lingering,
-        .Udp { .. } => .Invalid,
+        .Udp { .. } => .Start,
     }
 }
 
@@ -452,63 +379,32 @@ priv fn life_sees_end(peer: std.os.Fd) -> bool needs { std.sys.Net } {
     end is .Ok(_)
 }
 
-/// What has to hold in every state: `closed` came once and only for a connection that is gone, its
-/// place and its socket are free then, the loop listens whenever it could let one more in, and the peer
-/// hears our end exactly when we are done sending.
-priv fn life_fits(l: Loop, app: Puppet, s: LifeState, peer_sees_end: bool) -> bool needs { std.sim.NetCtrl } {
+/// The first rule that is broken of those that hold in every state, or nothing.
+priv fn life_fault(l: Loop, app: Puppet, s: LifeState, peer_sees_end: bool) -> str needs { std.sim.NetCtrl } {
     let gone = s.at == .Gone
     let count: u64 = if gone { 0 } else { 1 }
-    !app.confused && app.closed == 1 - count && l.open == count && l.fds[0] is .Some(_) == !gone
-        && io_reserve_can_take(l.io) == gone && l.pending.is_empty()
-        && (l.listener_state is .Watching || !gone && s.at != .Lingering && l.listener_state is .Full)
-        && peer_sees_end == (gone || s.at == .Lingering)
-        && std.sim.NetCtrl.open_socket_count() == 3 + count
-}
-
-/// Takes the simulation back to its start.
-priv fn fresh_wires() needs { std.sim.ClockCtrl, std.sim.NetCtrl, WireCtrl } {
-    std.sim.NetCtrl.reset()
-    std.sim.ClockCtrl.reset()
-    WireCtrl.set(Wires {})
-}
-
-priv fn life_after(acts: Vec<LifeAct>) -> LifeState needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sim.ClockCtrl, std.sim.NetCtrl, WireCtrl } {
-    fresh_wires()
-    life_play(acts) ?? LifeState { at: .Invalid }
-}
-
-/// Every step the model can take: a shortest way to the state before it, then the step itself, and the state
-/// it should lead to. `verify.Sut` can't be used here, because a trait can't reach the simulated network.
-priv fn every_step<M: Clone + verify.Model<S, A>, S: Clone + Eq + Hash, A: Clone>(model: M, name: str) -> Vec<(Vec<A>, S)> needs { std.test.Asserts } {
-    let space = verify.spec<M, S, A>(model.clone()).explore(.{ name: name.clone() })
-    let steps: Vec<(Vec<A>, S)> = []
-    let acts: Vec<A> = []
-    for id in 0..space.states_len() {
-        let .Some(from) = space.get_cloned(id) else { continue }
-        acts.clear()
-        model.actions(from, mut acts)
-        for act in acts {
-            let .Some(to) = model.step(from, act) else { continue }
-            let way = space.trace(std.arena.Ordinal.of(id))
-            way.push(act.clone())
-            steps.push((move way, move to))
-        }
-    }
-    steps
+    if app.confused { return "the app heard something at the wrong time" }
+    if app.closed != 1 - count { return "closed comes once, when the connection is gone" }
+    if l.open != count || l.fds[0] is .Some(_) == gone || io_reserve_can_take(l.io) != gone { return "the place is free once the connection is gone" }
+    if std.sim.NetCtrl.open_socket_count() != 3 + count { return "the socket is closed once the connection is gone" }
+    if !l.pending.is_empty() { return "the app has heard everything" }
+    if !(l.listener_state is .Watching) && (gone || s.at == .Lingering) { return "the loop listens when it could let one more in" }
+    if peer_sees_end != (gone || s.at == .Lingering) { return "the peer hears our end when all is sent" }
+    ""
 }
 
 test "a connection lives and ends as the model says, whoever ends it and whenever" {
-    provide { std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), WireStore() } {
-        provide { std.sim.SimNet, std.sim.SimPoll, std.sim.SimClock } {
-            provide { WiredNet, WiredPoll } {
-                for (acts, want) in every_step<LifeModel, LifeState, LifeAct>(LifeModel {}, "connection_life") {
-                    let is = life_after(acts)
-                    if is != want {
-                        let _ = dbg((acts.clone(), want))
-                        assert is == want
-                    }
-                }
-            }
-        }
+    provide { WiredSim } {
+        let differs = first_difference<LifeModel, LifeState, LifeAct>(LifeModel {}, "connection_life", |acts| try life_play(acts))
+        if differs is .Some(_) { let _ = dbg(differs.clone()) }
+        assert differs is .None
+    }
+}
+
+test "the check catches a connection that lingers without end" {
+    provide { WiredSim } {
+        let wrong = LifeModel { lingers_for_good: true }
+        let differs = first_difference<LifeModel, LifeState, LifeAct>(wrong, "connection_life", |acts| try life_play(acts))
+        assert (differs is .Some((way, _, _))) && way[way.len() - 1] == .Wait
     }
 }

@@ -1,6 +1,6 @@
 /// Checks who gets a place when there are only two: peers that knock, dials of the app, and closed
 /// connections that wait for their peer to end its side. Runs the real loop on the simulated network of
-/// `life_verify_tests.blood`.
+/// `wires_tests.blood`.
 namespace evloop
 
 priv const PLACES: u64 = 2
@@ -16,7 +16,8 @@ priv struct PlacesState {
     /// Peers that have knocked and were not let in yet.
     waiting: u64 = 0,
     files_out: bool = false,
-    broken: bool = false,
+    /// The first rule that is broken of those that hold in every state, or nothing.
+    fault: str = "",
 }
 
 @derive(Copy, Eq, Show)
@@ -36,12 +37,18 @@ priv enum PlacesAct {
 }
 
 @derive(Copy)
-priv struct PlacesModel {}
+priv struct PlacesModel {
+    /// A wrong model, to see that the check can fail.
+    lingerer_keeps_place: bool = false,
+}
 
 /// Lets peers in while there is a place. One that lingers gives its place up.
-priv fn places_fill(mut s: PlacesState) {
+priv fn places_fill(m: PlacesModel, mut s: PlacesState) {
     while s.waiting > 0 && !s.files_out && s.open < PLACES {
-        if s.open + s.lingering.len() == PLACES { let _ = s.lingering.try_remove(0) }
+        if s.open + s.lingering.len() == PLACES {
+            if m.lingerer_keeps_place { return }
+            let _ = s.lingering.try_remove(0)
+        }
         s.open += 1
         s.waiting -= 1
     }
@@ -63,7 +70,7 @@ impl verify.Model<PlacesState, PlacesAct> for PlacesModel {
         out.push(.Wait)
     }
 
-    fn step(_m: Self, before: PlacesState, a: PlacesAct) -> Option<PlacesState> {
+    fn step(m: Self, before: PlacesState, a: PlacesAct) -> Option<PlacesState> {
         let s = before.clone()
         match a {
             .Knock => s.waiting += 1,
@@ -82,7 +89,7 @@ impl verify.Model<PlacesState, PlacesAct> for PlacesModel {
                 s.lingering = move left
             },
         }
-        places_fill(mut s)
+        places_fill(m, mut s)
         .Some(s)
     }
 }
@@ -104,10 +111,10 @@ priv fn Host.add(mut a: Host, conn: u64) {
     a.conns.push(conn)
 }
 
-/// The place in `conns` of the oldest connection the app has not ended yet.
-priv fn Host.oldest(a: Host) -> Option<u64> {
+/// The place in `conns` of the oldest connection that is still there, among those the app has ended or the others.
+priv fn Host.oldest(a: Host, ended: bool) -> Option<u64> {
     for i in 0..a.conns.len() {
-        if !a.gone.contains(a.conns[i]) && !a.ordered.contains(a.conns[i]) { return .Some(i) }
+        if !a.gone.contains(a.conns[i]) && a.ordered.contains(a.conns[i]) == ended { return .Some(i) }
     }
     .None
 }
@@ -125,7 +132,7 @@ impl App for Host {
         for order in std.mem.replace<Vec<PlacesAct>>(mut a.orders, []) {
             if order == .Dial { let _ = io.connect(a.target) }
             if !(order is .Close | .Abort) { continue }
-            let .Some(at) = a.oldest() else { continue }
+            let .Some(at) = a.oldest(false) else { continue }
             let conn = a.conns[at]
             a.ordered.push(conn)
             if order == .Close { io.close(conn) } else { io.abort(conn) }
@@ -133,7 +140,8 @@ impl App for Host {
     }
 }
 
-priv fn places_play(acts: Vec<PlacesAct>) -> PlacesState needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sim.ClockCtrl, WireCtrl } fails { std.sys.IoError } {
+priv fn places_play(acts: Vec<PlacesAct>) -> PlacesState needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sim.ClockCtrl, std.sim.TapeCtrl, std.sim.NetCtrl, WireCtrl } fails { std.sys.IoError } {
+    fresh_wires()
     let l = Loop.open(Config { listen: [here(0)], max_conns: PLACES })?
     defer close_loop(move l)
     let server = std.sys.Net.listen(here(0), std.sys.ListenOptions {})?
@@ -145,12 +153,8 @@ priv fn places_play(acts: Vec<PlacesAct>) -> PlacesState needs { std.sys.Net, st
     for act in acts {
         match act {
             .Knock => peers.push(std.sys.Net.connect(here(l.ports()[0]), .None)?),
-            .PeerEnds => if app.oldest() is .Some(at) { std.sys.Net.shutdown_write(peers[at])? },
-            .LingererEnds => if places_lingering(l) is .Some(conn) {
-                for i in 0..app.conns.len() {
-                    if app.conns[i] == conn { std.sys.Net.shutdown_write(peers[i])? }
-                }
-            },
+            .PeerEnds => if app.oldest(false) is .Some(at) { std.sys.Net.shutdown_write(peers[at])? },
+            .LingererEnds => if app.oldest(true) is .Some(at) { std.sys.Net.shutdown_write(peers[at])? },
             .FilesOut => WireCtrl.set(Wires { files_out: true }),
             .FilesBack => {
                 WireCtrl.set(Wires {})
@@ -167,42 +171,42 @@ priv fn places_play(acts: Vec<PlacesAct>) -> PlacesState needs { std.sys.Net, st
     places_seen(l, app, peers.len())
 }
 
-priv fn places_lingering(l: Loop) -> Option<u64> {
-    if longest_lingering(l) is .Some(slot) { .Some(l.conns[slot].conn) } else { .None }
-}
-
 priv fn places_seen(l: Loop, app: Host, peers: u64) -> PlacesState needs { WireCtrl } {
-    let s = PlacesState { waiting: peers - app.conns.len(), files_out: WireCtrl.get().files_out, broken: app.broken }
+    let s = PlacesState { waiting: peers - app.conns.len(), files_out: WireCtrl.get().files_out }
     for c in l.conns {
         match c.state {
             .Free => {},
-            .Active => s.open += 1,
             .Lingering => s.lingering.push((LINGER_NS - (c.close_at - l.now)) / PLACES_STEP_NS),
-            _ => s.broken = true,
+            _ => s.open += 1,
         }
     }
     s.lingering.sort_by({ a, b => b.cmp(a) })
-    let used = s.open + s.lingering.len()
-    // Whoever knocks next must be heard if it could be let in.
-    let deaf = !(l.listener_state is .Watching) && !s.files_out && s.open < PLACES
-    let free = l.io.reserve.free.len() + PLACES - l.io.reserve.next_slot
-    if deaf || free + used != PLACES || l.open != used || app.conns.len() - app.gone.len() != used { s.broken = true }
+    s.fault = places_fault(l, app, s)
     s
 }
 
+priv fn places_fault(l: Loop, app: Host, s: PlacesState) -> str {
+    let used = s.open + s.lingering.len()
+    let free = l.io.reserve.free.len() + PLACES - l.io.reserve.next_slot
+    if app.broken { return "the app hears that a connection is gone once, and before another has its place" }
+    if app.conns.len() - app.gone.len() != used { return "the app knows the connections there are" }
+    if l.open != used || free + used != PLACES { return "every place is taken or free" }
+    if !(l.listener_state is .Watching) && !s.files_out && s.open < PLACES { return "the loop listens when it could let one more in" }
+    ""
+}
+
 test "a free place goes to whoever waits, and one that lingers gives its place up" {
-    provide { std.sim.SimNetStore(), std.sim.SimClockStore(), std.sim.SimTapeStore(), WireStore() } {
-        provide { std.sim.SimNet, std.sim.SimPoll, std.sim.SimClock } {
-            provide { WiredNet, WiredPoll } {
-                for (acts, want) in every_step<PlacesModel, PlacesState, PlacesAct>(PlacesModel {}, "places") {
-                    fresh_wires()
-                    let is = places_play(acts)?
-                    if is != want {
-                        let _ = dbg((acts.clone(), want.clone()))
-                        assert is == want
-                    }
-                }
-            }
-        }
+    provide { WiredSim } {
+        let differs = first_difference<PlacesModel, PlacesState, PlacesAct>(PlacesModel {}, "places", |acts| try places_play(acts))
+        if differs is .Some(_) { let _ = dbg(differs.clone()) }
+        assert differs is .None
+    }
+}
+
+test "the check catches a peer that waits though a connection only lingers" {
+    provide { WiredSim } {
+        let wrong = PlacesModel { lingerer_keeps_place: true }
+        let differs = first_difference<PlacesModel, PlacesState, PlacesAct>(wrong, "places", |acts| try places_play(acts))
+        assert (differs is .Some((_, want, .Ok(seen)))) && want.waiting == 1 && seen.waiting == 0
     }
 }
