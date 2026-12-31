@@ -6,7 +6,7 @@
 
 | | Audio over channels, µs per packet | Audio in indications, µs per packet | As much as goes through, ms per MB | Lost in that, % | A new relay, ms | Memory for a relay, KB | Size, MB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| aorta | **13.2** | **13.2** | **7.05** | 2.63 | **0.18** | **1.08** | 0.45 |
+| aortum | **13.2** | **13.2** | **7.05** | 2.63 | **0.18** | **1.08** | 0.45 |
 | coturn 4.19.2 | 25.2 | 27.3 | **7.11** | **0.00** | 0.46 | 23.7 | 7.45 |
 | libjuice 1.7.6 | 59.1 | 59.9 | 8.64 | **0.00** | 0.26 | 6.33 | **0.22** |
 | webrtc-rs 0.17.5 | 25.0 | 26.7 | 8.67 | **0.00** | 1.07 | 75.1 | 1.03 |
@@ -18,7 +18,7 @@
 - **Size** is one program without anything to install next to it. node-turn needs Node, so it has no size here.
 - libjuice is the engine of the TURN server violet. It has a program built for speed and one built for size, and Pion ran with small and with large socket buffers. Each number is from the better one. Ours is the same program in every column.
 
-aorta needed the least for audio, for a new relay and in memory. For bulk data it is level with coturn, and it is not the smallest.
+aortum needed the least for audio, for a new relay and in memory. For bulk data it is level with coturn, and it is not the smallest.
 
 - **Audio** takes 40 % less than with Pion, the next best, and about half as much as with coturn. We pay for that with delay: over channels, half of the packets need 0.58 ms for the way through the server, and 99 of 100 need 1.17 ms. With all others it is 0.06 and 0.11 ms. Our first version was as quick as they are and needed 39 µs for a packet, more than all of them but libjuice and node-turn.
 - **As much as goes through** costs about the same as with coturn: 7.05 ms (6.92 to 7.14) against 7.11 (6.95 to 7.60). But ours lost 2.6 % of the packets, and coturn, libjuice and webrtc-rs lost none. Pion lost 1 % with the socket buffers that Windows gives, and none with larger ones.
@@ -58,7 +58,7 @@ A trial of audio counts only if at most one packet in a hundred got lost.
 
 | | Version | Built with | Good to know |
 | --- | --- | --- | --- |
-| aorta | commit `49cb7a4` | Blood 0.0.25, `--opt s --lto full` | one thread |
+| aortum | commit `49cb7a4` | Blood 0.0.25, `--opt s --lto full` | one thread |
 | coturn | 4.19.2 | MSVC 14.44, libevent, OpenSSL, without databases and Prometheus | the usual choice, made for Linux. 16 threads that relay and 9 that check passwords |
 | libjuice | 1.7.6 | MSVC 14.44 | its server in a small program of ours, because violet, the server that its author made of it, needs POSIX. One thread |
 | webrtc-rs | `turn` 0.17.5 | Rust 1.96, Tokio | the library's server in a small program of ours |

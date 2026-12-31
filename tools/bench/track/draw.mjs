@@ -68,7 +68,7 @@ function panel(x, y, metric, points, rivals, c) {
   const last = there.at(-1);
   const labels = spread([
     ...near.map((one) => ({ y: yOf(one.value), words: `${one.name} ${figure(one.value)}`, fill: c.soft, weight: 400 })),
-    { y: yOf(last.value[1]), words: `aorta ${figure(last.value[1])}`, fill: c.ink, weight: 600, dot: true },
+    { y: yOf(last.value[1]), words: `aortum ${figure(last.value[1])}`, fill: c.ink, weight: 600, dot: true },
   ], y1, y0);
   for (const label of labels) {
     parts.push(line(x1 + 2, label.y, x1 + 12, label.at, c.axis));
@@ -138,7 +138,7 @@ function doublings(low, high, xOf) {
 function versionsPanel(x, y, { key, title, unit }, points, rivals, c) {
   const ours = points.findLast((point) => point.values[key]?.[1] > 0).values[key][1];
   const rows = [
-    { label: 'aorta', dots: [ours], fill: c.ours },
+    { label: 'aortum', dots: [ours], fill: c.ours },
     ...rivals.map(({ name, versions }) => versions.filter(({ values }) => values[key]?.[1] > 0).map(({ version, values }) => ({ name, version, value: values[key][1] })))
       .filter((versions) => versions.length)
       .map((versions) => ({ label: `${versions[0].name} ${versions.at(-1).version}`, dots: versions.map((one) => one.value), fill: c.soft }))
@@ -185,7 +185,7 @@ export function drawOverview(groups, theme) {
   const [left, right, most] = [270, 210, 200];
   const xOf = (percent) => left + (Math.min(percent, most) / most) * (WIDTH - left - right);
   const parts = [
-    text(PAD, 32, 'aorta next to the best of the others', c.ink, { size: 17, weight: 600 }),
+    text(PAD, 32, 'aortum next to the best of the others', c.ink, { size: 17, weight: 600 }),
     text(PAD, 52, `Each number in percent of the best other implementation of its row. Less is better. A cut bar goes on past ${most} %.`, c.soft),
   ];
   [[c.ours, 'less than the best of the others'], [c.axis, 'too close to tell apart'], [c.behind, 'more']].forEach(([fill, words], i) => {
@@ -214,5 +214,5 @@ export function drawOverview(groups, theme) {
     y += 8;
   }
   parts.push(line(left, top, left, y, c.axis), line(xOf(100), top + 6, xOf(100), y, c.soft, 1.5, 'stroke-dasharray="6 4"'), text(xOf(100), top, 'best of the others, 100 %', c.soft, { size: 11, anchor: 'middle' }));
-  return page(y + 12, 'aorta in percent of the best other implementation, for each library and measure', parts.join('') + bars.join(''), c);
+  return page(y + 12, 'aortum in percent of the best other implementation, for each library and measure', parts.join('') + bars.join(''), c);
 }

@@ -1,4 +1,4 @@
-# <img src="docs/brand/icon.png" width="40" height="40" align="center" alt=""> aorta
+# <img src="docs/brand/icon.png" width="40" height="40" align="center" alt=""> aortum
 
 The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/blood): a runtime, HTTP and WebSocket, WebRTC, audio processing, a conversation engine and a visual builder.
 
@@ -26,7 +26,7 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 [docs/performance.md](docs/performance.md) has the numbers behind these charts, and [docs/benchmark/tracking.md](docs/benchmark/tracking.md) says how they are measured and how to add to them.
 
 <!-- performance: written by tools/bench/track.mjs -->
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/overview-dark.svg"><img alt="aorta in percent of the best other implementation, for each library and measure" src="docs/benchmark/charts/overview-light.svg"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/benchmark/charts/overview-dark.svg"><img alt="aortum in percent of the best other implementation, for each library and measure" src="docs/benchmark/charts/overview-light.svg"></picture>
 
 For each library, one chart shows what every change did to our numbers, and one shows the versions of the others.
 
@@ -116,7 +116,7 @@ It listens at port 3478 over UDP and TCP and relays from the UDP ports 49152 to 
 Name its folder to add any library to your own project.
 
 ```sh
-blood pkg add https://github.com/yuki-uchida/aorta --branch main --path lib/sound
+blood pkg add https://github.com/yuki-uchida/aortum --branch main --path lib/sound
 ```
 
 ## Test it

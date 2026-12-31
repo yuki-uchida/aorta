@@ -11,7 +11,7 @@ Every contestant is a small program around one library. It works on the same 5 s
 | libopus 1.6.1, voice mode, complexity 0, 5 and 10 | 4.43, 4.51, 4.51 |
 | libopus 1.4, CELT, complexity 5 and 10 | 4.01, 4.03 |
 | libopus 1.6.1, CELT, complexity 0, 5 and 10 | 3.52, 3.46, 3.49 |
-| **aorta** | **3.44** |
+| **aortum** | **3.44** |
 
 - **libopus is the better encoder.** Its voice mode uses SILK or both halves of Opus, which suits speech. Ours only writes CELT. The charts compare us with libopus's cheapest CELT, which is about as good. Its voice mode at complexity 10 takes 300 µs for 20 ms (300 to 301), against 17.4 (17.1 to 17.5) for the cheapest CELT and 20.0 (19.3 to 20.1) for ours.
 - [trials/sound_quality.jsonl](trials/sound_quality.jsonl) has these scores and those of every other output.
@@ -19,7 +19,7 @@ Every contestant is a small program around one library. It works on the same 5 s
 
 | Change the sample rate | At 7 kHz, down | Folded back, down | At 7 kHz, up | Images, up |
 | --- | ---: | ---: | ---: | ---: |
-| **aorta** | **−1.9 dB** | **−83 dB** | **−1.9 dB** | **−78 dB** |
+| **aortum** | **−1.9 dB** | **−83 dB** | **−1.9 dB** | **−78 dB** |
 | soxr, HQ | 0.0 dB | −137 dB | 0.0 dB | −133 dB |
 | speexdsp, quality 4 | −0.4 dB | −88 dB | 0.0 dB | −93 dB |
 | rubato, FFT | −6.2 dB | −139 dB | 0.0 dB | −135 dB |

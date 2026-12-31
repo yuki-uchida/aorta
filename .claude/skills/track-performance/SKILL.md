@@ -1,12 +1,12 @@
 ---
 name: track-performance
-description: Measure a library of aorta (evloop, web, rtc, turn, sound, voice, studio) next to other implementations, log what a change did to CPU, memory and size, and redraw the charts in the README. Use after any change in lib/ or apps/turn that can touch speed, memory or size, when tuning, when a rival has a new release, when adding a rival or a library to the comparison, or when asked which library to choose for a product.
+description: Measure a library of aortum (evloop, web, rtc, turn, sound, voice, studio) next to other implementations, log what a change did to CPU, memory and size, and redraw the charts in the README. Use after any change in lib/ or apps/turn that can touch speed, memory or size, when tuning, when a rival has a new release, when adding a rival or a library to the comparison, or when asked which library to choose for a product.
 ---
 
 # Track performance
 
 Two readers use these numbers. We use them to decide what to tune next. Others use them to choose a library for a commercial product, where
-aorta itself is often no option. So the others are measured as fairly as ours, and in several versions.
+aortum itself is often no option. So the others are measured as fairly as ours, and in several versions.
 
 Read `docs/benchmark/tracking.md` first. It has the commands and says what the numbers mean.
 
