@@ -8,7 +8,7 @@ import { ROOT } from './build.mjs';
 const FILE = path.join(ROOT, 'docs/benchmark/computers.json');
 /** The numbers are from the SMBIOS specification (DSP0134, 7.18.2). */
 const MEMORY_TYPES = { 24: 'DDR3', 26: 'DDR4', 34: 'DDR5' };
-/** Windows translates the names of its power plans, but not their GUIDs. */
+/** Windows translates the names of its power plans, but not their GUIDs. A name can also hold bytes that break the JSON. */
 const POWER_PLANS = {
   '381b4222-f694-41f0-9685-ff5bb260df2e': 'Balanced', '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c': 'High performance',
   'a1841308-3541-4fab-bc81-f71556f20b4a': 'Power saver',
@@ -20,18 +20,17 @@ ConvertTo-Json -Depth 3 -Compress @{
   cpu = $cpu.Name; cores = $cpu.NumberOfCores; threads = $cpu.NumberOfLogicalProcessors; cache_kb = $cpu.L3CacheSize
   memory = @(Get-CimInstance Win32_PhysicalMemory | ForEach-Object { @{ gb = $_.Capacity / 1GB; type = $_.SMBIOSMemoryType; speed = $_.ConfiguredClockSpeed } })
   system = (Get-CimInstance Win32_OperatingSystem).Caption; release = $registry.DisplayVersion; build = "$($registry.CurrentBuild).$($registry.UBR)"
-  power = "$(powercfg /getactivescheme)"; antivirus = (Get-MpComputerStatus -ErrorAction SilentlyContinue).RealTimeProtectionEnabled
+  power = [regex]::Match("$(powercfg /getactivescheme)", "[0-9a-f-]{36}").Value; antivirus = $(try { (Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled } catch {})
 }`;
 
 /** The parts that can change how long the same work takes. `found` is what Windows answers to `ASK_WINDOWS`. */
 export function partsOf(found) {
   const modules = Map.groupBy(found.memory, ({ gb, type, speed }) => `${gb} GB ${MEMORY_TYPES[type] ?? 'of memory'} at ${speed} MT/s`);
-  const plan = found.power.match(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/i)?.[0].toLowerCase();
   return {
     Processor: `${found.cpu.trim()}, ${found.cores} cores, ${found.threads} threads, ${found.cache_kb / 1024} MB of L3 cache`,
     Memory: [...modules].map(([kind, all]) => `${all.length} × ${kind}`).join(', '),
     System: `${found.system.trim()} ${found.release}, build ${found.build}`,
-    'Power plan': POWER_PLANS[plan] ?? 'one of its own',
+    'Power plan': POWER_PLANS[found.power] ?? 'one of its own',
     'Real-time protection of Microsoft Defender': { true: 'on', false: 'off' }[found.antivirus] ?? 'unknown',
   };
 }

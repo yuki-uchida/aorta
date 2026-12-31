@@ -6,10 +6,10 @@ import { partsOf, withParts } from './computer.mjs';
 const FOUND = {
   cpu: 'Some CPU ', cores: 8, threads: 16, cache_kb: 16384, memory: [{ gb: 16, type: 26, speed: 2933 }, { gb: 16, type: 26, speed: 2933 }],
   system: 'Microsoft Windows 11 Pro', release: '26H2', build: '26300.10251', antivirus: true,
-  power: '電源設定の GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (高パフォーマンス)',
+  power: '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c',
 };
 
-test('the parts are named in English whatever language Windows speaks', () => {
+test('the parts are named in English, the power plan by its GUID', () => {
   assert.deepEqual(partsOf(FOUND), {
     Processor: 'Some CPU, 8 cores, 16 threads, 16 MB of L3 cache', Memory: '2 × 16 GB DDR4 at 2933 MT/s',
     System: 'Microsoft Windows 11 Pro 26H2, build 26300.10251', 'Power plan': 'High performance', 'Real-time protection of Microsoft Defender': 'on',
