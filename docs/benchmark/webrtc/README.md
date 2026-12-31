@@ -1,6 +1,6 @@
 # The records behind the WebRTC benchmark
 
-What [benchmark-webrtc.md](../../benchmark-webrtc.md) says comes from these files. Everything ran on 29 and 30 December 2026 on one Windows computer.
+What [benchmark-webrtc.md](../../benchmark-webrtc.md) says comes from these files, except for werift 0.29.5, whose numbers are in [the history](../history/rtc.jsonl). Everything here ran on 29 and 30 December 2026 on one Windows computer.
 
 | File | What it holds |
 | --- | --- |

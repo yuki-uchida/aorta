@@ -15,11 +15,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { contestantsOf } from './rivals.mjs';
 import { buildAt, git, ROOT } from './track/build.mjs';
+import { noteComputer } from './track/computer.mjs';
 import { aboutOf, addSession, MACHINE, readHistory } from './track/history.mjs';
 import { LIBRARIES } from './track/libraries.mjs';
 import { reportNewest } from './track/newest.mjs';
 import { writePages } from './track/page.mjs';
-import { HERE, inWork, readTrials } from './work.mjs';
+import { dropHalfLine, HERE, inWork, readTrials } from './work.mjs';
 
 const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 5);
 const USAGE = `node track.mjs run|add|build ${Object.keys(LIBRARIES).join('|')} ..., or node track.mjs draw|newest`;
@@ -77,13 +78,16 @@ function buildRivals(library, chosen) {
 function measure(library, commits, others) {
   const { own, paths, load, bench, bin, runs, prepare } = LIBRARIES[library];
   const names = [...commits.map((commit) => `aorta@${commit}`), ...others];
-  const kind = createHash('sha256').update(JSON.stringify([MACHINE, names, runs, ROUNDS])).digest('hex').slice(0, 8);
+  // Trials that another version of the benchmark made can't join this session.
+  const kind = createHash('sha256').update(JSON.stringify([MACHINE, names, runs, ROUNDS, git('rev-parse', 'HEAD:tools/bench')])).digest('hex').slice(0, 8);
   const file = inWork('results', `${library}_${commits[0]}_${commits.at(-1)}_${kind}`, 'trials.jsonl');
   if (!fs.existsSync(file)) {
     for (const commit of commits) buildAt(commit, own, bin, paths);
     if (load) execFileSync('blood', ['build', load, '--release', '-o', inWork(bin, 'load.exe')], { cwd: ROOT, stdio: 'ignore' });
     fs.mkdirSync(path.dirname(file), { recursive: true });
     if (prepare) execFileSync('node', [prepare, file, ...names], { cwd: HERE, stdio: 'inherit' });
+  } else {
+    dropHalfLine(file);
   }
   for (const run of runs) {
     execFileSync('node', [bench, file, ...run.map(String), String(ROUNDS), ...names], { cwd: HERE, stdio: 'inherit' });
@@ -100,6 +104,7 @@ if (command === 'newest') {
   writePages();
 } else if (command === 'add' && LIBRARIES[library]) {
   const [file, ...commits] = rest;
+  noteComputer(MACHINE);
   addSession(library, readTrials(file), commits.map((commit) => lastChange(commit, library)));
   writePages();
 } else if (command === 'run' && LIBRARIES[library]) {
@@ -109,6 +114,8 @@ if (command === 'newest') {
     console.log(`nothing is new in ${library}`);
     process.exit(0);
   }
+  // First, because it may fail, and then no trials would be lost.
+  noteComputer(MACHINE);
   const folder = path.dirname(measure(library, ours.commits, others.names));
   const ended = `${folder}_${new Date().toISOString().replace(/[:.]/g, '-')}`;
   fs.renameSync(folder, ended);

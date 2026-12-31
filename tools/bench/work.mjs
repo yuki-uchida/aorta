@@ -19,6 +19,11 @@ export function readRows(file) {
   if (!fs.existsSync(file)) return [];
   return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
 }
+/** Takes away the last line of `file` if it was cut off while it was written, so that more can be added. */
+export function dropHalfLine(file) {
+  const bytes = fs.readFileSync(file);
+  fs.truncateSync(file, bytes.lastIndexOf('\n') + 1);
+}
 export const nameOf = (row) => row.echo ?? row.server;
 
 /** Why the numbers of a trial can't be used, if they can't. JSON has no word for NaN and writes `null`. */

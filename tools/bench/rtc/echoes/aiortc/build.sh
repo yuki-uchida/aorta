@@ -2,7 +2,7 @@
 # sh build.sh WORK [VERSION]: installs Python and one release of aiortc into BIN/aiortc@VERSION,
 # BIN being WORK/../../bin unless set. Needs uv.
 set -eu
-NEWEST=1.18.0
+NEWEST=1.18.1
 version=${2:-$NEWEST}
 src=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1" && work=$(cd "$1" && pwd)
