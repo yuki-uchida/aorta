@@ -60,4 +60,8 @@ other implementations, logs what the change did, and redraws the charts of the R
 
 Commit on your own branch in steps that each pass their tests. Say what changed and why in plain
 words. End the message with the `Co-Authored-By` line your task gives you, if it gives one. Never
-push, never touch `main`, never edit a library that isn't yours.
+edit a library that isn't yours.
+
+You may push your work branch and open a pull request. Merge through the pull request once
+all configured CI checks pass. If no CI is configured, run the relevant tests locally before
+merging. Never push directly to `main` or force-push to it.
