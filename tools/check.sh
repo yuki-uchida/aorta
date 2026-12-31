@@ -46,7 +46,7 @@ sh apps/parrot/page/embed.sh --check apps/parrot/page_html.blood >/dev/null ||
 
 for manifest in apps/*/package.blood; do
     [ -f "$manifest" ] || continue
-    if grep -vE '^ *test_deps: \[Dep \{ name: "verify", source: \.Blood \}\]$' "$manifest" | grep -qE 'source: *\.(Blood|Git)'; then
+    if grep -vE '^ *test_deps: \[Dep \{ name: "verify", source: \.Blood \}\]$' "$manifest" | grep -qE 'source *:'; then
         complain "$manifest has an outside dependency other than verify for its tests"
     fi
 done

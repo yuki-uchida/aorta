@@ -24,7 +24,7 @@ Six parts of a voice AI agent, written in Blood, and the apps that join them.
 - [Ice](../lib/rtc/ice_verify_tests.blood) follows two addresses in ICE-lite mode. It checks selection, replies and consent as checks, nominations, requests with the wrong password, media and address loss alternate with 10-second ticks.
 - [Peer](../lib/rtc/peer_verify_tests.blood) models one browser's STUN request, three DTLS flights, one audio packet and a timeout at 30 seconds. Separate traces follow an early packet through a complete handshake and repeated audio. It checks that the call connects once before delivering audio, delivers that packet at most once and stays silent after closing.
 - [Inbox](../lib/rtc/sctp_verify_tests.blood) receives three ordered SCTP messages on one stream in all 24 first-arrival orders of four chunks. The middle message spans two chunks and the chunk numbers wrap through zero. It checks delivery order, duplicates and the cumulative and gap acknowledgements after each arrival.
-- [Session](../apps/studio/session_verify_tests.blood) joins the agent, the runner and the services in a voice session. The flow listens, asks the model, makes two calls in a row and says goodbye, while up to two transcriptions are under way. It checks that each answer, failure and end of a reply reaches only the node that waits for it, that nothing is fetched for a node the flow has left, except an answer of the model until the next reply, and that nothing goes on after the end. Time does not pass, so timeouts are left to the other tests.
+- [Session](../apps/studio/session_verify_tests.blood) joins the agent, the runner and the services in a voice session. The flow listens, asks the model, makes two calls in a row and says goodbye, while the caller may start and stop speaking at any time, with up to two transcriptions under way. It checks that each answer, failure and end of a reply reaches only the node that waits for it, that nothing is fetched for a node the flow has left, except an answer of the model until the next reply, and that nothing goes on after the end. Time does not pass, so timeouts are left to the other tests.
 
 ## Overview
 
@@ -331,6 +331,7 @@ The JSON of a flow has this fixed form.
 ```blood
 Talk                               // one conversation: finds speech, records it, and gives out the reply's audio on time; always 16 kHz
   talk.hear(now, samples: [f32], mut out: Vec<voice.Action>)
+  talk.is_hearing() -> bool                                           // the caller is speaking right now
   talk.take_recording(reply) -> Vec<f32>                              // hands over the speech that Transcribe asks for, with 0.3 seconds before it
   talk.speak(now, reply, part, rate_hz, samples: [f32]) -> bool       // synthesized audio; true if it was taken; converts to 16 kHz inside
   talk.say / ask / pass / expect / handle                             // as in Agent; a Flush reaches the Player here too

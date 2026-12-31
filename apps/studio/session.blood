@@ -153,7 +153,10 @@ pub fn Session.voice(mut s: Session, now: u64, on: bool, mut out: Vec<Want>) {
                         c[0].voice_on = true
                         c[0].expect_words(now)
                     },
-                    .Some(why) => c[0].fail_runner(now, why, mut out),
+                    .Some(why) => {
+                        c[0].report_error(why, mut out)
+                        if c[0].waits_for_words() { c[0].feed_runner(now, .Failed, mut out) }
+                    },
                 }
             }
             s.put_conv(move held)
@@ -850,15 +853,22 @@ priv fn Conversation.fail_reply(mut c: Conversation, now: u64, reply: u64, why: 
     c.apply_actions(now, actions, mut out)
 }
 
-/// Lost words fail the current node only if it waits for words and has none from the utterances before.
+/// Whether the current node waits for the caller's words, and not for a reply to end.
+priv fn Conversation.waits_for_words(c: Conversation) -> bool { c.silence_ns is .Some(_) && c.awaited is .None }
+
+/// Lost words fail a node that waits for words, unless there are others: understood before, still being
+/// transcribed, or just being said.
 priv fn Conversation.fail_transcribe(mut c: Conversation, now: u64, reply: u64, why: str, mut out: Vec<Want>) {
     c.report_error(why, mut out)
-    let waits = c.silence_ns is .Some(_) && c.awaited is .None
+    let transcribing = c.talk.is_hearing()
+    for id in c.jobs.keys_view() {
+        if c.jobs.get_view(id) is .Some(job) && job is .Transcribe { .. } { transcribing = true }
+    }
+    let fails = c.waits_for_words() && !transcribing
     let actions: Vec<voice.Action> = []
     c.talk.handle(now, .Failed { reply }, mut actions)
-    let heard = actions.any(|action| action is .UserSaid { .. })
+    if fails && actions.is_empty() { c.feed_runner(now, .Failed, mut out) }
     c.apply_actions(now, actions, mut out)
-    if waits && !heard && !c.ended { c.feed_runner(now, .Failed, mut out) }
 }
 
 priv fn Conversation.fail_runner(mut c: Conversation, now: u64, why: str, mut out: Vec<Want>) {

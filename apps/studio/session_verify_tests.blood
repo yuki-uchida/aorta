@@ -1,6 +1,6 @@
 /// Checks what `Session` joins: every answer, failure and end of a reply has to reach the node that
 /// waits for it, whatever else is still under way. The flow has one node of each waiting kind and two
-/// calls in a row, and up to two utterances wait for their transcription at once.
+/// calls in a row, and the caller may speak at any time, up to twice before the transcriptions are back.
 namespace studio_app
 
 priv const JOIN_FLOW: str = r#"{
@@ -45,14 +45,6 @@ priv enum JoinAt {
     Invalid,
 }
 
-/// The answer of the language model that is still coming: for the current node, or for one the flow has left.
-@derive(Copy, Eq, Hash, Show)
-priv enum JoinChat {
-    None,
-    Current,
-    Old,
-}
-
 @derive(Copy, Eq, Hash, Show)
 priv enum JoinWords {
     Pending,
@@ -60,12 +52,27 @@ priv enum JoinWords {
     Lost,
 }
 
+/// Something the server fetches for the session. `Words` counts the utterances that are not settled.
+@derive(Copy, Eq, Show)
+priv enum JoinJob {
+    Chat,
+    Words(u64),
+    Speech,
+    First,
+    Second,
+}
+
 @derive(Eq, Hash, Show)
 priv struct JoinState {
     at: JoinAt,
-    chat: JoinChat,
+    /// The language model is still answering: the current node, or after it nobody.
+    chat: bool,
     turns: u64,
+    talking: bool,
     words: Vec<JoinWords>,
+    /// Words came although the current node waits for something else. What it waits for still has to
+    /// arrive, so the proof goes on from here too.
+    kept: bool,
     /// Whether each call saved its own answer.
     one: bool,
     two: bool,
@@ -73,16 +80,11 @@ priv struct JoinState {
 
 @derive(Copy, Eq, Show)
 priv enum JoinAct {
-    Speak,
-    Understand(u64),
-    Lose(u64),
+    StartTalking,
+    StopTalking,
+    Answer(JoinJob),
+    Fail(JoinJob),
     PressSilence,
-    ChatChooses,
-    ChatFails,
-    CallAnswers,
-    CallFails,
-    SpeechEnds,
-    SpeechFails,
     Stop,
     /// Everything that has ended or was dropped answers once more.
     LateNews,
@@ -91,150 +93,124 @@ priv enum JoinAct {
 @derive(Copy)
 priv struct JoinModel {}
 
-priv fn join_start() -> JoinState {
-    JoinState { at: .Listen, chat: .None, turns: 0, words: [], one: false, two: false }
+priv fn join_state(at: JoinAt) -> JoinState {
+    JoinState { at, chat: false, turns: 0, talking: false, words: [], kept: false, one: false, two: false }
 }
 
-priv fn join_over() -> JoinState {
-    JoinState { at: .Over, chat: .None, turns: 0, words: [], one: false, two: false }
+/// All that is being fetched.
+priv fn join_jobs(s: JoinState) -> Vec<JoinJob> {
+    let jobs: Vec<JoinJob> = []
+    if s.chat { jobs.push(.Chat) }
+    for i in 0..s.words.len() {
+        if s.words[i] == .Pending { jobs.push(.Words(i)) }
+    }
+    match s.at {
+        .First => jobs.push(.First),
+        .Second => jobs.push(.Second),
+        .Goodbye => jobs.push(.Speech),
+        _ => {},
+    }
+    jobs
 }
 
 priv fn join_ask(mut s: JoinState, turns: u64) {
     s.at = .Model
     s.turns = turns
-    s.chat = .Current
+    s.chat = true
 }
 
-/// Goes from the model to the first call. An answer that is still coming goes on, but for nobody.
+/// Goes from the model to the first call. A `chat` that is still running goes on.
 priv fn join_leave_model(mut s: JoinState) {
     s.at = .First
     s.turns = 0
-    if s.chat == .Current { s.chat = .Old }
 }
 
-priv fn join_leave_call(mut s: JoinState, answered: bool) {
-    if s.at == .First {
-        s.one = answered
-        s.at = .Second
-    } else {
-        s.two = answered
-        s.at = .Goodbye
-        s.chat = .None
-    }
-}
-
-/// Settles one transcription. Once none is pending, the words that were understood go to the flow.
-priv fn join_settle(mut s: JoinState, at: u64, word: JoinWords) {
-    let waits = s.at == .Listen || (s.at == .Model && s.chat != .Current)
+priv fn join_settle_words(mut s: JoinState, at: u64, word: JoinWords) {
     s.words[at] = word
-    let heard = false
-    if !s.words.contains(.Pending) {
-        heard = s.words.contains(.Understood)
-        s.words.clear()
-    }
+    if s.talking || s.words.contains(.Pending) { return }
+    let heard = s.words.contains(.Understood)
+    s.words.clear()
     if heard {
         match s.at {
             .Listen => join_ask(mut s, 0),
             .Model => if s.turns == 0 { join_ask(mut s, 1) } else { join_leave_model(mut s) },
-            _ => {},
+            _ => s.kept = true,
         }
-    } else if word == .Lost && waits {
-        if s.at == .Listen { s = join_over() } else { join_leave_model(mut s) }
+    } else if s.at == .Listen {
+        s = join_state(.Over)
+    } else if s.at == .Model && !s.chat {
+        join_leave_model(mut s)
     }
 }
 
-priv fn join_enabled(s: JoinState, a: JoinAct) -> bool {
-    match a {
-        .Speak => s.at != .Over && s.words.len() < JOIN_WORDS,
-        .Understand(at) | .Lose(at) => at < s.words.len() && s.words[at] == .Pending,
-        .ChatChooses | .ChatFails => s.chat != .None,
-        .CallAnswers | .CallFails => s.at == .First || s.at == .Second,
-        .SpeechEnds | .SpeechFails => s.at == .Goodbye,
-        .PressSilence | .Stop | .LateNews => true,
+priv fn join_settle(mut s: JoinState, job: JoinJob, answered: bool) {
+    match job {
+        .Chat => {
+            s.chat = false
+            if s.at == .Model { join_leave_model(mut s) }
+        },
+        .Words(at) => join_settle_words(mut s, at, if answered { .Understood } else { .Lost }),
+        .First => {
+            s.one = answered
+            s.at = .Second
+            s.kept = false
+        },
+        .Second => {
+            s.two = answered
+            s.at = .Goodbye
+            s.chat = false
+            s.kept = false
+        },
+        .Speech => s = join_state(.Over),
     }
 }
 
 impl verify.Model<JoinState, JoinAct> for JoinModel {
-    fn init(_m: Self, mut out: Vec<JoinState>) { out.push(join_start()) }
+    fn init(_m: Self, mut out: Vec<JoinState>) { out.push(join_state(.Listen)) }
 
     fn actions(_m: Self, s: JoinState, mut out: Vec<JoinAct>) {
-        let all: Vec<JoinAct> = [
-            .Speak, .PressSilence, .ChatChooses, .ChatFails, .CallAnswers, .CallFails, .SpeechEnds, .SpeechFails, .Stop, .LateNews,
-        ]
-        for at in 0..JOIN_WORDS {
-            all.push(.Understand(at))
-            all.push(.Lose(at))
+        if s.talking {
+            out.push(.StopTalking)
+        } else if s.at != .Over && s.words.len() < JOIN_WORDS {
+            out.push(.StartTalking)
         }
-        for a in all {
-            if join_enabled(s, a) { out.push(a) }
+        for job in join_jobs(s) {
+            out.push(.Answer(job))
+            out.push(.Fail(job))
         }
+        out.push(.PressSilence)
+        out.push(.Stop)
+        out.push(.LateNews)
     }
 
     fn step(_m: Self, before: JoinState, a: JoinAct) -> Option<JoinState> {
-        if !join_enabled(before, a) { return .None }
         let s = before.clone()
         match a {
-            .Speak => {
-                s.chat = .None
-                if s.at == .Goodbye { return .Some(join_over()) }
+            .StartTalking => {
+                if s.at == .Goodbye { return .Some(join_state(.Over)) }
+                s.chat = false
+                s.talking = true
+            },
+            .StopTalking => {
+                s.talking = false
                 s.words.push(.Pending)
             },
-            .Understand(at) => join_settle(mut s, at, .Understood),
-            .Lose(at) => join_settle(mut s, at, .Lost),
+            .Answer(job) => join_settle(mut s, job, true),
+            .Fail(job) => join_settle(mut s, job, false),
             .PressSilence => match s.at {
                 .Listen => join_ask(mut s, 0),
                 .Model => join_leave_model(mut s),
                 _ => {},
             },
-            .ChatChooses | .ChatFails => {
-                let current = s.chat == .Current
-                s.chat = .None
-                if current { join_leave_model(mut s) }
-            },
-            .CallAnswers => join_leave_call(mut s, true),
-            .CallFails => join_leave_call(mut s, false),
-            .SpeechEnds | .SpeechFails | .Stop => s = join_over(),
+            .Stop => s = join_state(.Over),
             .LateNews => {},
         }
         .Some(s)
     }
-
-    fn check(_m: Self, s: JoinState, mut broken: Vec<verify.FailureId>) {
-        if s.chat == .Current && s.at != .Model {
-            broken.push(verify.FailureId.invariant("chat", .Custom("answers a node the flow has left")))
-        }
-        if s.at == .Over && s != join_over() {
-            broken.push(verify.FailureId.invariant("over", .Custom("something goes on after the end")))
-        }
-    }
 }
 
 impl verify.Named<JoinAct> for JoinModel {
-    fn action_name(_m: Self, a: JoinAct) -> str {
-        match a {
-            .Speak => "speak",
-            .Understand(at) => "understand $at",
-            .Lose(at) => "lose $at",
-            .PressSilence => "silence",
-            .ChatChooses => "chat chooses",
-            .ChatFails => "chat fails",
-            .CallAnswers => "call answers",
-            .CallFails => "call fails",
-            .SpeechEnds => "speech ends",
-            .SpeechFails => "speech fails",
-            .Stop => "stop",
-            .LateNews => "late news",
-        }
-    }
-}
-
-@derive(Copy, Eq)
-priv enum JoinJob {
-    Chat,
-    Words,
-    Speech,
-    First,
-    Second,
+    fn action_name(_m: Self, a: JoinAct) -> str { std.text.show(a) }
 }
 
 /// The real session, seen from the server and the page. `live` holds the fetches it has asked for and
@@ -245,7 +221,9 @@ priv struct JoinSut {
     s: Session,
     live: Vec<(u64, JoinJob)>,
     gone: Vec<(u64, JoinJob)>,
-    words: Vec<(u64, JoinWords)>,
+    talking: bool,
+    words: Vec<JoinWords>,
+    kept: bool,
     /// How often the language model was asked.
     asked: u64,
     hang_ups: u64,
@@ -254,15 +232,21 @@ priv struct JoinSut {
 
 priv fn join_sut(losses_fail_calls: bool) -> JoinSut {
     JoinSut {
-        losses_fail_calls, s: Session.new(settings_voice(), .En), live: [], gone: [], words: [], asked: 0, hang_ups: 0,
-        disturbed: false,
+        losses_fail_calls, s: Session.new(settings_voice(), .En), live: [], gone: [], talking: false, words: [], kept: false,
+        asked: 0, hang_ups: 0, disturbed: false,
     }
 }
 
-priv fn join_job(url: str, service: Option<Service>) -> JoinJob {
+priv fn JoinSut.job_of(mut sut: JoinSut, url: str, service: Option<Service>) -> JoinJob {
     match service {
-        .Some(.Chat) => .Chat,
-        .Some(.Transcribe) => .Words,
+        .Some(.Chat) => {
+            sut.asked += 1
+            .Chat
+        },
+        .Some(.Transcribe) => {
+            sut.words.push(.Pending)
+            .Words(sut.words.len() - 1)
+        },
         .Some(.Speak) => .Speech,
         .None => if url.ends_with("/first") { .First } else { .Second },
     }
@@ -281,10 +265,8 @@ priv fn JoinSut.take(mut sut: JoinSut, wants: Vec<Want>) {
     for want in wants {
         match want {
             .Fetch { job, url, service, .. } => {
-                let kind = join_job(url, service)
+                let kind = sut.job_of(url, service)
                 sut.live.push((job, kind))
-                if kind == .Words { sut.words.push((job, .Pending)) }
-                if kind == .Chat { sut.asked += 1 }
             },
             .Drop { job } => sut.end(job),
             .HangUp => sut.hang_ups += 1,
@@ -300,34 +282,35 @@ priv fn JoinSut.find(sut: JoinSut, kind: JoinJob) -> u64 {
     0
 }
 
-priv fn JoinSut.answer(mut sut: JoinSut, job: u64, kind: JoinJob, mut out: Vec<Want>) {
+priv fn JoinSut.send(mut sut: JoinSut, job: u64, kind: JoinJob, answers: bool, mut out: Vec<Want>) {
+    if !answers {
+        sut.s.fetched(0, job, .Failed { why: "HTTP 500" }, mut out)
+        return
+    }
     match kind {
         .Chat => feed_sse(mut sut.s, 0, job, JOIN_SSE_EXIT, mut out),
-        .Words => feed_json(mut sut.s, 0, job, "{\"text\":\"hello\"}", mut out),
+        .Words(_) => feed_json(mut sut.s, 0, job, "{\"text\":\"hello\"}", mut out),
         .Speech => sut.s.fetched(0, job, .End, mut out),
         .First => feed_json(mut sut.s, 0, job, "{\"id\":\"first\"}", mut out),
         .Second => feed_json(mut sut.s, 0, job, "{\"id\":\"second\"}", mut out),
     }
 }
 
-priv fn JoinSut.fail_job(mut sut: JoinSut, job: u64, mut out: Vec<Want>) {
-    sut.s.fetched(0, job, .Failed { why: "HTTP 500" }, mut out)
-}
-
 /// Ends a fetch with an answer or a failure, as the server does.
 priv fn JoinSut.finish(mut sut: JoinSut, kind: JoinJob, answers: bool, mut out: Vec<Want>) {
     let job = sut.find(kind)
-    if answers { sut.answer(job, kind, mut out) } else { sut.fail_job(job, mut out) }
+    let calling = sut.find(.First) != 0 || sut.find(.Second) != 0
+    let speaking = sut.find(.Speech) != 0
+    sut.send(job, kind, answers, mut out)
     sut.end(job)
-}
-
-priv fn JoinSut.settle(mut sut: JoinSut, at: u64, word: JoinWords, mut out: Vec<Want>) {
-    let job = sut.words[at].0
-    sut.words[at] = (job, word)
-    if word == .Understood { sut.answer(job, .Words, mut out) } else { sut.fail_job(job, mut out) }
-    sut.end(job)
-    if !sut.words.any(|w| w.1 == .Pending) { sut.words.clear() }
-    if word == .Lost && sut.losses_fail_calls && sut.find(.First) != 0 { sut.fail_job(sut.find(.First), mut out) }
+    if kind == .First || kind == .Second { sut.kept = false }
+    let .Words(at) = kind else { return }
+    sut.words[at] = if answers { .Understood } else { .Lost }
+    if !sut.talking && !sut.words.contains(.Pending) {
+        if (calling || speaking) && sut.words.contains(.Understood) { sut.kept = true }
+        sut.words.clear()
+    }
+    if !answers && sut.losses_fail_calls && sut.find(.First) != 0 { sut.send(sut.find(.First), .First, false, mut out) }
 }
 
 impl verify.Sut<JoinState, JoinAct> for JoinSut {
@@ -342,35 +325,33 @@ impl verify.Sut<JoinState, JoinAct> for JoinSut {
     fn apply(mut sut: Self, a: JoinAct) fails { verify.Refused } {
         let out: Vec<Want> = []
         match a {
-            .Speak => { let _ = feed_audio(mut sut.s, 0, utterance_audio(), mut out) },
-            .Understand(at) => sut.settle(at, .Understood, mut out),
-            .Lose(at) => sut.settle(at, .Lost, mut out),
+            .StartTalking => {
+                sut.talking = true
+                let _ = feed_audio(mut sut.s, 0, tone_samples(3200, 0.4), mut out)
+            },
+            .StopTalking => {
+                sut.talking = false
+                let quiet: Vec<f32> = Vec.filled(12_800, 0.0)
+                let _ = feed_audio(mut sut.s, 0, quiet, mut out)
+            },
+            .Answer(job) => sut.finish(job, true, mut out),
+            .Fail(job) => sut.finish(job, false, mut out),
             .PressSilence => sut.s.receive(0, "{\"type\":\"silence\"}", mut out),
-            .ChatChooses => sut.finish(.Chat, true, mut out),
-            .ChatFails => sut.finish(.Chat, false, mut out),
-            .CallAnswers => sut.finish(if sut.find(.First) != 0 { .First } else { .Second }, true, mut out),
-            .CallFails => sut.finish(if sut.find(.First) != 0 { .First } else { .Second }, false, mut out),
-            .SpeechEnds => sut.finish(.Speech, true, mut out),
-            .SpeechFails => sut.finish(.Speech, false, mut out),
             .Stop => sut.s.receive(0, "{\"type\":\"stop\"}", mut out),
             .LateNews => {
                 for entry in sut.gone.clone() {
                     let (job, kind) = entry
-                    sut.answer(job, kind, mut out)
-                    sut.fail_job(job, mut out)
+                    sut.send(job, kind, true, mut out)
+                    sut.send(job, kind, false, mut out)
                 }
                 if !out.is_empty() { sut.disturbed = true }
             },
         }
         sut.take(out)
-        if sut.s.phase is .Over { sut.words.clear() }
     }
 
     fn observe(sut: Self) -> JoinState {
-        let s = join_over()
-        for w in sut.words { s.words.push(w.1) }
-        let expected: Vec<JoinJob> = []
-        for w in sut.words { if w.1 == .Pending { expected.push(.Words) } }
+        let s = join_state(.Over)
         match sut.s.phase {
             .Running(held) => {
                 let c = held.view_of()[0]
@@ -382,17 +363,11 @@ impl verify.Sut<JoinState, JoinAct> for JoinSut {
                     "goodbye" => .Goodbye,
                     _ => .Invalid,
                 }
-                if sut.find(.Chat) != 0 {
-                    expected.push(.Chat)
-                    s.chat = if s.at == .Model { .Current } else { .Old }
-                }
+                s.chat = sut.find(.Chat) != 0
                 if s.at == .Model && sut.asked > 0 { s.turns = sut.asked - 1 }
-                match s.at {
-                    .First => expected.push(.First),
-                    .Second => expected.push(.Second),
-                    .Goodbye => expected.push(.Speech),
-                    _ => {},
-                }
+                s.talking = sut.talking
+                s.words = sut.words.clone()
+                s.kept = sut.kept
                 s.one = c.runner.variable("one") == Option.Some("first")
                 s.two = c.runner.variable("two") == Option.Some("second")
                 if !s.one && c.runner.variable("one") is .Some(_) { s.at = .Invalid }
@@ -401,9 +376,10 @@ impl verify.Sut<JoinState, JoinAct> for JoinSut {
             .Over => {},
             .Waiting { .. } => s.at = .Invalid,
         }
+        // The session fetches what the state says and nothing else, and hangs up once.
+        let jobs = join_jobs(s)
+        let same = sut.live.len() == jobs.len() && jobs.all(|job| sut.find(job) != 0)
         let hang_ups: u64 = if s.at == .Over { 1 } else { 0 }
-        // Nothing is fetched but what the state says, and all of it.
-        let same = sut.live.len() == expected.len() && expected.all(|kind| sut.find(kind) != 0)
         if !same || sut.disturbed || sut.hang_ups != hang_ups { s.at = .Invalid }
         s
     }

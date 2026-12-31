@@ -85,6 +85,9 @@ pub fn Talk.hear(mut t: Talk, now: u64, samples: [f32], mut out: Vec<voice.Actio
     }
 }
 
+/// Whether the caller is speaking right now.
+pub fn Talk.is_hearing(t: Talk) -> bool { t.talking }
+
 /// Goes on without sound: speech under way stops, its recording is thrown away, the silence timer
 /// ends, and audio that waits to be played counts as heard. Audio that comes later starts afresh.
 pub fn Talk.stop_sound(mut t: Talk, now: u64, mut out: Vec<voice.Action>) {
