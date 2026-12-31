@@ -167,6 +167,7 @@ test "datagrams that are too long don't hold up the next one for another turn" {
         defer Loop.close(move l)
         let to = std.sys.SocketAddr.localhost(l.udp_port() ?? 0)
         for size in [3000u64, 3000, 3000, 5] { let _ = std.sys.Net.send_to(client, to, Vec.filled<u8>(size, 7)) ?? 0 }
+        until_all_arrived()?
         let app = UdpSizes { heard: [] }
         let _ = l.turn(mut app)?
         assert app.heard == [5]
@@ -657,13 +658,14 @@ impl App for SlowReply {
     fn closed(mut a: Self, conn: u64, mut io: Io) { a.closed_count += 1 }
 }
 
-/// A link that takes 64 KiB each time the loop finds the socket writable.
+/// A link that takes at most `COMPACT_AT` bytes each time the loop finds the socket writable. The socket below
+/// may take fewer, and then the loop goes on from there.
 priv layer SlowLink: std.sys.Net needs { std.sys.Net } {
     fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
-        if from > 0 { fail std.sys.io(std.sys.IoKind.WouldBlock, "") }
+        if from >= COMPACT_AT { fail std.sys.io(std.sys.IoKind.WouldBlock, "") }
         let part = std.bytes.Bytes.new()
-        part.push_bytes(tx.view_of()[0..std.num.min(tx.len(), 65_536)])
-        std.sys.Net.send_from(fd, part, 0)?
+        part.push_bytes(tx.view_of()[0..std.num.min(tx.len(), COMPACT_AT)])
+        std.sys.Net.send_from(fd, part, from)?
     }
     ..
 }
@@ -827,6 +829,14 @@ test "a half-closed peer still receives the queued reply and one closed notice" 
                 if !alive { break }
                 turns += 1
                 if turns > 5_000 { break }
+            }
+            // The last bytes may still be on their way when the loop has let go of the connection.
+            std.sys.Net.set_nonblocking(client, false)?
+            loop {
+                rx.clear()
+                let n = std.sys.Net.recv_upto(client, mut rx, 65_536)?
+                if n == 0 { break }
+                got += n
             }
             assert got == total
             assert app.closed_count == 1
@@ -1258,6 +1268,15 @@ priv fn turns(mut l: Loop, mut app: Sockets, count: u64) needs { std.sys.Net, st
     for _ in 0..count { let _ = l.turn(mut app)? }
 }
 
+/// Waits until all datagrams sent so far lie in their sockets. macOS delivers them some time after `send_to`
+/// has returned, but in order, so one more that is sent and received here comes last.
+priv fn until_all_arrived() needs { std.sys.Net } fails { std.sys.IoError } {
+    let (fd, port) = bound_client()?
+    defer std.sys.Net.close_quiet(move fd)
+    let _ = std.sys.Net.send_to(fd, here(port), [0])?
+    let _ = next_datagram(fd)?
+}
+
 priv fn here(port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(port) }
 
 priv fn bound_client() -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
@@ -1285,6 +1304,7 @@ test "a socket opened at run time gets its port and its datagrams, and sends fro
         let (socket, port) = app.bound[0]
         assert socket == app.numbers[0] && port > 0
         let _ = std.sys.Net.send_to(client, here(port), [7])?
+        until_all_arrived()?
         turns(mut l, mut app, 2)?
         assert app.heard == [(socket, 7u8)]
         app.orders.push(.SendTo(socket, here(client_port), 8))
@@ -1310,6 +1330,7 @@ test "two sockets don't mix up what they get" {
         let _ = std.sys.Net.send_to(client, here(second_port), [2])?
         let _ = std.sys.Net.send_to(client, here(first_port), [1])?
         let _ = std.sys.Net.send_to(client, here(l.udp_port() ?? 0), [0])?
+        until_all_arrived()?
         turns(mut l, mut app, 3)?
         app.heard.sort_by({ a, b => a.1.cmp(b.1) })
         assert app.heard == [(0u64, 0u8), (first, 1u8), (second, 2u8)]
@@ -1431,6 +1452,7 @@ test "a busy socket doesn't starve a quiet one" {
         let (quiet_socket, quiet) = app.bound[1]
         for _ in 0..100 { let _ = std.sys.Net.send_to(client, here(busy), [1])? }
         let _ = std.sys.Net.send_to(client, here(quiet), [2])?
+        until_all_arrived()?
         let _ = l.turn(mut app)?
         assert app.heard.contains((quiet_socket, 2u8))
         assert app.heard.len() == DATAGRAMS_PER_TURN + 1
