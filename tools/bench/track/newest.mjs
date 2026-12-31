@@ -41,6 +41,7 @@ const LOOK = {
 
 export async function reportNewest() {
   const rivals = Object.entries(LIBRARIES).flatMap(([library, { rivals: names }]) => names.map((rival) => ({ library, rival })));
+  const [out, unknown] = [[], []];
   await Promise.all(rivals.map(async ({ library, rival }) => {
     const { newest, releases } = aboutOf(library, rival);
     const last = Object.keys(releases).at(-1);
@@ -48,9 +49,12 @@ export async function reportNewest() {
     try {
       const there = await LOOK[where](name);
       const isMeasured = where === 'commits' ? there.startsWith(last.split('-').at(-1)) : !isLater(there, last);
+      if (!isMeasured) out.push(`${rival} ${there.slice(0, 12)} (${library})`);
       console.log(`${library}: ${rival} ${isMeasured ? `${last} is the newest` : `${there.slice(0, 12)} is out, ${last} was measured`}`);
     } catch (error) {
+      unknown.push(`${rival} (${library})`);
       console.log(`${library}: ${rival}: ${error.message}`);
     }
   }));
+  console.log(`${out.join(', ') || 'none'} to measure${unknown.length ? `, but ${unknown.join(', ')} couldn't be looked up` : ''}`);
 }

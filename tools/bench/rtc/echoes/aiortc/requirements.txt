@@ -1,4 +1,4 @@
-aiortc==1.18.0
+aiortc==1.18.1
 aioice==0.15.1
 av==19.1.0
 cffi==2.1.1

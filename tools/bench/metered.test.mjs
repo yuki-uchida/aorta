@@ -7,7 +7,7 @@ import { after, test } from 'node:test';
 
 process.env.BENCH_PATIENCE_S = '0';
 const { rounds } = await import('./metered.mjs');
-const { checkSession, counted, readTrials } = await import('./work.mjs');
+const { checkSession, counted, dropHalfLine, readTrials } = await import('./work.mjs');
 
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'metered-'));
 after(() => fs.rmSync(folder, { recursive: true }));
@@ -96,4 +96,13 @@ test('a benchmark that goes through its works in rounds says how many it wants i
 test('a contestant that never does its work gets three times the trials and no more', async () => {
   const rows = await goOn({ trial: async (row) => ({ ...row, failed: 'x' }) });
   assert.equal(rows.length, 9);
+});
+
+test('a line that was cut off while it was written goes away, and the whole ones stay', () => {
+  const file = path.join(folder, 'half.jsonl');
+  for (const [text, whole] of [['{"a":1}\n{"a":', '{"a":1}\n'], ['{"a":1}\n', '{"a":1}\n'], ['{"a"', ''], ['', '']]) {
+    fs.writeFileSync(file, text);
+    dropHalfLine(file);
+    assert.equal(fs.readFileSync(file, 'utf8'), whole);
+  }
 });

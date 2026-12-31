@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './build.mjs';
+import { readComputers } from './computer.mjs';
 import { drawLibrary, drawOverview, drawVersions, effectsOf, figure, THEMES } from './draw.mjs';
 import { readHistory, storyOf } from './history.mjs';
 import { LIBRARIES } from './libraries.mjs';
@@ -28,8 +29,9 @@ function compared({ metrics }, { points, rivals }) {
   });
 }
 
+/** A commit that a later session measured again is no new change. */
 function changesOf(points) {
-  return points.map((point, i) => [point.number, point.date, `[${point.commit}](../../../commit/${point.commit})`, cell([point.change, ...point.also].join('<br>')), effectsOf(point, points[i - 1]).join(', ')]);
+  return points.flatMap((point, i) => (points.findIndex(({ number }) => number === point.number) < i ? [] : [[point.number, point.date, `[${point.commit}](../../../commit/${point.commit})`, cell([point.change, ...point.also].join('<br>')), effectsOf(point, points[i - 1]).join(', ')]]));
 }
 
 function versionsOf(rivals) {
@@ -48,13 +50,13 @@ ${about}
 
 ${picture('benchmark/charts', name, `${title}: our numbers after each change, next to other implementations`)}
 
-The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on ${machine}.
+The median of the five trials that other programs disturbed least, with the lowest and the highest in brackets. Measured on [${machine}](#the-computer).
 
 ${table(['', ...heads], [['**aorta**', ...metrics.map(({ key }) => range(points.at(-1).values[key]))], ...newest], '---:')}
 
 <details><summary>What we changed</summary>
 
-An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A commit that comes twice was measured again in a later session, to compare the next change with it.${attempts ? ` [What we tried and dropped](${attempts}) has the rest.` : ''}
+An effect is named where the trials before and after the change don't overlap. Where a row has several changes, it is that of all of them. A number that comes twice in the chart was measured again in a later session, to compare the next change or new versions of the others with it.${attempts ? ` [What we tried and dropped](${attempts}) has the rest.` : ''}
 
 ${table(['', 'Date', 'Commit', 'Change', 'Effect'], changesOf(points))}
 
@@ -74,6 +76,16 @@ ${table(['', 'Released', 'Effect against the version before', 'Changelog'], vers
 `;
 }
 
+/** One column for each time that a part changed. */
+function computersOf(machines) {
+  const computers = readComputers();
+  return machines.filter((machine) => computers[machine]).map((machine) => {
+    const entries = computers[machine];
+    const parts = Object.keys(entries.at(-1)).filter((part) => part !== 'since');
+    return table(['', ...entries.map(({ since }) => `Since ${since}`)], parts.map((part) => [part, ...entries.map((entry) => cell(entry[part] ?? ''))]));
+  }).join('\n\n');
+}
+
 export function writePages() {
   const known = Object.entries(LIBRARIES).filter(([name]) => readHistory(name).length).map(([name, library]) => ({ name, library, story: storyOf(name) }));
   for (const theme of Object.keys(THEMES)) {
@@ -91,6 +103,12 @@ This page is written by \`node tools/bench/track.mjs\` from [the histories](benc
 aorta is an experiment in a young language, and nobody has audited its cryptography. If you are looking for a library for a commercial product, read this page as a comparison of the others: each part has their languages, licenses and releases, and shows whether new versions got cheaper.
 
 ${picture('benchmark/charts', 'overview', overview)}
+
+## The computer
+
+All numbers of a chart are from one computer. Each session notes what it is made of, and a change gets a column of its own. A program on another processor or system, such as Linux, may do better or worse against the others.
+
+${computersOf([...new Set(known.map(({ story }) => story.machine))])}
 
 ${known.map(({ name, library, story }) => section(name, library, story)).join('\n')}`);
   const readme = path.join(ROOT, 'README.md');
