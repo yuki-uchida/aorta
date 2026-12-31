@@ -1,0 +1,53 @@
+namespace studio
+
+// Each failure switches between a model and a call. Silence at the model
+// starts the same cycle again with the full allowance.
+priv fn retry_flow() -> Flow fails { BadFlow } {
+    Flow.parse(r#"{"version":1,"start":"m","nodes":[
+        {"id":"m","type":"model","instructions":"Ask.","exits":[{"port":"done","label":"Done"}]},
+        {"id":"c","type":"call","method":"GET","url":"http://a/"},
+        {"id":"e","type":"end"}],
+        "edges":[{"from":"m","port":"done","to":"e"},{"from":"m","port":"silence","to":"m"},
+        {"from":"m","port":"failed","to":"c"},{"from":"c","port":"ok","to":"e"},
+        {"from":"c","port":"failed","to":"m"}]}"#, .En)?
+}
+
+test "every retry counts toward the same limit and silence at any model restarts it" {
+    let flow = retry_flow()?
+    // A prefix of failures reaches each waiting state once. Follow both
+    // outgoing edges and check the remaining distance to Broken after a reset.
+    for prefix in 0..20 {
+        let r = Runner.new(flow, Map.new(), .En)?
+        let out: Vec<Step> = []
+        r.start(mut out)
+        for _ in 0..prefix {
+            out.clear()
+            r.handle(.Failed, mut out)
+        }
+        assert out.len() == 1
+        if prefix % 2 == 0 { assert out[0] is .Converse { .. } }
+        else { assert out[0] is .Call { .. } }
+        out.clear()
+        r.handle(.Silence, mut out)
+        if prefix % 2 == 0 {
+            assert out.len() == 1 && out[0] is .Converse { .. }
+        } else {
+            assert out.is_empty()
+        }
+        let spent = if prefix % 2 == 0 { 1 } else { prefix + 1 }
+        for count in spent..20 {
+            out.clear()
+            r.handle(.Failed, mut out)
+            assert out.len() == 1
+            if count % 2 == 1 { assert out[0] is .Call { .. } }
+            else { assert out[0] is .Converse { .. } }
+        }
+        out.clear()
+        r.handle(.Failed, mut out)
+        assert out.len() == 1 && out[0] is .Broken { .. }
+        out.clear()
+        r.handle(.Failed, mut out)
+        r.handle(.Silence, mut out)
+        assert out.is_empty()
+    }
+}

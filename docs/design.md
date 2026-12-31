@@ -15,6 +15,16 @@ Six parts of a voice AI agent, written in Blood, and the apps that join them.
 
 `sh tools/check.sh --rules` checks 1 to 3.
 
+## What the model checks cover
+
+`blood test lib/voice`, `blood test lib/studio` and `blood test lib/rtc` use Blood's `verify` to explore every reachable state of the finite models below. For each transition, `conform` resets the implementation, takes one shortest path to the starting state, then compares the observed state and output after the transition. Both checks require `Proved`. Different histories can lead to the same model state, so this covers only one such history per transition. The randomized tests still exercise longer conversations and a wider range of inputs.
+
+- [Agent](../lib/voice/agent_verify_tests.blood) starts up to two replies of at most one sentence each. It checks interruptions, late reports, audio acceptance and whether each reply ends exactly once. Eventual completion assumes that time continues to advance and the caller supplies ticks.
+- [Runner](../lib/studio/runner_verify_tests.blood) uses a model node with two exits and a limit of two turns. It checks when a choice and its value take effect, including interruptions, late completion and choosing again. A [separate test](../lib/studio/runner_limit_tests.blood) sends silence at each of the 20 positions in a cycle of failing model and call nodes and checks when the runner stops.
+- [Ice](../lib/rtc/ice_verify_tests.blood) follows two addresses in ICE-lite mode. It checks selection, replies and consent as checks, nominations, requests with the wrong password, media and address loss alternate with 10-second ticks.
+- [Peer](../lib/rtc/peer_verify_tests.blood) models one browser's STUN request, three DTLS flights, one audio packet and a timeout at 30 seconds. Separate traces follow an early packet through a complete handshake and repeated audio. It checks that the call connects once before delivering audio, delivers that packet at most once and stays silent after closing.
+- [Inbox](../lib/rtc/sctp_verify_tests.blood) receives three ordered SCTP messages on one stream in all 24 first-arrival orders of four chunks. The middle message spans two chunks and the chunk numbers wrap through zero. It checks delivery order, duplicates and the cumulative and gap acknowledgements after each arrival.
+
 ## Overview
 
 ```

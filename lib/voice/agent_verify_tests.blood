@@ -1,0 +1,517 @@
+/// Proves the reply lifecycle of `voice.Agent` over every order of events in a small scope: two
+/// replies of one sentence each, started by `say` or `ask`, with barge-in, failure, time, and
+/// reports that are old, repeated or early. Each state holds what the last event made the agent
+/// emit, so conformance compares outputs as well as state.
+namespace voice
+
+priv const LIFE_UNIT_NS: u64 = 1_000_000
+priv const LIFE_REPLY_UNITS: u64 = 3
+priv const LIFE_STALL_UNITS: u64 = 2
+priv const LIFE_REPLIES: u64 = 2
+priv const LIFE_SAMPLES: u64 = 2
+priv const LIFE_TEXT: str = "Hello."
+
+@derive(Copy, Eq, Hash)
+priv enum LifePart {
+    Unsent,
+    Speaking,
+    Done,
+    Broken,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct LifeReply {
+    priv id: u64,
+    priv barge_in: bool,
+    priv model_done: bool,
+    priv part: LifePart,
+    priv audio: bool,
+    priv played: u64,
+    priv left: u64,
+}
+
+@derive(Eq, Hash)
+priv enum LifeOut {
+    Ask { reply: u64 },
+    Speak { reply: u64 },
+    Cancel { reply: u64 },
+    Flush { reply: u64 },
+    Finished { reply: u64, heard: str, complete: bool },
+    GaveUp { reply: u64, why: str },
+    Audio { accepted: bool },
+    Unexpected,
+}
+
+/// `learned` is true once a part with audio was done: the agent then knows how fast the voice
+/// speaks and can count a part that is still being synthesized as heard.
+@derive(Eq, Hash)
+priv struct LifeState {
+    priv started: u64,
+    priv learned: bool,
+    priv live: Option<LifeReply>,
+    priv ends: Vec<u64>,
+    priv out: Vec<LifeOut>,
+}
+
+@derive(Copy, Eq)
+priv enum LifeReport {
+    Delta,
+    ModelDone,
+    Audio,
+    PartDone,
+    Played,
+    Failed,
+}
+
+/// `Now` is a report the live reply is waiting for, `Again` one it must ignore, and `Old` one for
+/// a reply that is over.
+@derive(Copy, Eq)
+priv enum LifeAct {
+    Say { barge_in: bool },
+    Ask,
+    Speech,
+    Wait,
+    Now(LifeReport),
+    Again(LifeReport),
+    Old(LifeReport),
+}
+
+@derive(Copy)
+priv struct LifeModel {
+    priv cut_forgets_end: bool = false,
+}
+
+priv fn life_reports() -> Vec<LifeReport> {
+    [.Delta, .ModelDone, .Audio, .PartDone, .Played, .Failed]
+}
+
+priv fn life_start() -> LifeState {
+    LifeState { started: 0, learned: false, live: .None, ends: [0, 0], out: [] }
+}
+
+priv fn life_old_reply(s: LifeState) -> u64 {
+    if s.live is .Some(_) { s.started - 1 } else { s.started }
+}
+
+priv fn life_unheard(r: LifeReply) -> bool {
+    r.audio && r.played < LIFE_SAMPLES
+}
+
+priv fn life_heard(s: LifeState, r: LifeReply) -> str {
+    if r.played == LIFE_SAMPLES && (r.part == .Done || s.learned) { LIFE_TEXT.clone() } else { "" }
+}
+
+priv fn life_end(mut s: LifeState, move last: LifeOut) {
+    let .Some(r) = s.live else { return }
+    s.out.push(last)
+    s.ends[r.id - 1] += 1
+    s.live = .None
+}
+
+priv fn life_abort(mut s: LifeState) {
+    let .Some(r) = s.live else { return }
+    s.out.push(.Cancel { reply: r.id })
+    if life_unheard(r) { s.out.push(.Flush { reply: r.id }) }
+}
+
+priv fn life_cut(m: LifeModel, mut s: LifeState) {
+    let .Some(r) = s.live else { return }
+    life_abort(mut s)
+    let ends = s.ends[r.id - 1]
+    life_end(mut s, .Finished { reply: r.id, heard: life_heard(s, r), complete: false })
+    if m.cut_forgets_end { s.ends[r.id - 1] = ends }
+}
+
+priv fn life_give_up(mut s: LifeState, why: str) {
+    let .Some(r) = s.live else { return }
+    life_abort(mut s)
+    life_end(mut s, .GaveUp { reply: r.id, why: why.clone() })
+}
+
+priv fn life_finish_if_done(mut s: LifeState) {
+    let .Some(r) = s.live else { return }
+    if !r.model_done || r.part == .Speaking || life_unheard(r) { return }
+    life_end(mut s, .Finished { reply: r.id, heard: life_heard(s, r), complete: true })
+}
+
+priv fn life_begin(m: LifeModel, mut s: LifeState, ask: bool, barge_in: bool) {
+    life_cut(m, mut s)
+    s.started += 1
+    let part: LifePart = if ask { .Unsent } else { .Speaking }
+    s.live = .Some(LifeReply { id: s.started, barge_in, model_done: !ask, part, audio: false, played: 0, left: LIFE_REPLY_UNITS })
+    if ask { s.out.push(.Ask { reply: s.started }) } else { s.out.push(.Speak { reply: s.started }) }
+}
+
+/// Whether the live reply `r` still has a use for `report`.
+priv fn life_awaits(r: LifeReply, report: LifeReport) -> bool {
+    match report {
+        .Delta => !r.model_done && r.part == .Unsent,
+        .ModelDone => !r.model_done,
+        .Audio => r.part == .Speaking && !r.audio,
+        .PartDone => r.part == .Speaking,
+        .Played => life_unheard(r),
+        .Failed => true,
+    }
+}
+
+/// Whether the live reply `r` has to ignore `report`. A second delta or audio chunk that it would
+/// take is outside this scope.
+priv fn life_ignores(r: LifeReply, report: LifeReport) -> bool {
+    match report {
+        .Delta => r.model_done,
+        .ModelDone => r.model_done,
+        .Audio | .PartDone => r.part != .Speaking,
+        .Played => true,
+        .Failed => false,
+    }
+}
+
+priv fn life_apply(mut s: LifeState, report: LifeReport) {
+    let .Some(r) = s.live else { return }
+    let next = r
+    match report {
+        .Delta => {
+            next.part = .Speaking
+            next.left = LIFE_REPLY_UNITS
+            s.out.push(.Speak { reply: r.id })
+        },
+        .ModelDone => {
+            next.model_done = true
+            if !life_unheard(next) { next.left = LIFE_REPLY_UNITS }
+        },
+        .Audio => {
+            next.audio = true
+            next.left = LIFE_STALL_UNITS
+            s.out.push(.Audio { accepted: true })
+        },
+        .PartDone => {
+            next.part = .Done
+            if r.audio { s.learned = true }
+            if !life_unheard(next) { next.left = LIFE_REPLY_UNITS }
+        },
+        .Played => {
+            next.played += 1
+            next.left = if life_unheard(next) { LIFE_STALL_UNITS } else { LIFE_REPLY_UNITS }
+        },
+        .Failed => {
+            life_give_up(mut s, "failed")
+            return
+        },
+    }
+    s.live = .Some(next)
+    life_finish_if_done(mut s)
+}
+
+priv fn life_enabled(s: LifeState, a: LifeAct) -> bool {
+    match a {
+        .Say { .. } | .Ask => s.started < LIFE_REPLIES,
+        .Speech | .Wait => true,
+        .Now(report) => s.live is .Some(r) && life_awaits(r, report),
+        .Again(report) => s.live is .Some(r) && life_ignores(r, report),
+        .Old(_) => life_old_reply(s) != 0,
+    }
+}
+
+priv fn life_step(m: LifeModel, before: LifeState, a: LifeAct) -> Option<LifeState> {
+    if !life_enabled(before, a) { return .None }
+    let s = before.clone()
+    s.out.clear()
+    match a {
+        .Say { barge_in } => {
+            life_begin(m, mut s, false, barge_in)
+        },
+        .Ask => {
+            life_begin(m, mut s, true, true)
+        },
+        .Speech => {
+            if s.live is .Some(r) && r.barge_in { life_cut(m, mut s) }
+        },
+        .Wait => {
+            if s.live is .Some(r) {
+                if r.left == 1 {
+                    life_give_up(mut s, "timeout")
+                } else {
+                    let next = r
+                    next.left -= 1
+                    s.live = .Some(next)
+                }
+            }
+        },
+        .Now(report) => life_apply(mut s, report),
+        .Again(report) | .Old(report) => {
+            if report == .Audio { s.out.push(.Audio { accepted: false }) }
+        },
+    }
+    .Some(s)
+}
+
+impl verify.Model<LifeState, LifeAct> for LifeModel {
+    fn init(_m: LifeModel, mut out: Vec<LifeState>) {
+        out.push(life_start())
+    }
+
+    fn actions(_m: LifeModel, s: LifeState, mut out: Vec<LifeAct>) {
+        let all: Vec<LifeAct> = [.Say { barge_in: true }, .Say { barge_in: false }, .Ask, .Speech, .Wait]
+        for report in life_reports() {
+            all.push(.Now(report))
+            all.push(.Again(report))
+            all.push(.Old(report))
+        }
+        for a in all {
+            if life_enabled(s, a) { out.push(a) }
+        }
+    }
+
+    fn step(m: LifeModel, s: LifeState, a: LifeAct) -> Option<LifeState> {
+        life_step(m, s, a)
+    }
+
+    fn check(_m: LifeModel, s: LifeState, mut broken: Vec<verify.FailureId>) {
+        let live: u64 = if s.live is .Some(r) { r.id } else { 0 }
+        for reply in 1..=LIFE_REPLIES {
+            let want: u64 = if reply <= s.started && reply != live { 1 } else { 0 }
+            if s.ends[reply - 1] != want {
+                broken.push(verify.FailureId.invariant("ends", .Custom("one end for each reply that is over")))
+            }
+        }
+        if s.live is .Some(r) {
+            if r.id != s.started || r.left == 0 || r.left > LIFE_REPLY_UNITS {
+                broken.push(verify.FailureId.invariant("live", .Custom("the newest reply, with a deadline ahead")))
+            }
+        }
+        let cancelled: Vec<u64> = []
+        for o in s.out {
+            match o {
+                .Cancel { reply } => cancelled.push(reply),
+                .Speak { reply } | .Ask { reply } => {
+                    if reply != live {
+                        broken.push(verify.FailureId.invariant("work", .Custom("only the live reply gets work")))
+                    }
+                },
+                .Finished { reply, complete, .. } => {
+                    if cancelled.contains(reply) == complete {
+                        broken.push(verify.FailureId.invariant("cancel", .Custom("cancelled exactly when cut short")))
+                    }
+                },
+                .GaveUp { reply, .. } => {
+                    if !cancelled.contains(reply) {
+                        broken.push(verify.FailureId.invariant("cancel", .Custom("work is cancelled before giving up")))
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+}
+
+impl verify.Named<LifeAct> for LifeModel {
+    fn action_name(_m: LifeModel, a: LifeAct) -> str {
+        match a {
+            .Say { barge_in } => "say ${barge_in}",
+            .Ask => "ask",
+            .Speech => "speech",
+            .Wait => "wait",
+            .Now(report) => "now ${life_report_name(report)}",
+            .Again(report) => "again ${life_report_name(report)}",
+            .Old(report) => "old ${life_report_name(report)}",
+        }
+    }
+}
+
+priv fn life_report_name(report: LifeReport) -> str {
+    match report {
+        .Delta => "delta",
+        .ModelDone => "model done",
+        .Audio => "audio",
+        .PartDone => "part done",
+        .Played => "played",
+        .Failed => "failed",
+    }
+}
+
+@derive(Copy, Eq)
+priv enum LifePred {
+    Open { reply: u64 },
+    Over { reply: u64 },
+}
+
+@derive(Copy, Eq)
+priv enum LifeLaw {
+    Time,
+}
+
+impl verify.Temporal<LifeState, LifeAct, LifePred, LifeLaw> for LifeModel {
+    fn holds(_m: LifeModel, p: LifePred, s: LifeState) -> bool {
+        match p {
+            .Open { reply } => s.live is .Some(r) && r.id == reply,
+            .Over { reply } => s.ends[reply - 1] == 1,
+        }
+    }
+
+    fn law(_m: LifeModel, a: LifeAct) -> Option<LifeLaw> {
+        if a == .Wait { .Some(.Time) } else { .None }
+    }
+
+    fn properties(_m: LifeModel, mut props: Vec<verify.Property<LifePred>>, mut fair: Vec<verify.Fairness<LifeLaw>>) {
+        for reply in 1..=LIFE_REPLIES {
+            props.push(.LeadsTo { trigger: .Open { reply }, response: .Over { reply } })
+        }
+        fair.push(.Weak { law: .Time })
+    }
+}
+
+/// The real agent, with the caller's own view of what it reported. `trusts_old` is a broken caller
+/// that sends old reports under the newest reply's number.
+priv struct LifeSut {
+    priv trusts_old: bool,
+    priv agent: Agent,
+    priv now: u64,
+    priv started: u64,
+    priv played: u64,
+    priv ends: Vec<u64>,
+    priv out: Vec<LifeOut>,
+}
+
+priv fn life_agent() -> Agent {
+    Agent.new(Config {
+        reply_timeout_ns: LIFE_REPLY_UNITS * LIFE_UNIT_NS,
+        stall_timeout_ns: LIFE_STALL_UNITS * LIFE_UNIT_NS,
+    })
+}
+
+priv fn life_sut(trusts_old: bool) -> LifeSut {
+    LifeSut { trusts_old, agent: life_agent(), now: 0, started: 0, played: 0, ends: [0, 0], out: [] }
+}
+
+priv fn life_seen(action: Action) -> LifeOut {
+    match action {
+        .Ask { reply, .. } => .Ask { reply },
+        .Speak { reply, part, text } => if part == 0 && text == LIFE_TEXT { .Speak { reply } } else { .Unexpected },
+        .Cancel { reply } => .Cancel { reply },
+        .Flush { reply } => .Flush { reply },
+        .Finished { reply, heard, complete } => .Finished { reply, heard: heard.clone(), complete },
+        .GaveUp { reply, why } => .GaveUp { reply, why: why.clone() },
+        _ => .Unexpected,
+    }
+}
+
+priv fn LifeSut.note(mut sut: LifeSut, actions: Vec<Action>) {
+    for action in actions {
+        let o = life_seen(action)
+        match o {
+            .Finished { reply, .. } | .GaveUp { reply, .. } => {
+                if reply >= 1 && reply <= LIFE_REPLIES { sut.ends[reply - 1] += 1 }
+            },
+            _ => {},
+        }
+        sut.out.push(o)
+    }
+}
+
+priv fn LifeSut.send(mut sut: LifeSut, input: Input) {
+    let actions: Vec<Action> = []
+    sut.agent.handle(sut.now, input, mut actions)
+    sut.note(actions)
+}
+
+priv fn LifeSut.report(mut sut: LifeSut, reply: u64, report: LifeReport, played: u64) {
+    match report {
+        .Delta => sut.send(.Delta { reply, text: "Hello. " }),
+        .ModelDone => sut.send(.ModelDone { reply }),
+        .Audio => {
+            let accepted = sut.agent.audio(sut.now, reply, 0, LIFE_SAMPLES)
+            sut.out.push(.Audio { accepted })
+        },
+        .PartDone => sut.send(.PartDone { reply, part: 0 }),
+        .Played => sut.send(.Played { reply, samples: played }),
+        .Failed => sut.send(.Failed { reply }),
+    }
+}
+
+impl verify.Sut<LifeState, LifeAct> for LifeSut {
+    fn reset(mut sut: LifeSut) {
+        sut.agent = life_agent()
+        sut.now = 0
+        sut.started = 0
+        sut.played = 0
+        sut.ends = [0, 0]
+        sut.out = []
+    }
+
+    fn apply(mut sut: LifeSut, a: LifeAct) fails { verify.Refused } {
+        sut.out.clear()
+        match a {
+            .Say { barge_in } => {
+                sut.started += 1
+                sut.played = 0
+                let actions: Vec<Action> = []
+                sut.agent.say(sut.now, LIFE_TEXT, barge_in, mut actions)
+                sut.note(actions)
+            },
+            .Ask => {
+                sut.started += 1
+                sut.played = 0
+                let actions: Vec<Action> = []
+                sut.agent.ask(sut.now, Prompt { instructions: "", tools: [] }, mut actions)
+                sut.note(actions)
+            },
+            .Speech => sut.send(.SpeechStarted),
+            .Wait => {
+                sut.now += LIFE_UNIT_NS
+                sut.send(.Tick)
+            },
+            .Now(report) => {
+                if report == .Played { sut.played += 1 }
+                sut.report(sut.started, report, sut.played)
+            },
+            .Again(report) => sut.report(sut.started, report, sut.played),
+            .Old(report) => {
+                let live: u64 = if sut.agent.has_reply { 1 } else { 0 }
+                let old = sut.started.saturating_sub(live)
+                let reply = if sut.trusts_old { sut.started } else { old }
+                sut.report(reply, report, LIFE_SAMPLES)
+            },
+        }
+    }
+
+    fn observe(sut: LifeSut) -> LifeState {
+        let a = sut.agent
+        let live: Option<LifeReply> = .None
+        if a.has_reply {
+            let r = a.reply
+            let part: LifePart = if !r.queue.is_empty() || r.parts.len() > 1 {
+                .Broken
+            } else if r.parts.is_empty() {
+                if r.speaking_part is .None { .Unsent } else { .Broken }
+            } else if r.speaking_part is .Some(current) {
+                if current == 0 && !r.parts[0].done { .Speaking } else { .Broken }
+            } else {
+                if r.parts[0].done { .Done } else { .Broken }
+            }
+            let left: u64 = if a.deadline() is .Some(at) { at.saturating_sub(sut.now) / LIFE_UNIT_NS } else { 0 }
+            live = .Some(LifeReply { id: r.id, barge_in: r.barge_in, model_done: r.model_done, part, audio: r.sent == LIFE_SAMPLES, played: r.played, left })
+        }
+        let out = sut.out.clone()
+        if !a.has_reply && a.deadline() is .Some(_) { out.push(.Unexpected) }
+        LifeState { started: a.last_reply, learned: a.finished_samples > 0, live, ends: sut.ends.clone(), out }
+    }
+}
+
+test "every reply ends exactly once in every order of events and the agent does as the model says" {
+    let sp = verify.spec<LifeModel, LifeState, LifeAct>(LifeModel {})
+    let space = sp.explore(.{ name: "voice_reply", deadlock: true })
+    sp.liveness(space, .{ name: "voice_reply" })
+    let sut = life_sut(false)
+    sp.conform(space, mut sut, .{ name: "voice_reply" })
+}
+
+test "the proof catches a lost end and a report that reaches the wrong reply" {
+    let sp = verify.spec<LifeModel, LifeState, LifeAct>(LifeModel {})
+    let space = sp.explore(.{ name: "voice_reply" })
+    let sut = life_sut(true)
+    let lost = verify.spec<LifeModel, LifeState, LifeAct>(LifeModel { cut_forgets_end: true })
+    verify.assert_all_break([
+        verify.breaks("lost_end", lost.try_explore(.{ name: "voice_reply" }).verdict, .{ op: .Some("ends") }),
+        verify.breaks("old_as_current", sp.try_conform(space, mut sut, .{ name: "voice_reply" }), .{}),
+    ])
+}

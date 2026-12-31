@@ -1,0 +1,254 @@
+namespace studio
+
+priv const EXIT_FLOW: str = r#"{
+  "version": 1,
+  "start": "talk",
+  "nodes": [
+    { "id": "talk", "type": "model", "instructions": "ask", "max_turns": 2, "exits": [
+      { "port": "yes", "label": "yes", "description": "agreed", "variables": [ { "name": "pick", "description": "choice" } ] },
+      { "port": "no", "label": "no", "description": "declined", "variables": [ { "name": "pick", "description": "choice" } ] }
+    ] },
+    { "id": "yes", "type": "end", "text": "" },
+    { "id": "no", "type": "end", "text": "" },
+    { "id": "gave_up", "type": "end", "text": "" }
+  ],
+  "edges": [
+    { "from": "talk", "port": "yes", "to": "yes" },
+    { "from": "talk", "port": "no", "to": "no" },
+    { "from": "talk", "port": "silence", "to": "gave_up" },
+    { "from": "talk", "port": "failed", "to": "gave_up" }
+  ]
+}"#
+
+priv const EXIT_MAX_TURNS: u64 = 2
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Choice {
+    Yes,
+    No,
+}
+
+priv fn Choice.port(c: Choice) -> str {
+    match c {
+        .Yes => "yes",
+        .No => "no",
+    }
+}
+
+priv fn pick_value(c: Choice) -> str {
+    match c { .Yes => "agreed", .No => "declined" }
+}
+
+priv fn choice_of(port: str) -> Option<Choice> {
+    match port {
+        "yes" => .Some(.Yes),
+        "no" => .Some(.No),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum ExitAt {
+    Talking,
+    Choosing { choice: Choice, spoken_over: bool },
+    Taken { choice: Choice, pick: Option<Choice> },
+    GaveUp,
+    Invalid,
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Appended {
+    Nothing,
+    Converse,
+    End,
+    Other,
+}
+
+/// `cancelled` is history the runner doesn't keep: the last choice an interruption took back.
+/// It keeps "cut, then a late Said" a state of its own, so conformance replays that path.
+@derive(Copy, Eq, Hash, Show)
+priv struct ExitState {
+    at: ExitAt,
+    turns: u64,
+    cancelled: Option<Choice>,
+    appended: Appended,
+}
+
+@derive(Copy, Eq, Show)
+priv enum ExitAction {
+    Choose { choice: Choice },
+    Said { complete: bool },
+    UserSpeaks,
+}
+
+@derive(Copy)
+priv struct ExitModel {
+    late_said_takes_cancelled: bool = false,
+}
+
+priv fn next_reply(s: ExitState) -> ExitState {
+    if s.turns >= EXIT_MAX_TURNS {
+        return ExitState { at: .GaveUp, turns: 0, cancelled: s.cancelled, appended: .End }
+    }
+    ExitState { at: .Talking, turns: s.turns + 1, cancelled: s.cancelled, appended: .Converse }
+}
+
+impl verify.Model<ExitState, ExitAction> for ExitModel {
+    fn init(_m: Self, mut out: Vec<ExitState>) {
+        out.push(ExitState { at: .Talking, turns: 0, cancelled: .None, appended: .Converse })
+    }
+
+    fn actions(_m: Self, _s: ExitState, mut out: Vec<ExitAction>) {
+        out.push(.Choose { choice: .Yes })
+        out.push(.Choose { choice: .No })
+        out.push(.Said { complete: true })
+        out.push(.Said { complete: false })
+        out.push(.UserSpeaks)
+    }
+
+    fn step(m: Self, s: ExitState, a: ExitAction) -> Option<ExitState> {
+        let ignored = ExitState { at: s.at, turns: s.turns, cancelled: s.cancelled, appended: .Nothing }
+        let next = match s.at {
+            .Talking => match a {
+                .Choose { choice } => ExitState {
+                    at: .Choosing { choice, spoken_over: false }, turns: s.turns, cancelled: s.cancelled, appended: .Nothing,
+                },
+                .UserSpeaks => next_reply(s),
+                .Said { complete } => match s.cancelled {
+                    .Some(choice) if complete && m.late_said_takes_cancelled => ExitState {
+                        at: .Taken { choice, pick: .Some(choice) }, turns: 0, cancelled: s.cancelled, appended: .End,
+                    },
+                    _ => ignored,
+                },
+            },
+            .Choosing { choice, spoken_over } => match a {
+                .Choose { .. } => ignored,
+                .UserSpeaks => ExitState {
+                    at: .Choosing { choice, spoken_over: true }, turns: s.turns, cancelled: s.cancelled, appended: .Nothing,
+                },
+                .Said { complete } => if complete {
+                    ExitState { at: .Taken { choice, pick: .Some(choice) }, turns: 0, cancelled: .None, appended: .End }
+                } else {
+                    let cut = ExitState { at: .Talking, turns: s.turns, cancelled: .Some(choice), appended: .Nothing }
+                    if spoken_over { next_reply(cut) } else { cut }
+                },
+            },
+            .Taken { .. } | .GaveUp | .Invalid => ignored,
+        }
+        .Some(next)
+    }
+
+    fn check(_m: Self, s: ExitState, mut broken: Vec<verify.FailureId>) {
+        if s.at is .Taken { choice, pick } {
+            if s.cancelled is .Some(c) && c == choice {
+                broken.push(verify.FailureId.invariant("said", .Custom("took_cancelled_choice")))
+            }
+            if !(pick is .Some(p) && p == choice) {
+                broken.push(verify.FailureId.invariant("said", .Custom("exit_without_its_value")))
+            }
+        }
+        if s.turns > EXIT_MAX_TURNS {
+            broken.push(verify.FailureId.invariant("speak", .Custom("too_many_turns")))
+        }
+    }
+}
+
+impl verify.Named<ExitAction> for ExitModel {
+    fn action_name(_m: Self, a: ExitAction) -> str {
+        match a {
+            .Choose { .. } => "choose",
+            .Said { .. } => "said",
+            .UserSpeaks => "speak",
+        }
+    }
+}
+
+priv struct ExitSut {
+    start: Runner,
+    r: Runner,
+    cancelled: Option<Choice>,
+    out: Vec<Step>,
+}
+
+priv fn ExitSut.new() -> ExitSut fails { BadFlow, NotRunnable } {
+    let r = Runner.new(Flow.parse(EXIT_FLOW, .Ja)?, Map.new(), .Ja)?
+    ExitSut { start: r.clone(), r, cancelled: .None, out: [] }
+}
+
+priv fn appended_by(out: Vec<Step>) -> Appended {
+    if out.len() == 0 { return .Nothing }
+    if out.len() > 1 { return .Other }
+    match out[0] {
+        .Converse { instructions, exits, .. } => if instructions == "ask" && exits.len() == 2 { .Converse } else { .Other },
+        .End => .End,
+        _ => .Other,
+    }
+}
+
+impl verify.Sut<ExitState, ExitAction> for ExitSut {
+    fn reset(mut sut: Self) {
+        sut.r = sut.start.clone()
+        sut.cancelled = .None
+        sut.out.clear()
+        sut.r.start(mut sut.out)
+    }
+
+    fn apply(mut sut: Self, a: ExitAction) fails { verify.Refused } {
+        sut.out.clear()
+        match a {
+            .Choose { choice } => {
+                let values: Map<str, str> = Map.new()
+                values.insert("pick", pick_value(choice))
+                sut.r.handle(.Exit { port: choice.port(), values }, mut sut.out)
+            },
+            .Said { complete } => {
+                if sut.r.phase is .AwaitModelSaid { .. } {
+                    sut.cancelled = if complete { .None } else { choice_of(sut.r.pending_port) }
+                }
+                sut.r.handle(.Said { complete }, mut sut.out)
+            },
+            .UserSpeaks => sut.r.handle(.UserSaid { text: "wait" }, mut sut.out),
+        }
+    }
+
+    fn observe(sut: Self) -> ExitState {
+        let turns: u64 = match sut.r.phase {
+            .AwaitModel { turns, .. } | .AwaitModelSaid { turns, .. } => turns,
+            _ => 0,
+        }
+        let at: ExitAt = match sut.r.phase {
+            .AwaitModel { .. } => .Talking,
+            .AwaitModelSaid { .. } => match choice_of(sut.r.pending_port) {
+                .Some(choice) => if sut.r.pending_values == [("pick", pick_value(choice))] {
+                    .Choosing { choice, spoken_over: !sut.r.kept.is_empty() }
+                } else { .Invalid },
+                .None => .Invalid,
+            },
+            .Ended => match choice_of(sut.r.node()) {
+                .Some(choice) => {
+                    let matches = sut.r.variable("pick") == .Some(pick_value(choice))
+                    .Taken { choice, pick: if matches { .Some(choice) } else { .None } }
+                },
+                .None => if sut.r.node() == "gave_up" { .GaveUp } else { .Invalid },
+            },
+            _ => .Invalid,
+        }
+        if !(at is .Taken { .. }) && sut.r.variable("pick") is .Some(_) { at = .Invalid }
+        ExitState { at, turns, cancelled: sut.cancelled, appended: appended_by(sut.out) }
+    }
+}
+
+test "the runner takes a model exit only when its own words were said through" {
+    let sp = verify.spec<ExitModel, ExitState, ExitAction>(ExitModel {})
+    let space = sp.explore(.{ name: "model_exit" })
+    let sut = ExitSut.new()?
+    sp.conform(space, mut sut, .{ name: "model_exit" })
+}
+
+test "the model exit invariant catches a late Said that takes a cancelled choice" {
+    let broken = verify.spec<ExitModel, ExitState, ExitAction>(ExitModel { late_said_takes_cancelled: true })
+        .try_explore(.{ name: "model_exit" }).verdict
+    verify.assert_all_break([
+        verify.breaks("late_said", broken, op: .Some("said"), kind: .Some(.Custom("took_cancelled_choice"))),
+    ])
+}
