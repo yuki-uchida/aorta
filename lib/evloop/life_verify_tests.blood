@@ -1,0 +1,410 @@
+/// Checks the life of one connection, from the first attempt until its number is gone, against the
+/// real loop on the simulated network and clock of `std.sim`. The app and the peer send, end, close
+/// and cut the connection in any order, and time may pass at any point.
+namespace evloop
+
+/// One piece the app sends. With `LIFE_MAX_QUEUED` a second one still fits if the peer has taken part
+/// of the first, and else the loop drops the connection.
+priv const LIFE_PIECE: u64 = 2
+priv const LIFE_PIECES: u64 = 2
+priv const LIFE_MAX_QUEUED: u64 = 3
+/// One step of time. A lingering connection ends after one, one that can't send after three.
+priv const LIFE_STEP_NS: u64 = 2_000_000_000
+
+@derive(Copy, Eq, Hash, Show)
+priv enum LifeAt {
+    Start,
+    Dialing,
+    /// Dialing, and to be closed once all is sent.
+    DialingClosing,
+    Open,
+    Closing { heard_end: bool },
+    Lingering,
+    Gone,
+}
+
+@derive(Eq, Hash, Show)
+priv struct LifeState {
+    at: LifeAt,
+    /// The app has heard `connected`.
+    told: bool = false,
+    /// What the peer did before a dial was noticed as ready.
+    said_early: bool = false,
+    ended_early: bool = false,
+    /// Bytes the app has sent and the network has not taken yet.
+    unsent: u64 = 0,
+    /// Bytes the network takes at once.
+    room: u64 = 0,
+    /// Bytes that have reached the peer, and those that have reached the app.
+    got: u64 = 0,
+    heard: u64 = 0,
+    /// Steps of time since the close was asked for or last made progress.
+    waited: u64 = 0,
+    /// The first rule of `life_fault` that is broken.
+    fault: str = "",
+}
+
+@derive(Copy, Eq, Show)
+priv enum LifeAct {
+    /// A peer connects to us.
+    Knock,
+    /// The app dials, and the connection takes time or is there at once. It may send and close in the same
+    /// breath, before it hears `connected`.
+    Dial { at_once: bool, and_close: bool },
+    Ready,
+    Refused,
+    Send,
+    Close,
+    SendAndClose,
+    Abort,
+    PeerSays,
+    PeerEnds,
+    /// The peer asks and ends its side, and the app answers what it hears. All of it in one turn.
+    PeerAsksAndEnds,
+    PeerCuts,
+    /// The network takes one more byte.
+    Room,
+    Wait,
+}
+
+@derive(Copy)
+priv struct LifeModel {
+    /// A wrong model, to see that the check can fail.
+    lingers_for_good: bool = false,
+}
+
+priv fn life_gone(mut s: LifeState) {
+    s = LifeState { at: .Gone, told: s.told, got: s.got, heard: s.heard }
+}
+
+/// Moves what fits to the peer. A close that has nothing left to send goes on.
+priv fn life_flush(mut s: LifeState) {
+    if s.at == .Dialing || s.at == .DialingClosing { return }
+    let taken = std.num.min(s.unsent, s.room)
+    if taken > 0 { s.waited = 0 }
+    s.unsent -= taken
+    s.room -= taken
+    s.got += taken
+    if s.unsent > 0 { return }
+    if s.at == (LifeAt.Closing { heard_end: false }) {
+        s.at = .Lingering
+        s.waited = 0
+    } else if s.at == (LifeAt.Closing { heard_end: true }) {
+        life_gone(mut s)
+    }
+}
+
+priv fn life_send(mut s: LifeState) {
+    if !(s.at is .Open | .Dialing) { return }
+    if s.unsent > 0 && s.unsent + LIFE_PIECE > LIFE_MAX_QUEUED {
+        life_gone(mut s)
+        return
+    }
+    s.unsent += LIFE_PIECE
+    life_flush(mut s)
+}
+
+priv fn life_close(mut s: LifeState) {
+    if s.at == .Dialing {
+        s.at = .DialingClosing
+    } else if s.at == .Open {
+        s.at = .Closing { heard_end: false }
+        life_flush(mut s)
+    }
+}
+
+priv fn life_peer_says(mut s: LifeState) {
+    if s.at == .Open { s.heard += 1 }
+}
+
+priv fn life_peer_ends(mut s: LifeState) {
+    match s.at {
+        .Open | .Closing { .. } => {
+            s.at = .Closing { heard_end: true }
+            life_flush(mut s)
+        },
+        .Lingering => life_gone(mut s),
+        _ => {},
+    }
+}
+
+priv fn life_ready(mut s: LifeState) {
+    let (said, ended) = (s.said_early, s.ended_early)
+    s.said_early = false
+    s.ended_early = false
+    if s.at == .Dialing {
+        s.at = .Open
+        s.told = true
+    } else {
+        s.at = .Closing { heard_end: false }
+    }
+    life_flush(mut s)
+    if said { life_peer_says(mut s) }
+    if ended { life_peer_ends(mut s) }
+}
+
+/// Whether the peer can still send.
+priv fn life_peer_open(s: LifeState) -> bool {
+    match s.at {
+        .Dialing | .DialingClosing => !s.ended_early,
+        .Open | .Closing { heard_end: false } | .Lingering => true,
+        _ => false,
+    }
+}
+
+impl verify.Model<LifeState, LifeAct> for LifeModel {
+    fn init(_m: Self, mut out: Vec<LifeState>) { out.push(LifeState { at: .Start }) }
+
+    fn actions(_m: Self, s: LifeState, mut out: Vec<LifeAct>) {
+        if s.at == .Start {
+            out.push(.Knock)
+            for at_once in [true, false] {
+                for and_close in [true, false] { out.push(.Dial { at_once, and_close }) }
+            }
+            return
+        }
+        let dialing = s.at is .Dialing | .DialingClosing
+        if dialing {
+            out.push(.Ready)
+            out.push(.Refused)
+        }
+        if s.got + s.unsent + LIFE_PIECE <= LIFE_PIECE * LIFE_PIECES {
+            out.push(.Send)
+            out.push(.SendAndClose)
+            if s.at == .Open && s.heard == 0 { out.push(.PeerAsksAndEnds) }
+        }
+        out.push(.Close)
+        out.push(.Abort)
+        if life_peer_open(s) {
+            if s.heard == 0 && !s.said_early { out.push(.PeerSays) }
+            out.push(.PeerEnds)
+        }
+        if !dialing && s.at != .Gone { out.push(.PeerCuts) }
+        if s.room == 0 && s.at != .Gone { out.push(.Room) }
+        out.push(.Wait)
+    }
+
+    fn step(m: Self, before: LifeState, a: LifeAct) -> Option<LifeState> {
+        let s = before.clone()
+        match a {
+            .Knock => s.at = .Open,
+            .Dial { at_once, and_close } => {
+                s.at = if at_once { .Open } else { .Dialing }
+                s.told = at_once && !and_close
+                if and_close {
+                    life_send(mut s)
+                    life_close(mut s)
+                }
+            },
+            .Ready => life_ready(mut s),
+            .Refused | .Abort | .PeerCuts => life_gone(mut s),
+            .Send => life_send(mut s),
+            .Close => life_close(mut s),
+            .SendAndClose => {
+                life_send(mut s)
+                life_close(mut s)
+            },
+            .PeerSays => if s.at is .Dialing | .DialingClosing { s.said_early = true } else { life_peer_says(mut s) },
+            .PeerEnds => if s.at is .Dialing | .DialingClosing { s.ended_early = true } else { life_peer_ends(mut s) },
+            .PeerAsksAndEnds => {
+                life_peer_says(mut s)
+                life_send(mut s)
+                life_peer_ends(mut s)
+            },
+            .Room => {
+                s.room = 1
+                life_flush(mut s)
+            },
+            .Wait => match s.at {
+                .Lingering => if !m.lingers_for_good { life_gone(mut s) },
+                .Closing { .. } | .DialingClosing => {
+                    s.waited += 1
+                    if s.waited == 3 { life_gone(mut s) }
+                },
+                _ => {},
+            },
+        }
+        .Some(s)
+    }
+}
+
+impl verify.Named<LifeAct> for LifeModel {
+    fn action_name(_m: Self, a: LifeAct) -> str { std.text.show(a) }
+}
+
+/// Does what is in `orders` at its next tick, and notes what it hears of its one connection.
+priv struct Puppet {
+    orders: Vec<LifeAct> = [],
+    target: std.sys.SocketAddr,
+    conn: u64 = 0,
+    accepted: u64 = 0,
+    connected: u64 = 0,
+    heard: u64 = 0,
+    closed: u64 = 0,
+    answers: bool = false,
+    /// It heard something at the wrong time or about another connection.
+    confused: bool = false,
+}
+
+priv fn Puppet.note(mut a: Puppet, conn: u64, fits: bool) {
+    if conn != a.conn || a.closed > 0 || !fits { a.confused = true }
+}
+
+impl App for Puppet {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) {
+        if a.conn != 0 { a.confused = true }
+        a.conn = conn
+        a.accepted += 1
+    }
+    fn connected(mut a: Self, conn: u64, mut io: Io) {
+        a.note(conn, a.accepted == 0 && a.connected == 0)
+        a.connected += 1
+    }
+    fn received(mut a: Self, conn: u64, bytes: [u8], mut io: Io) {
+        a.note(conn, a.accepted + a.connected == 1)
+        a.heard += bytes.len()
+        if a.answers { io.send(conn, Vec.filled<u8>(LIFE_PIECE, 1)) }
+    }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        a.note(conn, true)
+        a.closed += 1
+    }
+    fn deadline(a: Self) -> Option<u64> { .Some(0) }
+    fn tick(mut a: Self, mut io: Io) {
+        for order in std.mem.replace<Vec<LifeAct>>(mut a.orders, []) {
+            if order is (.Dial { .. }) { a.conn = io.connect(a.target) }
+            if order is (.Send | .SendAndClose | .Dial { and_close: true, .. }) { io.send(a.conn, Vec.filled<u8>(LIFE_PIECE, 1)) }
+            if order is (.Close | .SendAndClose | .Dial { and_close: true, .. }) { io.close(a.conn) }
+            if order is .Abort { io.abort(a.conn) }
+        }
+    }
+}
+
+/// Lets the loop do all there is to do, also what it puts off for `REST_NS`.
+priv fn life_settle(mut l: Loop, mut app: Puppet) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sim.ClockCtrl } fails { std.sys.IoError } {
+    for _ in 0..2 {
+        for _ in 0..4 { let _ = l.turn(mut app)? }
+        std.sim.ClockCtrl.advance(REST_NS)
+    }
+    for _ in 0..4 { let _ = l.turn(mut app)? }
+}
+
+priv fn life_play(acts: Vec<LifeAct>) -> LifeState needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sim.ClockCtrl, std.sim.TapeCtrl, std.sim.NetCtrl, WireCtrl } fails { std.sys.IoError } {
+    fresh_wires()
+    let l = Loop.open(Config { listen: [here(0)], max_conns: 1, max_queued: LIFE_MAX_QUEUED })?
+    defer close_loop(move l)
+    let server = std.sys.Net.listen(here(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move server)
+    let app = Puppet { target: here(std.sys.Net.local_port(server)?) }
+    let peers = Vec.new_linear<std.os.Fd>()
+    defer close_all_quiet(move peers)
+    let s = LifeState { at: .Start }
+    let cut = false
+    for act in acts {
+        let wires = WireCtrl.get()
+        match act {
+            .Knock => peers.push(std.sys.Net.connect(here(l.ports()[0]), .None)?),
+            .Dial { at_once, .. } => {
+                wires.dial = if at_once { .AtOnce } else { .Open }
+                WireCtrl.set(wires)
+            },
+            .Ready | .Refused => {
+                wires.dial = if act == .Ready { .Ready } else { .Refused }
+                WireCtrl.set(wires)
+            },
+            .PeerSays => std.sys.Net.send(peers[0], [7])?,
+            .PeerEnds => std.sys.Net.shutdown_write(peers[0])?,
+            .PeerAsksAndEnds => {
+                app.answers = true
+                std.sys.Net.send(peers[0], [7])?
+                std.sys.Net.shutdown_write(peers[0])?
+            },
+            .PeerCuts => {
+                std.sim.NetCtrl.reset_socket(peers[0].borrow().raw_fd())?
+                cut = true
+            },
+            .Room => {
+                wires.room += 1
+                WireCtrl.set(wires)
+            },
+            .Wait => std.sim.ClockCtrl.advance(LIFE_STEP_NS),
+            _ => {},
+        }
+        app.orders.push(act)
+        life_settle(mut l, mut app)?
+        if act is (.Dial { .. }) { peers.push(std.sys.Net.accept(server)?) }
+        if !cut { s.got += life_drain(peers[0]) }
+    }
+    s.at = life_at(l.conns[0].state)
+    if s.at is .Dialing | .DialingClosing {
+        s.said_early = acts.contains(.PeerSays)
+        s.ended_early = acts.contains(.PeerEnds)
+    }
+    if s.at != .Gone {
+        s.unsent = l.conns[0].tx.len() - l.conns[0].sent
+        s.room = WireCtrl.get().room
+    }
+    s.told = app.connected == 1
+    s.heard = app.heard
+    if s.at is (.Closing { .. } | .DialingClosing) {
+        s.waited = (CLOSE_TIMEOUT_NS - (l.conns[0].close_at - l.now)) / LIFE_STEP_NS
+    }
+    s.fault = life_fault(l, app, s, cut || life_sees_end(peers[0]))
+    s
+}
+
+priv fn life_at(state: ConnState) -> LifeAt {
+    match state {
+        .Free => .Gone,
+        .Active => .Open,
+        .Connecting => .Dialing,
+        .ConnectingClosing => .DialingClosing,
+        .Closing { heard_end } => .Closing { heard_end },
+        .Lingering => .Lingering,
+        .Udp { .. } => .Start,
+    }
+}
+
+priv fn life_drain(peer: std.os.Fd) -> u64 needs { std.sys.Net } {
+    let rx = std.bytes.Bytes.new()
+    let waiting = std.sys.Net.readable(peer) ?? 0
+    if waiting == 0 { return 0 }
+    std.sys.Net.recv_upto(peer, mut rx, waiting) ?? 0
+}
+
+/// Whether the peer, which has read everything, hears that our side has ended.
+priv fn life_sees_end(peer: std.os.Fd) -> bool needs { std.sys.Net } {
+    let rx = std.bytes.Bytes.new()
+    let end: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(peer, mut rx, 1)
+    end is .Ok(_)
+}
+
+/// The first rule that is broken of those that hold in every state, or nothing.
+priv fn life_fault(l: Loop, app: Puppet, s: LifeState, peer_sees_end: bool) -> str needs { std.sim.NetCtrl } {
+    let gone = s.at == .Gone
+    let count: u64 = if gone { 0 } else { 1 }
+    if app.confused { return "the app heard something at the wrong time" }
+    if app.closed != 1 - count { return "closed comes once, when the connection is gone" }
+    if l.open != count || l.fds[0] is .Some(_) == gone || io_reserve_can_take(l.io) != gone { return "the place is free once the connection is gone" }
+    if std.sim.NetCtrl.open_socket_count() != 3 + count { return "the socket is closed once the connection is gone" }
+    if !l.pending.is_empty() { return "the app has heard everything" }
+    if !(l.listener_state is .Watching) && (gone || s.at == .Lingering) { return "the loop listens when it could let one more in" }
+    if peer_sees_end != (gone || s.at == .Lingering) { return "the peer hears our end when all is sent" }
+    ""
+}
+
+test "a connection lives and ends as the model says, whoever ends it and whenever" {
+    provide { WiredSim } {
+        let differs = first_difference<LifeModel, LifeState, LifeAct>(LifeModel {}, "connection_life", |acts| try life_play(acts))
+        if differs is .Some(_) { let _ = dbg(differs.clone()) }
+        assert differs is .None
+    }
+}
+
+test "the check catches a connection that lingers without end" {
+    provide { WiredSim } {
+        let wrong = LifeModel { lingers_for_good: true }
+        let differs = first_difference<LifeModel, LifeState, LifeAct>(wrong, "connection_life", |acts| try life_play(acts))
+        assert (differs is .Some((way, _, _))) && way[way.len() - 1] == .Wait
+    }
+}

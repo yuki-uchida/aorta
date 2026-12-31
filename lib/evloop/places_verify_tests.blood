@@ -1,0 +1,212 @@
+/// Checks who gets a place when there are only two: peers that knock, dials of the app, and closed
+/// connections that wait for their peer to end its side. Runs the real loop on the simulated network of
+/// `wires_tests.blood`.
+namespace evloop
+
+priv const PLACES: u64 = 2
+priv const PLACES_WAITING: u64 = 2
+/// Two of these steps end a connection that lingers.
+priv const PLACES_STEP_NS: u64 = 1_000_000_000
+
+@derive(Eq, Hash, Show)
+priv struct PlacesState {
+    open: u64 = 0,
+    /// For each connection that lingers, the longest first, the steps of time since it began.
+    lingering: Vec<u64> = [],
+    /// Peers that have knocked and were not let in yet.
+    waiting: u64 = 0,
+    files_out: bool = false,
+    /// The first rule that is broken of those that hold in every state, or nothing.
+    fault: str = "",
+}
+
+@derive(Copy, Eq, Show)
+priv enum PlacesAct {
+    Knock,
+    Dial,
+    /// The app closes or aborts its oldest open connection.
+    Close,
+    Abort,
+    /// The peer of the oldest open connection, or of the one that lingers longest, ends its side.
+    PeerEnds,
+    LingererEnds,
+    /// The OS gives the program no more files, and gives some again.
+    FilesOut,
+    FilesBack,
+    Wait,
+}
+
+@derive(Copy)
+priv struct PlacesModel {
+    /// A wrong model, to see that the check can fail.
+    lingerer_keeps_place: bool = false,
+}
+
+/// Lets peers in while there is a place. One that lingers gives its place up.
+priv fn places_fill(m: PlacesModel, mut s: PlacesState) {
+    while s.waiting > 0 && !s.files_out && s.open < PLACES {
+        if s.open + s.lingering.len() == PLACES {
+            if m.lingerer_keeps_place { return }
+            let _ = s.lingering.try_remove(0)
+        }
+        s.open += 1
+        s.waiting -= 1
+    }
+}
+
+impl verify.Model<PlacesState, PlacesAct> for PlacesModel {
+    fn init(_m: Self, mut out: Vec<PlacesState>) { out.push(PlacesState {}) }
+
+    fn actions(_m: Self, s: PlacesState, mut out: Vec<PlacesAct>) {
+        if s.waiting < PLACES_WAITING { out.push(.Knock) }
+        if s.open > 0 {
+            out.push(.Close)
+            out.push(.Abort)
+            out.push(.PeerEnds)
+        }
+        if !s.lingering.is_empty() { out.push(.LingererEnds) }
+        out.push(.Dial)
+        out.push(if s.files_out { .FilesBack } else { .FilesOut })
+        out.push(.Wait)
+    }
+
+    fn step(m: Self, before: PlacesState, a: PlacesAct) -> Option<PlacesState> {
+        let s = before.clone()
+        match a {
+            .Knock => s.waiting += 1,
+            .Dial => if !s.files_out && s.open + s.lingering.len() < PLACES { s.open += 1 },
+            .Close => {
+                s.open -= 1
+                s.lingering.push(0)
+            },
+            .Abort | .PeerEnds => s.open -= 1,
+            .LingererEnds => { let _ = s.lingering.try_remove(0) },
+            .FilesOut => s.files_out = true,
+            .FilesBack => s.files_out = false,
+            .Wait => {
+                let left: Vec<u64> = []
+                for age in s.lingering { if age == 0 { left.push(1) } }
+                s.lingering = move left
+            },
+        }
+        places_fill(m, mut s)
+        .Some(s)
+    }
+}
+
+/// Does what is in `orders` at its next tick and keeps the numbers of its connections.
+priv struct Host {
+    orders: Vec<PlacesAct> = [],
+    target: std.sys.SocketAddr,
+    /// All connections it ever had, the oldest first, and those of them that are gone.
+    conns: Vec<u64> = [],
+    gone: Vec<u64> = [],
+    ordered: Vec<u64> = [],
+    broken: bool = false,
+}
+
+priv fn Host.add(mut a: Host, conn: u64) {
+    // Whoever takes a place comes after the app has heard that it is free.
+    if a.conns.contains(conn) || a.conns.len() - a.gone.len() >= PLACES { a.broken = true }
+    a.conns.push(conn)
+}
+
+/// The place in `conns` of the oldest connection that is still there, among those the app has ended or the others.
+priv fn Host.oldest(a: Host, ended: bool) -> Option<u64> {
+    for i in 0..a.conns.len() {
+        if !a.gone.contains(a.conns[i]) && a.ordered.contains(a.conns[i]) == ended { return .Some(i) }
+    }
+    .None
+}
+
+impl App for Host {
+    fn accepted(mut a: Self, conn: u64, listener: u64, mut io: Io) { a.add(conn) }
+    fn connected(mut a: Self, conn: u64, mut io: Io) { a.add(conn) }
+    fn closed(mut a: Self, conn: u64, mut io: Io) {
+        if a.gone.contains(conn) { a.broken = true }
+        // A dial that fails was never told of as connected.
+        if a.conns.contains(conn) { a.gone.push(conn) }
+    }
+    fn deadline(a: Self) -> Option<u64> { .Some(0) }
+    fn tick(mut a: Self, mut io: Io) {
+        for order in std.mem.replace<Vec<PlacesAct>>(mut a.orders, []) {
+            if order == .Dial { let _ = io.connect(a.target) }
+            if !(order is .Close | .Abort) { continue }
+            let .Some(at) = a.oldest(false) else { continue }
+            let conn = a.conns[at]
+            a.ordered.push(conn)
+            if order == .Close { io.close(conn) } else { io.abort(conn) }
+        }
+    }
+}
+
+priv fn places_play(acts: Vec<PlacesAct>) -> PlacesState needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sim.ClockCtrl, std.sim.TapeCtrl, std.sim.NetCtrl, WireCtrl } fails { std.sys.IoError } {
+    fresh_wires()
+    let l = Loop.open(Config { listen: [here(0)], max_conns: PLACES })?
+    defer close_loop(move l)
+    let server = std.sys.Net.listen(here(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move server)
+    let app = Host { target: here(std.sys.Net.local_port(server)?) }
+    // The other ends, in the order of `Host.conns`. A dial never overtakes a peer that waits: it fails then.
+    let peers = Vec.new_linear<std.os.Fd>()
+    defer close_all_quiet(move peers)
+    for act in acts {
+        match act {
+            .Knock => peers.push(std.sys.Net.connect(here(l.ports()[0]), .None)?),
+            .PeerEnds => if app.oldest(false) is .Some(at) { std.sys.Net.shutdown_write(peers[at])? },
+            .LingererEnds => if app.oldest(true) is .Some(at) { std.sys.Net.shutdown_write(peers[at])? },
+            .FilesOut => WireCtrl.set(Wires { files_out: true }),
+            .FilesBack => {
+                WireCtrl.set(Wires {})
+                std.sim.ClockCtrl.advance(ACCEPT_RETRY_NS)
+            },
+            .Wait => std.sim.ClockCtrl.advance(PLACES_STEP_NS),
+            _ => {},
+        }
+        app.orders.push(act)
+        let known = app.conns.len()
+        for _ in 0..6 { let _ = l.turn(mut app)? }
+        if act == .Dial && app.conns.len() > known { peers.push(std.sys.Net.accept(server)?) }
+    }
+    places_seen(l, app, peers.len())
+}
+
+priv fn places_seen(l: Loop, app: Host, peers: u64) -> PlacesState needs { WireCtrl } {
+    let s = PlacesState { waiting: peers - app.conns.len(), files_out: WireCtrl.get().files_out }
+    for c in l.conns {
+        match c.state {
+            .Free => {},
+            .Lingering => s.lingering.push((LINGER_NS - (c.close_at - l.now)) / PLACES_STEP_NS),
+            _ => s.open += 1,
+        }
+    }
+    s.lingering.sort_by({ a, b => b.cmp(a) })
+    s.fault = places_fault(l, app, s)
+    s
+}
+
+priv fn places_fault(l: Loop, app: Host, s: PlacesState) -> str {
+    let used = s.open + s.lingering.len()
+    let free = l.io.reserve.free.len() + PLACES - l.io.reserve.next_slot
+    if app.broken { return "the app hears that a connection is gone once, and before another has its place" }
+    if app.conns.len() - app.gone.len() != used { return "the app knows the connections there are" }
+    if l.open != used || free + used != PLACES { return "every place is taken or free" }
+    if !(l.listener_state is .Watching) && !s.files_out && s.open < PLACES { return "the loop listens when it could let one more in" }
+    ""
+}
+
+test "a free place goes to whoever waits, and one that lingers gives its place up" {
+    provide { WiredSim } {
+        let differs = first_difference<PlacesModel, PlacesState, PlacesAct>(PlacesModel {}, "places", |acts| try places_play(acts))
+        if differs is .Some(_) { let _ = dbg(differs.clone()) }
+        assert differs is .None
+    }
+}
+
+test "the check catches a peer that waits though a connection only lingers" {
+    provide { WiredSim } {
+        let wrong = PlacesModel { lingerer_keeps_place: true }
+        let differs = first_difference<PlacesModel, PlacesState, PlacesAct>(wrong, "places", |acts| try places_play(acts))
+        assert (differs is .Some((_, want, .Ok(seen)))) && want.waiting == 1 && seen.waiting == 0
+    }
+}
