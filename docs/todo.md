@@ -12,6 +12,7 @@ Weak points that design discussions and reviews found and that we put off. The o
 - ICE servers for the browser's side of a call, and an address to announce that isn't the one we listen at. Now a builder behind a router needs `--turn`, and a browser that may use only a TURN server can't call.
 - Treat a node of an unknown `type` as a problem of that node, so that the file still opens.
 - Write down why a flow couldn't be saved. Once, on a busy computer, every save in a test failed from one moment on, and nothing said why. It didn't happen again in 40 more runs.
+- After any error the try-out page says "Stopped on an error" (`lib/studio/editor/js/tryout.js`), even when the conversation goes on, such as after one lost transcription. Let `Session` say whether the error ended it.
 - An exit that can be taken from anywhere, such as "cancel at any time". Handing over to a person. Detecting an answering machine. Flows as parts of other flows.
 
 ## voice

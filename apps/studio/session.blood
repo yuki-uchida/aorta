@@ -51,6 +51,8 @@ priv struct Conversation {
     voice_on: bool,
     /// How long the current node waits for the caller to speak, while it does.
     silence_ns: Option<u64>,
+    /// The reply the current node waits for, until it ends.
+    awaited: Option<u64>,
     real_calls: bool,
     last_node: str,
     last_vars_msg: str,
@@ -151,7 +153,10 @@ pub fn Session.voice(mut s: Session, now: u64, on: bool, mut out: Vec<Want>) {
                         c[0].voice_on = true
                         c[0].expect_words(now)
                     },
-                    .Some(why) => c[0].fail_runner(now, why, mut out),
+                    .Some(why) => {
+                        c[0].report_error(why, mut out)
+                        if c[0].waits_for_words() { c[0].feed_runner(now, .Failed, mut out) }
+                    },
                 }
             }
             s.put_conv(move held)
@@ -262,6 +267,7 @@ priv fn Session.start(
         next_job: 1,
         voice_on,
         silence_ns: .None,
+        awaited: .None,
         real_calls,
         last_node: "",
         last_vars_msg: write_variables(Map.new()),
@@ -413,10 +419,12 @@ priv fn Conversation.apply_step(mut c: Conversation, now: u64, step: studio.Step
         .Listen { silence_ms } | .Converse { silence_ms, .. } => .Some(ms_to_ns(silence_ms)),
         _ => .None,
     }
+    c.awaited = .None
     match step {
         .Say { text, barge_in } => {
             let actions: Vec<voice.Action> = []
             c.talk.say(now, text, barge_in, mut actions)
+            c.awaited = newest_reply(actions)
             c.apply_actions(now, actions, mut out)
         },
         .Listen { .. } => {
@@ -434,6 +442,7 @@ priv fn Conversation.apply_step(mut c: Conversation, now: u64, step: studio.Step
             }
             let actions: Vec<voice.Action> = []
             c.talk.ask(now, voice.Prompt { instructions: instructions.clone(), tools }, mut actions)
+            c.awaited = newest_reply(actions)
             c.expect_words(now)
             c.apply_actions(now, actions, mut out)
         },
@@ -470,6 +479,25 @@ priv fn Conversation.apply_step(mut c: Conversation, now: u64, step: studio.Step
     }
 }
 
+/// The reply that `actions` begin. What comes before it ends an older one.
+priv fn newest_reply(actions: [voice.Action]) -> Option<u64> {
+    let newest: Option<u64> = .None
+    for action in actions {
+        match action {
+            .Ask { reply, .. } | .Speak { reply, .. } | .Finished { reply, .. } => newest = .Some(reply),
+            _ => {},
+        }
+    }
+    newest
+}
+
+/// Whether `reply` was the one the current node waits for. The end of an older one is no news to the runner.
+priv fn Conversation.stop_awaiting(mut c: Conversation, reply: u64) -> bool {
+    if c.awaited != Option.Some(reply) { return false }
+    c.awaited = .None
+    true
+}
+
 /// Starts the silence timer of the current node. By text nobody is hurried.
 priv fn Conversation.expect_words(mut c: Conversation, now: u64) {
     if c.voice_on && c.silence_ns is .Some(ns) { c.talk.expect(now, ns) }
@@ -501,8 +529,9 @@ priv fn Conversation.apply_action(mut c: Conversation, now: u64, action: voice.A
         .Speak { reply, part, text } => c.start_speak(now, reply, part, text, mut out),
         .Cancel { reply } => c.drop_jobs_for_reply(reply, mut out),
         .Flush { .. } => {},
-        .Finished { complete, .. } => c.feed_runner(now, .Said { complete }, mut out),
-        .GaveUp { why, .. } => {
+        .Finished { reply, complete, .. } => if c.stop_awaiting(reply) { c.feed_runner(now, .Said { complete }, mut out) },
+        .GaveUp { reply, why } => {
+            if !c.stop_awaiting(reply) { return }
             // `fail_reply` has told the page about every other reason.
             if why == "timeout" {
                 c.report_error(studio.in_language(c.language, "The reply timed out.", "返答が時間切れになりました。"), mut out)
@@ -824,9 +853,22 @@ priv fn Conversation.fail_reply(mut c: Conversation, now: u64, reply: u64, why: 
     c.apply_actions(now, actions, mut out)
 }
 
+/// Whether the current node waits for the caller's words, and not for a reply to end.
+priv fn Conversation.waits_for_words(c: Conversation) -> bool { c.silence_ns is .Some(_) && c.awaited is .None }
+
+/// Lost words fail a node that waits for words, unless there are others: understood before, still being
+/// transcribed, or just being said.
 priv fn Conversation.fail_transcribe(mut c: Conversation, now: u64, reply: u64, why: str, mut out: Vec<Want>) {
-    c.fail_reply(now, reply, why, mut out)
-    if !c.ended { c.feed_runner(now, .Failed, mut out) }
+    c.report_error(why, mut out)
+    let transcribing = c.talk.is_hearing()
+    for id in c.jobs.keys_view() {
+        if c.jobs.get_view(id) is .Some(job) && job is .Transcribe { .. } { transcribing = true }
+    }
+    let fails = c.waits_for_words() && !transcribing
+    let actions: Vec<voice.Action> = []
+    c.talk.handle(now, .Failed { reply }, mut actions)
+    if fails && actions.is_empty() { c.feed_runner(now, .Failed, mut out) }
+    c.apply_actions(now, actions, mut out)
 }
 
 priv fn Conversation.fail_runner(mut c: Conversation, now: u64, why: str, mut out: Vec<Want>) {

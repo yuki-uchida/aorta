@@ -1471,3 +1471,118 @@ test "English session refusals, timeouts and tool results are written in English
     assert has_drop(out, second)
     assert tell_has(out, "Speech recognition timed out.")
 }
+
+priv const FLOW_TWO_CALLS: str = r#"{
+  "version": 1, "name": "two calls", "start": "a",
+  "nodes": [
+    { "id": "a", "type": "call", "method": "POST", "url": "http://localhost:9000/first",
+      "headers": [], "body": "{}", "timeout_ms": 60000,
+      "save": [ { "variable": "one", "path": "id" } ] },
+    { "id": "b", "type": "call", "method": "POST", "url": "http://localhost:9000/second",
+      "headers": [], "body": "{}", "timeout_ms": 60000,
+      "save": [ { "variable": "two", "path": "id" } ] },
+    { "id": "end", "type": "end", "text": "two={{two}}" }
+  ],
+  "edges": [
+    { "from": "a", "port": "ok", "to": "b" },
+    { "from": "a", "port": "failed", "to": "b" },
+    { "from": "b", "port": "ok", "to": "end" },
+    { "from": "b", "port": "failed", "to": "end" }
+  ]
+}"#
+
+priv fn call_jobs(out: Vec<Want>) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for w in out {
+        match w {
+            .Fetch { job, service, .. } => if service is .None { found.push(job) },
+            _ => {},
+        }
+    }
+    found
+}
+
+test "a failed transcription does not end a call that is still running" {
+    let s = Session.new(settings_voice(), .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_TWO_CALLS, "{}", true), mut out)
+    let now = feed_audio(mut s, 0, utterance_audio(), mut out)
+    let tr = job_for(out, .Transcribe) ?? 0
+    assert tr > 0
+    s.fetched(now, tr, .Failed { why: "HTTP 500" }, mut out)
+    assert call_jobs(out).len() == 1
+
+    feed_json(mut s, now, call_jobs(out)[0], "{\"id\":\"FIRST\"}", mut out)
+    assert call_jobs(out).len() == 2
+    feed_json(mut s, now, call_jobs(out)[1], "{\"id\":\"SECOND\"}", mut out)
+    assert tell_has(out, "two=SECOND")
+}
+
+test "words that were understood count although others are lost" {
+    // The order in which the three transcriptions end. Only the first is understood.
+    let orders: Vec<Vec<u64>> = [[0, 1, 2], [1, 0, 2], [1, 2, 0], [2, 1, 0]]
+    for order in orders {
+        let s = Session.new(settings_voice(), .En)
+        let out: Vec<Want> = []
+        s.voice(0, true, mut out)
+        s.receive(0, start_msg(FLOW_LISTEN_SAY, "{}", false), mut out)
+        let jobs: Vec<u64> = []
+        for _ in 0..3 {
+            let _ = feed_audio(mut s, 0, utterance_audio(), mut out)
+            jobs.push(last_job_for(out, .Transcribe) ?? 0)
+        }
+        for i in order {
+            assert !has_hangup(out) && !tell_has(out, "さようなら")
+            if i == 0 {
+                feed_json(mut s, 0, jobs[i], "{\"text\":\"hello\"}", mut out)
+            } else {
+                s.fetched(0, jobs[i], .Failed { why: "HTTP 500" }, mut out)
+            }
+        }
+        assert tell_has(out, "\"text\":\"hello\"") && tell_has(out, "さようなら")
+        assert !has_hangup(out)
+    }
+}
+
+test "the end of a reply that was cut is not the end of the next one" {
+    let s = Session.new(settings_voice(), .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_MODEL, "{}", false), mut out)
+    assert job_for(out, .Chat) is .Some(_)
+    s.receive(10, "{\"type\":\"silence\"}", mut out)
+    assert job_for(out, .Speak) is .Some(_)
+    assert !has_hangup(out)
+}
+
+test "an exit is taken back when the caller interrupts the words that go with it" {
+    let s = Session.new(settings_voice(), .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(FLOW_MODEL, "{}", false), mut out)
+    feed_sse(mut s, 0, job_for(out, .Chat) ?? 0, SSE_MODEL, mut out)
+    assert job_for(out, .Speak) is .Some(_)
+    let _ = feed_audio(mut s, 0, utterance_audio(), mut out)
+    assert !tell_has(out, "2026-12-28")
+    assert !has_hangup(out)
+}
+
+test "a sentence that comes out empty does not stop the flow" {
+    let flow = r#"{ "version": 1, "start": "s", "inputs": [ { "name": "greeting", "example": "" } ],
+      "nodes": [ { "id": "s", "type": "say", "text": "{{greeting}}" }, { "id": "l", "type": "listen", "variable": "x" }, { "id": "e", "type": "end" } ],
+      "edges": [ { "from": "s", "port": "next", "to": "l" }, { "from": "l", "port": "next", "to": "e" } ] }"#
+    let s = Session.new(settings_none(), .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(flow, "{\"greeting\":\"\"}", false), mut out)
+    assert tell_has(out, "\"type\":\"listen\"")
+}
+
+test "a microphone that can't be used does not end a call that is still running" {
+    let s = Session.new(settings_none(), .En)
+    let out: Vec<Want> = []
+    s.receive(0, start_msg(FLOW_TWO_CALLS, "{}", true), mut out)
+    s.voice(0, true, mut out)
+    assert tell_has(out, "\"type\":\"error\"")
+    assert call_jobs(out).len() == 1
+}
