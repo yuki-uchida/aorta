@@ -129,7 +129,14 @@ node tools/e2e/dtls_openssl.mjs    # checks DTLS against OpenSSL
 
 We test on Windows 11 with Chrome. We have not run it on Linux or macOS yet.
 
-The cryptography has not been audited. Do not use it where the public can reach it.
+## Security
+
+aortum uses Blood's standard library for cryptography and includes its own implementations of AES-CM and P-256.
+
+- The cryptographic implementations have not undergone an independent security audit.
+- aortum does not claim FIPS 140-3 validation or JCMVP certification.
+
+Do not use aortum in publicly accessible deployments.
 
 ## License
 
