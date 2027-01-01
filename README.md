@@ -2,6 +2,14 @@
 
 The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/blood): a runtime, HTTP and WebSocket, WebRTC, audio processing, a conversation engine and a visual builder.
 
+> [!WARNING]
+> aortum is a research project. **Do not use it in production or expose it to the public internet.**
+>
+> aortum uses Blood's standard library for cryptography and includes its own implementations of DTLS, AES-CM and P-256.
+>
+> - The cryptographic implementations have not undergone an independent security audit.
+> - aortum does not claim FIPS 140-3 validation or JCMVP certification.
+
 - **Pure Blood.** No C code and no FFI. Only the pages that run in a browser are HTML, CSS and JavaScript, and they use no outside library either.
 - **No dependencies.** The libraries need nothing but Blood's standard library, which also has the building blocks of the cryptography, such as AES, SHA-256 and X25519. There is nothing else to download, to review or to keep up to date.
 - **Sans-I/O.** Five of the six libraries never touch the network, the clock, the files or a source of randomness. Their packages have no right to, and no function asks its caller for it. You pass in the bytes that arrived and the time, and get back the bytes to send and what happened. So they fit any runtime, and their tests need no sockets and no waiting. `evloop` is the one that talks to the OS.
@@ -128,15 +136,6 @@ node tools/e2e/dtls_openssl.mjs    # checks DTLS against OpenSSL
 ```
 
 We test on Windows 11 with Chrome. We have not run it on Linux or macOS yet.
-
-## Security
-
-aortum uses Blood's standard library for cryptography and includes its own implementations of AES-CM and P-256.
-
-- The cryptographic implementations have not undergone an independent security audit.
-- aortum does not claim FIPS 140-3 validation or JCMVP certification.
-
-Do not use aortum in publicly accessible deployments.
 
 ## License
 
