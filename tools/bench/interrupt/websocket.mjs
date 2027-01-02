@@ -15,10 +15,10 @@ const nowUs = () => Math.round(performance.now() * 1000);
 /** One call that says what `mic` has. It resolves to what was heard, and when. */
 function call(how, i, mic, seconds, errors) {
   const last = mic.pcm.length / FRAME - 1;
-  const trace = { rate: how.rate, live: false, events: [], lost: 0 };
+  const trace = { rate: how.rate, live: false, events: [] };
   const begin = performance.now();
   let end = begin + seconds * 1000;
-  let [at, sent, first, heardAt, timer] = [0, 0, 0, null, null];
+  let [at, sent, first, heardAt] = [0, 0, Infinity, null];
 
   function send(now) {
     ws.send(how.pack(mic.pcm.subarray(at * FRAME, (at + 1) * FRAME)));
@@ -35,6 +35,11 @@ function call(how, i, mic, seconds, errors) {
   const ws = new WebSocket(how.url(i));
   ws.binaryType = 'arraybuffer';
   return new Promise((resolve) => {
+    const timer = setInterval(() => {
+      const now = performance.now();
+      while (now >= first + sent * FRAME_MS) send(now);
+      if (now >= end) finish();
+    }, TICK_MS);
     const finish = () => {
       clearInterval(timer);
       ws.onclose = null;
@@ -45,11 +50,6 @@ function call(how, i, mic, seconds, errors) {
     ws.onopen = () => {
       how.start(ws);
       first = performance.now();
-      timer = setInterval(() => {
-        const now = performance.now();
-        while (now >= first + sent * FRAME_MS) send(now);
-        if (now >= end) finish();
-      }, TICK_MS);
     };
     ws.onmessage = ({ data }) => {
       const at_us = nowUs();
@@ -73,5 +73,7 @@ export async function callAll(kind, url, calls, seconds, mic) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [kind, url, calls, seconds] = process.argv.slice(2);
   console.log('ready');
-  console.log(JSON.stringify(await callAll(kind, url, Number(calls), Number(seconds), microphoneOf(...utterances()))));
+  const found = await callAll(kind, url, Number(calls), Number(seconds), microphoneOf(...utterances()));
+  // A contestant that doesn't hang up would keep this program alive.
+  process.stdout.write(`${JSON.stringify(found)}\n`, () => process.exit(0));
 }

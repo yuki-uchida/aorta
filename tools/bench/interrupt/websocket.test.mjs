@@ -100,6 +100,15 @@ test('calls over WebSocket', { concurrency: true }, async (t) => {
   });
 });
 
+test('a call that is never answered ends in time', async () => {
+  const server = http.createServer().on('upgrade', () => {});
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const found = await callAll('pipecat', `ws://127.0.0.1:${server.address().port}`, 1, 0.3, microphoneOf(A, B));
+  assert.match(verdict(found).failed, /no answer/);
+  server.closeAllConnections();
+  server.close();
+});
+
 test('the frames that a caller repeats are silent, and B begins right after the first of them', () => {
   const { pcm, askFrames } = microphoneOf(A, B);
   const quiet = (frame) => pcm.subarray(frame * FRAME, (frame + 1) * FRAME).every((x) => Math.abs(x) <= 6);

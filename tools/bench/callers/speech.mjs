@@ -49,6 +49,12 @@ export function microphone() {
   return { pcm: inRoom(pcm), askFrames: said.length / FRAME };
 }
 
+/** Writes what `microphone` returns to files in `folder`, for the callers that are not JavaScript. */
+export function writeMicrophone(folder, { pcm, askFrames }) {
+  fs.writeFileSync(inWork(folder, 'mic.pcm'), pcm);
+  fs.writeFileSync(inWork(folder, 'ask_frames.txt'), String(askFrames));
+}
+
 /** Follows one call: how long after each question the answer began, and how much of it came. */
 export class Turns {
   asked = 0;

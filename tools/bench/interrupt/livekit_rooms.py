@@ -65,7 +65,7 @@ async def call(i):
     # The assistant comes into the room after the caller, and would miss the first words.
     await asyncio.wait_for(joined.wait(), SECONDS)
 
-    trace = {"rate": RATE, "live": True, "events": ear.events, "lost": 0}
+    trace = {"rate": RATE, "live": True, "events": ear.events}
     first, sent, at, last = now(), 0, 0, len(mic) - 1
     while now() < end:
         await asyncio.sleep(max(0, first + sent * FRAME_S - now()))

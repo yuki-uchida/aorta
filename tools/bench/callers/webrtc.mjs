@@ -1,8 +1,7 @@
 // node webrtc.mjs KIND URL CALLS SECONDS : calls over WebRTC, each a `caller` process of its own. The last line on stdout is JSON.
-import { spawn } from 'node:child_process';
-import { inWork, median, sleep } from '../work.mjs';
+import { median, sleep } from '../work.mjs';
 import { PERIOD_MS } from './speech.mjs';
-import { openBridge } from './bridge.mjs';
+import { callOnce, openBridge } from './bridge.mjs';
 
 const [kind, url] = process.argv.slice(2);
 const [calls, seconds] = process.argv.slice(4).map(Number);
@@ -13,12 +12,8 @@ console.log('ready');
 
 async function call(i) {
   await sleep((i * PERIOD_MS) / calls);
-  const left = String(Math.round((end - performance.now()) / 1000));
-  const caller = spawn(inWork('agent/bin/load.exe'), [bridge.port, '/', left, inWork('agent/sound/mic.opus_packets')], { stdio: ['ignore', 'pipe', 'inherit'] });
-  let out = '';
-  caller.stdout.on('data', (part) => { out += part; });
-  await new Promise((resolve) => caller.on('exit', resolve));
-  const result = JSON.parse(out);
+  const left = Math.round((end - performance.now()) / 1000);
+  const result = await callOnce(bridge.port, left, 'agent/sound/mic.opus_packets');
   if (result.error) errors.push(`call ${i}: ${result.error}`);
   return result;
 }

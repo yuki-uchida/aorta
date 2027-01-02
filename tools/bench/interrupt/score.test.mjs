@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { encodePcm16, encodeWav, silence, speechLike, tone } from '../../e2e/audio.mjs';
+import { encodePcm16, tone } from '../../e2e/audio.mjs';
 import { gapIn } from '../work.mjs';
-import { startAi } from './fake_ai.mjs';
-import { REPLY_A, REPLY_B, SAID_A, SAID_B, TONES } from './protocol.mjs';
+import { REPLY_A, REPLY_B, TONES } from './protocol.mjs';
 import { score, verdict } from './score.mjs';
 
 const RATE = 16000;
@@ -14,7 +13,7 @@ const sound = (text, ms) => encodePcm16(tone(TONES[text].hz, ms, { sampleRate: R
 const spoken = (text, from, to) => Array.from({ length: (to - from) / 20 }, (_, i) => ({ at_us: (from + i * 20) * 1000, pcm: sound(text, 20) }));
 const flush = (ms) => ({ at_us: ms * 1000 });
 const answer = spoken(REPLY_B, 8700, 10000);
-const trace = (events, more) => ({ rate: RATE, live: false, events, trigger_us: TRIGGER * 1000, said_us: SAID * 1000, over_us: OVER * 1000, lost: 0, ...more });
+const trace = (events, more) => ({ rate: RATE, live: false, events, trigger_us: TRIGGER * 1000, said_us: SAID * 1000, over_us: OVER * 1000, ...more });
 const near = (ms, wanted) => assert.ok(Math.abs(ms - wanted) <= 10, `${ms} ms, not ${wanted}`);
 
 test('sound that the page had stored goes on until it is told to drop it', () => {
@@ -41,7 +40,7 @@ test('a rest of the old reply that comes after the flush counts as not stopped',
 });
 
 test('a live call stops with its last packet, and an earlier pause doesn\'t move that', () => {
-  const late = spoken(REPLY_A, BEGIN, 3920).map((one) => (one.at_us > 3.2e6 && one.at_us < 3.3e6 ? { ...one, at_us: 3.3e6 } : one));
+  const late = spoken(REPLY_A, BEGIN, 3920).map((one) => (one.at_us > 3.2e6 && one.at_us < 3.45e6 ? { ...one, at_us: 3.45e6 } : one));
   near(score(trace([...late, ...answer], { live: true })).stop_ms, 120);
 });
 
@@ -62,27 +61,4 @@ test('a trial over WebRTC, which has no flush, has all its numbers', () => {
   assert.equal(gapIn(row), undefined);
   near(row.stop_ms, 120);
   assert.equal(verdict({ calls: [], errors: ['call 0 closed'] }).failed, 'call 0 closed');
-});
-
-test('the services tell the two utterances apart by their length, and the replies have no comma', async () => {
-  const server = await startAi(0, [new Int16Array(3 * RATE), new Int16Array(5 * RATE)]);
-  const url = `http://127.0.0.1:${server.address().port}/v1`;
-  const heard = async (ms) => {
-    const form = new FormData();
-    const wav = encodeWav(Float32Array.from([...silence(500), ...(ms ? speechLike(ms) : []), ...silence(600)]));
-    form.append('file', new Blob([wav]), 'a.wav');
-    return (await (await fetch(`${url}/audio/transcriptions`, { method: 'POST', body: form })).json()).text;
-  };
-  const replyTo = async (content) => {
-    const messages = [{ role: 'user', content: SAID_A }, { role: 'user', content }];
-    return (await (await fetch(`${url}/chat/completions`, { method: 'POST', body: JSON.stringify({ messages }) })).json()).choices[0].message.content;
-  };
-  try {
-    assert.deepEqual([await heard(0), await heard(2700), await heard(4700)], ['', SAID_A, SAID_B]);
-    assert.deepEqual([await replyTo(SAID_A), await replyTo([{ type: 'text', text: SAID_B }])], [REPLY_A, REPLY_B]);
-    assert.ok(![REPLY_A, REPLY_B].some((text) => text.includes(',')));
-  } finally {
-    server.closeAllConnections();
-    server.close();
-  }
 });

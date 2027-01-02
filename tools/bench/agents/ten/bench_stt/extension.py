@@ -29,7 +29,7 @@ class BenchSTT(AsyncExtension):
         await ten_env.return_result(CmdResult.create(StatusCode.OK, cmd))
         if cmd.get_name() == "start_of_sentence":
             self.speaking = True
-            if os.environ.get("INTERRUPT"):
+            if "INTERRUPT" in os.environ:
                 await self.say(ten_env, "...", final=False)
             return
         self.speaking = False

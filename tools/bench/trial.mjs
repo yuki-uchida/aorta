@@ -102,7 +102,7 @@ export const calling = (seconds) => async (running, contestant, calls) => {
 
 /**
  * `contestant` says how to start one and how to call it, and `ai` is the command of the AI services that it uses. `measure` is
- * `use` or `calling`.
+ * `use` or what `calling` returns.
  */
 export async function trial(contestant, calls, ai, measure) {
   contestant.prepare?.(calls);

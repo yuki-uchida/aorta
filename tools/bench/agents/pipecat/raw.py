@@ -4,7 +4,7 @@ import os
 from pipecat.frames.frames import Frame, InputAudioRawFrame, InterruptionFrame, OutputAudioRawFrame
 from pipecat.serializers.base_serializer import FrameSerializer
 
-FLUSH = ['{"type":"flush"}'] if os.environ.get("INTERRUPT") else []
+FLUSH = ['{"type":"flush"}'] if "INTERRUPT" in os.environ else []
 
 
 class Raw(FrameSerializer):

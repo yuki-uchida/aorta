@@ -116,15 +116,18 @@ A call fails if the old answer was over before the interruption, if it is still 
 
 What to keep in mind here:
 
-- **WebSocket and WebRTC can't be compared with each other.** Over WebSocket the page has to store sound, and the benchmark plays it as our page does, which stores 60 ms before it begins. Over WebRTC it takes each packet as heard when it arrives, without the buffer of a browser. LiveKit's own client smooths the sound before we get it, and that time is in LiveKit's numbers.
-- **Everyone notices a voice after about 100 ms.** That is our setting and the one that Pipecat and TEN have here. LiveKit waits for 500 ms by default and got 100 ms.
+- **WebSocket and WebRTC can't be compared with each other.** Over WebSocket the page has to store sound, and the benchmark begins to play after 60 ms, as our page does, but stores without a limit, which helps whoever sends a whole answer at once. Over WebRTC it takes each packet as heard when it arrives, without the buffer of a browser. LiveKit's own client smooths the sound before we get it, and that time is in LiveKit's numbers.
+- **Everyone notices a voice after about 100 ms.** That is our setting and the one that Pipecat and TEN have here.
+- **LiveKit and Pipecat are faster here than by default.** LiveKit stops after 500 ms of voice, and hears nothing in the first three seconds of its speech, while it learns to cancel the echo. There is no echo here, so it got 100 ms and no such time. Pipecat with Silero also waits until a smoothed volume is high enough, which took about 130 ms more in a trial, and we turned that off.
 - **TEN got help.** Its assistant stops at the first words of a transcript, which our speech service sends only at the end. Here it gets some as soon as its detector hears a voice, earlier than any real service could send them. Its example also tells Agora's extension to drop the sound, and our copy tells the one for WebSocket.
 - **Pipecat got a message.** Its format for raw samples is ours, and it now tells the page to drop its sound, as Pipecat's own formats do.
 - No microphone, loudspeaker, echo or real network is part of this. Only the newest version of each framework is measured.
 
-Build the frameworks again if their builds are older than this benchmark, which refuses them otherwise. It also needs `aorta@COMMIT.exe` and `load.exe` in `agent/bin`, which `track.mjs run agent` builds.
+The benchmark refuses builds of the frameworks that are older than it. It also needs our studio and the caller:
 
 ```sh
+blood build ../../apps/studio --release -o $work/agent/bin/aorta@COMMIT.exe
+blood build caller --release -o $work/agent/bin/load.exe
 node agents/bench.mjs interruptions.jsonl interrupt_websocket 1 5 aorta@COMMIT pipecat@1.19.0 pipecat_light@1.19.0 ten@0.11.77
 node agents/bench.mjs interruptions.jsonl interrupt_webrtc 1 5 aorta@COMMIT pipecat@1.19.0 pipecat_light@1.19.0 livekit@1.9.7 livekit_light@1.9.7
 node --test interrupt/*.test.mjs  # checks the scoring and a call over WebSocket, on any system

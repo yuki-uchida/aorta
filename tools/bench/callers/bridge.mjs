@@ -1,5 +1,8 @@
 // The callers over WebRTC post plain SDP. This stands between them and the contestants, which want it wrapped in different ways.
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import http from 'node:http';
+import { inWork } from '../work.mjs';
 import { START } from './flow.mjs';
 
 /** Starts it for a contestant at `url`. What goes wrong is added to `errors`. */
@@ -42,4 +45,13 @@ export async function openBridge(kind, url, errors) {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return { port: String(server.address().port), hangUp: () => { for (const ws of sessions) ws.close(); } };
+}
+
+/** One call through the bridge at `port` by a `caller` process, which plays `packets`. It resolves to what that found. */
+export async function callOnce(port, seconds, packets, ...mode) {
+  const caller = spawn(inWork('agent/bin/load.exe'), [port, '/', String(seconds), inWork(packets), ...mode], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  caller.stdout.on('data', (part) => { out += part; });
+  await once(caller, 'close');
+  return JSON.parse(out);
 }

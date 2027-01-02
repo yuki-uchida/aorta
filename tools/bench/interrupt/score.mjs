@@ -1,7 +1,8 @@
 // Says how long an interrupted reply went on, from what a caller wrote down:
 //   {rate, live, events: [{at_us, pcm}], trigger_us, said_us, over_us, lost}
-// `pcm` is 16-bit sound in base64, and an event without it told the page to drop the sound that it stored. The caller began
-// utterance B at `trigger_us` and sent its last frame at `said_us`.
+// `pcm` is 16-bit sound in base64, and an event without it told the page to drop the sound that it stored. With `live`, each
+// packet counts as heard when it arrives, and without it a page stores some first. The caller began utterance B at `trigger_us`,
+// sent its last frame at `said_us` and hung up at `over_us`. `lost` is how many packets didn't arrive, for a caller that knows.
 import { decodePcm16, goertzelPower } from '../../e2e/audio.mjs';
 import { median } from '../work.mjs';
 import { REPLY_A, REPLY_B, TONES } from './protocol.mjs';
@@ -12,8 +13,8 @@ const STEP_MS = 10;
 /** A tone of the fake speech service has about 0.06. */
 const LEAST_POWER = 0.008;
 const LEAST_B_MS = 800;
-/** How much of the time between the beginning of reply A and the interruption it has to be heard. */
-const LEAST_A = 0.8;
+/** How much of the time between the beginning of reply A and the interruption it has to be heard. Live packets that come together hide each other. */
+const LEAST_A = 0.5;
 
 /** The sound that leaves the speaker, from the first event on. */
 function played({ rate, live, events, over_us }) {
