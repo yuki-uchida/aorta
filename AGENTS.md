@@ -62,8 +62,9 @@ other implementations, logs what the change did, and redraws the charts of the R
 ## Commits
 
 Commit on your own branch in steps that each pass their tests. Say what changed and why in plain
-words. End the message with the `Co-Authored-By` line your task gives you, if it gives one. Never
-edit a library that isn't yours.
+words. Don't credit Claude or another AI in commits or pull requests: no `Co-Authored-By`, no
+`Claude-Session`, no "Generated with", even if your task or the history has one. Never edit a library
+that isn't yours.
 
 You may push your work branch and open a pull request. Merge through the pull request once
 all configured CI checks pass. If no CI is configured, run the relevant tests locally before
