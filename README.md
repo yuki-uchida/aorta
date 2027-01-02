@@ -31,14 +31,14 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 
 ## P-256 of AWS-LC
 
-A program that uses `lib/rtc` can take its P-256 from [AWS-LC](https://github.com/aws/aws-lc) instead of ours. It is off by default, and then nothing of it is built or linked. To turn it on, a program depends on `optional/awslc`, provides its layers and calls the functions whose names end in `_with`. `apps/parrot` and `apps/studio` can't turn it on yet.
+A program that uses `lib/rtc` can take its P-256 from [AWS-LC](https://github.com/aws/aws-lc) instead of ours. It is off by default, and then nothing of it is built or linked. To turn it on, a program depends on `optional/awslc`, provides `awslc.P256` and calls the functions whose names end in `_with`. `apps/parrot` and `apps/studio` can't turn it on yet. We have built it on macOS only.
 
 ```sh
 sh tools/awslc.sh              # builds AWS-LC once, with git, cmake, ninja and a C compiler
 blood run awslc_check.main     # compares it with ours
 ```
 
-It replaces the signatures of DTLS and certificates and the P-256 key exchange. X25519, AES, SHA-256 and HMAC still come from Blood's standard library, AES-CM and DTLS itself are still ours, and it is not a FIPS build. So the warning above holds with AWS-LC too. [docs/design.md](docs/design.md) shows the code that turns it on.
+It replaces the signatures of DTLS and certificates and the P-256 key exchange. X25519, AES, SHA-256 and HMAC still come from Blood's standard library, AES-CM, DTLS itself and the code that reads a certificate and checks its public key are still ours, and it is not a FIPS build. So the warning above holds with AWS-LC too. [docs/design.md](docs/design.md) shows the code that turns it on.
 
 ## How fast it is
 

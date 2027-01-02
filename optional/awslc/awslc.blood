@@ -1,20 +1,23 @@
 /// The P-256 of `rtc` on AWS-LC.
 ///
 /// A program turns it on in `main` and calls the functions of `rtc` whose names end in `_with`:
-/// `provide { awslc.Lib, awslc.P256 } { peer.receive_with(..) }`.
+/// `provide { awslc.P256 } { peer.receive_with(..) }`.
 namespace awslc
 
-/// The C functions of `p256.c`.
-pub extern service Lib {
+/// The C functions of `p256.c`. They trust the lengths, so nothing else may call them.
+priv extern service Lib {
     fn p256_public(@ptr scalar: [u8], @ptr mut out: [u8]) -> i32 = "aortum_awslc_p256_public"
     fn p256_agree(@ptr scalar: [u8], peer: [u8], @ptr mut out: [u8]) -> i32 = "aortum_awslc_p256_agree"
     fn p256_sign(@ptr scalar: [u8], @ptr digest: [u8], @ptr mut out: [u8], mut len: u32) -> i32 = "aortum_awslc_p256_sign"
     fn p256_verify(public: [u8], @ptr digest: [u8], signature: [u8]) -> i32 = "aortum_awslc_p256_verify"
 }
 
+/// What a program provides.
+pub bundle P256 = { Lib, OnAwsLc }
+
 /// Signatures differ from call to call, since AWS-LC takes random nonces from the system.
 /// It can only fail to make a key or a signature when memory or randomness runs out, and then it traps.
-pub layer P256: rtc.P256 needs { Lib } {
+priv layer OnAwsLc: rtc.P256 needs { Lib } {
     fn public(scalar: [u8; 32]) -> [u8; 65] {
         let out: [u8; 65] = [0u8; 65]
         let done = Lib.p256_public(scalar, mut out)

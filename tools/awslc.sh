@@ -15,7 +15,7 @@ git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$version" htt
 [ "$(git -C vendor/source rev-parse HEAD)" = "$commit" ] || { echo "AWS-LC $version is not commit $commit" >&2; exit 1; }
 cmake -GNinja -S vendor/source -B vendor/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
     -DBUILD_TESTING=OFF -DBUILD_TOOL=OFF -DDISABLE_GO=ON -DDISABLE_PERL=ON >/dev/null
-ninja -C vendor/build crypto >/dev/null
+ninja -C vendor/build --quiet crypto
 mkdir vendor/lib
 cp vendor/build/crypto/libcrypto.a vendor/lib/
 cp -R vendor/source/include vendor/include

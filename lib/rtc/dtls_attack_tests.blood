@@ -70,7 +70,7 @@ priv fn rev_handshake(seed: u8, plain_finished: bool) -> RevSession {
     }
     extended_master_secret(pre_master, session_hash, mut client.master)
     let cv_digest = client.transcript.hash()
-    let cv_sig = Identity.sign(client.identity, cv_digest)
+    let cv_sig = p256_sign(client.identity.scalar, cv_digest)
     let cv_body: Vec<u8> = []
     cv_body.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
     cv_body.push_u16_be(cv_sig.len().to_u16())
@@ -155,7 +155,7 @@ test "a second ClientKeyExchange behind CertificateVerify does not replace the k
         let message = encode_handshake(FINISHED, 5, finished(s.client_vd).view_of())
         let wire = s.client.client_keys.seal(CONTENT_HANDSHAKE, message.view_of())?
         assert s.server.receive(0, s.server_identity, s.addr, wire.view_of(), mut out) == DtlsProgress.Connected
-        let keys = s.server.srtp_keys() ?? return
+        let .Some(keys) = s.server.srtp_keys() else { assert false; return }
         assert srv_same(keys.raw, export_srtp_keys(s.client.master, s.client.random, s.client.server_random, keys.profile).raw)
     }
 }

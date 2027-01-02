@@ -405,7 +405,7 @@ priv fn client_test_scripted_server(
     let cert_seq = flight.push(CERTIFICATE, move cert_body.clone())
     t.add(Message { message_seq: cert_seq, kind: CERTIFICATE, body: cert_body })
     let signed = server_key_exchange_signed_data(client_random, server_random, server_public)
-    let sig = Identity.sign(server_identity, std.crypto.sha256(signed.view_of()))
+    let sig = p256_sign(server_identity.scalar, std.crypto.sha256(signed.view_of()))
     let ske_body = server_key_exchange(server_public, sig.view_of())
     let ske_seq = flight.push(SERVER_KEY_EXCHANGE, move ske_body.clone())
     t.add(Message { message_seq: ske_seq, kind: SERVER_KEY_EXCHANGE, body: ske_body })

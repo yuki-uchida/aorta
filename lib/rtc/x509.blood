@@ -18,7 +18,7 @@ priv const X509_OID_PRIME256V1: [u8; 8] = b"\x2a\x86\x48\xce\x3d\x03\x01\x07"
 
 /// A P-256 key and its self-signed X.509 v3 certificate.
 pub struct Identity {
-    priv key: P256Key
+    priv scalar: [u8; 32]
     priv cert: Vec<u8>
 }
 
@@ -71,7 +71,7 @@ priv fn der_time(unix: u64) -> Vec<u8> {
 }
 
 /// The part of the certificate that is signed.
-priv fn x509_build_tbs(key: P256Key, serial: [u8; 16], not_before: u64, not_after: u64) -> Vec<u8> {
+priv fn x509_build_tbs(public: [u8; 65], serial: [u8; 16], not_before: u64, not_after: u64) -> Vec<u8> {
     let times = der_time(not_before)
     times.push_bytes(der_time(not_after))
     let tbs: Vec<u8> = []
@@ -82,7 +82,7 @@ priv fn x509_build_tbs(key: P256Key, serial: [u8; 16], not_before: u64, not_afte
     tbs.push_bytes(der(0x30, times))
     tbs.push_bytes(X509_NAME_CN_RTC)
     tbs.push_bytes(X509_SPKI_PREFIX)
-    tbs.push_bytes(P256Key.public(key))
+    tbs.push_bytes(public)
     der(0x30, tbs)
 }
 
@@ -105,26 +105,21 @@ pub fn Identity.new(entropy: [u8; 32], now_unix: u64) -> Identity {
 /// nonces, a second call makes another certificate with another fingerprint.
 pub fn Identity.new_with(entropy: [u8; 32], now_unix: u64) -> Identity needs { P256 } {
     let scalar = p256_key_scalar(entropy)
-    let key = P256Key { scalar, public_point: P256.public(scalar) }
-    std.mem.volatile_zero(mut scalar)
     let serial = x509_serial(entropy)
     let not_before: u64 = now_unix.saturating_sub(86_400u64)
     let not_after: u64 = now_unix.saturating_add(2_592_000u64)
-    let tbs = x509_build_tbs(key, serial, not_before, not_after)
+    let tbs = x509_build_tbs(P256.public(scalar), serial, not_before, not_after)
     let digest = std.crypto.sha256(tbs.view_of())
-    let signature = P256.sign(key.scalar, digest)
+    let signature = P256.sign(scalar, digest)
     let cert = x509_build_certificate(tbs.view_of(), signature.view_of())
-    Identity { key, cert }
+    let identity = Identity { scalar, cert }
+    std.mem.volatile_zero(mut scalar)
+    identity
 }
 
 /// The DER-encoded certificate.
 pub fn Identity.certificate(i: Identity) -> [u8] from { i } {
     i.cert.view_of()
-}
-
-/// Signs a 32-byte digest with the identity's P-256 key; the result is a DER ECDSA signature.
-pub fn Identity.sign(i: Identity, digest: [u8; 32]) -> Vec<u8> {
-    P256Key.sign(i.key, digest)
 }
 
 /// The certificate's SHA-256 fingerprint in SDP form, upper-case hex pairs joined by colons.

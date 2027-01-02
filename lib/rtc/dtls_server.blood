@@ -219,7 +219,7 @@ priv fn dtls_build_flight(
     let seq = flight.push(CERTIFICATE, move body.clone())
     s.transcript.add(Message { message_seq: seq, kind: CERTIFICATE, body })
     let signed = server_key_exchange_signed_data(ch.random, s.server_random, public)
-    let signature = P256.sign(identity.key.scalar, std.crypto.sha256(signed.view_of()))
+    let signature = P256.sign(identity.scalar, std.crypto.sha256(signed.view_of()))
     let body = server_key_exchange(public, signature.view_of())
     let seq = flight.push(SERVER_KEY_EXCHANGE, move body.clone())
     s.transcript.add(Message { message_seq: seq, kind: SERVER_KEY_EXCHANGE, body })

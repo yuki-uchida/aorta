@@ -331,7 +331,7 @@ priv fn dtls_client_build_flight(
     let (client_keys, server_keys) = dtls_record_keys(c.master, c.client_random, c.server_random)
     c.client_keys = client_keys
     c.server_keys = server_keys
-    let cv_sig = P256.sign(identity.key.scalar, c.transcript.hash())
+    let cv_sig = P256.sign(identity.scalar, c.transcript.hash())
     let cv_body: Vec<u8> = []
     cv_body.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
     cv_body.push_u16_be(cv_sig.len().to_u16())

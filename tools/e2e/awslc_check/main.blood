@@ -79,9 +79,21 @@ priv fn check_odd_input() needs { rtc.P256 } {
     for signature in signatures {
         assert !both_verify(public, digest, signature)
     }
+    check_loose_der(public, digest, our_sign(scalar, digest))
 }
 
-/// Connects a client and a server, one or both on AWS-LC, and sends a message each way.
+/// A right signature in DER that is not strict: a long length, and a zero that `r` does not need.
+priv fn check_loose_der(public: [u8], digest: [u8; 32], signature: [u8]) needs { rtc.P256 } {
+    assert both_verify(public, digest, signature)
+    let long_length: Vec<u8> = [0x30, 0x81, signature[1]]
+    long_length.push_bytes(signature[2..signature.len()])
+    assert !both_verify(public, digest, long_length)
+    let padded: Vec<u8> = [0x30, signature[1] + 1, 2, signature[3] + 1, 0]
+    padded.push_bytes(signature[4..signature.len()])
+    assert !both_verify(public, digest, padded)
+}
+
+/// Connects a client and a server, one or both on AWS-LC, and sends a message to the server.
 priv fn check_handshake(client_on_awslc: bool, server_on_awslc: bool) needs { rtc.P256 } {
     let now: u64 = 0
     let unix: u64 = 1_798_000_000
@@ -109,7 +121,7 @@ priv fn check_handshake(client_on_awslc: bool, server_on_awslc: bool) needs { rt
     assert client_done && server_done
     client.send(b"from the client", mut to_server)
     let nothing: Vec<Vec<u8>> = []
-    for datagram in to_server { let _ = server.receive_with(now, server_id, from, datagram, mut nothing) }
+    for datagram in to_server { let _ = server.receive(now, server_id, from, datagram, mut nothing) }
     let heard = server.take_data()
     assert heard.len() == 1 && heard[0].view_of() == b"from the client"
 }
@@ -134,7 +146,7 @@ priv fn measure(name: str) needs { rtc.P256, std.sys.Stdio } {
 }
 
 pub fn main() needs { std.sys.Stdio } {
-    provide { awslc.Lib, awslc.P256 } {
+    provide { awslc.P256 } {
         for round in 0..ROUNDS { check_round(round) }
         check_odd_input()
         check_handshake(true, true)

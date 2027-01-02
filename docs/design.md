@@ -160,10 +160,10 @@ TurnStep: ToClient { to, bytes } / ToPeer { relay, to, bytes } / Open { relay, i
 - `small.blood` has a few functions that `std` has too. Those of `std` do more and made a program with a call in it 26 KB larger.
 - Inside: STUN (RFC 8489), ICE (RFC 8445, and RFC 6544 for TCP), TURN (RFC 8656), SDP (RFC 8866, 8829), both sides of DTLS 1.2 (RFC 6347, with use_srtp from RFC 5764), SRTP (RFC 3711 and 7714), RTP and RTCP (RFC 3550), SCTP (RFC 9260, 3758 and 6525), data channels (RFC 8831 and 8832), and a reordering buffer.
 - For cryptography we use `std.crypto` (AES-GCM, SHA, HMAC, X25519) and write only what it lacks, P-256 and AES-CM. Our AES-CM encrypts two blocks at a time with byte shuffles (Hamburg's vector permute method, tables from `tools/aes_tables.mjs`), because `std` lets nothing else use the processor's AES instructions. Calculations that touch secrets take constant time.
-- A program may replace our P-256. `rtc.P256` is a service with four operations on plain bytes, and `receive_with` and `new_with` use the one that the caller provides. `receive` and `new` always use ours. `optional/awslc` has one on AWS-LC:
+- A program may replace our P-256. `rtc.P256` is a service with four operations on plain bytes, and `receive_with` and `new_with` use the one that the caller provides. `receive` and `new` always use ours. `optional/awslc` has one on AWS-LC, which a program adds with `Dep { name: "awslc", allow_ffi: true }`:
 
   ```
-  provide { awslc.Lib, awslc.P256 } {
+  provide { awslc.P256 } {
       let identity = rtc.Identity.new_with(entropy, now_unix)
       peer.receive_with(now, identity, from, datagram, mut out, mut events)
   }

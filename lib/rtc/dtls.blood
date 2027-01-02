@@ -1,7 +1,7 @@
 /// The DTLS side of one call, whichever role the SDP gave us.
 namespace rtc
 
-/// A value inside an enum can't be changed in place, so `receive` and `tick` give it back.
+/// A value inside an enum can't be changed in place, so `receive_with` and `tick` give it back.
 pub enum Dtls {
     /// The peer is not known yet.
     Waiting,
