@@ -390,7 +390,7 @@ priv fn client_test_scripted_server(
     let client_random = ch_info.random
     let seed: [u8; 32] = [0x44u8; 32]
     let server_private = ecdhe_key_generate(group, seed)
-    let server_public = ecdhe_key_public(server_private)
+    let server_public = provide { P256.Plain } { ecdhe_key_public(server_private) }
     let t = Transcript.new()
     t.add(Message { message_seq: 0, kind: CLIENT_HELLO, body: ch0_body.clone() })
     let flight = Flight.new()
@@ -445,7 +445,7 @@ priv fn client_test_scripted_server(
     assert client_msgs[1].kind == CLIENT_KEY_EXCHANGE && client_msgs[1].message_seq == 2
     let cke = read_client_key_exchange(client_msgs[1].body.view_of(), group)?
     assert EcdhePublicKey.group(cke.public_key) == group
-    let shared = ecdhe_key_agree(server_private, cke.public_key) ?? [0u8; 32]
+    let shared = provide { P256.Plain } { ecdhe_key_agree(server_private, cke.public_key) } ?? [0u8; 32]
     t.add(Message { message_seq: 2, kind: CLIENT_KEY_EXCHANGE, body: client_msgs[1].body.clone() })
     let master: [u8; 48] = [0u8; 48]
     extended_master_secret(shared, t.hash(), mut master)
@@ -738,6 +738,19 @@ test "a bad ServerKeyExchange signature fails with decrypt_error" {
     let dgs = client_test_write_flight(msgs)?
     let (progress, out) = client_test_feed(mut st.client, st.client_identity, dgs)
     client_test_expect_failure(progress, out, ALERT_DECRYPT_ERROR)
+}
+
+/// "Public Key Protected" of Bach et al., USENIX Security 2026, section 4.2.
+test "a second ServerKeyExchange with a key that nobody signed ends the handshake" {
+    let st = client_test_stage(false, false)
+    let msgs = client_test_copy_flight(st.server_flight.view_of())
+    let body = msgs[2].body.clone()
+    body[4] = body[4] ^ 1u8
+    let second = Message { message_seq: msgs[2].message_seq.wrapping_add(1), kind: SERVER_KEY_EXCHANGE, body }
+    let flight = client_test_copy_flight(msgs[0..3])
+    flight.push(second)
+    let (progress, out) = client_test_feed(mut st.client, st.client_identity, client_test_write_flight(flight)?)
+    client_test_expect_failure(progress, out, ALERT_UNEXPECTED_MESSAGE)
 }
 
 test "a ServerHello without extended_master_secret or use_srtp fails with handshake_failure" {

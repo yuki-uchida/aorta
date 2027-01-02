@@ -1,0 +1,147 @@
+/// Holds the P-256 of AWS-LC against ours: the same keys and answers, signatures that the other one takes,
+/// and DTLS handshakes with either one on each side. A failed check stops the program.
+///
+/// `rtc.P256` in a function that `needs` it is the one of AWS-LC.
+namespace awslc_check
+
+priv const ROUNDS: u64 = 200
+/// The order of the curve, which is no private key and no coordinate of a signature.
+priv const ORDER: [u8; 32] = b"\xff\xff\xff\xff\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xbc\xe6\xfa\xad\xa7\x17\x9e\x84\xf3\xb9\xca\xc2\xfc\x63\x25\x51"
+
+priv fn seed(round: u64, use_for: str) -> [u8; 32] { std.crypto.sha256(std.bytes.of_str("$use_for $round")) }
+
+priv fn our_public(scalar: [u8; 32]) -> [u8; 65] { provide { rtc.P256.Plain } { rtc.P256.public(scalar) } }
+priv fn our_agree(scalar: [u8; 32], peer: [u8]) -> Option<[u8; 32]> { provide { rtc.P256.Plain } { rtc.P256.agree(scalar, peer) } }
+priv fn our_sign(scalar: [u8; 32], digest: [u8; 32]) -> Vec<u8> { provide { rtc.P256.Plain } { rtc.P256.sign(scalar, digest) } }
+
+/// The answer of both, which has to be the same.
+priv fn both_agree(scalar: [u8; 32], peer: [u8]) -> Option<[u8; 32]> needs { rtc.P256 } {
+    let theirs = rtc.P256.agree(scalar, peer)
+    assert theirs == our_agree(scalar, peer)
+    theirs
+}
+
+priv fn both_verify(public: [u8], digest: [u8; 32], signature: [u8]) -> bool needs { rtc.P256 } {
+    let theirs = rtc.P256.verify(public, digest, signature)
+    assert theirs == rtc.p256_verify(public, digest, signature)
+    theirs
+}
+
+priv fn check_round(round: u64) needs { rtc.P256 } {
+    let scalar = seed(round, "key")
+    let public = rtc.P256.public(scalar)
+    assert public == our_public(scalar)
+    let peer = our_public(seed(round, "peer"))
+    assert both_agree(scalar, peer) is .Some(_)
+
+    let digest = seed(round, "digest")
+    for signature in [rtc.P256.sign(scalar, digest), our_sign(scalar, digest)] {
+        assert both_verify(public, digest, signature)
+        assert !both_verify(peer, digest, signature)
+        assert !both_verify(public, seed(round, "other digest"), signature)
+        assert !both_verify(public, digest, signature[0..signature.len() - 1])
+        let damaged = signature.clone()
+        damaged[round % signature.len()] ^= 1
+        assert !both_verify(public, digest, damaged)
+        let longer = signature.clone()
+        longer.push(0)
+        assert !both_verify(public, digest, longer)
+    }
+    let off_curve = std.slice.to_vec(peer)
+    off_curve[1 + round % 64] ^= 1
+    assert both_agree(scalar, off_curve) is .None
+}
+
+/// Keys and signatures that a peer could make up.
+priv fn check_odd_input() needs { rtc.P256 } {
+    let scalar = seed(0, "key")
+    let public = our_public(scalar)
+    let digest = seed(0, "digest")
+    let compressed = std.slice.to_vec(public[0..33])
+    compressed[0] = 2 + (public[64] & 1)
+    let hybrid = std.slice.to_vec(public)
+    hybrid[0] = 6 + (public[64] & 1)
+    let zero_point = std.slice.to_vec([0u8; 65])
+    zero_point[0] = 4
+    let keys: Vec<Vec<u8>> = [[], [0], [4], compressed, hybrid, zero_point, std.slice.to_vec(public[0..64])]
+    for key in keys {
+        assert both_agree(scalar, key) is .None
+        assert !both_verify(key, digest, our_sign(scalar, digest))
+    }
+    let no_r: Vec<u8> = [0x30, 6, 2, 1, 0, 2, 1, 1]
+    let no_s: Vec<u8> = [0x30, 6, 2, 1, 1, 2, 1, 0]
+    let negative: Vec<u8> = [0x30, 6, 2, 1, 0x81, 2, 1, 1]
+    let padded: Vec<u8> = [0x30, 7, 2, 2, 0, 1, 2, 1, 1]
+    let too_big: Vec<u8> = [0x30, 38, 2, 33, 0]
+    too_big.push_bytes(ORDER)
+    too_big.push_bytes([2, 1, 1])
+    let signatures: Vec<Vec<u8>> = [[], [0x30], [0x30, 0], no_r, no_s, negative, padded, too_big]
+    for signature in signatures {
+        assert !both_verify(public, digest, signature)
+    }
+}
+
+/// Connects a client and a server, one or both on AWS-LC, and sends a message each way.
+priv fn check_handshake(client_on_awslc: bool, server_on_awslc: bool) needs { rtc.P256 } {
+    let now: u64 = 0
+    let unix: u64 = 1_798_000_000
+    let client_id = if client_on_awslc { rtc.Identity.new_with(seed(1, "identity"), unix) } else { rtc.Identity.new(seed(1, "identity"), unix) }
+    let server_id = if server_on_awslc { rtc.Identity.new_with(seed(2, "identity"), unix) } else { rtc.Identity.new(seed(2, "identity"), unix) }
+    let client = rtc.DtlsClient.new(std.crypto.sha256(server_id.certificate()), seed(1, "entropy"), now)
+    let server = rtc.DtlsServer.new(std.crypto.sha256(client_id.certificate()), seed(2, "entropy"), now)
+    let from = rtc.Addr { ip: [9; 16], port: 9 }
+    let to_server: Vec<Vec<u8>> = []
+    let _ = client.tick(now, mut to_server)
+    let client_done = false
+    let server_done = false
+    for _ in 0..8 {
+        let to_client: Vec<Vec<u8>> = []
+        for datagram in to_server {
+            let progress = if server_on_awslc { server.receive_with(now, server_id, from, datagram, mut to_client) } else { server.receive(now, server_id, from, datagram, mut to_client) }
+            if progress == .Connected { server_done = true }
+        }
+        to_server.clear()
+        for datagram in to_client {
+            let progress = if client_on_awslc { client.receive_with(now, client_id, datagram, mut to_server) } else { client.receive(now, client_id, datagram, mut to_server) }
+            if progress == .Connected { client_done = true }
+        }
+    }
+    assert client_done && server_done
+    client.send(b"from the client", mut to_server)
+    let nothing: Vec<Vec<u8>> = []
+    for datagram in to_server { let _ = server.receive_with(now, server_id, from, datagram, mut nothing) }
+    let heard = server.take_data()
+    assert heard.len() == 1 && heard[0].view_of() == b"from the client"
+}
+
+/// Microseconds for one call of each operation.
+priv fn measure(name: str) needs { rtc.P256, std.sys.Stdio } {
+    let scalar = seed(0, "key")
+    let public = rtc.P256.public(scalar)
+    let digest = seed(0, "digest")
+    let signature = rtc.P256.sign(scalar, digest)
+    let start = std.perf.now_ns()
+    for _ in 0..ROUNDS { assert rtc.P256.public(scalar) == public }
+    let made = std.perf.now_ns()
+    for _ in 0..ROUNDS { assert rtc.P256.agree(scalar, public) is .Some(_) }
+    let agreed = std.perf.now_ns()
+    for _ in 0..ROUNDS { assert !rtc.P256.sign(scalar, digest).is_empty() }
+    let signed = std.perf.now_ns()
+    for _ in 0..ROUNDS { assert rtc.P256.verify(public, digest, signature) }
+    let verified = std.perf.now_ns()
+    let each: u64 = ROUNDS * 1000
+    std.sys.Stdio.eprintln("$name: public ${(made - start) / each} us, agree ${(agreed - made) / each} us, sign ${(signed - agreed) / each} us, verify ${(verified - signed) / each} us")
+}
+
+pub fn main() needs { std.sys.Stdio } {
+    provide { awslc.Lib, awslc.P256 } {
+        for round in 0..ROUNDS { check_round(round) }
+        check_odd_input()
+        check_handshake(true, true)
+        check_handshake(true, false)
+        check_handshake(false, true)
+        measure("AWS-LC")
+    }
+    provide { rtc.P256.Plain } { measure("ours") }
+    std.sys.Stdio.eprintln("ok: AWS-LC and our P-256 agree")
+}

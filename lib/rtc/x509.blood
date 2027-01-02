@@ -98,13 +98,20 @@ priv fn x509_build_certificate(tbs: [u8], sig: [u8]) -> Vec<u8> {
 /// Creates a P-256 key and a self-signed X.509 v3 certificate valid from one day before
 /// `now_unix` to thirty days after it.
 pub fn Identity.new(entropy: [u8; 32], now_unix: u64) -> Identity {
-    let key = P256Key.new(entropy)
+    provide { P256.Plain } { Identity.new_with(entropy, now_unix) }
+}
+
+/// `new` with the P-256 of the caller's choice.
+pub fn Identity.new_with(entropy: [u8; 32], now_unix: u64) -> Identity needs { P256 } {
+    let scalar = p256_key_scalar(entropy)
+    let key = P256Key { scalar, public_point: P256.public(scalar) }
+    std.mem.volatile_zero(mut scalar)
     let serial = x509_serial(entropy)
     let not_before: u64 = now_unix.saturating_sub(86_400u64)
     let not_after: u64 = now_unix.saturating_add(2_592_000u64)
     let tbs = x509_build_tbs(key, serial, not_before, not_after)
     let digest = std.crypto.sha256(tbs.view_of())
-    let signature = P256Key.sign(key, digest)
+    let signature = P256.sign(key.scalar, digest)
     let cert = x509_build_certificate(tbs.view_of(), signature.view_of())
     Identity { key, cert }
 }

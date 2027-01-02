@@ -13,7 +13,7 @@ priv fn DtlsEnd.take(mut e: DtlsEnd, datagrams: [Vec<u8>]) -> Vec<Vec<u8>> {
     let from = Addr { ip: [9; 16], port: 9 }
     for datagram in datagrams {
         let dtls = std.mem.replace<Dtls>(mut e.dtls, .Waiting)
-        let (after, _) = dtls.receive(1, e.identity, from, datagram, mut out, mut e.heard)
+        let (after, _) = provide { P256.Plain } { dtls.receive_with(1, e.identity, from, datagram, mut out, mut e.heard) }
         e.dtls = after
     }
     out

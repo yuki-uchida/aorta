@@ -4,7 +4,7 @@ Six parts of a voice AI agent, written in Blood, and the apps that join them.
 
 ## Principles
 
-1. **No dependencies.** We use only Blood's standard library (`std`). Only the tests use Blood's own `verify`.
+1. **No dependencies.** We use only Blood's standard library (`std`). Only the tests use Blood's own `verify`, and only programs that ask for `optional/awslc` link AWS-LC.
 2. **Sans-I/O.** Everything but `evloop` has `caps: []`: no network, no clock, no randomness. You pass in the bytes that arrived and the time, and get back the bytes to send and what happened.
 3. **The libraries don't know each other.** Only standard types such as `[u8]`, `[f32]`, `str` and `u64` cross a border. Joining them is the job of `apps/`.
 4. **Everything that grows has a limit.** Every buffer, queue and list that a peer can fill.
@@ -160,6 +160,16 @@ TurnStep: ToClient { to, bytes } / ToPeer { relay, to, bytes } / Open { relay, i
 - `small.blood` has a few functions that `std` has too. Those of `std` do more and made a program with a call in it 26 KB larger.
 - Inside: STUN (RFC 8489), ICE (RFC 8445, and RFC 6544 for TCP), TURN (RFC 8656), SDP (RFC 8866, 8829), both sides of DTLS 1.2 (RFC 6347, with use_srtp from RFC 5764), SRTP (RFC 3711 and 7714), RTP and RTCP (RFC 3550), SCTP (RFC 9260, 3758 and 6525), data channels (RFC 8831 and 8832), and a reordering buffer.
 - For cryptography we use `std.crypto` (AES-GCM, SHA, HMAC, X25519) and write only what it lacks, P-256 and AES-CM. Our AES-CM encrypts two blocks at a time with byte shuffles (Hamburg's vector permute method, tables from `tools/aes_tables.mjs`), because `std` lets nothing else use the processor's AES instructions. Calculations that touch secrets take constant time.
+- A program may replace our P-256. `rtc.P256` is a service with four operations on plain bytes, and `receive_with` and `new_with` use the one that the caller provides. `receive` and `new` always use ours. `optional/awslc` has one on AWS-LC:
+
+  ```
+  provide { awslc.Lib, awslc.P256 } {
+      let identity = rtc.Identity.new_with(entropy, now_unix)
+      peer.receive_with(now, identity, from, datagram, mut out, mut events)
+  }
+  ```
+
+  Blood shows in the type of a function that it may call C, and a trait method can't. So an `evloop.App` can't call `receive_with`, only the program between two turns of the loop. `tools/e2e/awslc_check` compares both implementations and connects them with each other.
 - SRTP uses `AEAD_AES_128_GCM`, which runs on the processor's AES instructions, or `SRTP_AES128_CM_HMAC_SHA1_80`. As DTLS client we offer both, GCM first, and the server picks. As server we take GCM whenever the client offers it. Chrome as DTLS server picks the old one of the two.
 - We check the peer's certificate against the fingerprint in the SDP and don't connect if they differ.
 - `FakeBrowser` plays the browser's side, to try a call without a network. Only tests use it.

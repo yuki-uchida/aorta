@@ -1,0 +1,17 @@
+/// `awslc`: the P-256 of `rtc` on AWS-LC, for programs that want an implementation others have tested.
+/// Only what depends on it is linked with C. `tools/awslc.sh` builds the C library into `vendor`.
+Package {
+    name: "awslc"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "rtc" }]
+    ffi: Ffi {
+        symbols: ["aortum_awslc_p256_*"]
+        common: Link {
+            c_sources: ["p256.c"]
+            include_dirs: ["vendor/include"]
+            lib_dirs: ["vendor/lib"]
+            libs: ["crypto"]
+        }
+    }
+}

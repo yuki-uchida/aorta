@@ -24,8 +24,9 @@ for dir in lib/*/; do
     fi
     if grep -qE 'ffi' "$manifest"; then complain "$manifest uses C code"; fi
     # `caps: []` stops a package from doing I/O by itself, but not a function that asks its caller for the right.
+    # `P256` of rtc is no I/O: it lets a program replace our P-256.
     if [ "$name" != evloop ] && grep -nE '(^|[^A-Za-z0-9_])(needs|provide)[[:space:]]*(\{|$)|std\.(os|perf)\.' "$dir"*.blood |
-        grep -vE '^[^:]*(_page\.blood:|_tests\.blood:|:[0-9]+: *//)' >&2; then
+        grep -vE '^[^:]*(_page\.blood:|_tests\.blood:|:[0-9]+: *//)|(needs|provide) \{ P256(\.Plain)? \}' >&2; then
         complain "$name asks for I/O"
     fi
     for other in $names; do
@@ -35,6 +36,11 @@ for dir in lib/*/; do
         fi
     done
 done
+
+# Whoever does not ask for the C code of optional/ must not have to build it.
+if git grep -nE 'name: "awslc"' -- '*package.blood' ':!optional/awslc' ':!tools/e2e/awslc_check' >&2; then
+    complain "a program that is built by default depends on optional/awslc"
+fi
 
 mark=$(printf '\357\273\277')
 marked=$(git grep -lI "^$mark" -- '*.blood' '*.sh' '*.js' '*.mjs' || true)

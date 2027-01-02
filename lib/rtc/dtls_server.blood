@@ -190,7 +190,7 @@ priv fn dtls_resend_final(mut s: DtlsServer, mut out: Vec<Vec<u8>>) {
 priv fn dtls_build_flight(
     mut s: DtlsServer, now: u64, identity: Identity, ch: ClientHello, message: Message,
     group: EcdheGroup, mut out: Vec<Vec<u8>>,
-) -> bool {
+) -> bool needs { P256 } {
     prf_sha256(s.entropy, "rtc/dtls/server-random", [], mut s.server_random)
     let seed: [u8; 32] = [0u8; 32]
     defer std.mem.volatile_zero(mut seed)
@@ -219,7 +219,7 @@ priv fn dtls_build_flight(
     let seq = flight.push(CERTIFICATE, move body.clone())
     s.transcript.add(Message { message_seq: seq, kind: CERTIFICATE, body })
     let signed = server_key_exchange_signed_data(ch.random, s.server_random, public)
-    let signature = Identity.sign(identity, std.crypto.sha256(signed.view_of()))
+    let signature = P256.sign(identity.key.scalar, std.crypto.sha256(signed.view_of()))
     let body = server_key_exchange(public, signature.view_of())
     let seq = flight.push(SERVER_KEY_EXCHANGE, move body.clone())
     s.transcript.add(Message { message_seq: seq, kind: SERVER_KEY_EXCHANGE, body })
@@ -248,7 +248,7 @@ priv fn dtls_build_flight(
 priv fn dtls_handle_hello(
     mut s: DtlsServer, now: u64, identity: Identity, from: Addr, message: Message,
     mut out: Vec<Vec<u8>>,
-) fails { Alert } {
+) needs { P256 } fails { Alert } {
     if message.kind != CLIENT_HELLO { return }
     let ch = read_client_hello(message.body.view_of()) catch { Alert { .. } => return }
     let cookie_key = s.cookie_key
@@ -277,7 +277,7 @@ priv fn dtls_step_certificate(mut s: DtlsServer, message: Message) fails { Alert
     s.state = .Handshake { phase: .KeyExchange }
 }
 
-priv fn dtls_step_key_exchange(mut s: DtlsServer, message: Message) fails { Alert } {
+priv fn dtls_step_key_exchange(mut s: DtlsServer, message: Message) needs { P256 } fails { Alert } {
     if message.kind != CLIENT_KEY_EXCHANGE { fail Alert { code: ALERT_UNEXPECTED_MESSAGE } }
     let cke = read_client_key_exchange(message.body.view_of(), s.group)?
     let shared_opt = ecdhe_key_agree(s.private, cke.public_key)
@@ -292,11 +292,11 @@ priv fn dtls_step_key_exchange(mut s: DtlsServer, message: Message) fails { Aler
 
 priv fn dtls_step_certificate_verify(
     mut s: DtlsServer, message: Message, mut queue: std.VecDeque<Message>,
-) fails { Alert } {
+) needs { P256 } fails { Alert } {
     if message.kind != CERTIFICATE_VERIFY { fail Alert { code: ALERT_UNEXPECTED_MESSAGE } }
     let cv = read_certificate_verify(message.body.view_of())?
     let digest = s.transcript.hash()
-    if !p256_verify(s.peer_public, digest, cv.signature.view_of()) {
+    if !P256.verify(s.peer_public, digest, cv.signature.view_of()) {
         fail Alert { code: ALERT_DECRYPT_ERROR }
     }
     s.transcript.add(message)
@@ -343,7 +343,7 @@ priv fn dtls_step_finished(
 
 priv fn dtls_step_message(
     mut s: DtlsServer, message: Message, mut out: Vec<Vec<u8>>, mut queue: std.VecDeque<Message>,
-) -> DtlsProgress fails { Alert } {
+) -> DtlsProgress needs { P256 } fails { Alert } {
     match dtls_phase(s.state) {
         .Certificate => dtls_step_certificate(mut s, message)?,
         .KeyExchange => dtls_step_key_exchange(mut s, message)?,
@@ -355,7 +355,7 @@ priv fn dtls_step_message(
 
 priv fn dtls_feed_messages(
     mut s: DtlsServer, payload: [u8], mut out: Vec<Vec<u8>>, mut queue: std.VecDeque<Message>,
-) -> DtlsProgress fails { Alert } {
+) -> DtlsProgress needs { P256 } fails { Alert } {
     let messages: Vec<Message> = []
     let _ = s.reassembler.feed(payload, mut messages)
     for m in move messages { queue.push_back(m) }
@@ -378,7 +378,7 @@ priv fn dtls_feed_messages(
 priv fn dtls_record_in_hello(
     mut s: DtlsServer, now: u64, identity: Identity, from: Addr, record: Record,
     mut out: Vec<Vec<u8>>,
-) fails { Alert } {
+) needs { P256 } fails { Alert } {
     if record.epoch != 0 || record.kind != CONTENT_HANDSHAKE { return }
     let messages: Vec<Message> = []
     s.reassembler.feed_any(record.body.view_of(), mut messages)
@@ -391,7 +391,7 @@ priv fn dtls_record_in_hello(
 
 priv fn dtls_record_in_handshake(
     mut s: DtlsServer, move record: Record, mut out: Vec<Vec<u8>>,
-) -> DtlsProgress fails { Alert } {
+) -> DtlsProgress needs { P256 } fails { Alert } {
     if record.epoch == 0 && record.kind == CONTENT_ALERT && record.body.len() >= 2 {
         if record.body[0] == ALERT_LEVEL_FATAL { return dtls_finish(mut s, true) }
         return .Nothing
@@ -430,7 +430,7 @@ priv fn dtls_record_when_connected(
 priv fn dtls_handle_record(
     mut s: DtlsServer, now: u64, identity: Identity, from: Addr, move record: Record,
     mut out: Vec<Vec<u8>>,
-) -> DtlsProgress fails { Alert } {
+) -> DtlsProgress needs { P256 } fails { Alert } {
     if dtls_state_closed(s.state) { return .Nothing }
     if dtls_state_hello(s.state) {
         dtls_record_in_hello(mut s, now, identity, from, record, mut out)?
@@ -444,7 +444,7 @@ priv fn dtls_handle_record(
 priv fn dtls_receive_inner(
     mut s: DtlsServer, now: u64, identity: Identity, from: Addr, datagram: [u8],
     mut out: Vec<Vec<u8>>,
-) -> DtlsProgress fails { Alert } {
+) -> DtlsProgress needs { P256 } fails { Alert } {
     if dtls_state_closed(s.state) { return .Nothing }
     let sent = out.len()
     let records = split_records(datagram, dtls_state_hello(s.state))
@@ -469,6 +469,14 @@ pub fn DtlsServer.receive(
     mut s: DtlsServer, now: u64, identity: Identity, from: Addr, datagram: [u8],
     mut out: Vec<Vec<u8>>,
 ) -> DtlsProgress {
+    provide { P256.Plain } { s.receive_with(now, identity, from, datagram, mut out) }
+}
+
+/// `receive` with the P-256 of the caller's choice.
+pub fn DtlsServer.receive_with(
+    mut s: DtlsServer, now: u64, identity: Identity, from: Addr, datagram: [u8],
+    mut out: Vec<Vec<u8>>,
+) -> DtlsProgress needs { P256 } {
     if dtls_state_closed(s.state) { return .Nothing }
     let result = dtls_receive_inner(mut s, now, identity, from, datagram, mut out) catch {
         Alert { code } => {
