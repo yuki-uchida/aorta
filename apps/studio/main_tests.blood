@@ -996,13 +996,14 @@ test "file job errors in English have no Japanese characters" {
 
 priv const GREETING_FLOW: str = r#"{"version":1,"name":"greeting","inputs":[],"start":"s","nodes":[{"id":"s","type":"say","text":"Hello there.","barge_in":true},{"id":"l","type":"listen","variable":"wish","silence_ms":5000},{"id":"e","type":"end"}],"edges":[{"from":"s","port":"next","to":"l"},{"from":"l","port":"next","to":"e"}]}"#
 
-/// Starts a flow in session 1 whose greeting is one second of sound, and plays the first of it.
+/// Starts a flow in session 1 whose greeting is a tone of one second, and plays the first of it.
 priv fn play_greeting(mut app: Studio, mut io: evloop.Io) {
     app.received(1, ws_client_text(start_msg(GREETING_FLOW, "{}", false)), mut io)
     let speech = connect_conn(io.take_requests()) ?? 0
     assert speech > 0
     app.connected(speech, mut io)
-    let samples: Vec<f32> = Vec.filled(16_000, 0.3)
+    let samples: Vec<f32> = []
+    for i in 0..16_000u64 { samples.push(if i % 32 < 16 { 0.3 } else { -0.3 }) }
     let pcm = std.bytes.Bytes.new()
     sound.encode_pcm16(samples, mut pcm)
     app.received(speech, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: ${pcm.len()}\r\n\r\n"), mut io)
@@ -1039,7 +1040,7 @@ test "interrupting a reply in a WebRTC call stops it without a word about it ove
     let io = evloop.Io.for_test(100)
     let sid = open_talk(mut app, 1, mut io)
     let browser = rtc.FakeBrowser.new([7u8; 32], lines.rtc_address(std.sys.SocketAddr.localhost(52000), .Udp))
-    let answer = post_offer(mut app, 2, sid, browser.offer(), mut io)
+    let answer = post_offer(mut app, 2, sid, browser.offer_codec(.Opus), mut io)
     browser.accept(http_reply_body(answer, 2))?
     let hello: Vec<rtc.Transmit> = []
     browser.start(io.now, mut hello)
@@ -1052,6 +1053,8 @@ test "interrupting a reply in a WebRTC call stops it without a word about it ove
     let said = encode_browser_audio(browser.codec(), voice[0..8000])
     let heard_before: u64 = 0
     let heard_after: u64 = 0
+    let ear = call.RtcSound.new()
+    let played: Vec<f32> = []
     for i in 0..35u64 {
         let sent: Vec<rtc.Transmit> = []
         if i < said.len() { browser.send(said[i].view_of(), mut sent) }
@@ -1064,9 +1067,13 @@ test "interrupting a reply in a WebRTC call stops it without a word about it ove
         for r in reqs {
             if r is .SendTo { bytes, .. } { browser.receive(io.now, bytes.view_of(), mut back) }
         }
-        let heard = browser.take_heard().len()
-        if i < said.len() { heard_before += heard } else { heard_after += heard }
+        let heard = browser.take_heard()
+        if i < said.len() { heard_before += heard.len() } else { heard_after += heard.len() }
+        for packet in heard { ear.decode(browser.codec(), packet.view_of(), mut played) }
     }
     assert heard_before > 0
     assert heard_after == 0
+    // Opus gives the last 5 ms of a packet only with the next one, which would be the next reply.
+    assert played.any(|sample| sample.abs() > 0.1)
+    assert played[played.len() - 160..].all(|sample| sample.abs() < 0.05)
 }
