@@ -114,6 +114,25 @@ A caller asks a question, listens to the answer for 800 ms and then speaks into 
 
 A call fails if the old answer was over before the interruption, if it is still heard when the caller has finished, or if the next answer doesn't come. So an assistant that only stops once it has the whole transcript doesn't count as one that can be interrupted.
 
+One call at a time, on the same computer on 3 January 2027, in ms. Each number is the median of five trials, with the lowest and the highest in brackets.
+
+| Over | | Stops after | Told to stop after | Answer after |
+| --- | --- | ---: | ---: | ---: |
+| WebSocket | aortum | 77 (70 to 82) | 75 (74 to 80) | 669 (655 to 677) |
+| WebSocket | Pipecat | 106 (95 to 135) | 105 (92 to 136) | 688 (659 to 700) |
+| WebSocket | Pipecat, light | 81 (79 to 89) | 78 (76 to 85) | 642 (621 to 645) |
+| WebSocket | TEN Framework | 99 (86 to 102) | 102 (89 to 104) | 679 (670 to 683) |
+| WebRTC | aortum | 94 (79 to 98) | | 627 (611 to 638) |
+| WebRTC | Pipecat | 254 (235 to 293) | | 850 (801 to 853) |
+| WebRTC | Pipecat, light | 252 (244 to 277) | | 788 (783 to 798) |
+| WebRTC | LiveKit Agents | 369 (349 to 410) | | 878 (835 to 947) |
+| WebRTC | LiveKit Agents, light | 363 (335 to 381) | | 872 (864 to 903) |
+
+- **Over WebSocket, aortum and "Pipecat, light" stop equally fast.** The 4 ms between them are less than the 10 ms steps of the scoring. "Pipecat, light" gives the next answer 27 ms sooner than aortum.
+- **Over WebRTC, aortum stops first**, 158 ms before the next best. A look inside Pipecat and LiveKit showed that the caller's voice reaches their detectors 80 to 118 ms late there, and that sound which they have already handed over plays on.
+
+None of the 63 trials failed. [interruptions.jsonl](benchmark/interruptions.jsonl) has them all. A trial during which other programs kept more than four processors busy was made again, and the five with the least of that count. In those, other programs used 0.6 to 3.7 processors. The studio was the one of commit `46339e0`, and Pipecat had aiortc 1.17.2.
+
 What to keep in mind here:
 
 - **WebSocket and WebRTC can't be compared with each other.** Over WebSocket the page has to store sound, and the benchmark begins to play after 60 ms, as our page does, but stores without a limit, which helps whoever sends a whole answer at once. Over WebRTC it takes each packet as heard when it arrives, without the buffer of a browser. So packets that come together count as heard together, which helps whoever sends them in bursts. LiveKit's own client smooths the sound before we get it, and that time is in LiveKit's numbers.
@@ -121,6 +140,7 @@ What to keep in mind here:
 - **LiveKit and Pipecat are faster here than by default.** LiveKit stops after 500 ms of voice, and hears nothing in the first three seconds of its speech, while it learns to cancel the echo. There is no echo here, so it got 100 ms and no such time. Pipecat with Silero also waits until a smoothed volume is high enough, which took about 130 ms more in a trial, and we turned that off.
 - **TEN got help.** Its assistant stops at the first words of a transcript, which our speech service sends only at the end. Here it gets some as soon as its detector hears a voice, earlier than any real service could send them. Its example also tells Agora's extension to drop the sound, and our copy tells the one for WebSocket, in which we repaired the line that passes this on to the page. Without these changes TEN's answers can't be interrupted over WebSocket.
 - **Pipecat got a message.** Its format for raw samples is ours, and it now tells the page to drop its sound, as Pipecat's own formats do.
+- **The voice is clean.** One recording without noise or echo suits aortum and "Pipecat, light", which go by loudness, better than it suits the neural networks.
 - No microphone, loudspeaker, echo or real network is part of this. Only the newest version of each framework is measured.
 
 The benchmark refuses builds of the frameworks that are older than it. It also needs our studio and the caller:
