@@ -45,4 +45,6 @@ Weak points that design discussions and reviews found and that we put off. The o
 - AWS-LC for the apps. An `evloop.App` can't call C code, so `apps/parrot` and `apps/studio` would have to keep the datagrams of DTLS and give them to `Peer.receive_with` between two turns of the loop.
 - AWS-LC on Windows and Linux. `tools/awslc.sh` expects `libcrypto.a`, which MSVC calls `crypto.lib`, and `optional/awslc` names no system libraries.
 - The rest of the cryptography on AWS-LC: X25519, AES-GCM, AES-CM, SHA-256 and HMAC. So far `optional/awslc` has P-256 only, and browsers choose X25519 for the key exchange.
+- The end-to-end test in which Chrome answers our offers gives Chrome two seconds to start ICE again, and can fail on a computer whose processors are all busy. A longer call would do.
+- The hash of a contestant in the benchmarks covers only the files that its command names. Two builds of TEN with different extensions have the same one.
 - Measurements beyond one core.
