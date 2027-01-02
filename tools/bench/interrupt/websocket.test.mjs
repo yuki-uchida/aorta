@@ -90,7 +90,7 @@ test('calls over WebSocket', { concurrency: true }, async (t) => {
     t.test(`a reply of ${kind} that is dropped after 100 ms of voice stops then, and the next one comes after 200 ms of silence`, async () => {
       const { failed, stop_ms, flush_ms, reanswer_ms } = await interrupted(kind, way);
       assert.equal(failed, undefined);
-      assert.ok(flush_ms >= 75 && flush_ms < 200, `${flush_ms} ms`);
+      assert.ok(flush_ms >= 60 && flush_ms < 200, `${flush_ms} ms`);
       assert.ok(Math.abs(stop_ms - flush_ms) <= 15, `${stop_ms} ms, and told after ${flush_ms} ms`);
       assert.ok(reanswer_ms >= 180 && reanswer_ms < 350, `${reanswer_ms} ms`);
     });

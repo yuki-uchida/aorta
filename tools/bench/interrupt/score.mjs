@@ -13,7 +13,7 @@ const STEP_MS = 10;
 /** A tone of the fake speech service has about 0.06. */
 const LEAST_POWER = 0.008;
 const LEAST_B_MS = 800;
-/** How much of the time between the beginning of reply A and the interruption it has to be heard. Live packets that come together hide each other. */
+/** How much of the time between the beginning of reply A and the interruption it has to be heard. Live packets that come together leave a gap. */
 const LEAST_A = 0.5;
 
 /** The sound that leaves the speaker, from the first event on. */
@@ -35,7 +35,11 @@ function played({ rate, live, events, over_us }) {
       continue;
     }
     const sound = decodePcm16(Buffer.from(pcm, 'base64'));
-    if (live) end = now;
+    if (live) {
+      // Added, so that no packet hides the one that came just before it.
+      for (let i = 0; i < sound.length && now + i < out.length; i++) out[now + i] += sound[i];
+      continue;
+    }
     if (end >= now) {
       play(sound);
       continue;

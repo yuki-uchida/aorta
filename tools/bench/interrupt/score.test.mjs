@@ -44,6 +44,11 @@ test('a live call stops with its last packet, and an earlier pause doesn\'t move
   near(score(trace([...late, ...answer], { live: true })).stop_ms, 120);
 });
 
+test('a silent packet right after the last one of a live reply doesn\'t hide that one', () => {
+  const silent = { at_us: 3.901e6, pcm: Buffer.alloc(640).toString('base64') };
+  near(score(trace([...spoken(REPLY_A, BEGIN, 3920), silent, ...answer], { live: true })).stop_ms, 120);
+});
+
 test('a reply that was over, or never came, was not interrupted', () => {
   assert.match(score(trace([...spoken(REPLY_A, BEGIN, 3600), ...answer])).failed, /not being heard/);
   assert.match(score(trace([...answer])).failed, /not being heard/);
