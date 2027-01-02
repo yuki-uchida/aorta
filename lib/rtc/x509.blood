@@ -101,7 +101,8 @@ pub fn Identity.new(entropy: [u8; 32], now_unix: u64) -> Identity {
     provide { P256.Plain } { Identity.new_with(entropy, now_unix) }
 }
 
-/// `new` with the P-256 of the caller's choice.
+/// `new` with the P-256 of the caller's choice. Keep the result: if that P-256 signs with random
+/// nonces, a second call makes another certificate with another fingerprint.
 pub fn Identity.new_with(entropy: [u8; 32], now_unix: u64) -> Identity needs { P256 } {
     let scalar = p256_key_scalar(entropy)
     let key = P256Key { scalar, public_point: P256.public(scalar) }

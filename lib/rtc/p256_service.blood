@@ -3,7 +3,8 @@ namespace rtc
 
 /// What certificates and DTLS do with P-256. A scalar is a private key in `1..n-1`, big-endian, and
 /// a public key an uncompressed point `0x04 || X || Y`. What comes from a peer may be any bytes.
-pub service P256 default P256.Plain {
+/// It has no default, so a program that forgets to provide one does not compile.
+pub service P256 {
     /// The public key of `scalar`.
     fn public(scalar: [u8; 32]) -> [u8; 65];
     /// The X coordinate that `scalar` shares with `peer`, or `.None` unless `peer` is a public key.

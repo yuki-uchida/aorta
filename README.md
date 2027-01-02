@@ -31,7 +31,7 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 
 ## P-256 of AWS-LC
 
-A program that uses `lib/rtc` can take its P-256 from [AWS-LC](https://github.com/aws/aws-lc) instead of ours. It is off unless a program depends on `optional/awslc`, and then nothing of it is built or linked. `apps/parrot` and `apps/studio` can't turn it on yet.
+A program that uses `lib/rtc` can take its P-256 from [AWS-LC](https://github.com/aws/aws-lc) instead of ours. It is off by default, and then nothing of it is built or linked. To turn it on, a program depends on `optional/awslc`, provides its layers and calls the functions whose names end in `_with`. `apps/parrot` and `apps/studio` can't turn it on yet.
 
 ```sh
 sh tools/awslc.sh              # builds AWS-LC once, with git, cmake, ninja and a C compiler
