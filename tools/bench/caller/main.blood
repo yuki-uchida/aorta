@@ -1,5 +1,5 @@
-/// Posts an offer to `http://127.0.0.1:PORT/PATH`, plays recorded Opus packets into the call again and again,
-/// and measures how long after each question the answer begins. The last line on stdout is JSON.
+/// Posts an offer to `http://127.0.0.1:PORT/PATH`, plays recorded Opus packets into the call,
+/// and measures answer or interruption timing. The last line on stdout is JSON.
 namespace caller
 
 priv const FRAME_NS: u64 = 20_000_000
@@ -7,6 +7,12 @@ priv const SECOND_NS: u64 = 1_000_000_000
 priv const MAX_ANSWER: u64 = 65_536
 /// The mean square above which a frame is a voice, -44 dBFS.
 priv const VOICE: f32 = 3.7e-5
+/// Interruption protocol constants matching tools/bench/interrupt/protocol.mjs.
+priv const PRE_QUIET_FRAMES: u64 = 50
+priv const TRIGGER_A_FRAMES: u64 = 40
+priv const MIN_B_FRAMES: u64 = 40
+priv const CONFIRM_QUIET_NS: u64 = 200_000_000
+priv const MAX_OBS: u64 = 4096
 
 /// The recording: one packet for every 20 ms. The question is over with packet `question`.
 priv struct Script {
@@ -14,11 +20,25 @@ priv struct Script {
     question: u64,
 }
 
+/// Separate Opus packet segments for reactive interruption mode.
+priv struct InterruptScript {
+    a_packets: Vec<Vec<u8>>,
+    b_packets: Vec<Vec<u8>>,
+    quiet_packets: Vec<Vec<u8>>,
+}
+
+priv struct Obs {
+    at_us: u64,
+    kind: str,
+}
+
 pub struct Caller {
     priv port: u16,
     priv target: str,
     priv seconds: u64,
     priv script: Script,
+    priv interrupt_mode: bool,
+    priv iscript: InterruptScript,
     priv identity: rtc.Identity,
     priv peer: rtc.Peer,
     priv track: u64,
@@ -38,6 +58,15 @@ pub struct Caller {
     priv packets: u64,
     priv lost: u64,
     priv ended: bool,
+    priv origin_ns: u64,
+    priv phase: u64,
+    priv phase_idx: u64,
+    priv a_frames: u64,
+    priv b_frames: u64,
+    priv last_a_ns: u64,
+    priv trigger_ns: Option<u64>,
+    priv interrupt_end_ns: Option<u64>,
+    priv obs: Vec<Obs>,
     /// The last line, once the call is over.
     pub result: str,
 }
@@ -99,7 +128,7 @@ impl evloop.App for Caller {
         a.peer.tick(io.now, mut out, mut events)
         while io.now >= a.next_frame { a.play(io.now, mut out) }
         a.follow(events, mut io)
-        let over = io.now >= a.ends_at
+        let over = io.now >= a.ends_at || (a.interrupt_mode && a.interrupt_complete(io.now))
         if over { a.peer.close(io.now, mut out) }
         a.lines.send(out, mut io)
         if over { a.end("", mut io) }
@@ -108,6 +137,10 @@ impl evloop.App for Caller {
 
 /// Sends the next packet of the recording.
 priv fn Caller.play(mut c: Caller, now: u64, mut out: Vec<rtc.Transmit>) {
+    if c.interrupt_mode {
+        c.play_interrupt(now, mut out)
+        return
+    }
     let at = c.sent % c.script.packets.len()
     c.peer.send(now, c.track, c.script.packets[at], mut out)
     c.sent += 1
@@ -118,20 +151,132 @@ priv fn Caller.play(mut c: Caller, now: u64, mut out: Vec<rtc.Transmit>) {
     }
 }
 
+/// Reactive schedule for interruption mode: 1 s quiet -> A -> wait 800 ms of A -> B -> quiet.
+priv fn Caller.play_interrupt(mut c: Caller, now: u64, mut out: Vec<rtc.Transmit>) {
+    let qlen = c.iscript.quiet_packets.len()
+    if qlen == 0 {
+        c.next_frame += FRAME_NS
+        return
+    }
+    let quiet = c.iscript.quiet_packets[c.sent % qlen]
+    if c.phase == 0 {
+        if c.phase_idx >= PRE_QUIET_FRAMES {
+            c.phase = 1
+            c.phase_idx = 0
+        } else {
+            c.phase_idx += 1
+            c.peer.send(now, c.track, quiet, mut out)
+            c.sent += 1
+            c.next_frame += FRAME_NS
+            return
+        }
+    }
+    if c.phase == 1 {
+        if c.phase_idx < c.iscript.a_packets.len() {
+            c.peer.send(now, c.track, c.iscript.a_packets[c.phase_idx], mut out)
+            c.phase_idx += 1
+            c.sent += 1
+            c.next_frame += FRAME_NS
+            return
+        }
+        c.phase = 2
+        c.phase_idx = 0
+    }
+    if c.phase == 2 && c.a_frames >= TRIGGER_A_FRAMES {
+        c.phase = 3
+        c.phase_idx = 0
+    }
+    if c.phase == 3 {
+        if c.phase_idx < c.iscript.b_packets.len() {
+            if c.phase_idx == 0 { c.trigger_ns = .Some(now) }
+            c.peer.send(now, c.track, c.iscript.b_packets[c.phase_idx], mut out)
+            c.phase_idx += 1
+            if c.phase_idx == c.iscript.b_packets.len() {
+                c.interrupt_end_ns = .Some(now)
+                c.phase = 4
+                c.phase_idx = 0
+            }
+            c.sent += 1
+            c.next_frame += FRAME_NS
+            return
+        }
+        c.phase = 4
+        c.phase_idx = 0
+    }
+    c.peer.send(now, c.track, quiet, mut out)
+    c.sent += 1
+    c.next_frame += FRAME_NS
+}
+
+priv fn Caller.interrupt_complete(c: Caller, now: u64) -> bool {
+    let .Some(t0) = c.trigger_ns else { return false }
+    if c.interrupt_end_ns is .None { return false }
+    let t1 = if c.last_a_ns > t0 { c.last_a_ns } else { t0 }
+    c.b_frames >= MIN_B_FRAMES && now >= t1.saturating_add(CONFIRM_QUIET_NS)
+}
+
 priv fn Caller.follow(mut c: Caller, move events: Vec<rtc.PeerEvent>, mut io: evloop.Io) {
     for event in move events {
         match move event {
-            .Connected => c.next_frame = io.now,
+            .Connected => {
+                c.next_frame = io.now
+                c.origin_ns = io.now
+            },
             .Audio { codec, payload, .. } => {
                 let samples: Vec<f32> = []
                 c.sound.decode(codec, payload, mut samples)
                 c.packets += 1
-                c.hear(io.now, samples)
+                if c.interrupt_mode { c.hear_interrupt(io.now, samples) } else { c.hear(io.now, samples) }
             },
             .Lost { .. } => c.lost += 1,
             .Closed { why } => c.end("$why", mut io),
             _ => {},
         }
+    }
+}
+
+priv fn goertzel_power(samples: [f32], freq_hz: f64) -> f64 {
+    let n = samples.len()
+    if n == 0 { return 0.0 }
+    let coeff = 2.0 * std.f64.cos(std.f64.TAU * freq_hz / 16000.0)
+    let s1 = 0.0f64
+    let s2 = 0.0f64
+    for x in samples {
+        let s0 = x.to_f64() + coeff * s1 - s2
+        s2 = s1
+        s1 = s0
+    }
+    let power = s1 * s1 + s2 * s2 - coeff * s1 * s2
+    let nf = n.to_f64()
+    (2.0 * power) / (nf * nf)
+}
+
+priv fn classify_tone(samples: [f32]) -> str {
+    let n = samples.len()
+    if n == 0 { return "quiet" }
+    let sum = 0.0f64
+    for x in samples {
+        let v = x.to_f64()
+        sum += v * v
+    }
+    if sum / n.to_f64() < 1.0e-4 { return "quiet" }
+    let pa = goertzel_power(samples, 700.0)
+    let pb = goertzel_power(samples, 1300.0)
+    if pa > 2.0e-3 && pa > pb * 4.0 { return "A" }
+    if pb > 2.0e-3 && pb > pa * 4.0 { return "B" }
+    "other"
+}
+
+priv fn Caller.hear_interrupt(mut c: Caller, now: u64, samples: [f32]) {
+    let kind = classify_tone(samples)
+    if c.obs.len() < MAX_OBS {
+        c.obs.push(Obs { at_us: now.saturating_sub(c.origin_ns) / 1000, kind: kind.clone() })
+    }
+    if kind == "A" {
+        c.a_frames += 1
+        c.last_a_ns = now
+    } else if kind == "B" && c.trigger_ns is .Some(_) {
+        c.b_frames += 1
     }
 }
 
@@ -153,18 +298,50 @@ priv fn Caller.end(mut c: Caller, error: str, mut io: evloop.Io) {
     let json = std.json.Writer.new()
     json.begin_object()
     json.field_str("error", error)
-    json.field_u64("sent", c.sent)
-    json.field_u64("asked", c.asked)
-    json.field_u64("packets", c.packets)
-    json.field_u64("lost", c.lost)
-    json.field_u64("heard_ms", c.heard_frames * 20)
-    json.key("late_us")
-    json.begin_array()
-    for late in c.late_us { json.u64(late) }
-    json.end_array()
+    if c.interrupt_mode {
+        json.field_u64("sent", c.sent)
+        json.field_u64("packets", c.packets)
+        json.field_u64("lost", c.lost)
+        json.field_u64("end_us", io.now.saturating_sub(c.origin_ns) / 1000)
+        if c.trigger_ns is .Some(t0) { json.field_u64("trigger_us", t0.saturating_sub(c.origin_ns) / 1000) }
+        if c.interrupt_end_ns is .Some(t1) { json.field_u64("interrupt_end_us", t1.saturating_sub(c.origin_ns) / 1000) }
+        json.key("frames")
+        json.begin_array()
+        for obs in c.obs {
+            json.begin_object()
+            json.field_u64("at_us", obs.at_us)
+            json.field_str("kind", obs.kind)
+            json.end_object()
+        }
+        json.end_array()
+    } else {
+        json.field_u64("sent", c.sent)
+        json.field_u64("asked", c.asked)
+        json.field_u64("packets", c.packets)
+        json.field_u64("lost", c.lost)
+        json.field_u64("heard_ms", c.heard_frames * 20)
+        json.key("late_us")
+        json.begin_array()
+        for late in c.late_us { json.u64(late) }
+        json.end_array()
+    }
     json.end_object()
     c.result = json.finish()
     io.stop()
+}
+
+/// Reads length-prefixed Opus packets `[u16_le len][payload]...` starting at byte offset `start`.
+priv fn read_packets(path: str, start: u64) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let packets: Vec<Vec<u8>> = []
+    let at: u64 = start
+    while at + 2 <= bytes.len() {
+        let size = std.bytes.load_u16_le(bytes, at).to_u64()
+        if at + 2 + size > bytes.len() { break }
+        packets.push(std.slice.to_vec(bytes[at + 2..at + 2 + size]))
+        at += 2 + size
+    }
+    packets
 }
 
 /// Reads a file of packets, each after its length in two bytes, that begins with the number of the last packet
@@ -175,17 +352,35 @@ priv fn read_script(path: str) -> Script needs { std.sys.Fs } fails { std.sys.Io
     let at: u64 = 2
     while at + 2 <= bytes.len() {
         let size = std.bytes.load_u16_le(bytes, at).to_u64()
+        if at + 2 + size > bytes.len() { break }
         packets.push(std.slice.to_vec(bytes[at + 2..at + 2 + size]))
         at += 2 + size
     }
     Script { packets, question: std.bytes.load_u16_le(bytes, 0).to_u64() }
 }
 
+priv fn read_interrupt_script(dir: str) -> InterruptScript needs { std.sys.Fs } fails { std.sys.IoError } {
+    InterruptScript {
+        a_packets: read_packets(std.path.join(dir, "interrupt_a.opus_packets"), 0)?,
+        b_packets: read_packets(std.path.join(dir, "interrupt_b.opus_packets"), 0)?,
+        quiet_packets: read_packets(std.path.join(dir, "interrupt_silence.opus_packets"), 0)?,
+    }
+}
+
 /// Usage: caller PORT PATH SECONDS PACKETS
+///    or: caller interrupt PORT PATH SECONDS SOUND_DIR
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Env, std.sys.Random, std.sys.Fs }
     fails { std.sys.IoError, std.os.Errno, rtc.TooMany, std.Malformed, std.Overflow } {
     let args = std.os.args()
-    if args.len() < 4 { return 2 }
+    let interrupt_mode = args.len() >= 5 && args[0] == "interrupt"
+    if !interrupt_mode && args.len() < 4 { return 2 }
+    let base: u64 = if interrupt_mode { 1 } else { 0 }
+    let script = if interrupt_mode { Script { packets: [], question: 0 } } else { read_script(args[base + 3])? }
+    let iscript = if interrupt_mode {
+        read_interrupt_script(args[base + 3])?
+    } else {
+        InterruptScript { a_packets: [], b_packets: [], quiet_packets: [] }
+    }
     let random = std.sys.Random.bytes(128)?
     let key = [0u8; 32]
     let entropy = [0u8; 64]
@@ -201,10 +396,13 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
     let peer = rtc.Peer.new(identity, in_and_out.reach(), entropy)
     let track = peer.add_audio(.SendRecv)?
     let c = Caller {
-        port: std.num.parse_u64(args[0])?.to_u16(), target: args[1].clone(), seconds: std.num.parse_u64(args[2])?, script: read_script(args[3])?,
+        port: std.num.parse_u64(args[base])?.to_u16(), target: args[base + 1].clone(), seconds: std.num.parse_u64(args[base + 2])?,
+        script, interrupt_mode, iscript,
         identity, peer, track, lines: in_and_out,
         offered: false, reader: web.ResponseReader.new(16384), answer: [], sound: call.RtcSound.new(), next_frame: u64.MAX, sent: 0, ends_at: 0,
-        asked: 0, asked_at: 0, answered: 0, late_us: [], heard_frames: 0, packets: 0, lost: 0, ended: false, result: "",
+        asked: 0, asked_at: 0, answered: 0, late_us: [], heard_frames: 0, packets: 0, lost: 0, ended: false,
+        origin_ns: 0, phase: 0, phase_idx: 0, a_frames: 0, b_frames: 0, last_a_ns: 0, trigger_ns: .None, interrupt_end_ns: .None, obs: [],
+        result: "",
     }
     let going = true
     while going { going = opened.turn(mut c) catch { std.sys.IoError { .. } => false } }

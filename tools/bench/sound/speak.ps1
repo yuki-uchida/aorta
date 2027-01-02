@@ -11,5 +11,6 @@ function Write-Speech([string]$name, [int]$rate, [string]$text) {
     $voice.SetOutputToNull()
 }
 Write-Speech 'ask.wav' 16000 'I would like to book a table for two this evening'
+Write-Speech 'barge.wav' 16000 'Actually wait a second, please make that four people at eight o clock instead'
 Write-Speech 'answer.wav' 24000 'Of course. Your table for two is booked for seven this evening. Is there anything else that I can do for you today?'
 $voice.Dispose()

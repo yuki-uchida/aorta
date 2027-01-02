@@ -52,6 +52,8 @@ extensions=$out/src/ai_agents/agents/ten_packages/extension
 cp -r "$extensions/websocket_server" "$extensions/ten_vad_python" "$extensions/openai_llm2_python" \
     "$extensions/openai_tts2_python" "$src/bench_stt" \
     "$out/src/ai_agents/agents/examples/websocket-example/tenapp/ten_packages/extension/main_python" "$packages/extension/"
+# Enable VAD-onset interruption and websocket_server flush when wired by graphs.mjs ({ interrupt: true }).
+"${BENCH_PYTHON:-python}" -I "$src/patch_interrupt.py" "$packages/extension/main_python/extension.py"
 # TEN is built with MinGW, whose libraries come with Git.
 cp /mingw64/bin/libgcc_s_seh-1.dll /mingw64/bin/libstdc++-6.dll /mingw64/bin/libwinpthread-1.dll "$packages/system/ten_runtime/lib/"
 rm -rf "$work/template" "$out/src"

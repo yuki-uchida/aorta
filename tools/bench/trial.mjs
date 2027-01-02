@@ -108,3 +108,43 @@ export async function trial(contestant, calls, ai) {
     services.child.kill();
   }
 }
+
+/**
+ * Shorter trial for interruption responsiveness: skips the idle settle phase, runs the reactive
+ * callers to completion (or deadline), records `other_cores` for quiet-machine selection, and
+ * reads genuine STT/LLM/TTS audit counts from `aiStatsUrl`.
+ */
+export async function interruptTrial(contestant, calls, ai, aiStatsUrl) {
+  contestant.prepare?.(calls);
+  const services = await helper(ai);
+  const server = contestant.server && spawn(contestant.server[0], contestant.server.slice(1), { stdio: 'ignore' });
+  if (server) await sleep(1500);
+  let running;
+  try {
+    running = await startMetered(contestant);
+    const startupMs = running.startupMs;
+    const before = await running.look();
+    const [busyBefore, began] = [busySeconds(), Date.now()];
+    const callers = await helper(contestant.callers(calls), contestant.callerEnv);
+    const callerResult = await callers.result();
+    const after = await running.look();
+    const elapsed = Math.max(0.05, (Date.now() - began) / 1000);
+    const others = (busySeconds() - busyBefore - (after.cpu_s - before.cpu_s)) / elapsed;
+    const aiStats = aiStatsUrl ? await fetch(aiStatsUrl).then((res) => res.json()) : null;
+    const { peak_commit_mb } = await running.stop();
+    running = null;
+    if (services.child.exitCode !== null) throw new Error('the AI services ended early');
+    return {
+      startup_ms: startupMs,
+      other_cores: others,
+      busy_mb: after.private_ws_mb,
+      peak_commit_mb,
+      callerResult,
+      aiStats,
+    };
+  } finally {
+    await running?.stop();
+    server?.kill();
+    services.child.kill();
+  }
+}
