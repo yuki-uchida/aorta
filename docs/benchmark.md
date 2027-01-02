@@ -126,7 +126,7 @@ What to keep in mind here:
 The benchmark refuses builds of the frameworks that are older than it. It also needs our studio and the caller:
 
 ```sh
-blood build ../../apps/studio --release -o $work/agent/bin/aorta@COMMIT.exe
+blood build ../../apps/studio --release --opt s --lto full -o $work/agent/bin/aorta@COMMIT.exe
 blood build caller --release -o $work/agent/bin/load.exe
 node agents/bench.mjs interruptions.jsonl interrupt_websocket 1 5 aorta@COMMIT pipecat@1.19.0 pipecat_light@1.19.0 ten@0.11.77
 node agents/bench.mjs interruptions.jsonl interrupt_webrtc 1 5 aorta@COMMIT pipecat@1.19.0 pipecat_light@1.19.0 livekit@1.9.7 livekit_light@1.9.7
