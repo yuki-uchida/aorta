@@ -75,31 +75,21 @@ priv struct EcdhePrivateKey {
 priv fn ecdhe_key_generate(group: EcdheGroup, seed: [u8; 32]) -> EcdhePrivateKey {
     match group {
         .X25519 => EcdhePrivateKey { group: .X25519, x25519: seed, p256_scalar: [0u8; 32] },
-        .P256 => {
-            let key = P256Key.new(seed)
-            let scalar = key.scalar
-            P256Key.wipe(mut key)
-            EcdhePrivateKey { group: .P256, x25519: [0u8; 32], p256_scalar: scalar }
-        },
+        .P256 => EcdhePrivateKey { group: .P256, x25519: [0u8; 32], p256_scalar: p256_key_scalar(seed) },
     }
 }
 
 /// The public value of `key`.
-priv fn ecdhe_key_public(key: EcdhePrivateKey) -> EcdhePublicKey {
+priv fn ecdhe_key_public(key: EcdhePrivateKey) -> EcdhePublicKey needs { P256 } {
     match key.group {
         // `x25519_public` is three times as fast, but its table is 28 KB of the program.
         .X25519 => .X25519 { bytes: std.crypto.x25519(key.x25519, X25519_BASE) },
-        .P256 => {
-            let full = p256_key_from_scalar(key.p256_scalar)
-            let point = P256Key.public(full)
-            P256Key.wipe(mut full)
-            .P256 { point }
-        },
+        .P256 => .P256 { point: P256.public(key.p256_scalar) },
     }
 }
 
 /// The shared secret of `key` and `peer`, or `.None` when `peer` is invalid or of another group.
-priv fn ecdhe_key_agree(key: EcdhePrivateKey, peer: EcdhePublicKey) -> Option<[u8; 32]> {
+priv fn ecdhe_key_agree(key: EcdhePrivateKey, peer: EcdhePublicKey) -> Option<[u8; 32]> needs { P256 } {
     match key.group {
         .X25519 => {
             let .X25519 { bytes } = peer else { return .None }
@@ -111,10 +101,7 @@ priv fn ecdhe_key_agree(key: EcdhePrivateKey, peer: EcdhePublicKey) -> Option<[u
         },
         .P256 => {
             let .P256 { point } = peer else { return .None }
-            let full = p256_key_from_scalar(key.p256_scalar)
-            let shared = P256Key.ecdh(full, point)
-            P256Key.wipe(mut full)
-            shared
+            P256.agree(key.p256_scalar, point)
         },
     }
 }

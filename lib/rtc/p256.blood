@@ -612,48 +612,22 @@ priv fn p256_uncompressed(p: P256Point) -> [u8; 65] {
     out
 }
 
-/// A P-256 private key and its uncompressed public point.
-pub struct P256Key {
-    priv scalar: [u8; 32]
-    priv public_point: [u8; 65]
-}
-
-priv fn p256_key_from_scalar(scalar: [u8; 32]) -> P256Key {
+/// The uncompressed public point `0x04 || X || Y` of a private scalar.
+priv fn p256_public(scalar: [u8; 32]) -> [u8; 65] {
     let limbs = p256_load_be32(scalar)
-    let public_point = p256_uncompressed(p256_base_mul(limbs))
+    let point = p256_uncompressed(p256_base_mul(limbs))
     std.mem.volatile_zero_slice(mut limbs)
-    P256Key { scalar, public_point }
-}
-
-/// Derives a P-256 key from 32 bytes of entropy with HKDF-SHA256, reducing 48 bytes as
-/// FIPS 186-5 A.2.1 prescribes so the scalar is always in `1..n-1`.
-pub fn P256Key.new(entropy: [u8; 32]) -> P256Key {
-    let scalar = p256_key_scalar(entropy)
-    let key = p256_key_from_scalar(scalar)
-    std.mem.volatile_zero(mut scalar)
-    key
-}
-
-/// The uncompressed public point `0x04 || X || Y` (65 bytes).
-pub fn P256Key.public(k: P256Key) -> [u8; 65] {
-    let out: [u8; 65] = k.public_point
-    out
-}
-
-/// Wipes the private scalar and public point of `k`.
-pub fn P256Key.wipe(mut k: P256Key) {
-    std.mem.volatile_zero_slice(mut k.scalar)
-    std.mem.volatile_zero_slice(mut k.public_point)
+    point
 }
 
 /// ECDH with `peer_public`, returning the 32-byte big-endian X coordinate of the shared point
 /// (RFC 8422, section 5.10). Answers `.None` unless `peer_public` is 65 bytes beginning with
 /// `0x04` and encoding a finite point on P-256.
-pub fn P256Key.ecdh(k: P256Key, peer_public: [u8]) -> Option<[u8; 32]> {
+priv fn p256_agree(private: [u8; 32], peer_public: [u8]) -> Option<[u8; 32]> {
     let peer_opt = p256_parse_public(peer_public)
     if peer_opt is .None { return .None }
     let .Some(peer) = peer_opt else { return .None }
-    let scalar = p256_load_be32(k.scalar)
+    let scalar = p256_load_be32(private)
     let product = p256_point_mul(peer, scalar)
     std.mem.volatile_zero_slice(mut scalar)
     if p256_limbs_zero(product.z) {
@@ -779,8 +753,8 @@ priv fn p256_der_int(mut out: Vec<u8>, value: [u64; 4]) {
 
 /// Signs `digest` with ECDSA using RFC 6979 section 3.2 (HMAC-SHA256) and returns a strict DER
 /// `SEQUENCE { r INTEGER, s INTEGER }`.
-pub fn P256Key.sign(k: P256Key, digest: [u8; 32]) -> Vec<u8> {
-    let d = p256_load_be32(k.scalar)
+priv fn p256_sign(scalar: [u8; 32], digest: [u8; 32]) -> Vec<u8> {
+    let d = p256_load_be32(scalar)
     let z_raw = p256_load_be32(digest)
     let z = p256_reduce_once(z_raw, 0u64, P256_N)
     let z_bytes = p256_store_be32(z)
@@ -788,7 +762,7 @@ pub fn P256Key.sign(k: P256Key, digest: [u8; 32]) -> Vec<u8> {
     let result: Vec<u8> = Vec.with_capacity<u8>(72u64)
     let skipped: u64 = 0u64
     loop {
-        let nonce = p256_rfc6979_nonce(k.scalar, z_bytes, skipped)
+        let nonce = p256_rfc6979_nonce(scalar, z_bytes, skipped)
         let r_point = p256_base_mul(nonce)
         let x = p256_affine_x(r_point)
         let r = p256_reduce_once(x, 0u64, P256_N)

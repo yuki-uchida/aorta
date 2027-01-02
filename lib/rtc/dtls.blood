@@ -1,7 +1,7 @@
 /// The DTLS side of one call, whichever role the SDP gave us.
 namespace rtc
 
-/// A value inside an enum can't be changed in place, so `receive` and `tick` give it back.
+/// A value inside an enum can't be changed in place, so `receive_with` and `tick` give it back.
 pub enum Dtls {
     /// The peer is not known yet.
     Waiting,
@@ -9,19 +9,19 @@ pub enum Dtls {
     Client(DtlsClient),
 }
 
-/// Reads a datagram as `DtlsServer.receive` does. Application data goes to `data`.
-pub fn Dtls.receive(
+/// Reads a datagram as `DtlsServer.receive_with` does. Application data goes to `data`.
+pub fn Dtls.receive_with(
     move d: Dtls, now: u64, identity: Identity, from: Addr, datagram: [u8], mut out: Vec<Vec<u8>>, mut data: Vec<Vec<u8>>,
-) -> (Dtls, DtlsProgress) {
+) -> (Dtls, DtlsProgress) needs { P256 } {
     match move d {
         .Waiting => (.Waiting, .Nothing),
         .Server(s) => {
-            let progress = s.receive(now, identity, from, datagram, mut out)
+            let progress = s.receive_with(now, identity, from, datagram, mut out)
             for part in move s.take_data() { data.push(part) }
             (.Server(s), progress)
         },
         .Client(c) => {
-            let progress = c.receive(now, identity, datagram, mut out)
+            let progress = c.receive_with(now, identity, datagram, mut out)
             for part in move c.take_data() { data.push(part) }
             (.Client(c), progress)
         },

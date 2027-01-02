@@ -1,0 +1,10 @@
+/// Test-only: compares the P-256 of AWS-LC with ours. Build AWS-LC first with `tools/awslc.sh`.
+Package {
+    name: "awslc_check"
+    version: "0.1.0"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "rtc" }
+        Dep { name: "awslc", allow_ffi: true }
+    ]
+}

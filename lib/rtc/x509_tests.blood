@@ -70,11 +70,11 @@ test "a fixed identity matches the certificate OpenSSL parsed and verified" {
     let key_opt = certificate_key(cert)
     let .Some(cert_key) = key_opt else { assert false; return }
     assert x509t_eq_hex(cert_key, X509T_OURS_PUB)
-    let expected_key = P256Key.public(P256Key.new(x509t_entropy()))
+    let expected_key = p256_public(p256_key_scalar(x509t_entropy()))
     assert x509t_eq_bytes(cert_key, expected_key)
     let msg = std.bytes.of_str("identity signs a digest")
     let digest = std.crypto.sha256(msg)
-    let sig = Identity.sign(id, digest)
+    let sig = p256_sign(id.scalar, digest)
     assert p256_verify(cert_key, digest, sig.view_of())
     assert p256_verify(expected_key, digest, sig.view_of())
 }
@@ -166,4 +166,11 @@ test "certificate_key rejects non-DER trailing garbage inside tbsCertificate" {
     bad_tbs[3] = (outer_len & 0xff).to_u8()
     bad_tbs[6] = tbs_len.to_u8()
     assert certificate_key(bad_tbs.view_of()) is .None
+}
+
+test "a certificate has the key and the signature of the caller's P-256" {
+    let ours = Identity.new([1; 32], 1_700_000_000).fingerprint()
+    assert provide { P256.Plain } { Identity.new_with([1; 32], 1_700_000_000) }.fingerprint() == ours
+    assert provide { WrongPublic } { Identity.new_with([1; 32], 1_700_000_000) }.fingerprint() != ours
+    assert provide { WrongSign } { Identity.new_with([1; 32], 1_700_000_000) }.fingerprint() != ours
 }

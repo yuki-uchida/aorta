@@ -42,4 +42,7 @@ Weak points that design discussions and reviews found and that we put off. The o
 ## Everything
 - TLS for outgoing connections.
 - An audit of the cryptography.
+- AWS-LC for the apps. An `evloop.App` can't call C code, so `apps/parrot` and `apps/studio` would have to keep the datagrams of DTLS and give them to `Peer.receive_with` between two turns of the loop.
+- AWS-LC on Windows and Linux. `tools/awslc.sh` expects `libcrypto.a`, which MSVC calls `crypto.lib`, and `optional/awslc` names no system libraries.
+- The rest of the cryptography on AWS-LC: X25519, AES-GCM, AES-CM, SHA-256 and HMAC. So far `optional/awslc` has P-256 only, and browsers choose X25519 for the key exchange.
 - Measurements beyond one core.

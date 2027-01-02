@@ -262,7 +262,7 @@ priv fn srv_flight_data(mut c: TestClient, mutation: u8) -> Vec<Vec<u8>> {
         return flight
     }
     let signer = if mutation == 1 { Identity.new([0x77u8; 32], 1_700_000_000u64) } else { c.identity }
-    let cv_sig = Identity.sign(signer, cv_digest)
+    let cv_sig = p256_sign(signer.scalar, cv_digest)
     let cv_body: Vec<u8> = []
     cv_body.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
     cv_body.push_u16_be(cv_sig.len().to_u16())
