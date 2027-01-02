@@ -8,6 +8,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertNoJapanese, launchBrowser } from './browser.mjs';
 import {
+  encodePcm16,
   encodeWav,
   rms,
   silence,
@@ -912,6 +913,62 @@ test('studio voice try-out transcribes speech from a WAV that contains the start
         assert.ok(maxAhead <= 400, `TTS answer came ${maxAhead.toFixed(0)} ms ahead of the clock (limit 400 ms; ${answer.frames.length} frames)`);
         const span = answer.lastVoicedAt - answer.firstFrameAt;
         assert.ok(span >= answer.voicedDurationMs * 0.7, `TTS answer sound should be paced in real time: ${answer.voicedDurationMs} ms of sound arrived in ${span.toFixed(0)} ms of wall time`);
+      } finally {
+        await closeQuietly(talk);
+      }
+    });
+  } finally {
+    await fake.close();
+    removeDir(dir);
+  }
+});
+
+test('studio WebSocket voice try-out sends flush when interrupted, stops old audio and answers the new words', async () => {
+  const dir = makeFlowsDir();
+  const fake = await startFakeAi();
+  const flow = makeFlow(
+    'interrupt',
+    'hello',
+    [
+      say('hello', 'Greeting', 'This is a long opening sentence that should be interrupted cleanly.'),
+      listen('ask', 'Ask', 'wish', 8000),
+      end('bye', 'End', 'Got {{wish}}.'),
+    ],
+    [
+      { from: 'hello', port: 'next', to: 'ask' },
+      { from: 'ask', port: 'next', to: 'bye' },
+      { from: 'ask', port: 'silence', to: 'bye' },
+    ],
+  );
+  fake.transcriptions.push('make it four');
+  try {
+    await withApp(() => startStudio({ flowsDir: dir, aiUrl: `${fake.url}/v1` }), async (app) => {
+      const talk = await openWebSocket(app.wsUrl, { label: 'interrupt talk' });
+      try {
+        // Send one quiet frame so Studio enables WebSocket audio before starting the flow.
+        talk.send(encodePcm16(new Float32Array(320)), 'enable ws audio');
+        const { fromSeq } = await startTalk(talk, flow, {});
+        await waitUntil(
+          () => (talk.binaryMessages(fromSeq).length >= 10 ? true : null),
+          { timeoutMs: 5000, description: 'opening say audio to be playing over WebSocket' },
+        );
+
+        const bargeAt = performance.now();
+        await streamSamples(talk, speechLike(1200, { carrierHz: 320 }));
+        const flush = await talk.waitForText((json) => json.type === 'flush', {
+          fromSeq,
+          timeoutMs: 1500,
+          description: 'a {"type":"flush"} text message on interruption',
+        });
+        assert.ok(flush.at - bargeAt <= 500, `flush took ${(flush.at - bargeAt).toFixed(0)} ms`);
+
+        await sendSilenceUntil(talk, () => talk.messages.some((m) => m.seq >= fromSeq && m.kind === 'text' && m.json?.type === 'end'), {
+          maxMs: 4000,
+        });
+        assert.ok(
+          talk.messages.some((m) => m.seq >= fromSeq && m.kind === 'text' && m.json?.type === 'user' && m.json.text === 'make it four'),
+          `expected interrupting utterance transcript; ${talk.describe(fromSeq)}`,
+        );
       } finally {
         await closeQuietly(talk);
       }

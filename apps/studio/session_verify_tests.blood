@@ -269,6 +269,7 @@ priv fn JoinSut.take(mut sut: JoinSut, wants: Vec<Want>) {
                 sut.live.push((job, kind))
             },
             .Drop { job } => sut.end(job),
+            .Flush => {},
             .HangUp => sut.hang_ups += 1,
             .Tell { .. } => {},
         }

@@ -15,6 +15,7 @@ pub enum Want {
         service: Option<Service>,
     },
     Drop { job: u64 },
+    Flush,
     HangUp,
 }
 
@@ -528,7 +529,7 @@ priv fn Conversation.apply_action(mut c: Conversation, now: u64, action: voice.A
         .CallTool { id, name, arguments, .. } => c.call_tool(now, id, name, arguments, mut out),
         .Speak { reply, part, text } => c.start_speak(now, reply, part, text, mut out),
         .Cancel { reply } => c.drop_jobs_for_reply(reply, mut out),
-        .Flush { .. } => {},
+        .Flush { .. } => out.push(.Flush),
         .Finished { reply, complete, .. } => if c.stop_awaiting(reply) { c.feed_runner(now, .Said { complete }, mut out) },
         .GaveUp { reply, why } => {
             if !c.stop_awaiting(reply) { return }

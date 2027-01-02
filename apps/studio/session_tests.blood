@@ -207,6 +207,13 @@ priv fn has_hangup(out: Vec<Want>) -> bool {
     false
 }
 
+priv fn has_flush(out: Vec<Want>) -> bool {
+    for w in out {
+        if w is .Flush { return true }
+    }
+    false
+}
+
 priv fn has_drop(out: Vec<Want>, wanted: u64) -> bool {
     for w in out {
         match w {
@@ -1585,4 +1592,46 @@ test "a microphone that can't be used does not end a call that is still running"
     s.voice(0, true, mut out)
     assert tell_has(out, "\"type\":\"error\"")
     assert call_jobs(out).len() == 1
+}
+
+test "interrupting a playing reply emits Flush, while barge_in false does not" {
+    let barge_flow = r#"{ "version": 1, "start": "s",
+      "nodes": [ { "id": "s", "type": "say", "text": "Hello there.", "barge_in": true }, { "id": "l", "type": "listen", "variable": "x" }, { "id": "e", "type": "end" } ],
+      "edges": [ { "from": "s", "port": "next", "to": "l" }, { "from": "l", "port": "next", "to": "e" } ] }"#
+    let s = Session.new(settings_voice(), .En)
+    let out: Vec<Want> = []
+    s.voice(0, true, mut out)
+    s.receive(0, start_msg(barge_flow, "{}", false), mut out)
+    let speak = job_for(out, .Speak) ?? 0
+    assert speak > 0
+    s.fetched(0, speak, .Head { status: 200 }, mut out)
+    s.fetched(0, speak, .Body { bytes: pcm_bytes(tone_samples(16_000, 0.3)) }, mut out)
+    let frames: Vec<Vec<f32>> = []
+    s.tick(20_000_000, mut frames, mut out)
+    assert frames.len() > 0
+
+    let cut: Vec<Want> = []
+    let _ = feed_audio(mut s, 40_000_000, tone_samples(3200, 0.4), mut cut)
+    assert has_flush(cut)
+    assert has_drop(cut, speak)
+
+    let locked_flow = r#"{ "version": 1, "start": "s",
+      "nodes": [ { "id": "s", "type": "say", "text": "Hold on.", "barge_in": false }, { "id": "l", "type": "listen", "variable": "x" }, { "id": "e", "type": "end" } ],
+      "edges": [ { "from": "s", "port": "next", "to": "l" }, { "from": "l", "port": "next", "to": "e" } ] }"#
+    let s2 = Session.new(settings_voice(), .En)
+    let out2: Vec<Want> = []
+    s2.voice(0, true, mut out2)
+    s2.receive(0, start_msg(locked_flow, "{}", false), mut out2)
+    let speak2 = job_for(out2, .Speak) ?? 0
+    assert speak2 > 0
+    s2.fetched(0, speak2, .Head { status: 200 }, mut out2)
+    s2.fetched(0, speak2, .Body { bytes: pcm_bytes(tone_samples(16_000, 0.3)) }, mut out2)
+    let frames2: Vec<Vec<f32>> = []
+    s2.tick(20_000_000, mut frames2, mut out2)
+    assert frames2.len() > 0
+
+    let cut2: Vec<Want> = []
+    let _ = feed_audio(mut s2, 40_000_000, tone_samples(3200, 0.4), mut cut2)
+    assert !has_flush(cut2)
+    assert !has_drop(cut2, speak2)
 }

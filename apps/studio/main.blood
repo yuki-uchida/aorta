@@ -638,6 +638,7 @@ priv fn finish_talk_step(
 ) {
     let out = std.bytes.Bytes.new()
     let hang_up = false
+    let flushed = false
     let language = session.language()
     let failed_starts: Vec<FailedStart> = []
     for want in move wants {
@@ -654,10 +655,14 @@ priv fn finish_talk_step(
                 }
             },
             .Drop { job } => drop_fetch(mut a, conn, job, mut io),
+            .Flush => {
+                flushed = true
+                if rtc_call is .None && ws_audio { line.flush(mut out) }
+            },
             .HangUp => hang_up = true,
         }
     }
-    if !hang_up && frames.len() > 0 {
+    if !hang_up && !flushed && frames.len() > 0 {
         match rtc_call {
             .Some(call_id) => {
                 let dgrams: Vec<rtc.Transmit> = []

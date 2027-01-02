@@ -46,9 +46,16 @@ priv fn ws_upgrade_request(host: str, origin: str) -> Vec<u8> {
 }
 
 priv fn ws_client_text(text: str) -> Vec<u8> {
-    let payload: [u8] = text
+    ws_client_frame(0x81, std.bytes.of_str(text))
+}
+
+priv fn ws_client_binary(payload: [u8]) -> Vec<u8> {
+    ws_client_frame(0x82, payload)
+}
+
+priv fn ws_client_frame(first: u8, payload: [u8]) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
-    out.push_byte(0x81)
+    out.push_byte(first)
     let len = payload.len()
     if len < 126 {
         out.push_byte(0x80 | len.to_u8())
@@ -985,4 +992,65 @@ test "file job errors in English have no Japanese characters" {
         assert save_fail_body.contains("Could not save the flow.")
         assert_no_japanese_main(save_fail_body)
     }
+}
+
+test "interrupting a WebSocket audio reply sends flush, while a text-only session does not" {
+    let settings = Settings {
+        port: 8080,
+        ai: "http://127.0.0.1:11434/v1",
+        stt: "http://127.0.0.1:11434/v1",
+        tts: "http://127.0.0.1:11434/v1",
+        model: "m",
+        stt_model: "whisper",
+        tts_model: "tts-1",
+        voice: "alloy",
+        language: "en",
+        tts_rate: 16000,
+    }
+    let flow = r#"{"version":1,"name":"ws","inputs":[],"start":"s","nodes":[{"id":"s","type":"say","text":"Hello there.","barge_in":true},{"id":"l","type":"listen","variable":"wish","silence_ms":5000},{"id":"e","type":"end"}],"edges":[{"from":"s","port":"next","to":"l"},{"from":"l","port":"next","to":"e"}]}"#
+    let app = new_test_studio(settings, .None)
+    let io = evloop.Io.for_test(100)
+    let _ = open_talk_lang(mut app, 1, "en", mut io)
+    // Turn on WebSocket audio with one quiet 20 ms PCM frame before starting the flow.
+    let quiet: Vec<u8> = Vec.filled(640, 0)
+    app.received(1, ws_client_binary(quiet.view_of()), mut io)
+    let _ = io.take_requests()
+    app.received(1, ws_client_text("{\"type\":\"start\",\"flow\":$flow,\"inputs\":{},\"real_calls\":false}"), mut io)
+    let tts_conn = connect_conn(io.take_requests()) ?? 0
+    assert tts_conn > 0
+    app.connected(tts_conn, mut io)
+    let _ = io.take_requests()
+    let synth: Vec<f32> = Vec.filled(16_000, 0.3)
+    let pcm = std.bytes.Bytes.new()
+    sound.encode_pcm16(synth, mut pcm)
+    let tts_head = "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nContent-Length: ${pcm.len()}\r\n\r\n"
+    app.received(tts_conn, std.bytes.of_str(tts_head), mut io)
+    app.received(tts_conn, pcm.view_of(), mut io)
+    let _ = io.take_requests()
+    io.now += 20_000_000
+    app.tick(mut io)
+    let _ = io.take_requests()
+
+    // Speak loudly over the playing reply: Studio must send {"type":"flush"}.
+    let loud_s: Vec<f32> = Vec.filled(320, 0.4)
+    let loud = std.bytes.Bytes.new()
+    sound.encode_pcm16(loud_s, mut loud)
+    let saw_flush = false
+    for _ in 0..8 {
+        io.now += 20_000_000
+        app.received(1, ws_client_binary(loud.view_of()), mut io)
+        let texts = ws_texts_for(io.take_requests(), 1)
+        if texts_contain(texts, "\"type\":\"flush\"") { saw_flush = true }
+    }
+    assert saw_flush
+
+    // Text-only session (no ws_audio) must never receive {"type":"flush"} when interrupted by text.
+    let app_text = new_test_studio(Settings { port: 8080 }, .None)
+    let io_text = evloop.Io.for_test(100)
+    let _ = open_talk_lang(mut app_text, 1, "en", mut io_text)
+    app_text.received(1, ws_client_text("{\"type\":\"start\",\"flow\":$flow,\"inputs\":{},\"real_calls\":false}"), mut io_text)
+    let _ = io_text.take_requests()
+    app_text.received(1, ws_client_text("{\"type\":\"text\",\"text\":\"interrupt\"}"), mut io_text)
+    let text_msgs = ws_texts_for(io_text.take_requests(), 1)
+    assert !texts_contain(text_msgs, "\"type\":\"flush\"")
 }
