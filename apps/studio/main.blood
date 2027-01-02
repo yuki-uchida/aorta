@@ -654,6 +654,12 @@ priv fn finish_talk_step(
                 }
             },
             .Drop { job } => drop_fetch(mut a, conn, job, mut io),
+            .Flush => {
+                frames.clear()
+                // The codec still holds the last 5 ms, which would begin the next reply.
+                if rtc_call is .Some(_) { frames.push(Vec.filled(call.FRAME_SAMPLES, 0.0)) }
+                if ws_audio { line.flush(mut out) }
+            },
             .HangUp => hang_up = true,
         }
     }

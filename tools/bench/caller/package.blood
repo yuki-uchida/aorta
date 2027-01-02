@@ -1,4 +1,4 @@
-/// The caller of the benchmark: it plays recorded Opus packets into a WebRTC call and times the answers.
+/// The caller of the benchmark: it plays recorded Opus packets into a WebRTC call, and times the answers or interrupts one.
 Package {
     name: "caller"
     version: "0.1.0"
@@ -9,6 +9,7 @@ Package {
         Dep { name: "web" }
         Dep { name: "rtc" }
         Dep { name: "call" }
+        Dep { name: "sound" }
         Dep { name: "lines", caps: [.Clock, .Net] }
     ]
 }

@@ -12,6 +12,11 @@ def prepare(server: AgentServer) -> None:
 
 
 def session_of(ctx: JobContext) -> AgentSession:
+    # It stops as soon as the others notice a voice, and at any time. By default it takes half a second, and for the first three
+    # seconds it hears nothing, while it learns to cancel an echo that isn't there.
+    interrupts = "INTERRUPT" in os.environ
+    interruption = {"min_duration": 0.1} if interrupts else {}
+    warmup = {"aec_warmup_duration": None} if interrupts else {}
     return AgentSession(
         stt=openai.STT(model="whisper-1", **AI),
         llm=openai.LLM(model="fake", **AI),
@@ -20,7 +25,8 @@ def session_of(ctx: JobContext) -> AgentSession:
         turn_handling={
             "turn_detection": "vad",
             "endpointing": {"min_delay": 0.05, "max_delay": 0.05},
-            "interruption": {"mode": "vad"},
+            "interruption": {"mode": "vad", **interruption},
             "preemptive_generation": {"enabled": False},
         },
+        **warmup,
     )

@@ -38,7 +38,9 @@ def detector():
         return EnergyVAD(sample_rate=RATE, params=VADParams(start_secs=0.1, stop_secs=0.6, min_volume=0.0))
     from pipecat.audio.vad.silero import SileroVADAnalyzer
 
-    return SileroVADAnalyzer(params=VADParams(start_secs=0.1, stop_secs=0.6))
+    # Pipecat's own limit for the volume, which it smooths, would notice a voice later than the neural network does.
+    volume = {"min_volume": 0.0} if "INTERRUPT" in os.environ else {}
+    return SileroVADAnalyzer(params=VADParams(start_secs=0.1, stop_secs=0.6, **volume))
 
 
 app = FastAPI()

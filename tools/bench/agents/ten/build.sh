@@ -52,6 +52,14 @@ extensions=$out/src/ai_agents/agents/ten_packages/extension
 cp -r "$extensions/websocket_server" "$extensions/ten_vad_python" "$extensions/openai_llm2_python" \
     "$extensions/openai_tts2_python" "$src/bench_stt" \
     "$out/src/ai_agents/agents/examples/websocket-example/tenapp/ten_packages/extension/main_python" "$packages/extension/"
+# The assistant tells the extension that it talks through to drop its sound. In the example that is the one for Agora's calls.
+control=$packages/extension/main_python/extension.py
+sed -i 's/_send_cmd(self.ten_env, "flush", "agora_rtc")/_send_cmd(self.ten_env, "flush", "websocket_server")/' "$control"
+grep -q '"flush", "websocket_server"' "$control"
+# That one passes commands on to the page, but asks them for their content by a name that they don't have.
+pages=$packages/extension/websocket_server/extension.py
+sed -i 's/cmd_json = cmd\.to_json()/cmd_json, _ = cmd.get_property_to_json(None)/' "$pages"
+grep -q 'cmd_json, _ = cmd.get_property_to_json(None)' "$pages"
 # TEN is built with MinGW, whose libraries come with Git.
 cp /mingw64/bin/libgcc_s_seh-1.dll /mingw64/bin/libstdc++-6.dll /mingw64/bin/libwinpthread-1.dll "$packages/system/ten_runtime/lib/"
 rm -rf "$work/template" "$out/src"

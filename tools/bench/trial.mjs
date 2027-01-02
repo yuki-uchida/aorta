@@ -57,12 +57,12 @@ async function helper([program, ...args], env) {
   const child = spawn(program, args, { cwd: HERE, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'] });
   let out = '';
   child.stdout.on('data', (part) => { out += part; });
-  const exit = once(child, 'exit');
+  const closed = once(child, 'close');
   while (!out.includes('ready')) {
     if (child.exitCode !== null) throw new Error(`${program} ${args.join(' ')} ended early`);
     await sleep(5);
   }
-  return { child, result: async () => { await exit; return JSON.parse(out.trim().split('\n').at(-1)); } };
+  return { child, result: async () => { await closed; return JSON.parse(out.trim().split('\n').at(-1)); } };
 }
 
 const cpuPercent = (a, b) => ((b.cycles_s - a.cycles_s) / (b.at - a.at)) * 100;
@@ -88,8 +88,23 @@ async function talking(running, contestant, calls) {
   return { cpu_per_call: cpuPercent(before, after) / calls, busy_mb: after.private_ws_mb, other_cores: others, asked, answered, heard_ms, late_ms, errors };
 }
 
-/** `contestant` says how to start one and how to call it, and `ai` is the command of the AI services that it uses. */
-export async function trial(contestant, calls, ai) {
+/** What an idle contestant uses, and then one that talks. */
+export const use = async (running, contestant, calls) => ({ ...(await idle(running)), ...(await talking(running, contestant, calls)) });
+
+/** What the callers wrote down in calls of at most `seconds`, and how busy other programs kept the computer. */
+export const calling = (seconds) => async (running, contestant, calls) => {
+  const before = await running.look();
+  const [busyBefore, began] = [busySeconds(), Date.now()];
+  const found = await (await helper(contestant.callers(calls, seconds), contestant.callerEnv)).result();
+  const after = await running.look();
+  return { found, other_cores: (busySeconds() - busyBefore - (after.cpu_s - before.cpu_s)) / ((Date.now() - began) / 1000) };
+};
+
+/**
+ * `contestant` says how to start one and how to call it, and `ai` is the command of the AI services that it uses. `measure` is
+ * `use` or what `calling` returns.
+ */
+export async function trial(contestant, calls, ai, measure) {
   contestant.prepare?.(calls);
   const services = await helper(ai);
   const server = contestant.server && spawn(contestant.server[0], contestant.server.slice(1), { stdio: 'ignore' });
@@ -97,7 +112,7 @@ export async function trial(contestant, calls, ai) {
   let running;
   try {
     running = await startMetered(contestant);
-    const row = { startup_ms: running.startupMs, ...(await idle(running)), ...(await talking(running, contestant, calls)) };
+    const row = { startup_ms: running.startupMs, ...(await measure(running, contestant, calls)) };
     const { peak_commit_mb } = await running.stop();
     running = null;
     if (services.child.exitCode !== null) throw new Error('the AI services ended early');

@@ -12,12 +12,13 @@
 
 ## The voice agents
 
-What [benchmark.md](../benchmark.md) says comes from these files. Everything ran on 29 December 2026 on one Windows computer.
+What [benchmark.md](../benchmark.md) says comes from these files. Everything ran on one Windows computer on 29 December 2026, and `interruptions.jsonl` on 3 January 2027.
 
 | File | What it holds |
 | --- | --- |
 | `calls.jsonl` | The 55 trials with five calls at a time, one line each: nine contestants, and our own program from before the work on speed (`studio_before.exe`) |
 | `start.jsonl` | The 70 trials that only start a program |
+| `interruptions.jsonl` | The 63 trials of calls that are interrupted, see [Interruptions](../benchmark.md#interruptions) |
 | `calls_while_waiting_for_quiet.jsonl` | The first try, which waited for a quiet computer. Not in the tables, except that its first line is the 0.25 % that benchmark.md mentions |
 | `calls_at_normal_priority.jsonl` | Three trials without the raised priority. Not in the tables |
 | `calls_livekit_refused.jsonl` | Two trials of LiveKit before its agent reported no load. One of them answered nothing. Not in the tables |
