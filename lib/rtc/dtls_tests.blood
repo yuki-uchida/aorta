@@ -9,11 +9,15 @@ priv struct DtlsEnd {
 
 /// Gives `datagrams` to one end and returns its answers.
 priv fn DtlsEnd.take(mut e: DtlsEnd, datagrams: [Vec<u8>]) -> Vec<Vec<u8>> {
+    provide { P256.Plain } { e.take_with(datagrams) }
+}
+
+priv fn DtlsEnd.take_with(mut e: DtlsEnd, datagrams: [Vec<u8>]) -> Vec<Vec<u8>> needs { P256 } {
     let out: Vec<Vec<u8>> = []
     let from = Addr { ip: [9; 16], port: 9 }
     for datagram in datagrams {
         let dtls = std.mem.replace<Dtls>(mut e.dtls, .Waiting)
-        let (after, _) = dtls.receive(1, e.identity, from, datagram, mut out, mut e.heard)
+        let (after, _) = dtls.receive_with(1, e.identity, from, datagram, mut out, mut e.heard)
         e.dtls = after
     }
     out
@@ -74,4 +78,60 @@ test "damaged application data is dropped" {
     assert server.heard.is_empty()
     let _ = server.take(wire)
     assert server.heard.len() == 1
+}
+
+/// This layer and the next three are our P-256 with one wrong operation each.
+priv layer WrongPublic: P256 {
+    fn public(scalar: [u8; 32]) -> [u8; 65] { p256_public([7; 32]) }
+    fn agree(scalar: [u8; 32], peer: [u8]) -> Option<[u8; 32]> { p256_agree(scalar, peer) }
+    fn sign(scalar: [u8; 32], digest: [u8; 32]) -> Vec<u8> { p256_sign(scalar, digest) }
+    fn verify(public: [u8], digest: [u8; 32], signature: [u8]) -> bool { p256_verify(public, digest, signature) }
+}
+
+priv layer WrongAgree: P256 {
+    fn public(scalar: [u8; 32]) -> [u8; 65] { p256_public(scalar) }
+    fn agree(scalar: [u8; 32], peer: [u8]) -> Option<[u8; 32]> { .Some([7; 32]) }
+    fn sign(scalar: [u8; 32], digest: [u8; 32]) -> Vec<u8> { p256_sign(scalar, digest) }
+    fn verify(public: [u8], digest: [u8; 32], signature: [u8]) -> bool { p256_verify(public, digest, signature) }
+}
+
+priv layer WrongSign: P256 {
+    fn public(scalar: [u8; 32]) -> [u8; 65] { p256_public(scalar) }
+    fn agree(scalar: [u8; 32], peer: [u8]) -> Option<[u8; 32]> { p256_agree(scalar, peer) }
+    fn sign(scalar: [u8; 32], digest: [u8; 32]) -> Vec<u8> { p256_sign([7; 32], digest) }
+    fn verify(public: [u8], digest: [u8; 32], signature: [u8]) -> bool { p256_verify(public, digest, signature) }
+}
+
+priv layer WrongVerify: P256 {
+    fn public(scalar: [u8; 32]) -> [u8; 65] { p256_public(scalar) }
+    fn agree(scalar: [u8; 32], peer: [u8]) -> Option<[u8; 32]> { p256_agree(scalar, peer) }
+    fn sign(scalar: [u8; 32], digest: [u8; 32]) -> Vec<u8> { p256_sign(scalar, digest) }
+    fn verify(public: [u8], digest: [u8; 32], signature: [u8]) -> bool { false }
+}
+
+/// Whether a handshake with the P-256 key exchange connects when one side uses the caller's P-256.
+priv fn dtls_connects(client_uses_it: bool) -> bool needs { P256 } {
+    let (client, server) = dtls_ends()
+    client.dtls = match std.mem.replace<Dtls>(mut client.dtls, .Waiting) {
+        .Client(c) => { c.groups = [CURVE_P256]; .Client(c) },
+        other => other,
+    }
+    let hello: Vec<Vec<u8>> = []
+    let (after, _) = std.mem.replace<Dtls>(mut client.dtls, .Waiting).tick(0, mut hello)
+    client.dtls = after
+    for _ in 0..4 {
+        let answer = if client_uses_it { server.take(hello) } else { server.take_with(hello) }
+        hello = if client_uses_it { client.take_with(answer) } else { client.take(answer) }
+    }
+    !client.say(b"up").is_empty() && !server.say(b"down").is_empty()
+}
+
+test "both sides use the P-256 of the caller for all four operations" {
+    for client_uses_it in [true, false] {
+        assert provide { P256.Plain } { dtls_connects(client_uses_it) }
+        assert !provide { WrongPublic } { dtls_connects(client_uses_it) }
+        assert !provide { WrongAgree } { dtls_connects(client_uses_it) }
+        assert !provide { WrongSign } { dtls_connects(client_uses_it) }
+        assert !provide { WrongVerify } { dtls_connects(client_uses_it) }
+    }
 }

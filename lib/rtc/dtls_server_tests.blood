@@ -79,7 +79,7 @@ test "the server completes a DTLS 1.2 handshake with a client and both export th
     let pre_master = std.crypto.x25519_shared(client.ephemeral_private, client.server_ephemeral)?
     extended_master_secret(pre_master, session_hash, mut client.master)
     let cv_digest = client.transcript.hash()
-    let cv_sig = Identity.sign(client.identity, cv_digest)
+    let cv_sig = p256_sign(client.identity.scalar, cv_digest)
     let cv_body: Vec<u8> = []
     cv_body.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
     cv_body.push_u16_be(cv_sig.len().to_u16())

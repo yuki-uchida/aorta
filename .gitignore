@@ -6,3 +6,4 @@ target/
 *.obj
 tools/bench/work/
 __pycache__/
+optional/awslc/vendor/

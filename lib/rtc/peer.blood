@@ -244,6 +244,19 @@ pub fn Peer.receive(
     mut out: Vec<Transmit>,
     mut events: Vec<PeerEvent>,
 ) {
+    provide { P256.Plain } { p.receive_with(now, identity, from, datagram, mut out, mut events) }
+}
+
+/// `receive` with the P-256 of the caller's choice.
+pub fn Peer.receive_with(
+    mut p: Peer,
+    now: u64,
+    identity: Identity,
+    from: Addr,
+    datagram: [u8],
+    mut out: Vec<Transmit>,
+    mut events: Vec<PeerEvent>,
+) needs { P256 } {
     if p.closed || datagram.len == 0 || p.paths.lost(now) { return }
     // RFC 7983, section 7.
     let first = datagram[0]
@@ -271,13 +284,13 @@ priv fn Peer.heard(mut p: Peer, now: u64, from: Addr) {
 
 priv fn Peer.receive_dtls(
     mut p: Peer, now: u64, identity: Identity, from: Addr, datagram: [u8], mut out: Vec<Transmit>, mut events: Vec<PeerEvent>,
-) {
+) needs { P256 } {
     // Each association drops what belongs to the other.
     for i in 0..p.associations.len() {
         let replies: Vec<Vec<u8>> = []
         let data: Vec<Vec<u8>> = []
         let (after, progress) =
-            std.mem.replace<Dtls>(mut p.associations[i].dtls, .Waiting).receive(now, identity, from, datagram, mut replies, mut data)
+            std.mem.replace<Dtls>(mut p.associations[i].dtls, .Waiting).receive_with(now, identity, from, datagram, mut replies, mut data)
         p.associations[i].dtls = after
         // Anybody gets a HelloVerifyRequest.
         if progress != .Nothing || (!replies.is_empty() && !p.associations[i].dtls.awaits_hello()) {

@@ -10,7 +10,7 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 > - The cryptographic implementations have not undergone an independent security audit.
 > - aortum does not claim FIPS 140-3 validation or JCMVP certification.
 
-- **Pure Blood.** No C code and no FFI. Only the pages that run in a browser are HTML, CSS and JavaScript, and they use no outside library either.
+- **Pure Blood.** No C code and no FFI, unless you [turn on AWS-LC](#p-256-of-aws-lc). Only the pages that run in a browser are HTML, CSS and JavaScript, and they use no outside library either.
 - **No dependencies.** The libraries need nothing but Blood's standard library, which also has the building blocks of the cryptography, such as AES, SHA-256 and X25519. There is nothing else to download, to review or to keep up to date.
 - **Sans-I/O.** Five of the six libraries never touch the network, the clock, the files or a source of randomness. Their packages have no right to, and no function asks its caller for it. You pass in the bytes that arrived and the time, and get back the bytes to send and what happened. So they fit any runtime, and their tests need no sockets and no waiting. `evloop` is the one that talks to the OS.
 - **Independent of each other.** No library knows another one. What crosses a border is a standard type such as `[u8]`, `[f32]` or `str`. Take one and leave the rest.
@@ -28,6 +28,17 @@ The parts of a voice AI agent, written in [Blood](https://github.com/anomalyco/b
 | `lib/studio` | The format of a conversation flow, and its checks, runner and editor |
 
 [docs/design.md](docs/design.md) explains the ideas and the APIs, [docs/benchmark.md](docs/benchmark.md) measures its speed and memory against Pipecat, LiveKit Agents and TEN Framework, [docs/benchmark-webrtc.md](docs/benchmark-webrtc.md) compares its WebRTC with nine other libraries, [docs/benchmark-turn.md](docs/benchmark-turn.md) its TURN server with five others, [docs/todo.md](docs/todo.md) lists what is left to improve, and [AGENTS.md](AGENTS.md) says how to work in this repository.
+
+## P-256 of AWS-LC
+
+A program that uses `lib/rtc` can take its P-256 from [AWS-LC](https://github.com/aws/aws-lc) instead of ours. It is off by default, and then nothing of it is built or linked. To turn it on, a program depends on `optional/awslc`, provides `awslc.P256` and calls the functions whose names end in `_with`. `apps/parrot` and `apps/studio` can't turn it on yet. We have built it on macOS only.
+
+```sh
+sh tools/awslc.sh              # builds AWS-LC once, with git, cmake, ninja and a C compiler
+blood run awslc_check.main     # compares it with ours
+```
+
+It replaces the signatures of DTLS and certificates and the P-256 key exchange. X25519, AES, SHA-256 and HMAC still come from Blood's standard library, AES-CM, DTLS itself and the code that reads a certificate and checks its public key are still ours, and it is not a FIPS build. So the warning above holds with AWS-LC too. [docs/design.md](docs/design.md) shows the code that turns it on.
 
 ## How fast it is
 

@@ -7,7 +7,8 @@ what each one does and what its public API looks like. Read its section before y
 
 1. **No dependencies.** `lib/*/package.blood` has no `deps`, and the `deps` of an app name only packages
    of this repository. Everything else comes from `std`. In both, `test_deps` may hold `verify` (Blood's
-   own test package) and nothing else. No npm, no CDN, no C code.
+   own test package) and nothing else. No npm, no CDN, no C code. The one exception is `optional/awslc`:
+   it links AWS-LC, and nothing in `lib/` or `apps/` may depend on it.
 2. **Sans-I/O.** Every library except `evloop` has `caps: []`. It takes the time as `now: u64`
    (nanoseconds, monotonic) and randomness as bytes in its arguments, and returns what has to be
    sent as data. No sockets, files, clocks, threads or global state.
@@ -18,6 +19,8 @@ what each one does and what its public API looks like. Read its section before y
    and before you do arithmetic: Blood traps on overflow and on a bad index.
 
 `sh tools/check.sh` checks rules 1 to 3, then runs `blood check`, `blood lint` and every test.
+After a change to `optional/awslc` or `lib/rtc/p256_service.blood`, also run `sh tools/awslc.sh` and
+`blood run awslc_check.main`, because `check.sh` links no C code.
 
 ## Blood
 

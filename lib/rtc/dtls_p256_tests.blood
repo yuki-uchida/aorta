@@ -106,19 +106,19 @@ test "the server completes a P-256 ECDHE handshake and exports the same SRTP key
     let t = Transcript.new()
     t.add(Message { message_seq: 1, kind: CLIENT_HELLO, body: flight.ch1.clone() })
     for m in server_msgs { t.add(m) }
-    let client_eph = P256Key.new([3u8; 32])
-    let eph_pub = P256Key.public(client_eph)
+    let client_eph = p256_key_scalar([3u8; 32])
+    let eph_pub = p256_public(client_eph)
     let cert_body = certificate(Identity.certificate(client_identity))
     t.add(Message { message_seq: 2, kind: CERTIFICATE, body: cert_body.clone() })
     let (cert_dgs, rec_after_cert) = srv_flight_datagrams(CERTIFICATE, 2, cert_body.view_of(), 0, flight.next_record_seq)
     let cke_body = client_key_exchange(EcdhePublicKey.P256 { point: eph_pub })
     t.add(Message { message_seq: 3, kind: CLIENT_KEY_EXCHANGE, body: cke_body.clone() })
     let (cke_dgs, rec_after_cke) = srv_flight_datagrams(CLIENT_KEY_EXCHANGE, 3, cke_body.view_of(), 0, rec_after_cert)
-    let shared_opt = client_eph.ecdh(server_point)
+    let shared_opt = p256_agree(client_eph, server_point)
     let .Some(shared) = shared_opt else { assert false; return }
     let master: [u8; 48] = [0u8; 48]
     extended_master_secret(shared, t.hash(), mut master)
-    let cv_sig = Identity.sign(client_identity, t.hash())
+    let cv_sig = p256_sign(client_identity.scalar, t.hash())
     let cv_body: Vec<u8> = []
     cv_body.push_u16_be(SIGNATURE_ECDSA_SECP256R1_SHA256)
     cv_body.push_u16_be(cv_sig.len().to_u16())
