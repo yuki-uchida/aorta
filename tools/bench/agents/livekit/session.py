@@ -12,11 +12,8 @@ def prepare(server: AgentServer) -> None:
 
 
 def session_of(ctx: JobContext) -> AgentSession:
-    interruption = (
-        {"enabled": True, "mode": "vad", "min_duration": 0.1, "min_words": 0}
-        if os.environ.get("INTERRUPT") == "1"
-        else {"mode": "vad"}
-    )
+    # As soon as the others notice a voice. Its own default is half a second.
+    interruption = {"min_duration": 0.1} if os.environ.get("INTERRUPT") else {}
     return AgentSession(
         stt=openai.STT(model="whisper-1", **AI),
         llm=openai.LLM(model="fake", **AI),
@@ -25,7 +22,7 @@ def session_of(ctx: JobContext) -> AgentSession:
         turn_handling={
             "turn_detection": "vad",
             "endpointing": {"min_delay": 0.05, "max_delay": 0.05},
-            "interruption": interruption,
+            "interruption": {"mode": "vad", **interruption},
             "preemptive_generation": {"enabled": False},
         },
     )

@@ -1,32 +1,12 @@
 // node websocket.mjs KIND URL CALLS SECONDS : calls that talk over WebSocket. The last line on stdout is JSON.
 import { median } from '../work.mjs';
-import { FRAME, FRAME_MS, PERIOD_FRAMES, PERIOD_MS, RATE, Turns, microphone } from './speech.mjs';
-import { START } from './flow.mjs';
+import { socketOf } from './sockets.mjs';
+import { FRAME, FRAME_MS, PERIOD_FRAMES, PERIOD_MS, Turns, microphone } from './speech.mjs';
 
 const [kind, url] = process.argv.slice(2);
 const [calls, seconds] = process.argv.slice(4).map(Number);
 const errors = [];
-const samples = (b) => new Int16Array(b.buffer.slice(b.byteOffset, b.byteOffset + (b.byteLength & ~1)));
-
-/** Binary messages of 16-bit samples both ways. */
-const raw = { rate: RATE, url: () => url, start: () => {}, pack: (f) => f, unpack: (m) => (typeof m === 'string' ? null : samples(new Uint8Array(m))) };
-const KINDS = {
-  pipecat: raw,
-  aorta: {
-    ...raw,
-    start: (ws) => ws.send(START),
-    unpack: (m) => { if (typeof m === 'string' && JSON.parse(m).type === 'error') errors.push(m); return raw.unpack(m); },
-  },
-  // One port for each call, and JSON around the audio.
-  ten: {
-    rate: 24000,
-    url: (i) => url.replace('PORT', String(19000 + i)),
-    start: () => {},
-    pack: (f) => JSON.stringify({ audio: Buffer.from(f.buffer, f.byteOffset, f.byteLength).toString('base64') }),
-    unpack: (m) => { const { type, audio } = JSON.parse(m); return type === 'audio' && audio ? samples(Buffer.from(audio, 'base64')) : null; },
-  },
-};
-const how = KINDS[kind];
+const how = socketOf(kind, url, errors);
 const mic = microphone();
 const begin = performance.now() + 300;
 let over = false;

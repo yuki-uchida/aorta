@@ -16,11 +16,6 @@ def prepare(server: AgentServer) -> None:
 
 
 def session_of(ctx: JobContext) -> AgentSession:
-    extra = (
-        {"min_interruption_duration": 0.1, "min_interruption_words": 0}
-        if os.environ.get("INTERRUPT") == "1"
-        else {}
-    )
     return AgentSession(
         stt=openai.STT(model="whisper-1", **AI),
         llm=openai.LLM(model="fake", **AI),
@@ -30,5 +25,4 @@ def session_of(ctx: JobContext) -> AgentSession:
         min_endpointing_delay=0.05,
         max_endpointing_delay=0.05,
         preemptive_generation=False,
-        **extra,
     )

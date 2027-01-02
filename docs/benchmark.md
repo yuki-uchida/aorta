@@ -102,18 +102,30 @@ The numbers above are from the first run of this benchmark, whose raw lines `nod
 blood run --release stages.main -- tools/bench/work/agent/sound/mic.opus_packets
 ```
 
-## Interruptions (barge-in)
+## Interruptions
 
-A separate opt-in benchmark measures how long the caller continues hearing an interrupted reply after starting to speak (`stop_ms`). It tests a different path from startup or end-of-turn answer latency: incoming audio → speech-onset detection → in-flight LLM/TTS cancellation → playback queue flush.
+How long does a caller go on hearing the assistant after starting to speak? `interrupt_websocket` and `interrupt_webrtc` measure that, apart from the numbers above.
 
-- **Protocol.** After a 1 s quiet lead-in, the caller sends recorded utterance A. A dedicated fake AI (`tools/bench/interrupt/fake_ai.mjs`) responds with 6 s of continuous 700 Hz audio. Once the caller's simulated playback device has played 800 ms of A, the caller immediately sends a distinct recorded utterance B (`t₀`, ≥ 2 s). The scorer backdates `t₁` to the end of the last 20 ms playback interval containing 700 Hz audio (requiring 200 ms of confirmed absence without adding that confirmation window to `stop_ms`), checks that no stale A audio returns, verifies that fake STT received a genuine B recording and fake LLM received B's transcript, and confirms that B's distinct 1300 Hz reply plays.
-- **Virtual speaker.** Over WebSocket, audio enters a real-time playback queue with a 60 ms initial prebuffer and drains strictly at sample-rate speed (`tools/bench/interrupt/scorer.mjs`). A remote flush discards queued audio immediately; a bursty sender that never flushes plays out its queue and fails. Over WebRTC, decoded 20 ms frames are scored through the same playback model without adding a second jitter buffer.
-- **Parity and caveats.** Speech-onset detection is aligned near 100 ms across contestants (`aortum` 5 × 20 ms gate, Pipecat `start_secs=0.1`, LiveKit `min_duration=0.1` / `min_words=0`, TEN `prefix_padding_ms=100`, ~96 ms in 16 ms windows). Like the main benchmark, this isolates server + transport + VAD + flush latency and excludes physical microphone/speaker hardware, browser jitter buffers and acoustic echo cancellation. An interruption that only fires after final transcription is flagged as `late_interruption` and excluded from onset `stop_ms`.
+A caller asks a question, listens to the answer for 800 ms and then speaks into it for about five seconds. The answer is a tone of eight seconds, and the answer to the interruption is another tone, so what the caller hears of each can't be mistaken. The callers only write down what they hear and when. [`interrupt/score.mjs`](../tools/bench/interrupt/score.mjs) makes the numbers from that, the same way for everyone:
 
-Run it on the Windows benchmark machine (after rebuilding the rival copies so the `INTERRUPT=1` adapters and TEN's VAD-flush patch are installed):
+- **Stops after** (`stop_ms`) is the time from the first 20 ms of the caller's voice until the last sound of the old answer.
+- **Told to stop after** (`flush_ms`) is the time until the page is told to drop the sound that it has stored. Only WebSocket has that.
+- **Answer after** (`reanswer_ms`) is the time from the end of the interruption until the next answer is heard.
+
+A call fails if the old answer was over before the interruption, if it is still heard when the caller has finished, or if the next answer doesn't come. So an assistant that only stops once it has the whole transcript doesn't count as one that can be interrupted.
+
+What to keep in mind here:
+
+- **WebSocket and WebRTC can't be compared with each other.** Over WebSocket the page has to store sound, and the benchmark plays it as our page does, which stores 60 ms before it begins. Over WebRTC it takes each packet as heard when it arrives, without the buffer of a browser. LiveKit's own client smooths the sound before we get it, and that time is in LiveKit's numbers.
+- **Everyone notices a voice after about 100 ms.** That is our setting and the one that Pipecat and TEN have here. LiveKit waits for 500 ms by default and got 100 ms.
+- **TEN got help.** Its assistant stops at the first words of a transcript, which our speech service sends only at the end. Here it gets some as soon as its detector hears a voice, earlier than any real service could send them. Its example also tells Agora's extension to drop the sound, and our copy tells the one for WebSocket.
+- **Pipecat got a message.** Its format for raw samples is ours, and it now tells the page to drop its sound, as Pipecat's own formats do.
+- No microphone, loudspeaker, echo or real network is part of this. Only the newest version of each framework is measured.
+
+Build the frameworks again if their builds are older than this benchmark, which refuses them otherwise. It also needs `aorta@COMMIT.exe` and `load.exe` in `agent/bin`, which `track.mjs run agent` builds.
 
 ```sh
-cd tools/bench
 node agents/bench.mjs interruptions.jsonl interrupt_websocket 1 5 aorta@COMMIT pipecat@1.19.0 pipecat_light@1.19.0 ten@0.11.77
 node agents/bench.mjs interruptions.jsonl interrupt_webrtc 1 5 aorta@COMMIT pipecat@1.19.0 pipecat_light@1.19.0 livekit@1.9.7 livekit_light@1.9.7
+node --test interrupt/*.test.mjs  # checks the scoring and a call over WebSocket, on any system
 ```

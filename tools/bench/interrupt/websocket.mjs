@@ -1,212 +1,77 @@
-// Reactive WebSocket caller for interruption benchmarks.
-// Usage: node interrupt/websocket.mjs KIND URL CALLS [SOUND_DIR]
-// The last line on stdout is JSON with per-call summaries and any transport errors.
-import { START } from '../callers/flow.mjs';
-import { loadUtterances } from './audio.mjs';
-import { CALL_DEADLINE_MS, FRAME_IN, FRAME_MS, PRE_QUIET_MS, RATE_IN, WS_PREBUFFER_MS } from './protocol.mjs';
-import { InterruptCall } from './scorer.mjs';
+// node websocket.mjs KIND URL CALLS SECONDS : calls over WebSocket that interrupt the reply. The last line on stdout is JSON, see
+// `score.mjs`.
+import { fileURLToPath } from 'node:url';
+import { rms } from '../../e2e/audio.mjs';
+import { socketOf } from '../callers/sockets.mjs';
+import { FRAME, FRAME_MS } from '../callers/speech.mjs';
+import { microphoneOf, utterances } from './microphone.mjs';
+import { INTERRUPT_AFTER_MS, QUIET_FRAMES, REST_MS } from './protocol.mjs';
 
-const samplesOf = (bytes) => new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + (bytes.byteLength & ~1)));
+const TICK_MS = 4;
+/** The level above which samples of 16 bits are a voice. */
+const LOUD = 330;
+const nowUs = () => Math.round(performance.now() * 1000);
 
-function parseMessage(kind, data, errors) {
-  if (typeof data === 'string') {
-    let json = null;
-    try {
-      json = JSON.parse(data);
-    } catch {
-      return { pcm: null, flush: false };
+/** One call that says what `mic` has. It resolves to what was heard, and when. */
+function call(how, i, mic, seconds, errors) {
+  const last = mic.pcm.length / FRAME - 1;
+  const trace = { rate: how.rate, live: false, events: [], lost: 0 };
+  const begin = performance.now();
+  let end = begin + seconds * 1000;
+  let [at, sent, first, heardAt, timer] = [0, 0, 0, null, null];
+
+  function send(now) {
+    ws.send(how.pack(mic.pcm.subarray(at * FRAME, (at + 1) * FRAME)));
+    sent++;
+    if (at === mic.askFrames) trace.trigger_us = nowUs();
+    if (at === last - QUIET_FRAMES) {
+      trace.said_us = nowUs();
+      end = Math.min(end, now + REST_MS);
     }
-    if (kind === 'aorta' && json?.type === 'error') errors.push(data);
-    if (kind === 'ten') {
-      if (json?.type === 'cmd' && json?.name === 'flush') return { pcm: null, flush: true };
-      if (json?.type === 'flush') return { pcm: null, flush: true };
-      if (json?.type === 'audio' && json?.audio) {
-        return { pcm: samplesOf(Buffer.from(json.audio, 'base64')), flush: false };
-      }
-      return { pcm: null, flush: false };
-    }
-    if (json?.type === 'flush') return { pcm: null, flush: true };
-    return { pcm: null, flush: false };
+    const waits = at === mic.askFrames - 1 && !(heardAt !== null && now >= heardAt + INTERRUPT_AFTER_MS);
+    if (!waits && at < last) at++;
   }
 
-  const bytes = new Uint8Array(data);
-  // Pipecat 0.0.98 uses a binary-only WebSocket transport; a 1-byte 0x00 frame signals flush.
-  if (kind === 'pipecat' && bytes.byteLength === 1 && bytes[0] === 0) {
-    return { pcm: null, flush: true };
-  }
-  if (bytes.byteLength >= 2) {
-    return { pcm: samplesOf(bytes), flush: false };
-  }
-  return { pcm: null, flush: false };
-}
-
-const KINDS = {
-  aorta: {
-    rate: RATE_IN,
-    url: (base) => base,
-    start: (ws) => ws.send(START),
-    pack: (frame) => frame,
-  },
-  pipecat: {
-    rate: RATE_IN,
-    url: (base) => base,
-    start: () => {},
-    pack: (frame) => frame,
-  },
-  ten: {
-    rate: 24000,
-    url: (base, i) => base.replace('PORT', String(19000 + i)),
-    start: () => {},
-    pack: (frame) => JSON.stringify({ audio: Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64') }),
-  },
-};
-
-/** Runs `calls` reactive interruption calls over WebSocket and returns `{ calls, errors }`. */
-export async function runWebsocketInterrupt({
-  kind,
-  url,
-  calls = 1,
-  soundDir,
-  deadlineMs = CALL_DEADLINE_MS,
-  prebufferMs = WS_PREBUFFER_MS,
-  onReady,
-}) {
-  const how = KINDS[kind];
-  if (!how) throw new Error(`unknown WebSocket kind: ${kind}`);
-  const { aPcm, bPcm, quiet } = loadUtterances(soundDir);
-  const aFrames = aPcm.length / FRAME_IN;
-  const bFrames = bPcm.length / FRAME_IN;
-  const preFrames = Math.round(PRE_QUIET_MS / FRAME_MS);
-  const errors = [];
-  let finishing = false;
-
-  const list = Array.from({ length: calls }, (_, i) => ({
-    index: i,
-    tracker: new InterruptCall({ sampleRate: how.rate, prebufferMs }),
-    ws: null,
-    ready: false,
-    origin: 0,
-    sent: 0,
-    phase: 'pre',
-    phaseFrame: 0,
-    done: false,
-  }));
-
-  const startedAt = performance.now();
-  const hardEnd = startedAt + deadlineMs;
-
-  for (const call of list) {
-    const ws = new WebSocket(how.url(url, call.index));
-    ws.binaryType = 'arraybuffer';
-    call.ws = ws;
+  const ws = new WebSocket(how.url(i));
+  ws.binaryType = 'arraybuffer';
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearInterval(timer);
+      ws.onclose = null;
+      ws.close();
+      trace.over_us = nowUs();
+      resolve(trace);
+    };
     ws.onopen = () => {
       how.start(ws);
-      call.origin = performance.now();
-      call.ready = true;
+      first = performance.now();
+      timer = setInterval(() => {
+        const now = performance.now();
+        while (now >= first + sent * FRAME_MS) send(now);
+        if (now >= end) finish();
+      }, TICK_MS);
     };
-    ws.onerror = () => {
-      if (!finishing) call.tracker.disconnectError = 'WebSocket error';
+    ws.onmessage = ({ data }) => {
+      const at_us = nowUs();
+      if (how.isFlush(data)) trace.events.push({ at_us });
+      const pcm = how.unpack(data);
+      if (!pcm?.length) return;
+      if (rms(pcm) > LOUD) heardAt ??= performance.now();
+      trace.events.push({ at_us, pcm: Buffer.from(pcm.buffer).toString('base64') });
     };
-    ws.onclose = (e) => {
-      call.ready = false;
-      if (!finishing && !call.done) {
-        const msg = `call ${call.index} closed early: ${e.code} ${e.reason}`;
-        call.tracker.disconnectError = msg;
-        errors.push(msg);
-      }
-    };
-    ws.onmessage = (e) => {
-      const now = performance.now();
-      const { pcm, flush } = parseMessage(kind, e.data, errors);
-      if (flush) call.tracker.onRemoteFlush(now);
-      if (pcm) call.tracker.hearPcm(now, pcm);
-    };
-  }
-
-  onReady?.();
-
-  await new Promise((resolve) => {
-    const timer = setInterval(() => {
-      const now = performance.now();
-      let allDone = true;
-      for (const call of list) {
-        if (call.done) continue;
-        call.tracker.tick(now);
-        if (call.tracker.isComplete(now)) {
-          call.done = true;
-          continue;
-        }
-        allDone = false;
-        while (call.ready && now >= call.origin + call.sent * FRAME_MS) {
-          let frame = quiet;
-          if (call.phase === 'pre') {
-            if (call.phaseFrame >= preFrames) {
-              call.phase = 'sendA';
-              call.phaseFrame = 0;
-            } else {
-              call.phaseFrame++;
-            }
-          }
-          if (call.phase === 'sendA') {
-            if (call.phaseFrame < aFrames) {
-              frame = aPcm.subarray(call.phaseFrame * FRAME_IN, (call.phaseFrame + 1) * FRAME_IN);
-              call.phaseFrame++;
-            } else {
-              call.phase = 'waitA';
-              call.phaseFrame = 0;
-            }
-          }
-          if (call.phase === 'waitA') {
-            if (call.tracker.readyToInterrupt(now)) {
-              call.phase = 'sendB';
-              call.phaseFrame = 0;
-            }
-          }
-          if (call.phase === 'sendB') {
-            if (call.phaseFrame < bFrames) {
-              frame = bPcm.subarray(call.phaseFrame * FRAME_IN, (call.phaseFrame + 1) * FRAME_IN);
-              if (call.phaseFrame === 0) call.tracker.markInterruptStart(now);
-              call.phaseFrame++;
-              if (call.phaseFrame === bFrames) call.tracker.markInterruptEnd(now);
-            } else {
-              call.phase = 'waitB';
-              call.phaseFrame = 0;
-            }
-          }
-          call.ws.send(how.pack(frame));
-          call.sent++;
-        }
-      }
-      if (allDone || now >= hardEnd) {
-        finishing = true;
-        clearInterval(timer);
-        for (const call of list) {
-          try {
-            call.ws?.close();
-          } catch {
-            // Already closed.
-          }
-        }
-        resolve();
-      }
-    }, 4);
+    ws.onclose = (e) => { errors.push(`call ${i} closed: ${e.code} ${e.reason}`); finish(); };
   });
-
-  const endAt = performance.now();
-  const summaries = list.map((call) => call.tracker.summary(endAt));
-  return { calls: summaries, errors };
 }
 
-if (process.argv[1]?.endsWith('websocket.mjs')) {
-  const [kind, url, callsText, soundDir] = process.argv.slice(2);
-  const calls = Number(callsText ?? 1);
-  const result = await runWebsocketInterrupt({
-    kind,
-    url,
-    calls,
-    soundDir,
-    onReady: () => console.log('ready'),
-  });
-  console.log(JSON.stringify(result));
-  setTimeout(() => process.exit(0), 150);
+export async function callAll(kind, url, calls, seconds, mic) {
+  const errors = [];
+  const how = socketOf(kind, url, errors);
+  const traces = await Promise.all(Array.from({ length: calls }, (_, i) => call(how, i, mic, seconds, errors)));
+  return { calls: traces, errors };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [kind, url, calls, seconds] = process.argv.slice(2);
+  console.log('ready');
+  console.log(JSON.stringify(await callAll(kind, url, Number(calls), Number(seconds), microphoneOf(...utterances()))));
 }

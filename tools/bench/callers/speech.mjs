@@ -14,8 +14,8 @@ export const PERIOD_FRAMES = PERIOD_MS / FRAME_MS;
 const power = (pcm) => pcm.reduce((sum, x) => sum + x * x, 0) / pcm.length;
 
 /** The samples of a WAV file that Windows wrote, which has a header of 46 bytes. */
-export function readWav(name) {
-  const bytes = fs.readFileSync(inWork('agent/sound', name)).subarray(46);
+export function readWav(name, folder = 'agent/sound') {
+  const bytes = fs.readFileSync(inWork(folder, name)).subarray(46);
   return new Int16Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + (bytes.length & ~1)));
 }
 
@@ -29,16 +29,24 @@ export function trimmed(pcm, size, floor) {
   return pcm.subarray(first, last);
 }
 
-/** One period of a caller's microphone with the hiss of a quiet room, and in how many frames the question is over. */
-export function microphone() {
-  const said = trimmed(readWav('ask.wav'), FRAME, 330);
-  const pcm = new Int16Array(PERIOD_FRAMES * FRAME);
+/** What a caller says in a WAV file, without the silence around it. */
+export const spokenIn = (name, folder) => trimmed(readWav(name, folder), FRAME, 330);
+
+/** `pcm` with the hiss of a quiet room. */
+export function inRoom(pcm) {
   let noise = 1;
-  for (let i = 0; i < pcm.length; i++) {
+  return pcm.map((x) => {
     noise = (noise * 1103515245 + 12345) & 0x7fffffff;
-    pcm[i] = (said[i] ?? 0) + ((noise >> 16) % 13) - 6;
-  }
-  return { pcm, askFrames: said.length / FRAME };
+    return x + ((noise >> 16) % 13) - 6;
+  });
+}
+
+/** One period of a caller's microphone, and in how many frames the question is over. */
+export function microphone() {
+  const said = spokenIn('ask.wav');
+  const pcm = new Int16Array(PERIOD_FRAMES * FRAME);
+  pcm.set(said);
+  return { pcm: inRoom(pcm), askFrames: said.length / FRAME };
 }
 
 /** Follows one call: how long after each question the answer began, and how much of it came. */
