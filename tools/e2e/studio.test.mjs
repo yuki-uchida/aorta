@@ -965,10 +965,14 @@ test('studio WebSocket voice try-out sends flush when interrupted, stops old aud
         await sendSilenceUntil(talk, () => talk.messages.some((m) => m.seq >= fromSeq && m.kind === 'text' && m.json?.type === 'end'), {
           maxMs: 4000,
         });
-        assert.ok(
-          talk.messages.some((m) => m.seq >= fromSeq && m.kind === 'text' && m.json?.type === 'user' && m.json.text === 'make it four'),
-          `expected interrupting utterance transcript; ${talk.describe(fromSeq)}`,
-        );
+        const heard = talk.messages.find((m) => m.seq >= fromSeq && m.kind === 'text' && m.json?.type === 'user' && m.json.text === 'make it four');
+        assert.ok(heard, `expected interrupting utterance transcript; ${talk.describe(fromSeq)}`);
+        // The new answer can't begin before its words are known, so all sound until then is old.
+        const late = talk.binaryMessages(flush.seq).filter((m) => m.seq < heard.seq);
+        assert.equal(late.length, 0, `${late.length} frames of the old reply came after the flush message; ${talk.describe(fromSeq)}`);
+        const answer = await collectAnswer(talk, { fromSeq: heard.seq, description: 'the answer to the interruption' });
+        const [expected, peak] = [fakeSpeechFrequency('Got make it four.'), strongestFromFrames(answer.voicedFrames)];
+        assert.ok(Math.abs(peak - expected) <= 25, `the new answer should sound at ${expected} Hz, strongest was ${peak.toFixed(1)} Hz`);
       } finally {
         await closeQuietly(talk);
       }
