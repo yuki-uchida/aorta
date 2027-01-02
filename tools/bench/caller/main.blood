@@ -22,6 +22,23 @@ priv struct Script {
     question: u64,
 }
 
+/// What the caller does in the call, and what it found.
+priv enum Job {
+    /// Plays the recording again and again, and times the answers.
+    Ask(Turns),
+    /// Plays it once and speaks into the answer.
+    Interrupt(Trace),
+}
+
+/// How often the question was asked, and how long after it the answers began.
+priv struct Turns {
+    asked: u64,
+    asked_at: u64,
+    answered: u64,
+    late_us: Vec<u64>,
+    heard_frames: u64,
+}
+
 /// The sound of one packet as 16-bit samples in base64, and when it came.
 priv struct Heard {
     at: u64,
@@ -29,6 +46,7 @@ priv struct Heard {
 }
 
 /// What a caller that interrupts writes down: when the answer began, when the interruption began and when it was said.
+/// Packet `at` is the next one.
 priv struct Trace {
     at: u64,
     answer: Option<u64>,
@@ -42,8 +60,7 @@ pub struct Caller {
     priv target: str,
     priv seconds: u64,
     priv script: Script,
-    priv interrupts: bool,
-    priv trace: Trace,
+    priv job: Job,
     priv identity: rtc.Identity,
     priv peer: rtc.Peer,
     priv track: u64,
@@ -55,11 +72,6 @@ pub struct Caller {
     priv next_frame: u64,
     priv sent: u64,
     priv ends_at: u64,
-    priv asked: u64,
-    priv asked_at: u64,
-    priv answered: u64,
-    priv late_us: Vec<u64>,
-    priv heard_frames: u64,
     priv packets: u64,
     priv lost: u64,
     priv ended: bool,
@@ -131,33 +143,41 @@ impl evloop.App for Caller {
     }
 }
 
+/// Takes the job out to change it, which can't be done inside an enum. Each caller of this puts it back at once.
+priv fn Caller.take_job(mut c: Caller) -> Job { std.mem.replace<Job>(mut c.job, .Ask(Turns.new())) }
+
 /// Sends the next packet of the recording.
 priv fn Caller.play(mut c: Caller, now: u64, mut out: Vec<rtc.Transmit>) {
-    if c.interrupts { c.play_once(now, mut out); return }
-    let at = c.sent % c.script.packets.len()
+    let at = match c.job {
+        .Ask(_) => c.sent % c.script.packets.len(),
+        .Interrupt(trace) => trace.at,
+    }
     c.peer.send(now, c.track, c.script.packets[at], mut out)
     c.sent += 1
     c.next_frame += FRAME_NS
-    if at == c.script.question {
-        c.asked += 1
-        c.asked_at = now
+    c.job = match move c.take_job() {
+        .Ask(turns) => {
+            if at == c.script.question {
+                turns.asked += 1
+                turns.asked_at = now
+            }
+            .Ask(move turns)
+        },
+        .Interrupt(trace) => {
+            trace.go_on(now, c.script)
+            if trace.said is .Some(said) { c.ends_at = std.num.min<u64>(c.ends_at, said + REST_NS) }
+            .Interrupt(move trace)
+        },
     }
 }
 
-/// Sends the next packet of the recording, or the same one again while it waits.
-priv fn Caller.play_once(mut c: Caller, now: u64, mut out: Vec<rtc.Transmit>) {
-    let at = c.trace.at
-    let last = c.script.packets.len() - 1
-    c.peer.send(now, c.track, c.script.packets[at], mut out)
-    c.sent += 1
-    c.next_frame += FRAME_NS
-    if at == c.script.question + 1 { c.trace.trigger = .Some(now) }
-    if at + QUIET_PACKETS == last {
-        c.trace.said = .Some(now)
-        c.ends_at = std.num.min<u64>(c.ends_at, now + REST_NS)
-    }
-    let waits = at == c.script.question && !c.trace.is_time(now)
-    if !waits && at < last { c.trace.at += 1 }
+/// Packet `at` was sent. The next one follows, or the same one again while the caller waits.
+priv fn Trace.go_on(mut t: Trace, now: u64, script: Script) {
+    let last = script.packets.len() - 1
+    if t.at == script.question + 1 { t.trigger = .Some(now) }
+    if t.at + QUIET_PACKETS == last { t.said = .Some(now) }
+    let waits = t.at == script.question && !t.is_time(now)
+    if !waits && t.at < last { t.at += 1 }
 }
 
 priv fn Trace.is_time(t: Trace, now: u64) -> bool {
@@ -173,7 +193,7 @@ priv fn Caller.follow(mut c: Caller, move events: Vec<rtc.PeerEvent>, mut io: ev
                 let samples: Vec<f32> = []
                 c.sound.decode(codec, payload, mut samples)
                 c.packets += 1
-                if c.interrupts { c.write_down(io.now, samples) } else { c.hear(io.now, samples) }
+                c.hear(io.now, samples)
             },
             .Lost { .. } => c.lost += 1,
             .Closed { why } => c.end("$why", mut io),
@@ -188,22 +208,33 @@ priv fn has_voice(samples: [f32]) -> bool {
     samples.len() > 0 && sum / samples.len().to_f32() >= VOICE
 }
 
-priv fn Caller.write_down(mut c: Caller, now: u64, samples: [f32]) {
-    if samples.len() == 0 { return }
-    if c.trace.answer is .None && has_voice(samples) { c.trace.answer = .Some(now) }
-    let pcm = std.bytes.Bytes.new()
-    sound.encode_pcm16(samples, mut pcm)
-    c.trace.heard.push(Heard { at: now, pcm: std.enc.base64_str(pcm.view_of(), .Standard) })
+priv fn Caller.hear(mut c: Caller, now: u64, samples: [f32]) {
+    c.job = match move c.take_job() {
+        .Ask(turns) => { turns.hear(now, samples); .Ask(move turns) },
+        .Interrupt(trace) => { trace.hear(now, samples); .Interrupt(move trace) },
+    }
+}
+
+priv fn Turns.new() -> Turns {
+    Turns { asked: 0, asked_at: 0, answered: 0, late_us: [], heard_frames: 0 }
 }
 
 /// Counts the frames with a voice in them, and takes the first one after a question for the answer.
-priv fn Caller.hear(mut c: Caller, now: u64, samples: [f32]) {
+priv fn Turns.hear(mut t: Turns, now: u64, samples: [f32]) {
     if !has_voice(samples) { return }
-    c.heard_frames += 1
-    if c.answered < c.asked {
-        c.answered = c.asked
-        c.late_us.push((now - c.asked_at) / 1000)
+    t.heard_frames += 1
+    if t.answered < t.asked {
+        t.answered = t.asked
+        t.late_us.push((now - t.asked_at) / 1000)
     }
+}
+
+priv fn Trace.hear(mut t: Trace, now: u64, samples: [f32]) {
+    if samples.len() == 0 { return }
+    if t.answer is .None && has_voice(samples) { t.answer = .Some(now) }
+    let pcm = std.bytes.Bytes.new()
+    sound.encode_pcm16(samples, mut pcm)
+    t.heard.push(Heard { at: now, pcm: std.enc.base64_str(pcm.view_of(), .Standard) })
 }
 
 priv fn Caller.end(mut c: Caller, error: str, mut io: evloop.Io) {
@@ -212,19 +243,25 @@ priv fn Caller.end(mut c: Caller, error: str, mut io: evloop.Io) {
     let json = std.json.Writer.new()
     json.begin_object()
     json.field_str("error", error)
-    if c.interrupts { c.trace.write(io.now, mut json) }
     json.field_u64("sent", c.sent)
-    json.field_u64("asked", c.asked)
+    if c.job is .Ask(turns) { json.field_u64("asked", turns.asked) }
     json.field_u64("packets", c.packets)
     json.field_u64("lost", c.lost)
-    json.field_u64("heard_ms", c.heard_frames * 20)
-    json.key("late_us")
-    json.begin_array()
-    for late in c.late_us { json.u64(late) }
-    json.end_array()
+    match c.job {
+        .Ask(turns) => turns.write(mut json),
+        .Interrupt(trace) => trace.write(io.now, mut json),
+    }
     json.end_object()
     c.result = json.finish()
     io.stop()
+}
+
+priv fn Turns.write(t: Turns, mut json: std.json.Writer) {
+    json.field_u64("heard_ms", t.heard_frames * 20)
+    json.key("late_us")
+    json.begin_array()
+    for late in t.late_us { json.u64(late) }
+    json.end_array()
 }
 
 priv fn Trace.write(t: Trace, now: u64, mut json: std.json.Writer) {
@@ -275,12 +312,16 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.St
     let identity = rtc.Identity.new(key, (std.time.wall_ns() / 1_000_000_000).to_u64())
     let peer = rtc.Peer.new(identity, in_and_out.reach(), entropy)
     let track = peer.add_audio(.SendRecv)?
+    let job: Job = if args.len() > 4 {
+        .Interrupt(Trace { at: 0, answer: .None, trigger: .None, said: .None, heard: [] })
+    } else {
+        .Ask(Turns.new())
+    }
     let c = Caller {
         port: std.num.parse_u64(args[0])?.to_u16(), target: args[1].clone(), seconds: std.num.parse_u64(args[2])?, script: read_script(args[3])?,
-        interrupts: args.len() > 4, trace: Trace { at: 0, answer: .None, trigger: .None, said: .None, heard: [] },
-        identity, peer, track, lines: in_and_out,
+        job, identity, peer, track, lines: in_and_out,
         offered: false, reader: web.ResponseReader.new(16384), answer: [], sound: call.RtcSound.new(), next_frame: u64.MAX, sent: 0, ends_at: 0,
-        asked: 0, asked_at: 0, answered: 0, late_us: [], heard_frames: 0, packets: 0, lost: 0, ended: false, result: "",
+        packets: 0, lost: 0, ended: false, result: "",
     }
     let going = true
     while going { going = opened.turn(mut c) catch { std.sys.IoError { .. } => false } }
