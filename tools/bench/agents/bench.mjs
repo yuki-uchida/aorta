@@ -1,6 +1,6 @@
 // node bench.mjs FILE WORK CALLS ROUNDS NAME@VERSION... : gives each contestant the same calls in turn, and adds a line of
-// JSON per trial to FILE. WORK is websocket, webrtc, interrupt_websocket or interrupt_webrtc. A contestant that can't do WORK
-// gets no trial. The names are those of the folders here, see `../rivals.mjs`, and `aorta@COMMIT` is our studio. `rounds` in
+// JSON per trial to FILE. WORK is websocket, webrtc, interrupt_websocket or interrupt_webrtc. A contestant that can't do WORK,
+// or whose version we didn't teach to be interrupted, gets no trial. The names are those of the folders here, see `../rivals.mjs`, and `aorta@COMMIT` is our studio. `rounds` in
 // ../metered.mjs says how they take turns. A trial that went wrong is written down as `failed`.
 //
 // The same calls for all: a caller asks a question every ten seconds, and speech recognition, the language model and speech
@@ -135,13 +135,20 @@ const ADAPTERS = {
   ten: [['bench_stt/extension.py'], 'app/ten_packages/extension'],
 };
 
-/** A build that ignores INTERRUPT=1 would look slow for it. */
-function checkInterruptible(label) {
+/** An old version with files of its own, which ignore INTERRUPT=1, would look slow for it. */
+function isInterruptible(label) {
+  const [names] = ADAPTERS[rivalOf(label)] ?? [[]];
+  const own = path.join(HERE, 'agents', rivalOf(label), 'versions', label.split('@')[1]);
+  return !names.some((name) => fs.existsSync(path.join(own, name)));
+}
+
+/** So would a build that was made before its files knew it. */
+function checkUpToDate(label) {
   const [names, folder] = ADAPTERS[rivalOf(label)] ?? [[]];
   for (const name of names) {
     const [ours, built] = [path.join(HERE, 'agents', rivalOf(label), name), path.join(filesOf(label), folder, name)];
     if (fs.readFileSync(ours).equals(fs.readFileSync(built))) continue;
-    throw new Error(`${built} isn't the same as ${ours}. Build ${label} again. A version that has its own in \`versions\` can't be interrupted.`);
+    throw new Error(`${built} isn't the same as ${ours}. Build ${label} again.`);
   }
 }
 
@@ -190,8 +197,8 @@ async function one(row) {
   return row;
 }
 
-const chosen = names.filter((name) => waysOf(name)[transport]);
-if (interrupts) chosen.forEach(checkInterruptible);
+const chosen = names.filter((name) => waysOf(name)[transport] && (!interrupts || isInterruptible(name)));
+if (interrupts) chosen.forEach(checkUpToDate);
 fs.mkdirSync(inWork('agent/logs'), { recursive: true });
 fs.mkdirSync(inWork('agent/flows'), { recursive: true });
 record('agent/sound', microphone);

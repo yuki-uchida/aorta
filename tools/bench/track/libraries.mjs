@@ -108,10 +108,11 @@ export const LIBRARIES = {
   },
   agent: {
     title: 'voice and studio: a whole voice agent',
-    about: 'Every program takes the same calls, 5 at a time, and answers each question through the same speech recognition, language model and speech synthesis. Pipecat and LiveKit Agents also ran with a light setting, and the cheaper of the two counts. The light Pipecat hears speech by its loudness, as ours does, where the others use a neural network, and the light LiveKit Agents keeps one job waiting for a call instead of one for each processor. The LiveKit server that LiveKit Agents needs is not in its numbers. [The report](benchmark.md) says more, and [here](benchmark/tracking.md#the-voice-agent) is what we found out about the memory of LiveKit Agents 1.6.5.',
+    about: 'Every program takes the same calls, 5 at a time, and answers each question through the same speech recognition, language model and speech synthesis. Pipecat and LiveKit Agents also ran with a light setting, and the cheaper of the two counts. The light Pipecat hears speech by its loudness, as ours does, where the others use a neural network, and the light LiveKit Agents keeps one job waiting for a call instead of one for each processor. The LiveKit server that LiveKit Agents needs is not in its numbers. In calls of their own, one at a time, the caller speaks into an answer: how long that goes on, and when the next one comes. The others stop sooner there than by default, and TEN Framework only with changes of ours, see [how](benchmark.md#interruptions). [The report](benchmark.md) says more, and [here](benchmark/tracking.md#the-voice-agent) is what we found out about the memory of LiveKit Agents 1.6.5.',
     own: 'apps/studio', paths: ['lib', 'apps/studio', 'apps/call', 'apps/lines'],
     load: 'tools/bench/caller', bench: 'agents/bench.mjs', home: 'agents', bin: 'agent/bin',
-    runs: [['websocket', 5], ['webrtc', 5]],
+    // The interruptions come first, because they refuse a build that has to be made again.
+    runs: [['interrupt_websocket', 1], ['interrupt_webrtc', 1], ['websocket', 5], ['webrtc', 5]],
     metrics: [
       { key: 'webrtc', title: 'A call over WebRTC', unit: '% of a core', work: 'webrtc', of: 'cpu_per_call' },
       { key: 'websocket', title: 'A call over WebSocket', unit: '% of a core', work: 'websocket', of: 'cpu_per_call' },
@@ -121,6 +122,10 @@ export const LIBRARIES = {
       { key: 'start', title: 'Start', unit: 'ms', work: ['websocket', 'webrtc'], of: 'startup_ms' },
       { key: 'delay_webrtc', title: 'Delay of the answer, WebRTC', unit: 'ms', work: 'webrtc', of: 'late_ms', with: 'webrtc' },
       { key: 'delay_websocket', title: 'Delay of the answer, WebSocket', unit: 'ms', work: 'websocket', of: 'late_ms', with: 'websocket' },
+      { key: 'stop_webrtc', title: 'Stop when interrupted, WebRTC', unit: 'ms', work: 'interrupt_webrtc', of: 'stop_ms' },
+      { key: 'stop_websocket', title: 'Stop when interrupted, WebSocket', unit: 'ms', work: 'interrupt_websocket', of: 'stop_ms' },
+      { key: 'next_webrtc', title: 'Next answer after that, WebRTC', unit: 'ms', work: 'interrupt_webrtc', of: 'reanswer_ms', with: 'stop_webrtc' },
+      { key: 'next_websocket', title: 'Next answer after that, WebSocket', unit: 'ms', work: 'interrupt_websocket', of: 'reanswer_ms', with: 'stop_websocket' },
       size,
     ],
     rivals: ['pipecat', 'livekit', 'ten'],

@@ -48,6 +48,8 @@ For a new release, add it to `about.json`, call `build` and then `run`. It measu
 
 `track.mjs run agent` measures `lib` and `apps/studio` as one program that answers calls, next to Pipecat, LiveKit Agents and TEN Framework, with 5 calls at a time over WebSocket and over WebRTC. [benchmark.md](../benchmark.md) says what a call is and how to build the others. TEN has no WebRTC here and LiveKit Agents no WebSocket, so each misses the numbers of the other. Memory while it waits and the start are from the WebSocket trials, or from WebRTC for LiveKit. What the callers and the made-up AI services use counts as other programs here.
 
+Two more kinds of calls, one at a time, measure how long an answer goes on when the caller speaks into it, and when the next one comes. [Interruptions](../benchmark.md#interruptions) says how. They come first and refuse a build of a rival whose files in `tools/bench/agents` have changed since: build it again then. Pipecat 0.0.98 and 1.4.0 and LiveKit Agents 1.3.6 have files of their own, which don't know interruptions, so they get no such calls.
+
 We are one program. The others need all of this installed, measured in MB without compiled caches and without what Windows brings:
 
 | | Packages of the newest version | of the oldest | Also |
@@ -71,7 +73,7 @@ All numbers come from one Windows computer. The runners that GitHub hosts change
 `python -I tools/bench/nightly.py WORK 08:00` measures what changed on `public`, the branch that gets published. WORK is `BENCH_WORK`, with the builds of the rivals. It and its tests, `python -I tools/bench/nightly_test.py`, need Python 3.12 or later.
 
 - **When it runs.** The Windows task `aorta-nightly` starts it at 04:00. Nothing starts until nobody has touched the keyboard or the mouse for ten minutes.
-- **How long it takes.** A night without a change takes less than a minute. After a change to all libraries it is about three and a half hours: ten minutes for `sound`, 20 for `web`, 30 for `evloop`, 35 for the TURN server, 65 for `rtc` and up to an hour for the voice agents.
+- **How long it takes.** A night without a change takes less than a minute. After a change to all libraries it is about four hours: ten minutes for `sound`, 20 for `web`, 30 for `evloop`, 35 for the TURN server, 65 for `rtc` and up to 80 for the voice agents.
 - **When it stops.** At 08:00, and at the first touch of the keyboard or the mouse. Everything that it started ends with it. After ten minutes without a touch, or in the next night, it goes on with the trials that are there, if neither the libraries nor the benchmarks changed.
 - **What it leaves.** One commit for each session at `refs/bench/nightly`, which `git log refs/bench/nightly` shows. It pushes nothing. Each session is measured in a fresh checkout, `nightly-checkout` in WORK, and all of it gets there or nothing. So a crash or a power cut leaves nothing to repair, and no other checkout is touched. The next session throws `nightly-checkout` away with whatever is in it, so don't work there.
 - **Where it is started from.** Any checkout of this repository whose branch nobody switches at night. Only `nightly.py` itself comes from there.
